@@ -54,6 +54,17 @@ class NotificationTextBuilderTest {
     }
 
     @Test
+    void accountWarningUsesFixedTextAndAppendsValidReasonLabel() {
+        NotificationText text = builder.build(NotificationType.ACCOUNT_WARNING,
+                Map.of("reason", "POLICY_VIOLATION"));
+
+        assertFalse(text.title().isBlank());
+        assertFalse(text.message().isBlank());
+        assertTrue(text.message().contains(NotificationReason.POLICY_VIOLATION.label()));
+        assertFalse(text.message().contains("POLICY_VIOLATION"));
+    }
+
+    @Test
     void legacyRawReasonNeverAppearsInNotificationText() {
         String legacyReason = "Please visit Blue House on Temple Road in Nugegoda";
         NotificationText text = builder.build(NotificationType.BOOKING_CONFIRMED, Map.of("reason", legacyReason));

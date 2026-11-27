@@ -1,9 +1,9 @@
 package com.gamagerecruiters.marketplace.modules.notification.domain;
 
 /**
- * The first 37 values are the Team Lead-approved v1 list. The final six are additive WP08
- * events whose names are to be confirmed with the WP08 owner. Values may only be added, never
- * renamed or removed once other modules use them.
+ * This enum has 44 values. The first 37 values are the Team Lead-approved v1 list. The final
+ * seven are additive WP08 events whose names are to be confirmed with the WP08 owner. Values may
+ * only be added, never renamed or removed once other modules use them.
  */
 public enum NotificationType {
     BOOKING_REQUEST_RECEIVED, BOOKING_WITHDRAWN, BOOKING_AUTO_DECLINED, BOOKING_ACCEPTED,
@@ -19,5 +19,6 @@ public enum NotificationType {
     DISPUTE_OPENED, DISPUTE_OUTCOME, REVIEW_REMOVED, REVIEW_RESTORED, REVIEW_PUBLISHED,
     NEW_MESSAGE,
     SERVICE_COMPLETED_AWAITING_CONFIRMATION, COMPLETION_CONFIRMED, ISSUE_RAISED,
-    NO_SHOW_REPORTED, REVIEW_RECEIVED, REVIEW_REPLY_POSTED
+    NO_SHOW_REPORTED, REVIEW_RECEIVED, REVIEW_REPLY_POSTED,
+    ACCOUNT_WARNING
 }

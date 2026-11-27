@@ -30,6 +30,7 @@ public class NotificationTextBuilder {
             case SERVICE_COMPLETED_AWAITING_CONFIRMATION -> "Completion confirmation needed"; case COMPLETION_CONFIRMED -> "Completion confirmed";
             case ISSUE_RAISED -> "Issue raised"; case NO_SHOW_REPORTED -> "No-show reported";
             case REVIEW_RECEIVED -> "Review received"; case REVIEW_REPLY_POSTED -> "Review reply posted";
+            case ACCOUNT_WARNING -> "Account warning";
         };
         String message = switch (type) {
             case BOOKING_REQUEST_RECEIVED -> "You received a new booking request."; case BOOKING_WITHDRAWN -> "A booking request was withdrawn.";
@@ -53,6 +54,7 @@ public class NotificationTextBuilder {
             case SERVICE_COMPLETED_AWAITING_CONFIRMATION -> "Please confirm that the service was completed."; case COMPLETION_CONFIRMED -> "Service completion was confirmed.";
             case ISSUE_RAISED -> "An issue was raised for your booking."; case NO_SHOW_REPORTED -> "A no-show was reported for your booking.";
             case REVIEW_RECEIVED -> "You received a new review."; case REVIEW_REPLY_POSTED -> "A reply to your review was posted.";
+            case ACCOUNT_WARNING -> "A warning was recorded on your account.";
         };
         return new NotificationText(title, message + details(data));
     }

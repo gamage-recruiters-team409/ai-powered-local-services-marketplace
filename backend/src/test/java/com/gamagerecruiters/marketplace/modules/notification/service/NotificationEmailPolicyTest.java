@@ -26,7 +26,9 @@ class NotificationEmailPolicyTest {
                 NotificationType.DISPUTE_OUTCOME, NotificationType.VERIFICATION_APPROVED,
                 NotificationType.VERIFICATION_REJECTED,
                 NotificationType.VERIFICATION_RESUBMISSION_REQUESTED,
-                NotificationType.VERIFICATION_EXPIRED);
+                NotificationType.VERIFICATION_EXPIRED, NotificationType.ACCOUNT_WARNING);
+
+        assertThat(expected).hasSize(24);
 
         for (NotificationType type : NotificationType.values()) {
             assertThat(NotificationEmailPolicy.allows(type)).isEqualTo(expected.contains(type));
