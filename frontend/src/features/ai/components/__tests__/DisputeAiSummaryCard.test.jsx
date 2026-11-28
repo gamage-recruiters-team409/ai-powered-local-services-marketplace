@@ -1,0 +1,204 @@
+// @vitest-environment jsdom
+
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import DisputeAiSummaryCard from '../DisputeAiSummaryCard';
+import * as aiApi from '../../services/aiApi';
+
+vi.mock('../../services/aiApi');
+
+describe('DisputeAiSummaryCard', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('renders default state without calling API on mount', () => {
+    render(<DisputeAiSummaryCard disputeId="disp-101" otherPartyResponded={true} />);
+
+    expect(screen.getByText('AI summary')).toBeTruthy();
+    expect(screen.getByText('AI-generated · Advisory')).toBeTruthy();
+    expect(screen.getByText('No summary yet.')).toBeTruthy();
+    expect(
+      screen.getByText('Generate a short summary of the booking, chat and evidence for this case.')
+    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: /generate summary/i })).toBeTruthy();
+    expect(
+      screen.getByText('AI summaries are advisory. You make the final decision.')
+    ).toBeTruthy();
+
+    // Must never call API on mount
+    expect(aiApi.summarizeDispute).not.toHaveBeenCalled();
+  });
+
+  it('displays NO_SHOW DISPUTE badge when otherPartyResponded is false', () => {
+    render(<DisputeAiSummaryCard disputeId="disp-101" otherPartyResponded={false} />);
+
+    expect(screen.getByTestId('no-show-badge')).toBeTruthy();
+    expect(screen.getByText('NO_SHOW DISPUTE')).toBeTruthy();
+  });
+
+  it('does not display NO_SHOW DISPUTE badge when otherPartyResponded is true', () => {
+    render(<DisputeAiSummaryCard disputeId="disp-101" otherPartyResponded={true} />);
+
+    expect(screen.queryByTestId('no-show-badge')).toBeNull();
+  });
+
+  it('shows loading state with skeleton and aria-busy while generating', async () => {
+    let resolvePromise;
+    const promise = new Promise((resolve) => {
+      resolvePromise = resolve;
+    });
+    vi.spyOn(aiApi, 'summarizeDispute').mockReturnValueOnce(promise);
+
+    render(<DisputeAiSummaryCard disputeId="disp-101" />);
+
+    fireEvent.click(screen.getByRole('button', { name: /generate summary/i }));
+
+    expect(screen.getByText('Generating summary...')).toBeTruthy();
+    const busyRegion = screen.getByText('Generating summary...').closest('[aria-busy="true"]');
+    expect(busyRegion).toBeTruthy();
+
+    await act(async () => {
+      resolvePromise({
+        disputeId: 'disp-101',
+        summary: 'Summary completed.',
+        generatedAt: '2026-11-28T10:42:00Z',
+        cached: false,
+        advisory: true,
+        remainingToday: 18
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('Summary completed.')).toBeTruthy();
+    });
+  });
+
+  it('renders summary result correctly with cache indicator, quota and regenerate button', async () => {
+    vi.spyOn(aiApi, 'summarizeDispute').mockResolvedValueOnce({
+      disputeId: 'disp-101',
+      summary: 'Customer reports cleaning was incomplete. Provider offered a follow-up.',
+      generatedAt: '2026-11-28T10:42:00Z',
+      cached: true,
+      advisory: true,
+      remainingToday: 15
+    });
+
+    render(<DisputeAiSummaryCard disputeId="disp-101" />);
+
+    fireEvent.click(screen.getByRole('button', { name: /generate summary/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('Customer reports cleaning was incomplete. Provider offered a follow-up.')
+      ).toBeTruthy();
+    });
+
+    expect(screen.getByText('(From cache)')).toBeTruthy();
+    expect(screen.getByText(/15 summaries left today/i)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /regenerate/i })).toBeTruthy();
+  });
+
+  it('handles long text with expand/collapse toggle', async () => {
+    const longSummary = 'A'.repeat(300);
+    vi.spyOn(aiApi, 'summarizeDispute').mockResolvedValueOnce({
+      disputeId: 'disp-101',
+      summary: longSummary,
+      generatedAt: '2026-11-28T10:42:00Z',
+      cached: false,
+      advisory: true,
+      remainingToday: 14
+    });
+
+    render(<DisputeAiSummaryCard disputeId="disp-101" />);
+
+    fireEvent.click(screen.getByRole('button', { name: /generate summary/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Show full summary/i)).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Show full summary/i }));
+    expect(screen.getByText(/Show less/i)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Show less/i }));
+    expect(screen.getByText(/Show full summary/i)).toBeTruthy();
+  });
+
+  it('handles 429 rate limit error with countdown and disabled retry', async () => {
+    const rateLimitError = new Error('Daily limit reached');
+    rateLimitError.status = 429;
+    rateLimitError.code = 'AI_LIMIT_REACHED';
+    rateLimitError.retryAfterSeconds = 30;
+
+    vi.spyOn(aiApi, 'summarizeDispute').mockRejectedValueOnce(rateLimitError);
+
+    render(<DisputeAiSummaryCard disputeId="disp-101" />);
+
+    fireEvent.click(screen.getByRole('button', { name: /generate summary/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Too many requests. Please wait 30s before trying again./i)).toBeTruthy();
+    });
+
+    const retryBtn = screen.getByRole('button', { name: /Wait 30s/i });
+    expect(retryBtn.disabled).toBe(true);
+  });
+
+  it('handles 503 / generic error with Try again button that can be clicked', async () => {
+    const error503 = new Error('Service unavailable');
+    error503.status = 503;
+    error503.code = 'AI_UNAVAILABLE';
+
+    vi.spyOn(aiApi, 'summarizeDispute').mockRejectedValueOnce(error503);
+
+    render(<DisputeAiSummaryCard disputeId="disp-101" />);
+
+    fireEvent.click(screen.getByRole('button', { name: /generate summary/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('AI summary is not available right now. Please try again later.')
+      ).toBeTruthy();
+    });
+
+    const retryBtn = screen.getByRole('button', { name: /Try again/i });
+    expect(retryBtn.disabled).toBe(false);
+
+    // Mock success for retry
+    vi.spyOn(aiApi, 'summarizeDispute').mockResolvedValueOnce({
+      disputeId: 'disp-101',
+      summary: 'Recovered summary after retry.',
+      generatedAt: '2026-11-28T10:45:00Z',
+      cached: false,
+      advisory: true,
+      remainingToday: 10
+    });
+
+    fireEvent.click(retryBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText('Recovered summary after retry.')).toBeTruthy();
+    });
+  });
+
+  it('handles 404 dispute not found error without retry button', async () => {
+    const notFoundError = new Error('Not found');
+    notFoundError.status = 404;
+    notFoundError.code = 'DISPUTE_NOT_FOUND';
+
+    vi.spyOn(aiApi, 'summarizeDispute').mockRejectedValueOnce(notFoundError);
+
+    render(<DisputeAiSummaryCard disputeId="disp-101" />);
+
+    fireEvent.click(screen.getByRole('button', { name: /generate summary/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('The dispute was not found or has been removed.')
+      ).toBeTruthy();
+    });
+
+    expect(screen.queryByRole('button', { name: /Try again/i })).toBeNull();
+  });
+});

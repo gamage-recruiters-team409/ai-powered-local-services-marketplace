@@ -1,0 +1,243 @@
+package com.gamagerecruiters.marketplace.modules.ai.service;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Optional;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+import com.gamagerecruiters.marketplace.modules.ai.dto.AiDisputeSummaryResponse;
+import com.gamagerecruiters.marketplace.modules.ai.gateway.AiFeature;
+import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGateway;
+import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGatewayErrorCode;
+import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGatewayException;
+import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGenerationRequest;
+import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGenerationResult;
+import com.gamagerecruiters.marketplace.modules.ai.gateway.AiLength;
+import com.gamagerecruiters.marketplace.modules.ai.gateway.AiTone;
+import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
+import com.gamagerecruiters.marketplace.modules.dispute.dto.DisputeAiSummaryData;
+import com.gamagerecruiters.marketplace.modules.dispute.service.DisputeService;
+
+@Service
+public class AiDisputeSummaryService {
+
+    private static final Logger log = LoggerFactory.getLogger(AiDisputeSummaryService.class);
+    private static final int MAX_FREE_TEXT_FIELD_LENGTH = 1500;
+    private static final int MAX_OUTPUT_LENGTH = 3000;
+    private static final String TRUNCATED_MARKER = " [truncated]";
+
+    private final AiGateway aiGateway;
+    private final DisputeService disputeService;
+    private final AiUsageLimiter aiUsageLimiter;
+    private final AiResultCache aiResultCache;
+    private final AiCooldown aiCooldown;
+    private final int maxInputCharacters;
+    private final int maxContextCharacters;
+
+    public AiDisputeSummaryService(
+            AiGateway aiGateway,
+            DisputeService disputeService,
+            AiUsageLimiter aiUsageLimiter,
+            AiResultCache aiResultCache,
+            AiCooldown aiCooldown,
+            @Value("${app.ai.max-input-characters:4000}") int maxInputCharacters,
+            @Value("${app.ai.max-context-characters:8000}") int maxContextCharacters
+    ) {
+        this.aiGateway = aiGateway;
+        this.disputeService = disputeService;
+        this.aiUsageLimiter = aiUsageLimiter;
+        this.aiResultCache = aiResultCache;
+        this.aiCooldown = aiCooldown;
+        this.maxInputCharacters = Math.max(100, maxInputCharacters);
+        this.maxContextCharacters = Math.max(500, maxContextCharacters);
+    }
+
+    public AiDisputeSummaryResponse summarizeDispute(String disputeId, String actorId, Role actorRole) {
+        long startedAt = System.currentTimeMillis();
+
+        // 1. Fetch redacted dispute data; exceptions (403/404) propagate untouched.
+        DisputeAiSummaryData data = disputeService.getDisputeForAiSummary(disputeId, actorId, actorRole);
+
+        // 2. Build deterministic prompt and context
+        String input = AiPromptTemplates.DISPUTE_SUMMARY_INPUT;
+        if (input.length() > maxInputCharacters) {
+            input = input.substring(0, maxInputCharacters);
+        }
+
+        String context = buildContext(data);
+
+        // 3. Compute deterministic hash for caching
+        String promptAndContextHash = AiResultCache.computeHash(input, context);
+
+        // 4. Cache lookup (cache hit returns without consuming quota or invoking gateway)
+        Optional<String> cachedContent = aiResultCache.get(AiFeature.DISPUTE_SUMMARY, promptAndContextHash);
+        if (cachedContent.isPresent()) {
+            log.info("AI dispute summary outcome=CACHE_HIT featureId={} durationMs={}",
+                    AiFeature.DISPUTE_SUMMARY.getFeatureId(), System.currentTimeMillis() - startedAt);
+            Integer remaining = aiUsageLimiter.getRemainingToday(actorId, AiFeature.DISPUTE_SUMMARY);
+            return new AiDisputeSummaryResponse(disputeId, cachedContent.get(), Instant.now(), true, remaining);
+        }
+
+        // 5. Check in-memory global cool-down
+        aiCooldown.checkCooldown();
+
+        // 6. Reserve daily quota (fails fast if limit reached)
+        aiUsageLimiter.reserve(actorId, AiFeature.DISPUTE_SUMMARY);
+
+        // 7. Invoke AI Gateway
+        try {
+            AiGenerationRequest request = new AiGenerationRequest(
+                    AiFeature.DISPUTE_SUMMARY,
+                    input,
+                    context,
+                    AiTone.PROFESSIONAL,
+                    AiLength.MEDIUM
+            );
+
+            AiGenerationResult result = aiGateway.generate(request);
+            String content = result != null ? result.content() : null;
+            if (content == null || content.isBlank()) {
+                throw new AiGatewayException(AiGatewayErrorCode.PROVIDER_ERROR, "Empty AI response");
+            }
+
+            String trimmed = content.trim();
+            if (trimmed.length() > MAX_OUTPUT_LENGTH) {
+                trimmed = trimmed.substring(0, MAX_OUTPUT_LENGTH);
+            }
+
+            // Store in cache
+            aiResultCache.put(AiFeature.DISPUTE_SUMMARY, promptAndContextHash, trimmed);
+
+            log.info("AI dispute summary outcome=SUCCESS featureId={} durationMs={}",
+                    AiFeature.DISPUTE_SUMMARY.getFeatureId(), System.currentTimeMillis() - startedAt);
+
+            Integer remaining = aiUsageLimiter.getRemainingToday(actorId, AiFeature.DISPUTE_SUMMARY);
+            return new AiDisputeSummaryResponse(disputeId, trimmed, Instant.now(), false, remaining);
+
+        } catch (RuntimeException ex) {
+            // Failed call must not consume quota
+            aiUsageLimiter.release(actorId, AiFeature.DISPUTE_SUMMARY);
+
+            if (ex instanceof AiGatewayException gatewayEx) {
+                if (gatewayEx.getErrorCode() == AiGatewayErrorCode.RATE_LIMITED) {
+                    aiCooldown.triggerCooldown();
+                }
+                log.warn("AI dispute summary outcome=FAILED:{} featureId={} durationMs={}",
+                        gatewayEx.getErrorCode(), AiFeature.DISPUTE_SUMMARY.getFeatureId(),
+                        System.currentTimeMillis() - startedAt);
+            } else {
+                log.warn("AI dispute summary outcome=FAILED:PROVIDER_ERROR featureId={} durationMs={}",
+                        AiFeature.DISPUTE_SUMMARY.getFeatureId(), System.currentTimeMillis() - startedAt);
+            }
+            throw ex;
+        }
+    }
+
+    String buildContext(DisputeAiSummaryData data) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("Dispute ID: ").append(data.id()).append("\n");
+        sb.append("Status: ").append(data.status()).append("\n");
+        sb.append("Category: ").append(data.category()).append("\n");
+        sb.append("Raised by: ").append(data.raisedBy()).append("\n");
+
+        sb.append("Raiser description: ")
+                .append(capText(data.raiserDescription()))
+                .append("\n");
+
+        String responseText = (data.otherPartyResponse() != null && !data.otherPartyResponse().isBlank())
+                ? capText(data.otherPartyResponse())
+                : "The other party has not responded";
+        sb.append("Other party response: ").append(responseText).append("\n");
+
+        sb.append("Evidence submitted: ");
+        if (data.evidence() == null || data.evidence().isEmpty()) {
+            sb.append("None submitted\n");
+        } else {
+            List<String> evidenceLines = new ArrayList<>();
+            for (DisputeAiSummaryData.EvidenceItem item : data.evidence()) {
+                evidenceLines.add(item.fileName() + " (" + item.type() + ")");
+            }
+            sb.append(String.join(", ", evidenceLines)).append("\n");
+        }
+
+        if (data.decision() != null) {
+            sb.append("Original decision: Action=").append(data.decision().action())
+                    .append(", CustomerRefundPercent=").append(data.decision().customerRefundPercent())
+                    .append("%, ProviderPenaltyApplied=").append(data.decision().providerPenaltyApplied())
+                    .append("\n");
+        } else {
+            sb.append("Original decision: None\n");
+        }
+
+        if (data.appeal() != null) {
+            sb.append("Appeal: Outcome=").append(data.appeal().outcome());
+            if (data.appeal().finalDecision() != null) {
+                sb.append(", FinalAction=").append(data.appeal().finalDecision().action())
+                        .append(", FinalCustomerRefundPercent=").append(data.appeal().finalDecision().customerRefundPercent())
+                        .append("%, FinalProviderPenaltyApplied=").append(data.appeal().finalDecision().providerPenaltyApplied());
+            }
+            if (data.appeal().finalStatus() != null) {
+                sb.append(", FinalStatus=").append(data.appeal().finalStatus());
+            }
+            sb.append("\n");
+        } else {
+            sb.append("Appeal: None\n");
+        }
+
+        // Timeline history (if context exceeds max, drop oldest history items first)
+        List<DisputeAiSummaryData.HistoryItem> history = data.statusHistory() != null
+                ? new ArrayList<>(data.statusHistory())
+                : Collections.emptyList();
+
+        String historySection = formatHistory(history);
+        String baseContext = sb.toString();
+
+        if ((baseContext.length() + historySection.length()) <= maxContextCharacters) {
+            return baseContext + historySection;
+        }
+
+        // Drop oldest history items until it fits
+        while (!history.isEmpty() && (baseContext.length() + formatHistory(history).length()) > maxContextCharacters) {
+            history.remove(0); // Drop oldest
+        }
+
+        String finalHistory = formatHistory(history);
+        String full = baseContext + finalHistory;
+        if (full.length() > maxContextCharacters) {
+            int cutoff = Math.max(0, maxContextCharacters - TRUNCATED_MARKER.length());
+            return full.substring(0, cutoff) + TRUNCATED_MARKER;
+        }
+        return full;
+    }
+
+    private static String formatHistory(List<DisputeAiSummaryData.HistoryItem> history) {
+        if (history.isEmpty()) {
+            return "Status timeline: None\n";
+        }
+        StringBuilder sb = new StringBuilder("Status timeline:\n");
+        for (DisputeAiSummaryData.HistoryItem item : history) {
+            sb.append("- ").append(item.status())
+                    .append(" at ").append(item.at())
+                    .append(" by ").append(item.role())
+                    .append("\n");
+        }
+        return sb.toString();
+    }
+
+    private static String capText(String text) {
+        if (text == null) {
+            return "";
+        }
+        if (text.length() <= MAX_FREE_TEXT_FIELD_LENGTH) {
+            return text;
+        }
+        int keep = Math.max(0, MAX_FREE_TEXT_FIELD_LENGTH - TRUNCATED_MARKER.length());
+        return text.substring(0, keep) + TRUNCATED_MARKER;
+    }
+}

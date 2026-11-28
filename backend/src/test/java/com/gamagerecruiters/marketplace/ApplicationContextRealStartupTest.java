@@ -19,6 +19,8 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.PlatformTransactionManager;
 
 import com.gamagerecruiters.marketplace.modules.admin.repository.AdminAuditLogRepository;
+import com.gamagerecruiters.marketplace.modules.ai.repository.AiCacheRepository;
+import com.gamagerecruiters.marketplace.modules.ai.repository.AiUsageRepository;
 import com.gamagerecruiters.marketplace.modules.auth.repository.AuthTokenRepository;
 import com.gamagerecruiters.marketplace.modules.auth.repository.UserRepository;
 import com.gamagerecruiters.marketplace.modules.auth.security.JwtAuthenticationFilter;
@@ -95,6 +97,12 @@ class ApplicationContextRealStartupTest {
 
         @MockitoBean
         private ProviderProfileRepository providerProfileRepository;
+
+        @MockitoBean
+        private AiUsageRepository aiUsageRepository;
+
+        @MockitoBean
+        private AiCacheRepository aiCacheRepository;
 
         @MockitoBean
         private AdminAuditLogRepository adminAuditLogRepository;

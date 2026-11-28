@@ -10,6 +10,7 @@ import disputeStyles from '../../disputes/disputes.module.css'
 import { StatusChip } from '../components/AdminDisputeChips'
 import { Panel, PlaceholderPanel, SettlementPanel } from '../components/CasePanels'
 import { DecisionForm } from '../components/DecisionForm'
+import DisputeAiSummaryCard from '../../ai/components/DisputeAiSummaryCard'
 import {
   ACTION_BLOCKED,
   ADMIN_DISPUTES_BASE,
@@ -182,7 +183,10 @@ function CaseView({ dispute, crumbs, onUpdated }) {
           <SettlementPanel settlement={dispute.settlement} />
 
           <PlaceholderPanel title="Chat history" icon="message" text="Chat history will appear when messaging is connected." />
-          <PlaceholderPanel title="AI summary" icon="star" text="AI summary will appear when AI-005 is connected." />
+          <DisputeAiSummaryCard
+            disputeId={dispute.id}
+            otherPartyResponded={Boolean(dispute.response?.text?.trim() || dispute.response)}
+          />
         </div>
       </div>
     </AdminPage>
