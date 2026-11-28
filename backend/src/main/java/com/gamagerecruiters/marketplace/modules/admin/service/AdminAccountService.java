@@ -16,8 +16,15 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
+
+import com.gamagerecruiters.marketplace.common.exception.ApiException;
 
 import com.gamagerecruiters.marketplace.modules.admin.domain.AdminAuditAction;
 import com.gamagerecruiters.marketplace.modules.admin.domain.AdminAuditLog;
@@ -94,16 +101,26 @@ public class AdminAccountService {
     private final UserInternalService userInternalService;
     private final AdminAuditLogService auditLogService;
     private final Clock clock;
+    private final MongoTemplate mongoTemplate;
 
     @Autowired
-    public AdminAccountService(UserInternalService userInternalService, AdminAuditLogService auditLogService) {
-        this(userInternalService, auditLogService, Clock.systemUTC());
+    public AdminAccountService(UserInternalService userInternalService, AdminAuditLogService auditLogService, MongoTemplate mongoTemplate) {
+        this(userInternalService, auditLogService, Clock.systemUTC(), mongoTemplate);
     }
 
-    AdminAccountService(UserInternalService userInternalService, AdminAuditLogService auditLogService, Clock clock) {
+    public AdminAccountService(UserInternalService userInternalService, AdminAuditLogService auditLogService) {
+        this(userInternalService, auditLogService, Clock.systemUTC(), null);
+    }
+
+    public AdminAccountService(UserInternalService userInternalService, AdminAuditLogService auditLogService, Clock clock) {
+        this(userInternalService, auditLogService, clock, null);
+    }
+
+    public AdminAccountService(UserInternalService userInternalService, AdminAuditLogService auditLogService, Clock clock, MongoTemplate mongoTemplate) {
         this.userInternalService = userInternalService;
         this.auditLogService = auditLogService;
         this.clock = clock;
+        this.mongoTemplate = mongoTemplate;
     }
 
     // ---------------------------------------------------------------- status change
@@ -166,6 +183,53 @@ public class AdminAccountService {
         log.info("Admin status change applied, audit record {}", pending.getId());
         return new AdminStatusChangeResponse(
                 updated.getId(), updated.getRole(), target.getStatus(), updated.getStatus(), pending.getId());
+    }
+
+    // ---------------------------------------------------------------- role change
+
+    /**
+     * Changes an admin's role to another creatable admin role.
+     * Guards: cannot modify own role (403), cannot modify SUPER_ADMIN role (403),
+     * role must be creatable (400), target must be admin (404), role must change (400).
+     */
+    public AdminAccountResponse changeRole(String actorId, Role actorRole, String targetUserId, Role newRole, String reason) {
+        if (targetUserId == null || targetUserId.isBlank() || targetUserId.length() > MAX_USER_ID_LENGTH) {
+            throw AdminErrors.notFound(AdminErrors.ADMIN_ACCOUNT_NOT_FOUND, "Admin account not found");
+        }
+        if (newRole == null || !CREATABLE_ROLES.contains(newRole)) {
+            throw AdminErrors.badRequest(AdminErrors.ROLE_NOT_ALLOWED,
+                    "role must be one of ADMIN, SUPPORT_ADMIN, MODERATOR or FINANCE_ADMIN");
+        }
+        User target = userInternalService.getById(targetUserId);
+        if (target == null || !Roles.ADMIN_ROLES.contains(target.getRole())) {
+            throw AdminErrors.notFound(AdminErrors.ADMIN_ACCOUNT_NOT_FOUND, "Admin account not found");
+        }
+        if (target.getId() != null && target.getId().equals(actorId)) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "CANNOT_MODIFY_SELF", "You cannot modify your own role");
+        }
+        if (target.getRole() == Role.SUPER_ADMIN) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "CANNOT_MODIFY_SUPER_ADMIN", "Super Admin role cannot be modified");
+        }
+        if (target.getRole() == newRole) {
+            throw AdminErrors.badRequest(AdminErrors.STATUS_UNCHANGED, "The account already has this role");
+        }
+
+        if (mongoTemplate != null) {
+            mongoTemplate.updateFirst(
+                    Query.query(Criteria.where("id").is(targetUserId)),
+                    Update.update("role", newRole),
+                    User.class
+            );
+        } else {
+            target.setRole(newRole);
+        }
+        User updated = userInternalService.getById(targetUserId);
+        if (updated == null) {
+            target.setRole(newRole);
+            updated = target;
+        }
+        log.info("Admin role changed for user {} to {}", targetUserId, newRole);
+        return AdminAccountResponse.fromCreated(updated);
     }
 
     // ---------------------------------------------------------------- create

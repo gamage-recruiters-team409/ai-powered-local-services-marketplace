@@ -1,7 +1,10 @@
 package com.gamagerecruiters.marketplace.modules.admin.service;
 
 import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
 import java.util.Optional;
 
@@ -53,6 +56,21 @@ public class AdminAnalyticsService {
     }
 
     public AdminAnalyticsSummaryResponse getSummary() {
+        return getSummary(null);
+    }
+
+    public AdminAnalyticsSummaryResponse getSummary(String range) {
+        Instant since = null;
+        if (range != null && !range.isBlank() && !range.equalsIgnoreCase("all")) {
+            Instant now = Instant.now();
+            since = switch (range.trim().toLowerCase()) {
+                case "day" -> now.minus(1, ChronoUnit.DAYS);
+                case "week" -> now.minus(7, ChronoUnit.DAYS);
+                case "month" -> now.minus(30, ChronoUnit.DAYS);
+                default -> null;
+            };
+        }
+
         // Real dispute counts
         long underReview = countDisputeStatus(DisputeStatus.UNDER_REVIEW);
         long awaitingResponse = countDisputeStatus(DisputeStatus.AWAITING_RESPONSE);
@@ -101,14 +119,27 @@ public class AdminAnalyticsService {
                 ))
                 .toList();
 
-        // Real counts for Users, Providers, Bookings
-        long userCount = mongoTemplate.count(new Query(), User.class);
+        // Real counts for Users, Providers, Bookings (filtered by range if provided)
+        Query userQuery = new Query();
+        Query providerQuery = new Query();
+        Query bookingQuery = new Query();
+        if (since != null) {
+            Criteria dateCriteria = new Criteria().orOperator(
+                    Criteria.where("createdAt").gte(Date.from(since)),
+                    Criteria.where("createdAt").gte(since)
+            );
+            userQuery.addCriteria(dateCriteria);
+            providerQuery.addCriteria(dateCriteria);
+            bookingQuery.addCriteria(dateCriteria);
+        }
+
+        long userCount = mongoTemplate.count(userQuery, User.class);
         MetricItem users = MetricItem.available(userCount, "UserRepository");
 
-        long providerCount = mongoTemplate.count(new Query(), ProviderProfile.class);
+        long providerCount = mongoTemplate.count(providerQuery, ProviderProfile.class);
         MetricItem providers = MetricItem.available(providerCount, "ProviderProfileRepository");
 
-        long bookingCount = mongoTemplate.count(new Query(), Booking.class);
+        long bookingCount = mongoTemplate.count(bookingQuery, Booking.class);
         MetricItem bookings = MetricItem.available(bookingCount, "BookingRepository");
 
         // Payment monetary aggregates
@@ -117,10 +148,20 @@ public class AdminAnalyticsService {
         BigDecimal totalRefunds = BigDecimal.ZERO;
 
         try {
+            Criteria payCrit = Criteria.where("status").in(
+                    PaymentStatus.CAPTURED, PaymentStatus.RELEASED, PaymentStatus.PARTIALLY_REFUNDED, PaymentStatus.REFUNDED
+            );
+            if (since != null) {
+                payCrit = new Criteria().andOperator(
+                        payCrit,
+                        new Criteria().orOperator(
+                                Criteria.where("createdAt").gte(Date.from(since)),
+                                Criteria.where("createdAt").gte(since)
+                        )
+                );
+            }
             Aggregation agg = Aggregation.newAggregation(
-                    Aggregation.match(Criteria.where("status").in(
-                            PaymentStatus.CAPTURED, PaymentStatus.RELEASED, PaymentStatus.PARTIALLY_REFUNDED, PaymentStatus.REFUNDED
-                    )),
+                    Aggregation.match(payCrit),
                     Aggregation.group()
                             .sum("amount").as("totalAmount")
                             .sum("commissionAmount").as("totalCommission")

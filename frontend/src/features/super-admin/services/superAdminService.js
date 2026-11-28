@@ -49,9 +49,14 @@ export async function getGroupHistory(group, signal) {
 
 // ---- Analytics ----
 
-/** GET /admin/analytics/summary -> AdminAnalyticsSummaryResponse. */
-export async function getAnalyticsSummary(signal) {
-  const { data } = await superHttp.get('/admin/analytics/summary', { signal })
+/** GET /admin/analytics/summary?range= -> AdminAnalyticsSummaryResponse. */
+export async function getAnalyticsSummary(rangeOrSignal, maybeSignal) {
+  const range = typeof rangeOrSignal === 'string' ? rangeOrSignal : undefined
+  const signal = typeof rangeOrSignal === 'object' && ('aborted' in rangeOrSignal || 'signal' in rangeOrSignal)
+    ? rangeOrSignal
+    : maybeSignal
+  const params = range ? { range: range.toLowerCase() } : {}
+  const { data } = await superHttp.get('/admin/analytics/summary', { params, signal })
   return data
 }
 
@@ -125,8 +130,20 @@ export async function changeAdminRole(userId, { role, reason }) {
 
 /** GET /admin/audit-logs?actorId=&targetUserId=&action=&from=&to=&page=&size= -> AdminPageResponse<AdminAuditLogResponse>. */
 export async function getAdminAuditLogs({ actorId, targetUserId, action, from, to, page = 0, size = 20 } = {}, signal) {
+  let fromParam
+  let toParam
+  if (from && String(from).trim()) {
+    const s = String(from).trim()
+    fromParam = s.includes('T') ? s : `${s}T00:00:00Z`
+  }
+  if (to && String(to).trim()) {
+    const s = String(to).trim()
+    toParam = s.includes('T') ? s : `${s}T23:59:59.999Z`
+  }
   const params = Object.fromEntries(
-    Object.entries({ actorId, targetUserId, action, from, to, page, size }).filter(([, v]) => v !== undefined && v !== null && v !== ''),
+    Object.entries({ actorId, targetUserId, action, from: fromParam, to: toParam, page, size }).filter(
+      ([, v]) => v !== undefined && v !== null && v !== '',
+    ),
   )
   const { data } = await superHttp.get('/admin/audit-logs', { params, signal })
   return data

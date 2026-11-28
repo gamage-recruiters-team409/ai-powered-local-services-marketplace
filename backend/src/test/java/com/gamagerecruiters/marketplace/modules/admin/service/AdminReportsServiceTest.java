@@ -1,10 +1,12 @@
 package com.gamagerecruiters.marketplace.modules.admin.service;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.Date;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -101,11 +103,39 @@ class AdminReportsServiceTest {
     }
 
     @Test
+    @DisplayName("bookings summary report aggregates bookings, completed, cancelled, and value")
+    void bookingsSummaryReportAggregatesAccurately() {
+        // Use raw BSON Document to match the new query strategy in AdminReportsService
+        org.bson.Document priceDoc = new org.bson.Document()
+                .append("totalPrice", new BigDecimal("5000"))
+                .append("commissionRate", new BigDecimal("15"));
+
+        org.bson.Document bookingDoc = new org.bson.Document()
+                .append("createdAt", Date.from(Instant.parse("2026-11-20T08:00:00Z")))
+                .append("status", "COMPLETED")
+                .append("priceSnapshot", priceDoc);
+
+        when(mongoTemplate.find(any(), eq(org.bson.Document.class), eq("bookings")))
+                .thenReturn(List.of(bookingDoc));
+
+        AdminReportResponse report = service.generateReport("bookings-summary",
+                LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 27), 0, 20);
+
+        assertThat(report.available()).isTrue();
+        assertThat(report.type()).isEqualTo("bookings-summary");
+        assertThat(report.rows()).hasSize(1);
+        assertThat(report.rows().get(0)).containsEntry("date", "2026-11-20");
+        assertThat(report.rows().get(0)).containsEntry("bookings", 1L);
+        assertThat(report.rows().get(0)).containsEntry("completed", 1L);
+        assertThat(report.rows().get(0)).containsEntry("cancelled", 0L);
+    }
+
+    @Test
     @DisplayName("unavailable reports return available=false with dependent source named")
     void unavailableReportsNamed() {
-        AdminReportResponse bookings = service.generateReport("bookings-summary", null, null, 0, 20);
-        assertThat(bookings.available()).isFalse();
-        assertThat(bookings.source()).isEqualTo("WP05 Booking System");
+        AdminReportResponse payouts = service.generateReport("payouts", null, null, 0, 20);
+        assertThat(payouts.available()).isFalse();
+        assertThat(payouts.source()).isEqualTo("WP07 Payment Gateway");
 
         AdminReportResponse tx = service.generateReport("transactions", null, null, 0, 20);
         assertThat(tx.available()).isFalse();

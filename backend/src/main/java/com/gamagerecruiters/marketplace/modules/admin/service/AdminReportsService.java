@@ -1,5 +1,7 @@
 package com.gamagerecruiters.marketplace.modules.admin.service;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
@@ -9,12 +11,14 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 
+import org.bson.Document;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -64,6 +68,8 @@ public class AdminReportsService {
 
         if ("disputes".equals(normalizedType)) {
             return generateDisputesReport(from, to, page, size);
+        } else if ("bookings".equals(normalizedType) || "bookings-summary".equals(normalizedType) || "bookings_summary".equals(normalizedType)) {
+            return generateBookingsSummaryReport(from, to, page, size);
         }
 
         return getUnavailableReportResponse(normalizedType);
@@ -72,13 +78,137 @@ public class AdminReportsService {
     public CsvExport exportReportCsv(String actorId, String type, LocalDate from, LocalDate to) {
         String normalizedType = normalizeType(type);
 
-        if (!"disputes".equals(normalizedType)) {
-            AdminReportResponse unavail = getUnavailableReportResponse(normalizedType);
-            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "REPORT_SOURCE_UNAVAILABLE",
-                    unavail.reason() != null ? unavail.reason() : "Report source is not available yet");
+        if ("disputes".equals(normalizedType)) {
+            return exportDisputesCsv(actorId, from, to);
+        } else if ("bookings".equals(normalizedType) || "bookings-summary".equals(normalizedType) || "bookings_summary".equals(normalizedType)) {
+            return exportBookingsSummaryCsv(actorId, from, to);
         }
 
-        return exportDisputesCsv(actorId, from, to);
+        AdminReportResponse unavail = getUnavailableReportResponse(normalizedType);
+        throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "REPORT_SOURCE_UNAVAILABLE",
+                unavail.reason() != null ? unavail.reason() : "Report source is not available yet");
+    }
+
+    private AdminReportResponse generateBookingsSummaryReport(LocalDate from, LocalDate to, int page, int size) {
+        LocalDate effectiveTo = to != null ? to : LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC);
+        LocalDate effectiveFrom = from != null ? from : effectiveTo.minusDays(30);
+
+        if (effectiveFrom.isAfter(effectiveTo)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_DATE_RANGE", "from date must not be after to date");
+        }
+
+        Criteria dateCrit = Criteria.where("createdAt")
+                .gte(effectiveFrom.atStartOfDay().toInstant(ZoneOffset.UTC))
+                .lt(effectiveTo.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC));
+
+        // Use Document.class to avoid deserialization failures with Booking.class records
+        List<Document> docs;
+        try {
+            docs = mongoTemplate.find(Query.query(dateCrit), Document.class, "bookings");
+        } catch (Exception e) {
+            log.warn("event=BOOKINGS_QUERY_FAILED cause={}", e.getMessage());
+            docs = List.of();
+        }
+
+        Map<String, BookingDayAggregator> byDate = new TreeMap<>(Comparator.reverseOrder());
+        for (Document doc : docs) {
+            Instant createdAt = extractInstant(doc.get("createdAt"));
+            if (createdAt != null) {
+                String dateStr = DateTimeFormatter.ISO_LOCAL_DATE.format(LocalDate.ofInstant(createdAt, ZoneOffset.UTC));
+                byDate.computeIfAbsent(dateStr, BookingDayAggregator::new).addDoc(doc);
+            }
+        }
+
+        List<Map<String, Object>> allRows = new ArrayList<>();
+        long totalBookings = 0;
+        long totalCompleted = 0;
+        long totalCancelled = 0;
+        BigDecimal totalBookingValue = BigDecimal.ZERO;
+        BigDecimal totalCommission = BigDecimal.ZERO;
+
+        for (BookingDayAggregator agg : byDate.values()) {
+            allRows.add(agg.toMap());
+            totalBookings += agg.bookings;
+            totalCompleted += agg.completed;
+            totalCancelled += agg.cancelled;
+            totalBookingValue = totalBookingValue.add(agg.bookingValue);
+            totalCommission = totalCommission.add(agg.commission);
+        }
+
+        Map<String, Object> totals = new LinkedHashMap<>();
+        totals.put("totalBookings", totalBookings);
+        totals.put("totalCompleted", totalCompleted);
+        totals.put("totalCancelled", totalCancelled);
+        totals.put("totalBookingValue", totalBookingValue);
+        totals.put("totalCommission", totalCommission);
+
+        int validPage = Math.max(0, page);
+        int validSize = size > 0 ? size : 20;
+        int totalElements = allRows.size();
+        int totalPages = Math.max(1, (int) Math.ceil((double) totalElements / validSize));
+        int fromIndex = Math.min(validPage * validSize, totalElements);
+        int toIndex = Math.min(fromIndex + validSize, totalElements);
+
+        List<Map<String, Object>> pageRows = allRows.subList(fromIndex, toIndex);
+
+        return AdminReportResponse.available(
+                "bookings-summary",
+                "BookingService",
+                pageRows,
+                totals,
+                validPage,
+                validSize,
+                totalElements,
+                totalPages
+        );
+    }
+
+    /** Safely extract an Instant from a MongoDB field that may be Date, Instant, Long or String. */
+    private static Instant extractInstant(Object value) {
+        if (value == null) return null;
+        if (value instanceof Instant inst) return inst;
+        if (value instanceof Date d) return d.toInstant();
+        if (value instanceof Number n) return Instant.ofEpochMilli(n.longValue());
+        try {
+            return Instant.parse(value.toString());
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Safely extract a BigDecimal from a MongoDB field. */
+    private static BigDecimal extractBigDecimal(Object value) {
+        if (value == null) return null;
+        if (value instanceof BigDecimal bd) return bd;
+        if (value instanceof Number n) return BigDecimal.valueOf(n.doubleValue());
+        try {
+            return new BigDecimal(value.toString());
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private CsvExport exportBookingsSummaryCsv(String actorId, LocalDate from, LocalDate to) {
+        LocalDate effectiveTo = to != null ? to : LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC);
+        LocalDate effectiveFrom = from != null ? from : effectiveTo.minusDays(30);
+
+        AdminReportResponse report = generateBookingsSummaryReport(effectiveFrom, effectiveTo, 0, Integer.MAX_VALUE);
+        StringBuilder sb = new StringBuilder(BOM);
+        sb.append("Date,Bookings,Completed,Cancelled,Booking Value,Commission\r\n");
+
+        for (Map<String, Object> row : report.rows()) {
+            sb.append(cell(String.valueOf(row.get("date")))).append(',')
+              .append(cell(String.valueOf(row.get("bookings")))).append(',')
+              .append(cell(String.valueOf(row.get("completed")))).append(',')
+              .append(cell(String.valueOf(row.get("cancelled")))).append(',')
+              .append(cell(String.valueOf(row.get("bookingValue")))).append(',')
+              .append(cell(String.valueOf(row.get("commission")))).append("\r\n");
+        }
+
+        byte[] bytes = sb.toString().getBytes(StandardCharsets.UTF_8);
+        String filename = String.format("bookings-summary-%s-to-%s.csv", effectiveFrom, effectiveTo);
+        log.info("event=BOOKINGS_REPORT_EXPORTED actorId={} rows={}", actorId, report.rows().size());
+        return new CsvExport(bytes, filename, report.rows().size());
     }
 
     private AdminReportResponse generateDisputesReport(LocalDate from, LocalDate to, int page, int size) {
@@ -296,6 +426,54 @@ public class AdminReportsService {
                     ? Math.round((totalResolutionHours / resolvedWithDurationCount) * 10.0) / 10.0
                     : 0.0;
             map.put("avgResolutionHours", avgHours);
+            return map;
+        }
+    }
+
+    private static class BookingDayAggregator {
+        final String date;
+        long bookings = 0;
+        long completed = 0;
+        long cancelled = 0;
+        BigDecimal bookingValue = BigDecimal.ZERO;
+        BigDecimal commission = BigDecimal.ZERO;
+
+        BookingDayAggregator(String date) {
+            this.date = date;
+        }
+
+        /** Aggregate from a raw BSON Document to avoid deserialization issues with Booking.class. */
+        void addDoc(Document doc) {
+            bookings++;
+            String status = doc.getString("status");
+            if ("COMPLETED".equals(status)) {
+                completed++;
+            } else if ("CANCELLED_BY_CUSTOMER".equals(status) || "CANCELLED_BY_PROVIDER".equals(status)) {
+                cancelled++;
+            }
+
+            // Extract price from nested priceSnapshot document defensively
+            Object priceSnapshotObj = doc.get("priceSnapshot");
+            if (priceSnapshotObj instanceof Document ps) {
+                BigDecimal price = extractBigDecimal(ps.get("totalPrice"));
+                if (price != null) {
+                    bookingValue = bookingValue.add(price);
+                    BigDecimal rate = extractBigDecimal(ps.get("commissionRate"));
+                    if (rate == null) rate = BigDecimal.valueOf(15);
+                    BigDecimal comm = price.multiply(rate).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
+                    commission = commission.add(comm);
+                }
+            }
+        }
+
+        Map<String, Object> toMap() {
+            Map<String, Object> map = new LinkedHashMap<>();
+            map.put("date", date);
+            map.put("bookings", bookings);
+            map.put("completed", completed);
+            map.put("cancelled", cancelled);
+            map.put("bookingValue", bookingValue);
+            map.put("commission", commission);
             return map;
         }
     }

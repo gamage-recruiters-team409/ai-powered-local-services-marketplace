@@ -49,13 +49,19 @@ function formatTime(iso) {
   if (!iso) return '—'
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return '—'
-  return date.toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  })
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Colombo',
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(date)
+  } catch {
+    return date.toLocaleString('en-US')
+  }
 }
 
 function getActionLabel(action) {
@@ -161,17 +167,21 @@ export default function AuditLogPage() {
       {
         key: 'actor',
         header: 'ACTOR',
-        render: (_, r) => (
-          <div className={styles.tableUserRow}>
-            <span className={r.actorRole === 'SUPER_ADMIN' ? styles.avatarEV : styles.avatarGeneric}>
-              {getInitials(r.actorId)}
-            </span>
-            <div className={styles.userCell}>
-              <span className={styles.userName}>{r.actorId || '—'}</span>
-              <span className={styles.userEmail}>{r.actorRole || 'System'}</span>
+        render: (_, r) => {
+          const isHexId = /^[0-9a-f]{24}$/i.test(r.actorId || '')
+          const shortActor = isHexId ? `${r.actorId.slice(0, 8)}...` : (r.actorId || '—')
+          return (
+            <div className={styles.tableUserRow}>
+              <span className={r.actorRole === 'SUPER_ADMIN' ? styles.avatarEV : styles.avatarGeneric}>
+                {getInitials(r.actorId)}
+              </span>
+              <div className={styles.userCell}>
+                <span className={styles.userName} title={r.actorId}>{shortActor}</span>
+                <span className={styles.userEmail}>{r.actorRole || 'System'}</span>
+              </div>
             </div>
-          </div>
-        ),
+          )
+        },
       },
       {
         key: 'action',
@@ -225,12 +235,15 @@ export default function AuditLogPage() {
     [],
   )
 
-  const totalEvents = result.data?.total
+  const logs = useMemo(() => result.data?.content || result.data?.items || [], [result.data])
+  const totalEvents = result.data?.totalElements ?? result.data?.total
+  const totalPages = result.data?.totalPages ?? 1
+  const size = result.data?.size ?? 20
   const timezone = useMemo(() => {
     try {
-      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Browser Timezone'
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Colombo'
     } catch {
-      return 'UTC'
+      return 'Asia/Colombo'
     }
   }, [])
 
@@ -356,7 +369,7 @@ export default function AuditLogPage() {
       {/* Stream Info Bar */}
       <div className={styles.streamInfoBar}>
         <span>
-          Showing latest {result.data?.items?.length || 0} security &amp; operational audit records in real-time execution stream
+          Showing latest {logs.length} security &amp; operational audit records in real-time execution stream
         </span>
         <span>
           Timezone: {timezone} (Synchronized)
@@ -377,7 +390,7 @@ export default function AuditLogPage() {
         <section className={styles.card}>
           <DataTable
             columns={columns}
-            data={result.data?.items || []}
+            data={logs}
             loading={result.loading}
             emptyMessage="No audit logs recorded for the selected criteria."
           />
@@ -385,10 +398,10 @@ export default function AuditLogPage() {
           {result.data && (
             <div className={styles.paginationRow}>
               <p className={styles.subtle}>
-                Showing {result.data.items?.length > 0 ? page * result.data.size + 1 : 0} to{' '}
-                {Math.min((page + 1) * result.data.size, result.data.total)} of {fmt(result.data.total)} audit entries
+                Showing {logs.length > 0 ? page * size + 1 : 0} to{' '}
+                {Math.min((page + 1) * size, totalEvents ?? logs.length)} of {fmt(totalEvents ?? logs.length)} audit entries
               </p>
-              {result.data.totalPages > 1 && (
+              {totalPages > 1 && (
                 <div style={{ display: 'flex', gap: 6 }}>
                   <Button
                     variant="outline"
@@ -401,7 +414,7 @@ export default function AuditLogPage() {
                   <Button
                     variant="outline"
                     size="small"
-                    disabled={page >= result.data.totalPages - 1}
+                    disabled={page >= totalPages - 1}
                     onClick={() => updateParams({ page: page + 1 })}
                   >
                     Next

@@ -46,11 +46,17 @@ describe('SuperAdmin Dashboard', () => {
     expect(screen.getByText(/WP05 Booking System offline/)).toBeTruthy()
   })
 
-  it('renders Day, Week, Month time range toggle', async () => {
+  it('renders Day, Week, Month time range toggle and re-fetches on change', async () => {
+    const { fireEvent } = await import('@testing-library/react')
     renderSuperAdminPage(SuperAdminDashboardPage)
-    expect(await screen.findByRole('button', { name: 'Day' })).toBeTruthy()
+    const dayBtn = await screen.findByRole('button', { name: 'Day' })
+    expect(dayBtn).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Week' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Month' })).toBeTruthy()
+    const monthBtn = screen.getByRole('button', { name: 'Month' })
+    expect(monthBtn).toBeTruthy()
+
+    fireEvent.click(monthBtn)
+    expect(getAnalyticsSummary).toHaveBeenCalledWith('Month', expect.any(AbortSignal))
   })
 
   it('shows chart placeholders instead of line/area/donut charts', async () => {

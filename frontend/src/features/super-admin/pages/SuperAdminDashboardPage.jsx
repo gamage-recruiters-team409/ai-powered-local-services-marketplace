@@ -77,20 +77,21 @@ export default function SuperAdminDashboardPage() {
   const [reloadKey, setReloadKey] = useState(0)
   const [timeRange, setTimeRange] = useState('Week')
   const [result, setResult] = useState({ key: null, data: null, error: null })
-  const loading = result.key !== reloadKey
+  const currentKey = `${reloadKey}-${timeRange}`
+  const loading = result.key !== currentKey
 
   useEffect(() => {
     const controller = new AbortController()
-    getAnalyticsSummary(controller.signal)
-      .then((data) => setResult({ key: reloadKey, data, error: null }))
+    getAnalyticsSummary(timeRange, controller.signal)
+      .then((data) => setResult({ key: currentKey, data, error: null }))
       .catch((err) => {
         if (!isRequestCancelled(err)) {
           const msg = err?.response?.data?.message || err?.message || 'Failed to load dashboard.'
-          setResult({ key: reloadKey, data: null, error: { status: err?.response?.status ?? 0, message: msg } })
+          setResult({ key: currentKey, data: null, error: { status: err?.response?.status ?? 0, message: msg } })
         }
       })
     return () => controller.abort()
-  }, [reloadKey])
+  }, [reloadKey, timeRange, currentKey])
 
   const d = loading ? null : result.data
 

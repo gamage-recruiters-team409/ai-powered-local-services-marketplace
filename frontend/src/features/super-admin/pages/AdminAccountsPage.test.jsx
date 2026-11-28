@@ -65,6 +65,10 @@ describe('Admin Accounts Page', () => {
     expect(screen.getByText('David Silva')).toBeTruthy()
     expect(screen.getAllByText('Super Admin').length).toBeGreaterThan(0)
     expect(screen.getAllByText('Suspended').length).toBeGreaterThan(0)
+
+    // Validates pagination shows correct count and never NaN
+    expect(screen.getByText(/Showing 1 to 3 of 3 results/i)).toBeTruthy()
+    expect(screen.queryByText(/NaN/)).toBeNull()
   })
 
   it('opens Create Admin Account modal and submits data', async () => {
@@ -92,6 +96,26 @@ describe('Admin Accounts Page', () => {
         role: 'ADMIN',
       })
     })
+  })
+
+  it('validates blank fields on Create Admin Account submit', async () => {
+    renderSuperAdminPage(AdminAccountsPage)
+    await screen.findByText('Eleanor Vance')
+
+    const createBtn = screen.getByRole('button', { name: /Create admin account/i })
+    fireEvent.click(createBtn)
+
+    expect(await screen.findByRole('dialog')).toBeTruthy()
+
+    // Submit with blank fields
+    const submitBtn = screen.getByRole('button', { name: /Create account/i })
+    fireEvent.click(submitBtn)
+
+    // Displays inline field error messages
+    expect(await screen.findByText('Full name is required.')).toBeTruthy()
+    expect(screen.getByText('Email address is required.')).toBeTruthy()
+    expect(screen.getByText('Password is required.')).toBeTruthy()
+    expect(createAdminAccount).not.toHaveBeenCalled()
   })
 
   it('opens Change Role modal with current role and scope explanation', async () => {

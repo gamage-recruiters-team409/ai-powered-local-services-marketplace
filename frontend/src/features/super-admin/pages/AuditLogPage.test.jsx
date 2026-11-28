@@ -74,6 +74,21 @@ describe('Audit Log Page', () => {
     expect(screen.getByText(/Timezone:/i)).toBeTruthy()
   })
 
+  it('renders pagination and does not send empty/invalid date params', async () => {
+    renderSuperAdminPage(AuditLogPage)
+    expect(await screen.findByText('TIME')).toBeTruthy()
+
+    // Real pagination text based on totalElements
+    expect(screen.getByText(/Showing 1 to 20 of 248 audit entries/i)).toBeTruthy()
+
+    // Verify initial load does not send invalid empty string dates to the API
+    const calls = getAdminAuditLogs.mock.calls
+    expect(calls.length).toBeGreaterThan(0)
+    const initialCallArgs = calls[0][0]
+    expect(initialCallArgs.from).toBeFalsy()
+    expect(initialCallArgs.to).toBeFalsy()
+  })
+
   it('handles load error with retry button', async () => {
     getAdminAuditLogs.mockRejectedValue(new Error('Network error'))
     renderSuperAdminPage(AuditLogPage)

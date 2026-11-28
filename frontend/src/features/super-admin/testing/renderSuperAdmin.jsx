@@ -84,6 +84,24 @@ export function disputeReport(overrides = {}) {
   }
 }
 
+/** Build a mock bookings-summary report response. */
+export function bookingReport(overrides = {}) {
+  return {
+    available: true,
+    type: 'bookings-summary',
+    rows: [
+      { date: '2026-03-28', bookings: 84, completed: 76, cancelled: 3, bookingValue: 2480000, commission: 372000 },
+      { date: '2026-03-27', bookings: 92, completed: 81, cancelled: 4, bookingValue: 2750000, commission: 412500 },
+    ],
+    totals: { totalBookings: 176, totalCompleted: 157, totalCancelled: 7, totalBookingValue: 5230000, totalCommission: 784500 },
+    totalElements: 2,
+    totalPages: 1,
+    page: 0,
+    size: 20,
+    ...overrides,
+  }
+}
+
 /** Build a mock grouped settings response. */
 export function settingsResponse() {
   return [
@@ -157,34 +175,37 @@ export function settingsResponse() {
 
 /** Build mock admin accounts page response. */
 export function adminAccountsResponse(overrides = {}) {
+  const items = [
+    {
+      id: 'user-1',
+      fullName: 'Eleanor Vance',
+      email: 'eleanor.vance@marketplace.local',
+      role: 'SUPER_ADMIN',
+      status: 'ACTIVE',
+      createdAt: '2026-03-24T10:00:00Z',
+    },
+    {
+      id: 'user-2',
+      fullName: 'Alex Dawson',
+      email: 'alex.dawson@marketplace.local',
+      role: 'ADMIN',
+      status: 'ACTIVE',
+      createdAt: '2026-03-24T10:00:00Z',
+    },
+    {
+      id: 'user-3',
+      fullName: 'David Silva',
+      email: 'david.silva@marketplace.local',
+      role: 'MODERATOR',
+      status: 'SUSPENDED',
+      createdAt: '2026-03-14T10:00:00Z',
+    },
+  ]
   return {
-    items: [
-      {
-        id: 'user-1',
-        fullName: 'Eleanor Vance',
-        email: 'eleanor.vance@marketplace.local',
-        role: 'SUPER_ADMIN',
-        status: 'ACTIVE',
-        createdAt: '2026-03-24T10:00:00Z',
-      },
-      {
-        id: 'user-2',
-        fullName: 'Alex Dawson',
-        email: 'alex.dawson@marketplace.local',
-        role: 'ADMIN',
-        status: 'ACTIVE',
-        createdAt: '2026-03-24T10:00:00Z',
-      },
-      {
-        id: 'user-3',
-        fullName: 'David Silva',
-        email: 'david.silva@marketplace.local',
-        role: 'MODERATOR',
-        status: 'SUSPENDED',
-        createdAt: '2026-03-14T10:00:00Z',
-      },
-    ],
+    content: items,
+    items,
     total: 3,
+    totalElements: 3,
     page: 0,
     size: 20,
     totalPages: 1,
@@ -213,36 +234,39 @@ export function adminAccountsSummary(overrides = {}) {
 
 /** Build mock audit logs response. */
 export function auditLogsResponse(overrides = {}) {
+  const items = [
+    {
+      id: 'log-1',
+      actorId: 'Eleanor Vance',
+      actorRole: 'SUPER_ADMIN',
+      action: 'ADMIN_ACCOUNT_CREATED',
+      targetUserId: 'Kasun Fernando',
+      targetRole: 'SUPPORT_ADMIN',
+      fromStatus: null,
+      toStatus: null,
+      reason: null,
+      outcome: 'SUCCESS',
+      createdAt: '2026-03-24T11:00:00Z',
+    },
+    {
+      id: 'log-2',
+      actorId: 'Eleanor Vance',
+      actorRole: 'SUPER_ADMIN',
+      action: 'ADMIN_STATUS_CHANGED',
+      targetUserId: 'David Silva',
+      targetRole: 'MODERATOR',
+      fromStatus: 'ACTIVE',
+      toStatus: 'SUSPENDED',
+      reason: 'Policy violation',
+      outcome: 'SUCCESS',
+      createdAt: '2026-03-24T12:00:00Z',
+    },
+  ]
   return {
-    items: [
-      {
-        id: 'log-1',
-        actorId: 'Eleanor Vance',
-        actorRole: 'SUPER_ADMIN',
-        action: 'ADMIN_ACCOUNT_CREATED',
-        targetUserId: 'Kasun Fernando',
-        targetRole: 'SUPPORT_ADMIN',
-        fromStatus: null,
-        toStatus: null,
-        reason: null,
-        outcome: 'SUCCESS',
-        createdAt: '2026-03-24T11:00:00Z',
-      },
-      {
-        id: 'log-2',
-        actorId: 'Eleanor Vance',
-        actorRole: 'SUPER_ADMIN',
-        action: 'ADMIN_STATUS_CHANGED',
-        targetUserId: 'David Silva',
-        targetRole: 'MODERATOR',
-        fromStatus: 'ACTIVE',
-        toStatus: 'SUSPENDED',
-        reason: 'Policy violation',
-        outcome: 'SUCCESS',
-        createdAt: '2026-03-24T12:00:00Z',
-      },
-    ],
+    content: items,
+    items,
     total: 248,
+    totalElements: 248,
     page: 0,
     size: 20,
     totalPages: 13,

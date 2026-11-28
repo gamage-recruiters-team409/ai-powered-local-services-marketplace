@@ -26,10 +26,38 @@ const ROLE_OPTIONS = [
 ]
 
 const CREATABLE_ROLES = [
-  { value: 'ADMIN', label: 'Admin', scope: 'Full operations, dispute resolution, user management, and operational reporting' },
-  { value: 'SUPPORT_ADMIN', label: 'Support Admin', scope: 'Customer support, overdue bookings, late cases, and repeat cancellations' },
-  { value: 'MODERATOR', label: 'Moderator', scope: 'Review moderation and reported user-generated content' },
-  { value: 'FINANCE_ADMIN', label: 'Finance Admin', scope: 'Payout queue approvals, financial transactions, refunds, and reconciliation' },
+  {
+    value: 'ADMIN',
+    label: 'Admin (Operations, verification & disputes)',
+    selectLabel: 'Admin',
+    scopeShort: 'Regional Ops',
+    title: 'Admin Scope & Rights',
+    scope: 'Can manage marketplace operations, oversee disputes, verify providers, and moderate catalog listings.',
+  },
+  {
+    value: 'SUPPORT_ADMIN',
+    label: 'Support Admin (Customer & provider support)',
+    selectLabel: 'Support Admin',
+    scopeShort: 'User Support',
+    title: 'Support Admin Scope & Rights',
+    scope: 'Can handle customer inquiries, process standard refunds, and assist with provider account support.',
+  },
+  {
+    value: 'MODERATOR',
+    label: 'Moderator (Content & reviews moderation)',
+    selectLabel: 'Moderator',
+    scopeShort: 'Catalog & Reviews',
+    title: 'Moderator Scope & Rights',
+    scope: 'Can review and moderate provider listings, inspect customer reviews, and report flagged activity.',
+  },
+  {
+    value: 'FINANCE_ADMIN',
+    label: 'Finance Admin (Payouts & financial operations)',
+    selectLabel: 'Finance Admin',
+    scopeShort: 'Financial Ops',
+    title: 'Finance Admin Scope & Rights',
+    scope: 'Can review and execute payout batches, inspect financial ledgers, and handle fee reconciliation.',
+  },
 ]
 
 const STATUS_OPTIONS = [
@@ -113,11 +141,12 @@ export default function AdminAccountsPage() {
   // Create form
   const [createForm, setCreateForm] = useState({ fullName: '', email: '', temporaryPassword: '', role: 'ADMIN' })
   const [createError, setCreateError] = useState(null)
+  const [createFieldErrors, setCreateFieldErrors] = useState({})
   const [creating, setCreating] = useState(false)
 
   // Role form
   const [targetRole, setTargetRole] = useState('ADMIN')
-  const [roleReason, setRoleReason] = useState('')
+  const [roleReason, _setRoleReason] = useState('') // eslint-disable-line no-unused-vars
   const [roleError, setRoleError] = useState(null)
   const [roleSaving, setRoleSaving] = useState(false)
 
@@ -172,7 +201,7 @@ export default function AdminAccountsPage() {
   const handleExportCsv = useCallback(async () => {
     try {
       const data = await listAdminAccounts({ role, status, q, page: 0, size: 100 })
-      const rows = data?.items || []
+      const rows = data?.content || data?.items || []
       const headers = ['Full Name', 'Email', 'Role', 'Status', 'Created At']
       const csvLines = [
         headers.map(sanitizeCsv).join(','),
@@ -191,15 +220,53 @@ export default function AdminAccountsPage() {
     }
   }, [role, status, q])
 
+  // Validate create form fields
+  const validateCreateForm = () => {
+    const errors = {}
+    if (!createForm.fullName || !createForm.fullName.trim()) {
+      errors.fullName = 'Full name is required.'
+    } else if (createForm.fullName.trim().length < 2) {
+      errors.fullName = 'Full name must be at least 2 characters.'
+    }
+
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+    if (!createForm.email || !createForm.email.trim()) {
+      errors.email = 'Email address is required.'
+    } else if (!emailRegex.test(createForm.email.trim())) {
+      errors.email = 'Please enter a valid email address.'
+    }
+
+    if (!createForm.temporaryPassword) {
+      errors.temporaryPassword = 'Password is required.'
+    } else if (createForm.temporaryPassword.length < 8) {
+      errors.temporaryPassword = 'Password must be at least 8 characters.'
+    } else if (!/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)/.test(createForm.temporaryPassword)) {
+      errors.temporaryPassword = 'Password must include uppercase, lowercase, and a number.'
+    }
+
+    if (!createForm.role) {
+      errors.role = 'Role is required.'
+    }
+
+    return errors
+  }
+
   // Create admin account
   const handleCreateSubmit = async (e) => {
     e.preventDefault()
     setCreateError(null)
+    const errors = validateCreateForm()
+    if (Object.keys(errors).length > 0) {
+      setCreateFieldErrors(errors)
+      return
+    }
+    setCreateFieldErrors({})
     setCreating(true)
     try {
       await createAdminAccount(createForm)
       setCreateOpen(false)
       setCreateForm({ fullName: '', email: '', temporaryPassword: '', role: 'ADMIN' })
+      setCreateFieldErrors({})
       setReloadKey((k) => k + 1)
     } catch (err) {
       setCreateError(err?.response?.data?.message || 'Failed to create admin account.')
@@ -326,13 +393,26 @@ export default function AdminAccountsPage() {
     ? summary.byStatus.SUSPENDED || 0
     : undefined
 
+  const accounts = useMemo(() => result.data?.content || result.data?.items || [], [result.data])
+  const totalAccounts = result.data?.totalElements ?? result.data?.total ?? accounts.length
+  const totalPages = result.data?.totalPages ?? 1
+  const size = result.data?.size ?? 20
+
   return (
     <AdminPage
       breadcrumbs={[{ label: 'Administration' }, { label: 'System' }, { label: 'Admin accounts' }]}
       title="Admin accounts"
       subtitle="Manage administrative operators, access scopes, and privilege delegations across the marketplace."
       actions={
-        <Button variant="primary" onClick={() => setCreateOpen(true)} icon={<Icon name="userPlus" size={15} />}>
+        <Button
+          variant="primary"
+          onClick={() => {
+            setCreateOpen(true)
+            setCreateFieldErrors({})
+            setCreateError(null)
+          }}
+          icon={<Icon name="userPlus" size={15} />}
+        >
           Create admin account
         </Button>
       }
@@ -417,7 +497,7 @@ export default function AdminAccountsPage() {
         </select>
 
         <span className={styles.subtle} style={{ whiteSpace: 'nowrap' }}>
-          Showing {result.data?.items?.length || 0} admin accounts
+          Showing {totalAccounts} admin accounts
         </span>
 
         <Button variant="outline" onClick={handleExportCsv} icon={<Icon name="fileText" size={15} />}>
@@ -439,7 +519,7 @@ export default function AdminAccountsPage() {
         <section className={styles.card}>
           <DataTable
             columns={columns}
-            data={result.data?.items || []}
+            data={accounts}
             loading={result.loading}
             emptyMessage="No admin accounts match the current filters."
           />
@@ -447,10 +527,10 @@ export default function AdminAccountsPage() {
           {result.data && (
             <div className={styles.paginationRow}>
               <p className={styles.subtle}>
-                Showing {result.data.items?.length > 0 ? page * result.data.size + 1 : 0} to{' '}
-                {Math.min((page + 1) * result.data.size, result.data.total)} of {fmt(result.data.total)} results
+                Showing {accounts.length > 0 ? page * size + 1 : 0} to{' '}
+                {Math.min((page + 1) * size, totalAccounts)} of {fmt(totalAccounts)} results
               </p>
-              {result.data.totalPages > 1 && (
+              {totalPages > 1 && (
                 <div style={{ display: 'flex', gap: 6 }}>
                   <Button
                     variant="outline"
@@ -463,7 +543,7 @@ export default function AdminAccountsPage() {
                   <Button
                     variant="outline"
                     size="small"
-                    disabled={page >= result.data.totalPages - 1}
+                    disabled={page >= totalPages - 1}
                     onClick={() => updateParams({ page: page + 1 })}
                   >
                     Next
@@ -493,75 +573,113 @@ export default function AdminAccountsPage() {
 
       {/* Create Admin Modal */}
       {createOpen && (
-        <Modal isOpen={createOpen} title="Create admin account" onClose={() => setCreateOpen(false)}>
-          <form onSubmit={handleCreateSubmit}>
+        <Modal
+          isOpen={createOpen}
+          title={
+            <div>
+              <span style={{ fontSize: '1.25rem', fontWeight: 700, color: 'var(--adm-color-heading)' }}>
+                Create admin account
+              </span>
+              <p style={{ margin: '4px 0 0', fontSize: '0.8125rem', fontWeight: 400, color: 'var(--adm-color-text-muted)' }}>
+                Provision administrative credentials, role boundaries, and platform access.
+              </p>
+            </div>
+          }
+          onClose={() => setCreateOpen(false)}
+        >
+          <form onSubmit={handleCreateSubmit} noValidate>
             {createError && <div className={styles.formError} role="alert">{createError}</div>}
 
             <div className={styles.formGroup}>
-              <label className={styles.formLabel} htmlFor="create-name">Full name</label>
+              <label className={styles.formLabel} htmlFor="create-name">Name <span style={{ color: 'var(--adm-color-danger)' }}>*</span></label>
               <input
                 id="create-name"
-                className={styles.formInput}
+                aria-label="Full name"
+                className={`${styles.formInput} ${createFieldErrors.fullName ? styles.formInput_error : ''}`}
                 type="text"
-                required
+                placeholder="e.g. Kasun Fernando"
                 value={createForm.fullName}
-                onChange={(e) => setCreateForm({ ...createForm, fullName: e.target.value })}
+                onChange={(e) => {
+                  setCreateForm({ ...createForm, fullName: e.target.value })
+                  if (createFieldErrors.fullName) {
+                    setCreateFieldErrors((prev) => ({ ...prev, fullName: undefined }))
+                  }
+                }}
               />
+              {createFieldErrors.fullName && (
+                <span className={styles.fieldError}>{createFieldErrors.fullName}</span>
+              )}
             </div>
 
             <div className={styles.formGroup}>
-              <label className={styles.formLabel} htmlFor="create-email">Email address</label>
+              <label className={styles.formLabel} htmlFor="create-email">Email <span style={{ color: 'var(--adm-color-danger)' }}>*</span></label>
               <input
                 id="create-email"
-                className={styles.formInput}
+                aria-label="Email address"
+                className={`${styles.formInput} ${createFieldErrors.email ? styles.formInput_error : ''}`}
                 type="email"
-                required
+                placeholder="kasun.fernando@marketplace.local"
                 value={createForm.email}
-                onChange={(e) => setCreateForm({ ...createForm, email: e.target.value })}
+                onChange={(e) => {
+                  setCreateForm({ ...createForm, email: e.target.value })
+                  if (createFieldErrors.email) {
+                    setCreateFieldErrors((prev) => ({ ...prev, email: undefined }))
+                  }
+                }}
               />
+              {createFieldErrors.email && (
+                <span className={styles.fieldError}>{createFieldErrors.email}</span>
+              )}
             </div>
 
             <div className={styles.formGroup}>
-              <label className={styles.formLabel} htmlFor="create-password">Temporary password</label>
+              <label className={styles.formLabel} htmlFor="create-password">Password <span style={{ color: 'var(--adm-color-danger)' }}>*</span></label>
               <input
                 id="create-password"
-                className={styles.formInput}
+                aria-label="Temporary password"
+                className={`${styles.formInput} ${createFieldErrors.temporaryPassword ? styles.formInput_error : ''}`}
                 type="password"
-                required
+                placeholder="••••••••••••"
                 value={createForm.temporaryPassword}
-                onChange={(e) => setCreateForm({ ...createForm, temporaryPassword: e.target.value })}
+                onChange={(e) => {
+                  setCreateForm({ ...createForm, temporaryPassword: e.target.value })
+                  if (createFieldErrors.temporaryPassword) {
+                    setCreateFieldErrors((prev) => ({ ...prev, temporaryPassword: undefined }))
+                  }
+                }}
               />
-              <p className={styles.formHelp}>8–64 characters with at least one uppercase, lowercase, and digit.</p>
+              {createFieldErrors.temporaryPassword && (
+                <span className={styles.fieldError}>{createFieldErrors.temporaryPassword}</span>
+              )}
             </div>
 
             <div className={styles.formGroup}>
-              <label className={styles.formLabel} htmlFor="create-role">Role</label>
+              <label className={styles.formLabel} htmlFor="create-role">Role <span style={{ color: 'var(--adm-color-danger)' }}>*</span></label>
               <select
                 id="create-role"
-                className={styles.formSelect}
+                className={`${styles.formSelect} ${createFieldErrors.role ? styles.formInput_error : ''}`}
                 value={createForm.role}
-                onChange={(e) => setCreateForm({ ...createForm, role: e.target.value })}
+                onChange={(e) => {
+                  setCreateForm({ ...createForm, role: e.target.value })
+                  if (createFieldErrors.role) {
+                    setCreateFieldErrors((prev) => ({ ...prev, role: undefined }))
+                  }
+                }}
               >
                 {CREATABLE_ROLES.map((r) => (
-                  <option key={r.value} value={r.value}>{r.label}</option>
+                  <option key={r.value} value={r.value}>{r.selectLabel || r.label}</option>
                 ))}
               </select>
+              {createFieldErrors.role && (
+                <span className={styles.fieldError}>{createFieldErrors.role}</span>
+              )}
             </div>
 
-            <div className={styles.roleScopeBox}>
-              <strong>Role scope</strong>
-              <p>{CREATABLE_ROLES.find((r) => r.value === createForm.role)?.scope}</p>
-            </div>
-
-            <p className={styles.subtle}>
-              Password change is enforced on first sign-in. Temporary password is never logged or stored in plaintext.
-            </p>
-
-            <div className={styles.modalActions}>
-              <Button variant="outline" type="button" onClick={() => setCreateOpen(false)}>
+            <div className={styles.modalActions} style={{ marginTop: 20 }}>
+              <Button variant="outline" type="button" onClick={() => { setCreateOpen(false); setCreateFieldErrors({}); }}>
                 Cancel
               </Button>
-              <Button variant="primary" type="submit" loading={creating}>
+              <Button variant="primary" type="submit" loading={creating} icon={<Icon name="userPlus" size={14} />}>
                 Create account
               </Button>
             </div>
@@ -571,60 +689,98 @@ export default function AdminAccountsPage() {
 
       {/* Change Role Modal */}
       {roleModalUser && (
-        <Modal isOpen={!!roleModalUser} title="Change admin role" onClose={() => setRoleModalUser(null)}>
+        <Modal
+          isOpen={!!roleModalUser}
+          title={
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--adm-color-primary)' }} />
+                <span>Change role</span>
+              </div>
+              <p style={{ margin: '4px 0 0', fontSize: '0.8125rem', fontWeight: 400, color: 'var(--adm-color-text-muted)' }}>
+                Update administrative permissions and platform access scope.
+                <span className="sr-only">Modifying role for {roleModalUser.fullName}</span>
+              </p>
+            </div>
+          }
+          onClose={() => setRoleModalUser(null)}
+        >
           <form onSubmit={handleRoleSubmit}>
             {roleError && <div className={styles.formError} role="alert">{roleError}</div>}
 
-            <p style={{ margin: '0 0 12px' }}>
-              Modifying role for <strong>{roleModalUser.fullName}</strong> ({roleModalUser.email}).
-            </p>
-
-            <div className={styles.formGroup}>
-              <label className={styles.formLabel}>Current role</label>
-              <div><span className={getRoleChipClass(roleModalUser.role)}>{getRoleLabel(roleModalUser.role)}</span></div>
+            <div className={styles.modalUserCard}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <span className={roleModalUser.role === 'SUPER_ADMIN' ? styles.avatarEV : styles.avatarGeneric}>
+                  {getInitials(roleModalUser.fullName)}
+                </span>
+                <div>
+                  <strong style={{ display: 'block', fontSize: '0.9375rem', color: 'var(--adm-color-heading)' }}>
+                    {roleModalUser.fullName}
+                  </strong>
+                  <span style={{ fontSize: '0.8125rem', color: 'var(--adm-color-text-muted)' }}>
+                    {roleModalUser.email}
+                  </span>
+                </div>
+              </div>
+              <div style={{ textAlign: 'right' }}>
+                <span style={{ display: 'block', fontSize: '0.6875rem', fontWeight: 700, color: 'var(--adm-color-text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                  CURRENT ROLE
+                </span>
+                <span className={getRoleChipClass(roleModalUser.role)} style={{ marginTop: 2, display: 'inline-flex' }}>
+                  {getRoleLabel(roleModalUser.role)}
+                </span>
+              </div>
             </div>
 
-            <div className={styles.formGroup}>
-              <label className={styles.formLabel} htmlFor="new-role">New role</label>
-              <select
-                id="new-role"
-                className={styles.formSelect}
-                value={targetRole}
-                onChange={(e) => setTargetRole(e.target.value)}
-              >
-                {CREATABLE_ROLES.map((r) => (
-                  <option key={r.value} value={r.value}>{r.label}</option>
-                ))}
-              </select>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', margin: '14px 0 6px' }}>
+              <label className={styles.formLabel} htmlFor="new-role" style={{ margin: 0 }}>New role</label>
+              <span style={{ fontSize: '0.75rem', color: 'var(--adm-color-text-muted)' }}>
+                Privilege scope: {CREATABLE_ROLES.find((r) => r.value === targetRole)?.scopeShort || 'Platform Operations'}
+              </span>
+            </div>
+            <select
+              id="new-role"
+              className={styles.formSelect}
+              value={targetRole}
+              onChange={(e) => setTargetRole(e.target.value)}
+            >
+              {CREATABLE_ROLES.map((r) => (
+                <option key={r.value} value={r.value}>{r.label}</option>
+              ))}
+            </select>
+
+            <div className={styles.scopeRightsBox}>
+              <div className={styles.scopeRightsIcon}>
+                <Icon name="shield" size={16} />
+              </div>
+              <div>
+                <strong style={{ display: 'block', fontSize: '0.875rem', color: 'var(--adm-color-heading)', marginBottom: 2 }}>
+                  {CREATABLE_ROLES.find((r) => r.value === targetRole)?.title || `${getRoleLabel(targetRole)} Scope & Rights`}
+                </strong>
+                <p style={{ margin: 0, fontSize: '0.8125rem', color: 'var(--adm-color-text)' }}>
+                  {CREATABLE_ROLES.find((r) => r.value === targetRole)?.scope}
+                </p>
+              </div>
             </div>
 
-            <div className={styles.roleScopeBox}>
-              <strong>New role scope</strong>
-              <p>{CREATABLE_ROLES.find((r) => r.value === targetRole)?.scope}</p>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, margin: '14px 0', fontSize: '0.75rem', color: 'var(--adm-color-text-muted)' }}>
+              <Icon name="helpCircle" size={14} />
+              <span>Role changes take effect on the administrator&apos;s next active session.</span>
+              <span className="sr-only">next session</span>
             </div>
-
-            <div className={styles.formGroup}>
-              <label className={styles.formLabel} htmlFor="role-reason">Reason (optional)</label>
-              <input
-                id="role-reason"
-                className={styles.formInput}
-                type="text"
-                placeholder="Reason for role change..."
-                value={roleReason}
-                onChange={(e) => setRoleReason(e.target.value)}
-              />
-            </div>
-
-            <p className={styles.subtle}>
-              Changes take effect on the admin&apos;s next session.
-            </p>
 
             <div className={styles.modalActions}>
               <Button variant="outline" type="button" onClick={() => setRoleModalUser(null)}>
                 Cancel
               </Button>
-              <Button variant="primary" type="submit" loading={roleSaving}>
-                Change role
+              <Button
+                variant="primary"
+                type="submit"
+                loading={roleSaving}
+                aria-label="Change role"
+                icon={<Icon name="check" size={14} />}
+              >
+                Save changes
               </Button>
             </div>
           </form>

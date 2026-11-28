@@ -521,7 +521,7 @@ export default function PlatformSettingsPage() {
         </nav>
 
         {/* Right form */}
-        <div className={styles.settingsForm}>
+        <div className={`${styles.settingsForm} ${styles.settingsFormCard}`}>
           {loading ? (
             <div className={styles.chartSkeleton} style={{ height: 300 }} />
           ) : groupMeta ? (
@@ -629,24 +629,57 @@ export default function PlatformSettingsPage() {
 
       {/* Confirm modal */}
       {showConfirm && (
-        <Modal title="Confirm settings update" onClose={() => setShowConfirm(false)}>
-          <p>You are about to update <strong>{groupMeta?.label}</strong> settings. The following values will change:</p>
-          <div className={styles.diffList}>
-            {changedFields.map((k) => (
-              <div key={k} className={styles.diffRow}>
-                <span className={styles.diffKey}>{k.replace(/_/g, ' ')}</span>
-                <span className={styles.diffValues}>
-                  <span className={styles.diffOld}>{originalValues[k]}</span>
-                  <span className={styles.diffArrow}>→</span>
-                  <span className={styles.diffNew}>{formValues[k]}</span>
-                </span>
+        <Modal
+          title={
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start' }}>
+              <div className={styles.modalShieldIcon}>
+                <Icon name="shield" size={22} />
               </div>
-            ))}
+              <span style={{ fontSize: '1.25rem', fontWeight: 700, color: 'var(--adm-color-heading)' }}>
+                Save changes?
+              </span>
+            </div>
+          }
+          onClose={() => setShowConfirm(false)}
+        >
+          <p style={{ margin: '0 0 14px', fontSize: '0.875rem', color: 'var(--adm-color-text-muted)' }}>
+            Are you sure you want to update platform rules? These changes take effect immediately across all marketplace bookings.
+          </p>
+
+          <div className={styles.ruleAdjustmentCard}>
+            <p className={styles.ruleAdjustmentHeader}>RULE PARAMETER ADJUSTMENTS</p>
+            {changedFields.map((k) => {
+              const f = groupMeta?.fields.find((field) => field.key === k)
+              const unit = f?.unit ? ` ${f.unit}` : ''
+              return (
+                <div key={k} className={styles.ruleAdjustmentRow}>
+                  <span>{f?.label || k.replace(/_/g, ' ')}</span>
+                  <div>
+                    <span className={styles.oldValWithArrow}>{originalValues[k] ?? '—'}{unit} ›</span>
+                    <span className={styles.newValPill}>{formValues[k] ?? '—'}{unit}</span>
+                  </div>
+                </div>
+              )
+            })}
           </div>
-          <p className={styles.auditNote}>A critical audit event will be logged for this change.</p>
+
+          <div className={styles.auditCalloutBox}>
+            <Icon name="clock" size={16} />
+            <span>A critical audit event will be logged to Eleanor Vance (Super Admin).</span>
+          </div>
+
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 16 }}>
-            <Button variant="outline" onClick={() => setShowConfirm(false)}>Cancel</Button>
-            <Button variant="primary" onClick={handleSave} loading={saving}>Confirm & save</Button>
+            <Button variant="outline" onClick={() => setShowConfirm(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              onClick={handleSave}
+              loading={saving}
+              icon={<Icon name="check" size={14} />}
+            >
+              Confirm
+            </Button>
           </div>
         </Modal>
       )}
