@@ -1,0 +1,138 @@
+.root {
+  position: relative;
+}
+
+.panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 80;
+  width: min(360px, calc(100vw - 24px));
+  border: 1px solid var(--cus-color-border);
+  border-radius: var(--cus-radius-lg);
+  background: var(--cus-color-surface);
+  box-shadow: var(--cus-shadow-menu);
+}
+
+.panelHeader,
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+}
+
+.panelHeader {
+  border-bottom: 1px solid var(--cus-color-border);
+}
+
+.panelHeader h2 {
+  margin: 0;
+  color: var(--cus-color-heading);
+  font-family: var(--cus-font-heading);
+  font-size: 16px;
+}
+
+.content {
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.content > :global(.fb-spinner),
+.content > :global(.fb-empty) {
+  display: flex;
+  margin: 24px auto;
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.item {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 0;
+  border-bottom: 1px solid var(--cus-color-border);
+  background: transparent;
+  color: var(--cus-color-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.item:hover,
+.item:focus-visible {
+  background: var(--cus-color-primary-50);
+}
+
+.itemText {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.itemText strong {
+  color: var(--cus-color-heading);
+  font-size: 14px;
+}
+
+.itemText span {
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.itemText time {
+  color: var(--cus-color-muted);
+  font-size: 12px;
+}
+
+.unreadDot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  margin-top: 6px;
+  border-radius: 50%;
+  background: var(--cus-color-primary);
+}
+
+.error {
+  padding: 16px;
+  color: var(--cus-color-text);
+  font-size: 14px;
+}
+
+.error button,
+.markAllButton,
+.footer a {
+  border: 0;
+  background: transparent;
+  color: var(--cus-color-primary);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.error button {
+  margin-left: 8px;
+  text-decoration: underline;
+}
+
+.footer {
+  border-top: 1px solid var(--cus-color-border);
+  font-size: 13px;
+}
+
+.markAllButton:disabled {
+  color: var(--cus-color-muted);
+  cursor: not-allowed;
+}

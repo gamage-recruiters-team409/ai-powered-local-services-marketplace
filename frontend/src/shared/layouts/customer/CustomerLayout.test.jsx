@@ -69,7 +69,7 @@ describe('CustomerLayout', () => {
     const bottomNav = screen.getByRole('navigation', { name: 'Customer mobile navigation' })
     const labels = within(bottomNav).getAllByRole('link').map((link) => link.textContent)
 
-    expect(labels).toEqual(['Home', 'Search', 'Bookings', 'Account'])
+    expect(labels).toEqual(['Home', 'Search', 'Bookings', 'Messages', 'Account'])
   })
 
   it('renders the location pill only when a location is given', () => {
