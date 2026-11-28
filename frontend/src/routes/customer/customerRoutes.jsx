@@ -7,6 +7,7 @@ import PaymentsPage from '../../features/customer-account/pages/PaymentsPage'
 import ProfilePage from '../../features/customer-account/pages/ProfilePage'
 import SavedAddressesPage from '../../features/customer-account/pages/SavedAddressesPage'
 import SettingsPage from '../../features/customer-account/pages/SettingsPage'
+import NotificationsPage from '../../features/messaging-notifications/pages/NotificationsPage'
 import { CustomerGuards } from './CustomerGuards'
 import { CustomerLayoutRoute } from './CustomerLayoutRoute'
 
@@ -34,6 +35,7 @@ export const CUSTOMER_ACCOUNT_ROUTES = [
   { path: '/customer/account/deactivate', element: <DeactivatePage /> },
   { path: '/customer/account/payments', element: <PaymentsPage /> },
   { path: '/customer/account/favorites', element: <FavoritesPage /> },
+  { path: '/customer/notifications', element: <NotificationsPage /> },
 ]
 
 export const CUSTOMER_PAGE_ROUTES = []

@@ -1,0 +1,123 @@
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.filters {
+  display: inline-flex;
+  gap: 2px;
+  padding: 4px;
+  border-radius: var(--cus-radius-sm);
+  background: var(--cus-color-border);
+}
+
+.loadingCard {
+  min-height: 200px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border-bottom: 1px solid var(--cus-color-border);
+}
+
+.row:last-child {
+  border-bottom: 0;
+}
+
+.rowText {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px 0;
+  border: 0;
+  background: transparent;
+  color: var(--cus-color-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.rowText:hover,
+.rowText:focus-visible {
+  color: var(--cus-color-heading);
+}
+
+.textContent {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.textContent strong {
+  color: var(--cus-color-heading);
+  font-size: 15px;
+}
+
+.textContent > span {
+  overflow: hidden;
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.textContent time {
+  color: var(--cus-color-muted);
+  font-size: 12px;
+}
+
+.unreadDot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  margin-top: 7px;
+  border-radius: 50%;
+  background: var(--cus-color-primary);
+}
+
+.markReadButton {
+  flex-shrink: 0;
+  padding: 6px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--cus-color-primary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.markReadButton:disabled {
+  color: var(--cus-color-muted);
+  cursor: not-allowed;
+}
+
+@media (max-width: 480px) {
+  .toolbar {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .row {
+    align-items: flex-start;
+  }
+
+  .markReadButton {
+    margin-top: 10px;
+  }
+}
