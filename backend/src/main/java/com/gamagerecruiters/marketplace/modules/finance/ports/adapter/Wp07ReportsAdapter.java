@@ -48,11 +48,20 @@ public class Wp07ReportsAdapter implements FinanceReportsPort {
         }
     }
 
+    private static final int BATCH_SIZE = 100;
+    private static final int MAX_EXPORT_LIMIT = 5000;
+
     private FinanceReportResponse buildPayoutReport(Instant from, Instant to) {
-        // Query up to 5000 rows
-        Page<Payout> page = adminPayoutQueryService.getPayouts(0, 5000, null, null, from, to);
         List<Map<String, Object>> rows = new ArrayList<>();
-        if (page != null && page.getContent() != null) {
+        long totalElements = 0;
+        int pageIndex = 0;
+
+        while (rows.size() < MAX_EXPORT_LIMIT) {
+            Page<Payout> page = adminPayoutQueryService.getPayouts(pageIndex, BATCH_SIZE, null, null, from, to);
+            if (page == null || page.getContent() == null || page.getContent().isEmpty()) {
+                break;
+            }
+            totalElements = page.getTotalElements();
             for (Payout p : page.getContent()) {
                 Map<String, Object> row = new LinkedHashMap<>();
                 row.put("id", p.getId());
@@ -64,7 +73,14 @@ public class Wp07ReportsAdapter implements FinanceReportsPort {
                 row.put("transferReference", p.getTransferReference() != null ? p.getTransferReference() : "");
                 row.put("createdAt", p.getCreatedAt() != null ? p.getCreatedAt().toString() : "");
                 rows.add(row);
+                if (rows.size() >= MAX_EXPORT_LIMIT) {
+                    break;
+                }
             }
+            if (page.isLast()) {
+                break;
+            }
+            pageIndex++;
         }
 
         // Header metrics: Gross GMV, Commission, Refund Rate are NOT provided by WP07 for payouts.
@@ -74,14 +90,13 @@ public class Wp07ReportsAdapter implements FinanceReportsPort {
         headerMetrics.put("commission", MetricValue.unavailable("WP07 Commission Calculation"));
         headerMetrics.put("refundRate", MetricValue.unavailable("WP07 Refund Rate Calculation"));
 
-        long total = page != null ? page.getTotalElements() : 0;
         return new FinanceReportResponse(
                 "payout",
                 true,
                 "WP07 AdminPayoutQueryService",
                 headerMetrics,
                 rows,
-                total
+                totalElements
         );
     }
 }

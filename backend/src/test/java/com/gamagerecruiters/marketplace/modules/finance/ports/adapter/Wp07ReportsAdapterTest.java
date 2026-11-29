@@ -40,7 +40,7 @@ class Wp07ReportsAdapterTest {
     void payoutReportAvailable() {
         Payout p = new Payout("rk-1", "prov-1", new BigDecimal("10000.00"), "LKR");
         when(queryService.getPayouts(anyInt(), anyInt(), isNull(), isNull(), any(), any()))
-                .thenReturn(new PageImpl<>(List.of(p), PageRequest.of(0, 5000), 1));
+                .thenReturn(new PageImpl<>(List.of(p), PageRequest.of(0, 100), 1));
 
         FinanceReportResponse report = adapter.getReport("payout", Instant.now().minusSeconds(86400), Instant.now(), null);
 
