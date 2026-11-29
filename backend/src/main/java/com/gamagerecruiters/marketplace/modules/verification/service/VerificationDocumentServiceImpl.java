@@ -3,6 +3,7 @@ package com.gamagerecruiters.marketplace.modules.verification.service;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -29,6 +30,7 @@ import com.gamagerecruiters.marketplace.modules.verification.domain.Verification
 import com.gamagerecruiters.marketplace.modules.verification.domain.VerificationDocumentStatus;
 import com.gamagerecruiters.marketplace.modules.verification.domain.VerificationDocumentType;
 import com.gamagerecruiters.marketplace.modules.verification.dto.VerificationDocumentResponse;
+import com.gamagerecruiters.marketplace.modules.verification.dto.VerificationDocumentAccessResponse;
 import com.gamagerecruiters.marketplace.modules.verification.filestorage.StoredVerificationFile;
 import com.gamagerecruiters.marketplace.modules.verification.filestorage.VerificationFileStorageService;
 import com.gamagerecruiters.marketplace.modules.verification.repository.VerificationDocumentRepository;
@@ -42,6 +44,8 @@ public class VerificationDocumentServiceImpl
 
     private static final Duration HEARTBEAT_INTERVAL =
             Duration.ofMinutes(1);
+    private static final Duration DOCUMENT_ACCESS_TTL = Duration.ofMinutes(5);
+    private static final ZoneId MARKETPLACE_ZONE = ZoneId.of("Asia/Colombo");
 
     private final ProviderProfileRepository providerProfileRepository;
     private final VerificationDocumentRepository verificationDocumentRepository;
@@ -84,10 +88,21 @@ public class VerificationDocumentServiceImpl
             LocalDate expiryDate,
             MultipartFile file
     ) {
+        return uploadMyDocument(documentType, issueDate, expiryDate, null, file);
+    }
+
+    @Override
+    public VerificationDocumentResponse uploadMyDocument(
+            VerificationDocumentType documentType,
+            LocalDate issueDate,
+            LocalDate expiryDate,
+            String documentName,
+            MultipartFile file
+    ) {
         ProviderProfile providerProfile = requireCurrentProviderProfile();
         String providerId = providerProfile.getId();
 
-        validateDocumentMetadata(documentType, issueDate, expiryDate);
+        validateDocumentMetadata(documentType, issueDate, expiryDate, documentName);
 
         // Reserve before Cloudinary. Submission/review cannot pass this reservation.
         String reservationId =
@@ -136,6 +151,7 @@ public class VerificationDocumentServiceImpl
             document.setFormat(storedFile.format());
             document.setBytes(storedFile.bytes() == null ? 0L : storedFile.bytes());
             document.setOriginalFileName(storedFile.originalFileName());
+            document.setDocumentName(documentName == null ? null : documentName.trim());
             document.setIssueDate(issueDate);
             document.setExpiryDate(expiryDate);
             document.setStatus(VerificationDocumentStatus.SUBMITTED);
@@ -238,6 +254,81 @@ public class VerificationDocumentServiceImpl
                 .toList();
     }
 
+    @Override
+    public VerificationDocumentAccessResponse getMyDocumentAccess(String documentId) {
+        ProviderProfile provider = requireCurrentProviderProfile();
+        VerificationDocument document = verificationDocumentRepository
+                .findByIdAndProviderId(documentId, provider.getId())
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "VERIFICATION_DOCUMENT_NOT_FOUND", "Verification document not found"
+                ));
+        Instant expiresAt = Instant.now().plus(DOCUMENT_ACCESS_TTL);
+        String url = verificationFileStorageService.generateTemporaryAccessUrl(
+                document.getStorageKey(), document.getFormat(),
+                document.getResourceType(), document.getDeliveryType(), expiresAt
+        );
+        return new VerificationDocumentAccessResponse(
+                document.getId(), document.getOriginalFileName(),
+                document.getFormat(), url, expiresAt
+        );
+    }
+
+    @Override
+    public void removeMyDocument(String documentId) {
+        ProviderProfile provider = requireCurrentProviderProfile();
+        String providerId = provider.getId();
+        // Reuse the existing concurrency gate. A pending submission or review
+        // cannot pass a held reservation, and non-editable statuses cannot reserve.
+        String reservationId = verificationAtomicUpdates.reserveDocumentUpload(
+                providerId, Instant.now()
+        );
+        AtomicBoolean reservationLost = new AtomicBoolean(false);
+        ScheduledFuture<?> heartbeatTask = null;
+        RuntimeException operationFailure = null;
+        try {
+            heartbeatTask = startLeaseHeartbeat(providerId, reservationId, reservationLost);
+            VerificationDocument document = verificationDocumentRepository
+                    .findByIdAndProviderId(documentId, providerId)
+                    .orElseThrow(() -> new ResourceNotFoundException(
+                            "VERIFICATION_DOCUMENT_NOT_FOUND", "Verification document not found"
+                    ));
+            if (!verificationAtomicUpdates.canRemoveUnsubmittedDocument(
+                    providerId, documentId, document.getUploadedAt()
+            )) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "Submitted verification documents cannot be removed. Upload updated evidence instead"
+                );
+            }
+            // Keep the reservation active through the storage and database changes.
+            if (reservationLost.get() || !verificationAtomicUpdates
+                    .renewDocumentUploadReservation(providerId, reservationId, Instant.now())) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "Document removal reservation expired. Please retry"
+                );
+            }
+            verificationFileStorageService.delete(document.getStorageKey());
+            long deleted = verificationDocumentRepository.deleteByIdAndProviderId(
+                    documentId, providerId
+            );
+            if (deleted != 1L) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "Document changed during removal. Refresh and retry"
+                );
+            }
+        } catch (RuntimeException exception) {
+            operationFailure = exception;
+            throw exception;
+        } finally {
+            if (heartbeatTask != null) heartbeatTask.cancel(false);
+            try {
+                verificationAtomicUpdates.releaseDocumentUpload(providerId, reservationId);
+            } catch (RuntimeException releaseFailure) {
+                if (operationFailure != null) operationFailure.addSuppressed(releaseFailure);
+                else throw releaseFailure;
+            }
+        }
+    }
+
     private ProviderProfile requireCurrentProviderProfile() {
         String userId = CurrentUser.getUserId();
 
@@ -255,7 +346,8 @@ public class VerificationDocumentServiceImpl
     private void validateDocumentMetadata(
             VerificationDocumentType documentType,
             LocalDate issueDate,
-            LocalDate expiryDate
+            LocalDate expiryDate,
+            String documentName
     ) {
         if (documentType == null) {
             throw new ResponseStatusException(
@@ -264,6 +356,28 @@ public class VerificationDocumentServiceImpl
             );
         }
 
+        if (documentName != null && !documentName.isBlank()) {
+            if (documentType != VerificationDocumentType.CERTIFICATE
+                    || documentName.trim().length() > 100) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "Certificate name must be 1 to 100 characters and is only used for certificates");
+            }
+        }
+        if (documentType != VerificationDocumentType.ID) {
+            if (issueDate == null || expiryDate == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "Issue date and expiry date are required for this document type");
+            }
+            LocalDate today = LocalDate.now(MARKETPLACE_ZONE);
+            if (issueDate.isAfter(today)) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "Issue date cannot be in the future");
+            }
+            if (!expiryDate.isAfter(today)) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "The expiry date must be later than today");
+            }
+        }
         if (issueDate != null && expiryDate != null
                 && expiryDate.isBefore(issueDate)) {
             throw new ResponseStatusException(
@@ -280,6 +394,7 @@ public class VerificationDocumentServiceImpl
                 document.getId(),
                 document.getDocumentType(),
                 document.getOriginalFileName(),
+                document.getDocumentName(),
                 document.getFormat(),
                 document.getBytes(),
                 document.getIssueDate(),

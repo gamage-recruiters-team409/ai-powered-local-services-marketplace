@@ -3,12 +3,12 @@
 .breadcrumb { margin: 0 0 7px 2px; color: #94a3b8; font-size: 12px; }
 .breadcrumb span { color: #cbd5e1; margin: 0 8px; }
 .content { width: 100%; max-width: 1030px; margin: 0 auto; padding: 8px 0 20px; }
-.progress { display: grid; align-items: start; grid-template-columns: 1fr 1fr 1fr; width: 100%; padding: 18px 55px 30px; }
-.stepDone, .stepCurrent { display: flex; flex-direction: column; align-items: center; gap: 8px; font-size: 12px; text-align: center; color: #0f172a; }
+.progress { display: grid; align-items: start; grid-template-columns: 34px minmax(0,1fr) 34px; width: min(100%, 860px); margin: 0 auto; padding: 18px 0 30px; }
+.stepDone, .stepCurrent { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 34px; font-size: 12px; text-align: center; color: #0f172a; }
 .stepDone span, .stepCurrent span { display: grid; place-items: center; width: 34px; height: 34px; background: #087d75; color: #fff; border-radius: 50%; font-size: 15px; font-weight: 700; }
-.stepDone strong { font-weight: 500; }
-.stepCurrent strong { font-weight: 750; }
-.progressLine { margin-top: 15px; height: 3px; border-radius: 99px; background: #0f766e; }
+.stepDone strong { font-weight: 500; white-space: nowrap; }
+.stepCurrent strong { font-weight: 750; white-space: nowrap; }
+.progressLine { margin-top: 15px; height: 3px; width: 100%; border-radius: 99px; background: #0f766e; }
 .section { border-top: 1px solid #e9edf3; padding: 25px 0; }
 .section h2 { margin: 0 0 6px; font-size: 20px; font-weight: 750; color: #0f172a; }
 .section > p { margin: 0 0 14px; color: #64748b; font-size: 14px; line-height: 1.55; }
@@ -70,4 +70,91 @@
   .stepDone, .stepCurrent { font-size: 11px; }
   .rightActions { width: 100%; justify-content: flex-end; }
   .savedDocument { flex-wrap: wrap; }
+}
+
+/* New document-management controls, scoped to the WP02 verification screen. */
+.documentActions { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 8px; }
+.documentActions button { white-space: nowrap; }
+.removeButton { color: #b91c1c !important; border-color: #ef9a9a !important; }
+.removeButton:hover { background: #fff1f2; }
+.previewModal { width: min(100% - 32px, 720px); }
+.previewContent { display: grid; gap: 12px; min-width: 0; }
+.previewContent > p { margin: 0; color: #64748b; font-size: 13px; overflow-wrap: anywhere; }
+.previewContent iframe { width: 100%; height: min(58vh, 620px); border: 1px solid #e2e8f0; border-radius: 8px; background: white; }
+.previewContent img { display: block; width: 100%; max-height: 58vh; object-fit: contain; border: 1px solid #e2e8f0; border-radius: 8px; }
+@media (max-width: 750px) {
+  .progress { width: calc(100% - 75px); }
+  .documentActions { grid-column: 2; justify-content: flex-start; }
+}
+@media (max-width: 460px) {
+  .progress { width: calc(100% - 140px); min-width: 145px; }
+  .stepDone strong, .stepCurrent strong { white-space: normal; min-width: 96px; }
+}
+
+/* WP02-only date inputs retain the native browser picker while showing a
+   consistent calendar icon even when shared form styles hide the native icon. */
+.calendarDateField { display: grid; gap: 8px; min-width: 0; }
+.calendarDateField > label { color: #0f172a; font-size: 14px; font-weight: 650; }
+.calendarInputWrap { position: relative; min-width: 0; }
+.calendarDateInput {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 46px;
+  padding: 10px 52px 10px 14px;
+  box-sizing: border-box;
+  color: #0f172a;
+  background: #ffffff;
+  border: 1px solid #d9e2ee;
+  border-radius: 9px;
+  font: inherit;
+  font-size: 14px;
+  color-scheme: light;
+}
+.calendarDateInput:focus-visible {
+  border-color: #087d75;
+  outline: 2px solid rgb(8 125 117 / 20%);
+  outline-offset: 1px;
+}
+.calendarDateInput:disabled { background: #f8fafc; color: #94a3b8; cursor: not-allowed; }
+.calendarDateInput::-webkit-calendar-picker-indicator { opacity: 0; }
+.calendarOpenButton {
+  position: absolute;
+  top: 50%;
+  right: 7px;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  color: #087d75;
+  background: transparent;
+  cursor: pointer;
+}
+.calendarOpenButton:hover:not(:disabled) { background: #e6f5f2; }
+.calendarOpenButton:focus-visible { outline: 2px solid #087d75; outline-offset: 1px; }
+.calendarOpenButton:disabled { color: #94a3b8; cursor: not-allowed; }
+
+/* Use the same native Modal already used for document uploads. This avoids
+   the unreadable ConfirmDialog title seen in the Provider shell and provides
+   the expected top-right X through Modal's built-in close control. */
+.removeConfirmModal { width: min(calc(100% - 32px), 550px); color: #0f172a; color-scheme: light; }
+.removeConfirmModal :global(h2),
+.removeConfirmModal :global(h3) { color: #0f172a !important; }
+.removeConfirmContent { display: grid; gap: 24px; }
+.removeConfirmContent > p { color: #475569; margin: 0; font-size: 14px; line-height: 1.6; }
+.removeConfirmActions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 12px; }
+.removeConfirmDestructive,
+.removeConfirmDestructive:hover:not(:disabled) {
+  color: #ffffff !important;
+  background: #dc2626 !important;
+  border-color: #dc2626 !important;
+}
+.removeConfirmDestructive:hover:not(:disabled) { background: #b91c1c !important; border-color: #b91c1c !important; }
+@media (max-width: 460px) {
+  .calendarDateInput { font-size: 16px; }
+  .removeConfirmActions { justify-content: stretch; }
 }

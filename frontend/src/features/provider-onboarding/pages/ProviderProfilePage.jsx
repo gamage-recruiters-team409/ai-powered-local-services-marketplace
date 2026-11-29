@@ -9,7 +9,6 @@ import {
   Input,
   Modal,
   Radio,
-  Select,
   Textarea,
 } from '../../../shared/components/forms'
 import {
@@ -37,11 +36,9 @@ import ProviderFeatureIcon from '../components/ProviderFeatureIcon'
 import { formFromProfile, validateProfile, toProfileEditPayload } from '../services/providerProfileForm'
 
 const EMPTY_FORM = {
-  providerType: 'INDIVIDUAL',
+  providerType: '',
   displayName: '',
   bio: '',
-  district: '',
-  city: '',
   experienceYears: '',
   categoryIds: [],
   serviceAreaDistricts: [],
@@ -81,8 +78,6 @@ function toPayload(form) {
     providerType: form.providerType,
     displayName: form.displayName.trim(),
     bio: form.bio.trim(),
-    district: form.district,
-    city: form.city.trim(),
     experienceYears: form.experienceYears === '' ? null : Number(form.experienceYears),
     categoryIds: [...form.categoryIds],
     serviceAreaDistricts: [...form.serviceAreaDistricts],
@@ -123,7 +118,6 @@ function ProgressSteps({ current = 1 }) {
         <span className={styles.stepCircle}>{current === 2 ? '✓' : '1'}</span>
         <span>Provider profile</span>
       </div>
-      <div className={styles.progressLine} aria-hidden="true" />
       <div className={styles.progressStep}>
         <span className={styles.stepCircleInactive}>2</span>
         <span>Verification documents</span>
@@ -132,7 +126,43 @@ function ProgressSteps({ current = 1 }) {
   )
 }
 
-export function ProfileFields({ form, errors, districts, provinces, categories, busy, setField, toggleItem, onboarding, includeServices = true }) {
+export function ProfileFields({ form, errors, provinces, categories, busy, setField, toggleItem, onboarding, includeServices = true }) {
+  const categoryDropdownRef = useRef(null)
+  const serviceAreaDropdownRef = useRef(null)
+
+  useEffect(() => {
+    const dropdowns = [categoryDropdownRef, serviceAreaDropdownRef]
+
+    const closeOutsideDropdowns = (event) => {
+      for (const dropdownRef of dropdowns) {
+        const dropdown = dropdownRef.current
+        if (dropdown?.open && !dropdown.contains(event.target)) {
+          dropdown.open = false
+        }
+      }
+    }
+
+    const closeOnEscape = (event) => {
+      if (event.key !== 'Escape') return
+
+      for (const dropdownRef of dropdowns) {
+        const dropdown = dropdownRef.current
+        if (dropdown?.open) {
+          dropdown.open = false
+          dropdown.querySelector('summary')?.focus()
+        }
+      }
+    }
+
+    document.addEventListener('pointerdown', closeOutsideDropdowns)
+    document.addEventListener('keydown', closeOnEscape)
+
+    return () => {
+      document.removeEventListener('pointerdown', closeOutsideDropdowns)
+      document.removeEventListener('keydown', closeOnEscape)
+    }
+  }, [])
+
   const categorySet = new Set(form.categoryIds)
   const areaSet = new Set(form.serviceAreaDistricts)
   return (
@@ -154,16 +184,16 @@ export function ProfileFields({ form, errors, districts, provinces, categories, 
       </fieldset>
 
       <div className={styles.twoColumn}>
-        <Input label={form.providerType === 'BUSINESS' ? 'Business display name' : 'Display name'} placeholder="Enter your provider or business display name" required maxLength={100} value={form.displayName} disabled={busy} onChange={(e) => setField('displayName', e.target.value)} error={errors.displayName} helperText="This name will be visible to customers." />
+        <Input label={<>{form.providerType === 'BUSINESS' ? 'Business display name' : 'Display name'} <span className={styles.required}>*</span></>} placeholder="Enter your provider or business display name" maxLength={100} value={form.displayName} disabled={busy} onChange={(e) => setField('displayName', e.target.value)} error={errors.displayName} helperText="This name will be visible to customers." />
         <Input label="Experience (years)" placeholder="For example, 5" type="number" min="0" max="80" step="1" value={form.experienceYears} disabled={busy} onChange={(e) => setField('experienceYears', e.target.value)} error={errors.experienceYears} helperText={onboarding || form.experienceYears === '' ? 'Enter a whole number from 0 to 80.' : 'Enter a whole number from 0 to 80. An existing experience value cannot be cleared.'} />
       </div>
 
-      <Textarea label="Bio" placeholder="Tell customers a little about your services and experience" required={onboarding} rows={onboarding ? 4 : 3} maxLength={1000} value={form.bio} disabled={busy} onChange={(e) => setField('bio', e.target.value)} error={errors.bio} helperText={`${form.bio.length}/1000 characters. Describe your services and background.`} />
+      <Textarea label={onboarding ? <>Bio <span className={styles.required}>*</span></> : 'Bio'} placeholder="Tell customers a little about your services and experience" rows={onboarding ? 4 : 3} maxLength={1000} value={form.bio} disabled={busy} onChange={(e) => setField('bio', e.target.value)} error={errors.bio} helperText={`${form.bio.length}/1000 characters. Describe your services and background.`} />
 
       {includeServices && <div className={styles.twoColumn}>
         <div className={styles.selectionField}>
           <span className={styles.fieldLabel}>Service categories {onboarding && <span className={styles.required}>*</span>}</span>
-          <details className={styles.selectionDropdown}>
+          <details ref={categoryDropdownRef} className={styles.selectionDropdown}>
             <summary>{form.categoryIds.length ? `${form.categoryIds.length} categories selected` : 'Select one or more categories'}</summary>
             <div className={styles.dropdownContent}>
               {categories.length ? categories.map((category) => (
@@ -176,7 +206,7 @@ export function ProfileFields({ form, errors, districts, provinces, categories, 
         </div>
         <div className={styles.selectionField}>
           <span className={styles.fieldLabel}>Service area</span>
-          <details className={styles.selectionDropdown}>
+          <details ref={serviceAreaDropdownRef} className={styles.selectionDropdown}>
             <summary>{form.serviceAreaDistricts.length ? `${form.serviceAreaDistricts.length} districts selected` : 'Select service-area districts'}</summary>
             <div className={styles.dropdownContent}>
               {provinces.map((province) => (
@@ -198,12 +228,6 @@ export function ProfileFields({ form, errors, districts, provinces, categories, 
 
       }
 
-      {onboarding && (
-        <div className={styles.twoColumn}>
-          <Select label="Primary district" required value={form.district} placeholder="Select your district" options={districts.map((name) => ({ value: name, label: name }))} disabled={busy} onChange={(e) => setField('district', e.target.value)} error={errors.district} helperText="Your main business location." />
-          <Input label="City" required placeholder="Enter your city" value={form.city} maxLength={100} disabled={busy} onChange={(e) => setField('city', e.target.value)} error={errors.city} helperText="Used to display your location on your profile." />
-        </div>
-      )}
     </div>
   )
 }
@@ -214,6 +238,7 @@ export default function ProviderProfilePage() {
   const toast = useToast()
   const photoInputRef = useRef(null)
   const editTopRef = useRef(null)
+  const onboardingTopRef = useRef(null)
 
   const [loading, setLoading] = useState(true)
   const [reloadKey, setReloadKey] = useState(0)
@@ -260,7 +285,7 @@ export default function ProviderProfilePage() {
         if (!profileData && draftKey) {
           try {
             const savedDraft = JSON.parse(localStorage.getItem(draftKey) || 'null')
-            if (savedDraft && ['INDIVIDUAL', 'BUSINESS'].includes(savedDraft.providerType)) {
+            if (savedDraft && ['', 'INDIVIDUAL', 'BUSINESS'].includes(savedDraft.providerType)) {
               setForm({ ...EMPTY_FORM, ...savedDraft })
             }
           } catch { /* Invalid or unavailable browser storage is ignored. */ }
@@ -340,7 +365,17 @@ export default function ProviderProfilePage() {
     setErrors(nextErrors)
     setSaveError('')
     if (Object.keys(nextErrors).length) {
-      if (profile) editTopRef.current?.scrollIntoView({ block: 'start' })
+      if (profile) {
+        editTopRef.current?.scrollIntoView({ block: 'start' })
+      } else if (nextErrors.providerType || nextErrors.displayName) {
+        // Make the two mandatory identity fields and their messages visible.
+        setSaveError(
+          [nextErrors.providerType, nextErrors.displayName]
+            .filter(Boolean)
+            .join(' '),
+        )
+        onboardingTopRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+      }
       return
     }
     setSaving(true)
@@ -458,7 +493,7 @@ export default function ProviderProfilePage() {
       >
         {catalogError && <InlineMessage variant="error">{catalogError}</InlineMessage>}
         {!profile ? (
-          <div className={styles.onboardingCard}>
+          <div className={styles.onboardingCard} ref={onboardingTopRef}>
             <ProgressSteps />
             <div className={styles.onboardingHeading}>
               <h2>Profile details</h2>
@@ -474,6 +509,16 @@ export default function ProviderProfilePage() {
               error={saveError}
               className={styles.profileForm}
             >
+              {(errors.providerType || errors.displayName) && (
+                <div className={styles.formAlert} role="alert">
+                  <strong>Complete the required profile information</strong>
+                  <span>
+                    {[errors.providerType, errors.displayName]
+                      .filter(Boolean)
+                      .join(' ')}
+                  </span>
+                </div>
+              )}
               {fields}
             </FormStructure>
             <p className={styles.draftDisclaimer}>Drafts are stored only on this browser. Your provider profile is created when you select Save & Continue.</p>
