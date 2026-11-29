@@ -1,0 +1,47 @@
+/* WP02-only visual refinements. The reusable shared Button remains unchanged. */
+
+.outlineTeal:global(.shared-btn) {
+  background-color: #ffffff;
+  border: 1px solid #0f766e;
+  color: #0f766e;
+  box-shadow: none;
+}
+
+.outlineTeal:global(.shared-btn):hover:not(:disabled) {
+  background-color: #f0fdfa;
+  border-color: #0b655f;
+  color: #0b655f;
+}
+
+.outlineTeal:global(.shared-btn):focus-visible {
+  outline: 2px solid #0f766e;
+  outline-offset: 2px;
+}
+
+.outlineTeal:global(.shared-btn):disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.dangerSolid:global(.shared-btn) {
+  background-color: #dc2626;
+  border: 1px solid #dc2626;
+  color: #ffffff;
+  box-shadow: none;
+}
+
+.dangerSolid:global(.shared-btn):hover:not(:disabled) {
+  background-color: #b91c1c;
+  border-color: #b91c1c;
+  color: #ffffff;
+}
+
+.dangerSolid:global(.shared-btn):focus-visible {
+  outline: 2px solid #dc2626;
+  outline-offset: 2px;
+}
+
+.dangerSolid:global(.shared-btn):disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
