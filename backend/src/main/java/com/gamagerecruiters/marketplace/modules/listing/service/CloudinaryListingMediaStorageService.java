@@ -2,6 +2,9 @@ package com.gamagerecruiters.marketplace.modules.listing.service;
 
 import java.io.IOException;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
@@ -41,6 +44,8 @@ public class CloudinaryListingMediaStorageService implements ListingMediaUploadS
     private static final String BASE_FOLDER = "localserve/service-listings";
     private static final String RESOURCE_TYPE = "image";
     private static final String DELIVERY_TYPE = "upload";
+    private static final int MAX_FILENAME_LENGTH = 120;
+    private static final Pattern SAFE_PROVIDER_SEGMENT_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{1,128}$");
     private static final Pattern SAFE_ASSET_ID_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{1,128}$");
     private static final Pattern VERSION_PREFIX_PATTERN = Pattern.compile("^v\\d+/");
     private static final Pattern SUPPORTED_EXT_PATTERN = Pattern.compile("\\.(jpg|jpeg|png|webp)$", Pattern.CASE_INSENSITIVE);
@@ -127,28 +132,30 @@ public class CloudinaryListingMediaStorageService implements ListingMediaUploadS
             );
         }
 
-        String safeProviderId = providerUserId.trim().replaceAll("[^A-Za-z0-9_-]", "_");
-        String publicId = UUID.randomUUID().toString();
+        String safeProviderId = safeProviderSegment(providerUserId);
         String targetFormat = resolveFormatExtension(normalizedContentType);
         String folderPath = BASE_FOLDER + "/" + safeProviderId;
+        String scopedPublicId = folderPath + "/" + UUID.randomUUID();
 
         Map<String, Object> options = ObjectUtils.asMap(
                 "resource_type", RESOURCE_TYPE,
                 "type", DELIVERY_TYPE,
-                "folder", folderPath,
                 "asset_folder", folderPath,
-                "public_id", publicId,
+                "public_id", scopedPublicId,
+                "use_filename", false,
+                "unique_filename", false,
                 "format", targetFormat,
                 "overwrite", false
         );
 
         try {
             Map<?, ?> result = cloudinary.uploader().upload(fileBytes, options);
-            String uploadedPublicId = stringValue(result.get("public_id"));
-            String secureUrl = stringValue(result.get("secure_url"));
+            String uploadedPublicId = result == null ? null : stringValue(result.get("public_id"));
+            String secureUrl = result == null ? null : stringValue(result.get("secure_url"));
 
             if (uploadedPublicId == null || uploadedPublicId.isBlank()
-                    || secureUrl == null || secureUrl.isBlank()) {
+                    || secureUrl == null || secureUrl.isBlank()
+                    || !isStrictlyOwnedPublicId(providerUserId, uploadedPublicId)) {
                 throw new ApiException(
                         HttpStatus.BAD_GATEWAY,
                         "MEDIA_UPLOAD_FAILED",
@@ -164,7 +171,11 @@ public class CloudinaryListingMediaStorageService implements ListingMediaUploadS
                     normalizedContentType,
                     file.getSize()
             );
-        } catch (IOException ex) {
+        } catch (ApiException ex) {
+            throw ex;
+        } catch (IOException | RuntimeException ex) {
+            log.warn("event=LISTING_MEDIA_UPLOAD_FAILED providerId={} cause={}",
+                    providerUserId, ex.getClass().getSimpleName());
             throw new ApiException(
                     HttpStatus.BAD_GATEWAY,
                     "MEDIA_UPLOAD_FAILED",
@@ -239,7 +250,8 @@ public class CloudinaryListingMediaStorageService implements ListingMediaUploadS
         }
     }
 
-    Optional<String> extractOwnedPublicIdFromUrl(String providerUserId, String imageUrl) {
+    @Override
+    public Optional<String> extractOwnedPublicIdFromUrl(String providerUserId, String imageUrl) {
         if (!hasText(providerUserId) || !hasText(imageUrl)) {
             return Optional.empty();
         }
@@ -323,8 +335,33 @@ public class CloudinaryListingMediaStorageService implements ListingMediaUploadS
     }
 
     private String expectedProviderPrefix(String providerUserId) {
-        String safeProviderId = providerUserId.trim().replaceAll("[^A-Za-z0-9_-]", "_");
-        return BASE_FOLDER + "/" + safeProviderId + "/";
+        return BASE_FOLDER + "/" + safeProviderSegment(providerUserId) + "/";
+    }
+
+    private String safeProviderSegment(String providerUserId) {
+        String trimmed = providerUserId.trim();
+        if (SAFE_PROVIDER_SEGMENT_PATTERN.matcher(trimmed).matches()) {
+            return trimmed;
+        }
+        String sanitized = trimmed.replaceAll("[^A-Za-z0-9_-]", "_");
+        if (sanitized.length() > 64) {
+            sanitized = sanitized.substring(0, 64);
+        }
+        return sanitized + "_" + shortSha256Hex(trimmed);
+    }
+
+    private String shortSha256Hex(String value) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(16);
+            for (int i = 0; i < 4; i++) {
+                hex.append(String.format(Locale.ROOT, "%02x", digest[i]));
+            }
+            return hex.toString();
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 algorithm unavailable", ex);
+        }
     }
 
     private boolean isCloudinaryConfigured() {
@@ -398,8 +435,21 @@ public class CloudinaryListingMediaStorageService implements ListingMediaUploadS
         if (originalName == null || originalName.isBlank()) {
             return "portfolio-image." + fallbackExt;
         }
-        String base = originalName.trim().replaceAll("[\\\\/]+", "_");
-        return base.isEmpty() ? "portfolio-image." + fallbackExt : base;
+        String normalizedPath = originalName.trim().replace('\\', '/');
+        int lastSlash = normalizedPath.lastIndexOf('/');
+        String leaf = lastSlash >= 0 ? normalizedPath.substring(lastSlash + 1) : normalizedPath;
+        String cleaned = leaf
+                .replaceAll("[^A-Za-z0-9._ -]", "")
+                .replaceAll("\\s+", " ")
+                .trim()
+                .replaceAll("^[._ ]+", "");
+        if (cleaned.length() > MAX_FILENAME_LENGTH) {
+            cleaned = cleaned.substring(0, MAX_FILENAME_LENGTH).trim();
+        }
+        if (cleaned.isEmpty() || !cleaned.matches(".*[A-Za-z0-9].*")) {
+            return "portfolio-image." + fallbackExt;
+        }
+        return cleaned;
     }
 
     private String stringValue(Object value) {

@@ -1,5 +1,7 @@
 package com.gamagerecruiters.marketplace.modules.listing.service;
 
+import java.util.Optional;
+
 import org.springframework.web.multipart.MultipartFile;
 
 import com.gamagerecruiters.marketplace.modules.listing.dto.ListingMediaUploadResponse;
@@ -27,5 +29,13 @@ public interface ListingMediaUploadService {
      */
     default boolean deletePortfolioImageByUrlBestEffort(String providerUserId, String imageUrl) {
         return false;
+    }
+
+    /**
+     * Extracts the canonical provider-owned Cloudinary {@code publicId} from an image URL when
+     * the URL belongs to this server's configured Cloudinary cloud and the provider's listing folder.
+     */
+    default Optional<String> extractOwnedPublicIdFromUrl(String providerUserId, String imageUrl) {
+        return Optional.empty();
     }
 }

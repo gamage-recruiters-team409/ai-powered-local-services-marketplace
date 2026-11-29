@@ -69,7 +69,9 @@ public class ListingController {
 
     @DeleteMapping("/media")
     @PreAuthorize("hasRole('PROVIDER')")
-    public ResponseEntity<Void> deleteUnusedListingMedia(@RequestParam("publicId") String publicId) {
+    public ResponseEntity<Void> deleteUnusedListingMedia(
+            @RequestParam(name = "publicId", required = false) String publicId
+    ) {
         listingService.deleteUnusedListingMedia(CurrentUser.getUserId(), publicId);
         return ResponseEntity.noContent().build();
     }

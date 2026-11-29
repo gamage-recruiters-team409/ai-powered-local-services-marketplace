@@ -7,7 +7,9 @@ import com.gamagerecruiters.marketplace.modules.listing.domain.ExecutionModel;
 import com.gamagerecruiters.marketplace.modules.listing.domain.PricingModel;
 
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -31,6 +33,8 @@ public record UpdateListingRequest(
         PricingModel pricingModel,
 
         @DecimalMin(value = "100.00", message = "Base price must be at least LKR 100.00")
+        @DecimalMax(value = "10000000.00", message = "Base price must not exceed LKR 10,000,000.00")
+        @Digits(integer = 8, fraction = 2, message = "Base price must have at most 2 decimal places")
         BigDecimal basePrice,
 
         @Min(value = 15, message = "Duration must be at least 15 minutes")
@@ -56,8 +60,9 @@ public record UpdateListingRequest(
         List<@NotBlank(message = "Service area entries must not be blank") @Size(max = 100, message = "Service area name must not exceed 100 characters") String> serviceAreas,
 
         @Size(max = 8, message = "A listing can contain at most 8 images")
-        List<@NotBlank(message = "Image URL must not be blank") String> images,
+        List<@NotBlank(message = "Image URL must not be blank") @Size(max = 2048, message = "Image URL must not exceed 2048 characters") String> images,
 
+        @Size(max = 2048, message = "Cover image URL must not exceed 2048 characters")
         String coverImageUrl,
 
         @Size(max = 10, message = "A listing can have at most 10 add-ons")

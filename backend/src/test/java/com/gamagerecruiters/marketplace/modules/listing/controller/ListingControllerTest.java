@@ -526,5 +526,43 @@ class ListingControllerTest {
                         .header("Authorization", "Bearer " + PROVIDER_TOKEN))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error").value("MEDIA_IN_USE"));
+
+        // SR-03: omitting publicId routes to service 400 INVALID_MEDIA_PUBLIC_ID instead of unhandled 500
+        org.mockito.Mockito.doThrow(new ApiException(HttpStatus.BAD_REQUEST, "INVALID_MEDIA_PUBLIC_ID", "Media publicId is required"))
+                .when(listingService).deleteUnusedListingMedia("provider-1", null);
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(BASE + "/media")
+                        .header("Authorization", "Bearer " + PROVIDER_TOKEN))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("INVALID_MEDIA_PUBLIC_ID"));
+    }
+
+    @Test
+    @DisplayName("SR-04: rejects sub-cent basePrice (> 2 decimal places) and excessive price on POST /api/v1/listings")
+    void createListingRejectsSubCentAndOverflowPrices() throws Exception {
+        mockUser(PROVIDER_TOKEN, "provider-1", Role.PROVIDER);
+        String subCentJson = """
+                {
+                  "categoryId": "cat-1",
+                  "title": "Certified Electrical Panel Repair",
+                  "description": "Full domestic electrical circuit breaker inspection, replacement, and safety verification.",
+                  "pricingModel": "FIXED",
+                  "basePrice": 1500.125,
+                  "durationMin": 60,
+                  "executionModel": "ON_SITE",
+                  "district": "Colombo",
+                  "baseCity": "Dehiwala",
+                  "location": { "longitude": 79.8612, "latitude": 6.9271 },
+                  "coverageRadiusKm": 15,
+                  "serviceAreas": ["Dehiwala"],
+                  "images": ["https://cdn.example.com/work.jpg"]
+                }
+                """;
+
+        mockMvc.perform(post(BASE)
+                        .header("Authorization", "Bearer " + PROVIDER_TOKEN)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(subCentJson))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("VALIDATION_FAILED"));
     }
 }

@@ -38,13 +38,20 @@ class CloudinaryListingMediaStorageServiceTest {
     }
 
     @Test
-    @DisplayName("Uploads valid JPG/PNG/WEBP image up to 5 MB and returns validator-compatible secureUrl")
+    @DisplayName("SR-01: uploads valid image using full folder-scoped public_id without duplicate folder key")
     void uploadsValidImageSuccessfully() throws IOException {
         Uploader uploader = mock(Uploader.class);
-        when(uploader.upload(any(byte[].class), anyMap())).thenReturn(Map.of(
-                "public_id", "localserve/service-listings/prov_1/img-123",
-                "secure_url", "https://res.cloudinary.com/demo-cloud/image/upload/v1/localserve/service-listings/prov_1/img-123.webp"
-        ));
+        @SuppressWarnings("unchecked")
+        org.mockito.ArgumentCaptor<Map<String, Object>> optionsCaptor = org.mockito.ArgumentCaptor.forClass(Map.class);
+        when(uploader.upload(any(byte[].class), anyMap())).thenAnswer(inv -> {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> opts = inv.getArgument(1);
+            String requestedPublicId = String.valueOf(opts.get("public_id"));
+            return Map.of(
+                    "public_id", requestedPublicId,
+                    "secure_url", "https://res.cloudinary.com/demo-cloud/image/upload/v1/" + requestedPublicId + ".webp"
+            );
+        });
 
         CloudinaryListingMediaStorageService service =
                 new CloudinaryListingMediaStorageService(configuredCloudinary(uploader));
@@ -54,21 +61,72 @@ class CloudinaryListingMediaStorageServiceTest {
         };
         MockMultipartFile file = new MockMultipartFile(
                 "file",
-                "ac-wash-photo.webp",
+                "../../<script>ac-wash\r\nphoto.webp",
                 "image/webp",
                 validWebp
         );
 
         ListingMediaUploadResponse response = service.uploadPortfolioImage("prov-1", file);
-        assertThat(response.publicId()).isEqualTo("localserve/service-listings/prov_1/img-123");
+        verify(uploader).upload(any(byte[].class), optionsCaptor.capture());
+        Map<String, Object> sentOptions = optionsCaptor.getValue();
+        assertThat(sentOptions).doesNotContainKey("folder");
+        assertThat(sentOptions.get("asset_folder")).isEqualTo("localserve/service-listings/prov-1");
+        assertThat(String.valueOf(sentOptions.get("public_id"))).startsWith("localserve/service-listings/prov-1/");
+        assertThat(sentOptions.get("use_filename")).isEqualTo(false);
+        assertThat(sentOptions.get("unique_filename")).isEqualTo(false);
+
+        assertThat(response.publicId()).startsWith("localserve/service-listings/prov-1/");
         assertThat(response.secureUrl()).endsWith(".webp");
-        assertThat(response.fileName()).isEqualTo("ac-wash-photo.webp");
+        assertThat(response.fileName()).isEqualTo("scriptac-washphoto.webp");
         assertThat(response.contentType()).isEqualTo("image/webp");
         assertThat(response.sizeBytes()).isEqualTo(validWebp.length);
 
         ListingMediaValidator validator = new ListingMediaValidator();
         assertThat(validator.validate(java.util.List.of(response.secureUrl()), response.secureUrl(), true).images())
                 .containsExactly(response.secureUrl());
+    }
+
+    @Test
+    @DisplayName("SR-01/SR-02/SR-06: maps Cloudinary SDK RuntimeException and unprefixed public_id to 502 and avoids folder collisions")
+    void mapsSdkRuntimeExceptionToBadGatewayAndPreventsProviderPrefixCollisions() throws IOException {
+        Uploader uploader = mock(Uploader.class);
+        CloudinaryListingMediaStorageService service =
+                new CloudinaryListingMediaStorageService(configuredCloudinary(uploader));
+
+        byte[] validJpegHeader = new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0};
+        MockMultipartFile truncatedJpeg = new MockMultipartFile("file", "bad.jpg", "image/jpeg", validJpegHeader);
+
+        when(uploader.upload(any(byte[].class), anyMap()))
+                .thenThrow(new RuntimeException("Cloudinary HTTP 400: Invalid image file"));
+        assertThatThrownBy(() -> service.uploadPortfolioImage("prov-1", truncatedJpeg))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> {
+                    ApiException apiEx = (ApiException) ex;
+                    assertThat(apiEx.getStatus()).isEqualTo(HttpStatus.BAD_GATEWAY);
+                    assertThat(apiEx.getErrorCode()).isEqualTo("MEDIA_UPLOAD_FAILED");
+                });
+
+        when(uploader.upload(any(byte[].class), anyMap())).thenReturn(Map.of(
+                "public_id", "bare-uuid-without-folder",
+                "secure_url", "https://res.cloudinary.com/demo-cloud/image/upload/v1/bare-uuid-without-folder.jpg"
+        ));
+        assertThatThrownBy(() -> service.uploadPortfolioImage("prov-1", truncatedJpeg))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> {
+                    ApiException apiEx = (ApiException) ex;
+                    assertThat(apiEx.getStatus()).isEqualTo(HttpStatus.BAD_GATEWAY);
+                    assertThat(apiEx.getErrorCode()).isEqualTo("MEDIA_UPLOAD_FAILED");
+                });
+
+        // SR-06: provider IDs differing in punctuation must not collide into the same folder prefix
+        assertThatThrownBy(() -> service.deletePortfolioImageByPublicId(
+                "prov.1", "localserve/service-listings/prov_1/img-123"))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> {
+                    ApiException apiEx = (ApiException) ex;
+                    assertThat(apiEx.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+                    assertThat(apiEx.getErrorCode()).isEqualTo("MEDIA_OWNERSHIP_DENIED");
+                });
     }
 
     @Test

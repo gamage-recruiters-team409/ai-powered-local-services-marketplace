@@ -40,6 +40,8 @@ import com.gamagerecruiters.marketplace.modules.dispute.port.PayoutHoldPort;
 import com.gamagerecruiters.marketplace.modules.dispute.repository.DisputeRepository;
 import com.gamagerecruiters.marketplace.modules.listing.repository.ListingRepository;
 import com.gamagerecruiters.marketplace.modules.listing.service.CatalogCategoryLookupAdapter;
+import com.gamagerecruiters.marketplace.modules.listing.service.CloudinaryListingMediaStorageService;
+import com.gamagerecruiters.marketplace.modules.listing.service.ListingMediaUploadService;
 import com.gamagerecruiters.marketplace.modules.listing.service.ListingRatingPort;
 import com.gamagerecruiters.marketplace.modules.listing.service.ProviderVerificationLookupAdapter;
 import com.gamagerecruiters.marketplace.modules.listing.service.ReviewListingRatingAdapter;
@@ -222,6 +224,11 @@ class ApplicationContextRealStartupTest {
                                 ReviewListingRatingAdapter.class,
                                 applicationContext.getBean(ListingRatingPort.class),
                                 "WP03 must wire the real WP08 review rating adapter");
+
+                assertInstanceOf(
+                                CloudinaryListingMediaStorageService.class,
+                                applicationContext.getBean(ListingMediaUploadService.class),
+                                "WP03 must wire the real Cloudinary listing media upload service");
         }
 
         @Test

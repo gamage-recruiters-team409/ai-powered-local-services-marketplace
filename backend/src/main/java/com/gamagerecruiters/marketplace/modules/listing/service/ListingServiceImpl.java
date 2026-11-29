@@ -1,6 +1,7 @@
 package com.gamagerecruiters.marketplace.modules.listing.service;
 
 import java.math.BigDecimal;
+import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -12,12 +13,14 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
@@ -71,12 +74,25 @@ public class ListingServiceImpl implements ListingService {
     private static final int MIN_PUBLISH_TITLE_LENGTH = 10;
     private static final int MIN_PUBLISH_DESCRIPTION_LENGTH = 50;
     private static final int DEFAULT_DRAFT_COVERAGE_RADIUS_KM = 15;
+    private static final int DEFAULT_PAGE_SIZE = 20;
+    private static final int MAX_PAGE_SIZE = 100;
+    private static final BigDecimal MIN_BASE_PRICE = new BigDecimal("100.00");
+    private static final BigDecimal MIN_ADD_ON_PRICE = new BigDecimal("0.01");
+    private static final BigDecimal MAX_MONETARY_AMOUNT = new BigDecimal("10000000.00");
+    private static final int MIN_ADD_ON_TITLE_LENGTH = 2;
+    private static final int MAX_ADD_ON_TITLE_LENGTH = 80;
+    private static final Pattern SAFE_ADD_ON_ID_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
+    private static final Pattern CLOUDINARY_VERSION_SEGMENT = Pattern.compile("/image/upload/v\\d+/");
+    private static final Pattern SUPPORTED_IMAGE_EXT_SUFFIX = Pattern.compile("\\.(jpg|jpeg|png|webp)$", Pattern.CASE_INSENSITIVE);
     private static final String BUCKET_LISTING_CREATE = "listing-create";
     private static final int CREATE_RATE_LIMIT_MAX_REQUESTS = 20;
     private static final Duration CREATE_RATE_LIMIT_WINDOW = Duration.ofMinutes(15);
     private static final String BUCKET_LISTING_MEDIA_UPLOAD = "listing-media-upload";
     private static final int MEDIA_UPLOAD_RATE_LIMIT_MAX_REQUESTS = 30;
     private static final Duration MEDIA_UPLOAD_RATE_LIMIT_WINDOW = Duration.ofMinutes(15);
+    private static final String BUCKET_LISTING_MEDIA_DELETE = "listing-media-delete";
+    private static final int MEDIA_DELETE_RATE_LIMIT_MAX_REQUESTS = 30;
+    private static final Duration MEDIA_DELETE_RATE_LIMIT_WINDOW = Duration.ofMinutes(15);
     private static final Sort RECOMMENDED_LISTING_SORT =
             Sort.by(Sort.Order.desc("updatedAt"), Sort.Order.asc("id"));
 
@@ -287,7 +303,7 @@ public class ListingServiceImpl implements ListingService {
             throw new AccessDeniedException("Authentication is required to view your listings");
         }
         String trimmedSearch = search == null ? "" : search.trim();
-        Pageable effectivePageable = pageable == null ? PageRequest.of(0, 20) : pageable;
+        Pageable effectivePageable = normalizeBoundedPageable(pageable, DEFAULT_PAGE_SIZE, Sort.unsorted());
 
         if (categoryInactive != null || requiresComputedSort(effectivePageable.getSort())) {
             List<ServiceListing> all = listingRepository.findByProviderIdOrderByUpdatedAtDesc(providerUserId);
@@ -299,23 +315,62 @@ public class ListingServiceImpl implements ListingService {
                     .toList();
 
             Map<String, CategorySnapshot> categories = resolveEffectiveCategoriesForPage(filtered);
-            Map<String, ListingRatingSnapshot> ratings = resolveEffectiveRatingsForPage(filtered);
-
-            List<ListingSummaryResponse> mapped = new ArrayList<>();
+            List<ServiceListing> categoryFiltered = new ArrayList<>();
             for (ServiceListing item : filtered) {
-                ListingSummaryResponse summary = listingMapper.toSummaryResponse(
-                        item, categories.get(item.getCategoryId()), true, ratings.get(item.getId()));
-                if (categoryInactive != null && summary.categoryActive() == categoryInactive) {
+                CategorySnapshot cat = categories.get(item.getCategoryId());
+                boolean effectiveCategoryActive = cat != null && cat.active();
+                if (categoryInactive != null && effectiveCategoryActive == categoryInactive) {
                     continue;
                 }
-                mapped.add(summary);
+                categoryFiltered.add(item);
             }
 
-            mapped.sort(buildSummaryComparator(effectivePageable.getSort()));
-            int total = mapped.size();
-            int fromIndex = (int) Math.min((long) effectivePageable.getPageNumber() * effectivePageable.getPageSize(), total);
-            int toIndex = Math.min(fromIndex + effectivePageable.getPageSize(), total);
-            return new PageImpl<>(mapped.subList(fromIndex, toIndex), effectivePageable, total);
+            boolean sortsByRating = sortsByProperty(effectivePageable.getSort(), "ratingAvg");
+            int total = categoryFiltered.size();
+            long rawOffset = (long) effectivePageable.getPageNumber() * effectivePageable.getPageSize();
+            int fromIndex = (int) Math.min(rawOffset, total);
+            int toIndex = (int) Math.min((long) fromIndex + effectivePageable.getPageSize(), total);
+
+            if (sortsByRating) {
+                Map<String, ListingRatingSnapshot> ratings = resolveEffectiveRatingsForPage(categoryFiltered);
+                List<ListingSummaryResponse> mapped = new ArrayList<>(total);
+                for (ServiceListing item : categoryFiltered) {
+                    mapped.add(listingMapper.toSummaryResponse(
+                            item, categories.get(item.getCategoryId()), true, ratings.get(item.getId())));
+                }
+                mapped.sort(buildSummaryComparator(effectivePageable.getSort()));
+                return new PageImpl<>(mapped.subList(fromIndex, toIndex), effectivePageable, total);
+            }
+
+            Map<String, ServiceListing> entityById = new HashMap<>(total);
+            List<ListingSummaryResponse> sortable = new ArrayList<>(total);
+            for (ServiceListing item : categoryFiltered) {
+                if (item.getId() != null) {
+                    entityById.put(item.getId(), item);
+                }
+                sortable.add(listingMapper.toSummaryResponse(item, categories.get(item.getCategoryId()), true, null));
+            }
+            sortable.sort(buildSummaryComparator(effectivePageable.getSort()));
+            List<ListingSummaryResponse> pageSlice = sortable.subList(fromIndex, toIndex);
+            List<ServiceListing> sliceEntities = new ArrayList<>(pageSlice.size());
+            for (ListingSummaryResponse summary : pageSlice) {
+                ServiceListing entity = entityById.get(summary.id());
+                if (entity != null) {
+                    sliceEntities.add(entity);
+                }
+            }
+            Map<String, ListingRatingSnapshot> sliceRatings = resolveEffectiveRatingsForPage(sliceEntities);
+            List<ListingSummaryResponse> hydratedSlice = new ArrayList<>(pageSlice.size());
+            for (ListingSummaryResponse summary : pageSlice) {
+                ServiceListing entity = entityById.get(summary.id());
+                if (entity != null) {
+                    hydratedSlice.add(listingMapper.toSummaryResponse(
+                            entity, categories.get(entity.getCategoryId()), true, sliceRatings.get(entity.getId())));
+                } else {
+                    hydratedSlice.add(summary);
+                }
+            }
+            return new PageImpl<>(hydratedSlice, effectivePageable, total);
         }
 
         Page<ServiceListing> page;
@@ -337,6 +392,38 @@ public class ListingServiceImpl implements ListingService {
                 item, categories.get(item.getCategoryId()), true, ratings.get(item.getId())));
     }
 
+    private Pageable normalizeBoundedPageable(Pageable pageable, int defaultSize, Sort defaultSortIfUnsorted) {
+        if (pageable == null || pageable.isUnpaged()) {
+            Sort sort = pageable != null && pageable.getSort().isSorted()
+                    ? pageable.getSort()
+                    : defaultSortIfUnsorted;
+            return PageRequest.of(0, defaultSize, sort);
+        }
+        int safePage = Math.max(0, pageable.getPageNumber());
+        int safeSize = Math.min(Math.max(1, pageable.getPageSize()), MAX_PAGE_SIZE);
+        Sort sort = pageable.getSort().isUnsorted() && defaultSortIfUnsorted.isSorted()
+                ? defaultSortIfUnsorted
+                : pageable.getSort();
+        if (safePage == pageable.getPageNumber()
+                && safeSize == pageable.getPageSize()
+                && sort.equals(pageable.getSort())) {
+            return pageable;
+        }
+        return PageRequest.of(safePage, safeSize, sort);
+    }
+
+    private boolean sortsByProperty(Sort sort, String propertyName) {
+        if (sort == null || sort.isUnsorted()) {
+            return false;
+        }
+        for (Sort.Order order : sort) {
+            if (propertyName.equals(order.getProperty())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private boolean requiresComputedSort(Sort sort) {
         if (sort == null || sort.isUnsorted()) {
             return false;
@@ -352,10 +439,14 @@ public class ListingServiceImpl implements ListingService {
     }
 
     private Comparator<ListingSummaryResponse> buildSummaryComparator(Sort sort) {
+        Comparator<ListingSummaryResponse> idTieBreaker = Comparator.comparing(
+                ListingSummaryResponse::id,
+                Comparator.nullsLast(Comparator.naturalOrder())
+        );
         Comparator<ListingSummaryResponse> fallbackRecency = Comparator.comparing(
                 ListingSummaryResponse::updatedAt,
                 Comparator.nullsLast(Comparator.reverseOrder())
-        );
+        ).thenComparing(idTieBreaker);
         if (sort == null || sort.isUnsorted()) {
             return fallbackRecency;
         }
@@ -492,9 +583,7 @@ public class ListingServiceImpl implements ListingService {
             Pageable pageable
     ) {
         requireMongoTemplate();
-        Pageable effectivePageable = pageable.getSort().isUnsorted()
-                ? PageRequest.of(pageable.getPageNumber(), pageable.getPageSize(), RECOMMENDED_LISTING_SORT)
-                : pageable;
+        Pageable effectivePageable = normalizeBoundedPageable(pageable, DEFAULT_PAGE_SIZE, RECOMMENDED_LISTING_SORT);
 
         if (providerIds != null && providerIds.isEmpty()) {
             return new PageImpl<>(List.of(), effectivePageable, 0L);
@@ -616,7 +705,7 @@ public class ListingServiceImpl implements ListingService {
         applyEditStatusAndScreening(existing, currentStatus, keepAsDraft);
         existing.setUpdatedAt(Instant.now());
 
-        ServiceListing saved = listingRepository.save(existing);
+        ServiceListing saved = saveListingSafely(existing);
         cleanupRemovedMediaBestEffort(providerUserId, saved, previousImages);
         return listingMapper.toResponse(saved, category, true, resolveEffectiveRating(saved.getId()));
     }
@@ -654,7 +743,7 @@ public class ListingServiceImpl implements ListingService {
         }
 
         existing.setUpdatedAt(Instant.now());
-        ServiceListing saved = listingRepository.save(existing);
+        ServiceListing saved = saveListingSafely(existing);
         return listingMapper.toResponse(saved, category, true, resolveEffectiveRating(saved.getId()));
     }
 
@@ -668,7 +757,8 @@ public class ListingServiceImpl implements ListingService {
     @Override
     public Page<ListingSummaryResponse> getModerationQueue(ListingStatus status, Pageable pageable) {
         ListingStatus effectiveStatus = status == null ? ListingStatus.FLAGGED : status;
-        Page<ServiceListing> page = listingRepository.findByStatusOrderByCreatedAtAsc(effectiveStatus, pageable);
+        Pageable effectivePageable = normalizeBoundedPageable(pageable, DEFAULT_PAGE_SIZE, Sort.unsorted());
+        Page<ServiceListing> page = listingRepository.findByStatusOrderByCreatedAtAsc(effectiveStatus, effectivePageable);
         Map<String, CategorySnapshot> categories = resolveEffectiveCategoriesForPage(page.getContent());
         Map<String, ListingRatingSnapshot> ratings = resolveEffectiveRatingsForPage(page.getContent());
         return page.map(item -> listingMapper.toSummaryResponse(
@@ -724,7 +814,7 @@ public class ListingServiceImpl implements ListingService {
         existing.setModeratedAt(now);
         existing.setUpdatedAt(now);
 
-        ServiceListing saved = listingRepository.save(existing);
+        ServiceListing saved = saveListingSafely(existing);
         return listingMapper.toResponse(saved, category, true, resolveEffectiveRating(saved.getId()));
     }
 
@@ -785,7 +875,7 @@ public class ListingServiceImpl implements ListingService {
                 listing.setUpdatedAt(now);
             }
             if (!activeListings.isEmpty()) {
-                listingRepository.saveAll(activeListings);
+                saveAllListingsSafely(activeListings);
             }
             return;
         }
@@ -809,7 +899,7 @@ public class ListingServiceImpl implements ListingService {
             restoredListings.add(listing);
         }
         if (!restoredListings.isEmpty()) {
-            listingRepository.saveAll(restoredListings);
+            saveAllListingsSafely(restoredListings);
         }
     }
 
@@ -834,7 +924,7 @@ public class ListingServiceImpl implements ListingService {
         listing.setRatingAvg(ratingAvg);
         listing.setRatingCount(ratingCount);
         listing.setUpdatedAt(Instant.now());
-        listingRepository.save(listing);
+        saveListingSafely(listing);
     }
 
     @Override
@@ -870,6 +960,9 @@ public class ListingServiceImpl implements ListingService {
         if (providerUserId == null || providerUserId.isBlank()) {
             throw new AccessDeniedException("Authentication is required to delete listing media");
         }
+        providerEligibilityChecker.assertEligibleToManageListing(providerUserId, false);
+        checkMediaDeleteRateLimit(providerUserId);
+
         String trimmedPublicId = trimToNull(publicId);
         if (trimmedPublicId == null) {
             throw new ApiException(
@@ -893,7 +986,7 @@ public class ListingServiceImpl implements ListingService {
         if (providerListings != null) {
             for (ServiceListing listing : providerListings) {
                 for (String url : collectListingImageUrls(listing)) {
-                    if (urlReferencesPublicId(url, trimmedPublicId)) {
+                    if (urlReferencesPublicId(mediaService, providerUserId, url, trimmedPublicId)) {
                         throw new ResourceConflictException(
                                 "MEDIA_IN_USE",
                                 "This image is still attached to a saved listing. Remove it from the listing and save changes instead."
@@ -919,9 +1012,11 @@ public class ListingServiceImpl implements ListingService {
             return;
         }
         Set<String> retainedUrls = new LinkedHashSet<>(collectListingImageUrls(savedListing));
+        Set<String> retainedCanonicalKeys = extractCanonicalMediaKeys(mediaService, providerUserId, retainedUrls);
         List<String> removedUrls = new ArrayList<>();
         for (String prevUrl : previousImageUrls) {
-            if (!retainedUrls.contains(prevUrl)) {
+            String prevKey = canonicalMediaKey(mediaService, providerUserId, prevUrl);
+            if (!retainedUrls.contains(prevUrl) && (prevKey == null || !retainedCanonicalKeys.contains(prevKey))) {
                 removedUrls.add(prevUrl);
             }
         }
@@ -938,11 +1033,61 @@ public class ListingServiceImpl implements ListingService {
                 }
             }
         }
+        Set<String> otherCanonicalKeys = extractCanonicalMediaKeys(mediaService, providerUserId, otherListingUrls);
 
         for (String removedUrl : removedUrls) {
-            if (!otherListingUrls.contains(removedUrl)) {
+            String removedKey = canonicalMediaKey(mediaService, providerUserId, removedUrl);
+            if (!otherListingUrls.contains(removedUrl) && (removedKey == null || !otherCanonicalKeys.contains(removedKey))) {
                 mediaService.deletePortfolioImageByUrlBestEffort(providerUserId, removedUrl);
             }
+        }
+    }
+
+    private Set<String> extractCanonicalMediaKeys(
+            ListingMediaUploadService mediaService,
+            String providerUserId,
+            Collection<String> urls
+    ) {
+        Set<String> keys = new LinkedHashSet<>();
+        if (urls == null || urls.isEmpty()) {
+            return keys;
+        }
+        for (String url : urls) {
+            String key = canonicalMediaKey(mediaService, providerUserId, url);
+            if (key != null) {
+                keys.add(key);
+            }
+        }
+        return keys;
+    }
+
+    private String canonicalMediaKey(
+            ListingMediaUploadService mediaService,
+            String providerUserId,
+            String imageUrl
+    ) {
+        String trimmed = trimToNull(imageUrl);
+        if (trimmed == null) {
+            return null;
+        }
+        if (mediaService != null) {
+            Optional<String> extracted = mediaService.extractOwnedPublicIdFromUrl(providerUserId, trimmed);
+            if (extracted.isPresent()) {
+                return "pid:" + extracted.get().toLowerCase(Locale.ROOT);
+            }
+        }
+        try {
+            URI uri = URI.create(trimmed);
+            String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+            String decodedPath = uri.getPath();
+            if (decodedPath == null || decodedPath.isBlank()) {
+                return "raw:" + trimmed.toLowerCase(Locale.ROOT);
+            }
+            String normalizedPath = CLOUDINARY_VERSION_SEGMENT.matcher(decodedPath).replaceFirst("/image/upload/");
+            normalizedPath = SUPPORTED_IMAGE_EXT_SUFFIX.matcher(normalizedPath).replaceFirst("");
+            return "uri:" + host + normalizedPath.toLowerCase(Locale.ROOT);
+        } catch (IllegalArgumentException ex) {
+            return "raw:" + trimmed.toLowerCase(Locale.ROOT);
         }
     }
 
@@ -966,12 +1111,31 @@ public class ListingServiceImpl implements ListingService {
         return new ArrayList<>(urls);
     }
 
-    private boolean urlReferencesPublicId(String imageUrl, String publicId) {
+    private boolean urlReferencesPublicId(
+            ListingMediaUploadService mediaService,
+            String providerUserId,
+            String imageUrl,
+            String publicId
+    ) {
         if (imageUrl == null || publicId == null) {
             return false;
         }
-        String cleanUrl = imageUrl.split("\\?", 2)[0];
-        return cleanUrl.contains("/" + publicId + ".") || cleanUrl.endsWith("/" + publicId);
+        if (mediaService != null) {
+            Optional<String> extracted = mediaService.extractOwnedPublicIdFromUrl(providerUserId, imageUrl);
+            if (extracted.isPresent() && extracted.get().equalsIgnoreCase(publicId)) {
+                return true;
+            }
+        }
+        String decodedPath;
+        try {
+            URI uri = URI.create(imageUrl.trim());
+            decodedPath = uri.getPath() != null ? uri.getPath() : imageUrl.split("\\?", 2)[0];
+        } catch (IllegalArgumentException ex) {
+            decodedPath = imageUrl.split("\\?", 2)[0];
+        }
+        String lowerPath = decodedPath.toLowerCase(Locale.ROOT);
+        String lowerPid = publicId.toLowerCase(Locale.ROOT);
+        return lowerPath.contains("/" + lowerPid + ".") || lowerPath.endsWith("/" + lowerPid);
     }
 
     private void requireMongoTemplate() {
@@ -1090,9 +1254,46 @@ public class ListingServiceImpl implements ListingService {
         }
     }
 
+    private void checkMediaDeleteRateLimit(String providerUserId) {
+        if (rateLimitServiceProvider == null) {
+            return;
+        }
+        RateLimitService rateLimitService = rateLimitServiceProvider.getIfAvailable();
+        if (rateLimitService != null) {
+            rateLimitService.check(
+                    BUCKET_LISTING_MEDIA_DELETE,
+                    providerUserId,
+                    MEDIA_DELETE_RATE_LIMIT_MAX_REQUESTS,
+                    MEDIA_DELETE_RATE_LIMIT_WINDOW
+            );
+        }
+    }
+
+    private ServiceListing saveListingSafely(ServiceListing listing) {
+        try {
+            return listingRepository.save(listing);
+        } catch (OptimisticLockingFailureException ex) {
+            throw new ResourceConflictException(
+                    "LISTING_CONCURRENT_MODIFICATION",
+                    "Listing was modified concurrently; please refresh and retry"
+            );
+        }
+    }
+
+    private void saveAllListingsSafely(List<ServiceListing> listings) {
+        try {
+            listingRepository.saveAll(listings);
+        } catch (OptimisticLockingFailureException ex) {
+            throw new ResourceConflictException(
+                    "LISTING_CONCURRENT_MODIFICATION",
+                    "Listings were modified concurrently; please refresh and retry"
+            );
+        }
+    }
+
     private ServiceListing findEntityOrThrow(String id) {
         return listingRepository.findById(id)
-                .orElseThrow(() -> new ResourceNotFoundException("LISTING_NOT_FOUND", "Listing not found with id: " + id));
+                .orElseThrow(() -> new ResourceNotFoundException("LISTING_NOT_FOUND", "Listing not found"));
     }
 
     private CategoryLookupPort requireCategoryPort() {
@@ -1277,6 +1478,10 @@ public class ListingServiceImpl implements ListingService {
         String trimmedDescription = rawDescription == null ? null : rawDescription.trim();
         String trimmedBaseCity = rawBaseCity == null ? "" : rawBaseCity.trim();
 
+        if (basePrice != null) {
+            validateMonetaryAmount(basePrice, "Base price", MIN_BASE_PRICE);
+        }
+
         if (publishing) {
             validatePublishRequiredFields(
                     trimmedTitle,
@@ -1372,6 +1577,7 @@ public class ListingServiceImpl implements ListingService {
         if (basePrice == null) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Base price is required when publishing");
         }
+        validateMonetaryAmount(basePrice, "Base price", MIN_BASE_PRICE);
         if (durationMin == null) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Duration is required when publishing");
         }
@@ -1477,6 +1683,33 @@ public class ListingServiceImpl implements ListingService {
         return new ArrayList<>(unique);
     }
 
+    private void validateMonetaryAmount(BigDecimal value, String fieldLabel, BigDecimal minValue) {
+        if (value == null) {
+            return;
+        }
+        if (value.stripTrailingZeros().scale() > 2) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "VALIDATION_FAILED",
+                    fieldLabel + " must have at most 2 decimal places"
+            );
+        }
+        if (value.compareTo(minValue) < 0) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "VALIDATION_FAILED",
+                    fieldLabel + " must be at least LKR " + minValue.toPlainString()
+            );
+        }
+        if (value.compareTo(MAX_MONETARY_AMOUNT) > 0) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "VALIDATION_FAILED",
+                    fieldLabel + " must not exceed LKR " + MAX_MONETARY_AMOUNT.toPlainString()
+            );
+        }
+    }
+
     private List<AddOnItem> normalizeAddOns(List<AddOnItemRequest> requests) {
         if (requests == null || requests.isEmpty()) {
             return List.of();
@@ -1487,6 +1720,13 @@ public class ListingServiceImpl implements ListingService {
             String addOnId = (req.addOnId() == null || req.addOnId().isBlank())
                     ? UUID.randomUUID().toString()
                     : req.addOnId().trim();
+            if (!SAFE_ADD_ON_ID_PATTERN.matcher(addOnId).matches()) {
+                throw new ApiException(
+                        HttpStatus.BAD_REQUEST,
+                        "VALIDATION_FAILED",
+                        "Add-on ID must be 1 to 64 letters, digits, hyphens, or underscores"
+                );
+            }
             if (!seenIds.add(addOnId)) {
                 throw new ApiException(
                         HttpStatus.BAD_REQUEST,
@@ -1494,13 +1734,23 @@ public class ListingServiceImpl implements ListingService {
                         "Duplicate addOnId in listing payload: " + addOnId
                 );
             }
+            String trimmedTitle = req.title() == null ? "" : req.title().trim();
+            if (trimmedTitle.length() < MIN_ADD_ON_TITLE_LENGTH || trimmedTitle.length() > MAX_ADD_ON_TITLE_LENGTH) {
+                throw new ApiException(
+                        HttpStatus.BAD_REQUEST,
+                        "VALIDATION_FAILED",
+                        "Add-on title must be between " + MIN_ADD_ON_TITLE_LENGTH
+                                + " and " + MAX_ADD_ON_TITLE_LENGTH + " characters"
+                );
+            }
+            validateMonetaryAmount(req.extraPrice(), "Add-on extra price", MIN_ADD_ON_PRICE);
             boolean active = req.active() == null || req.active();
             String description = req.description() == null || req.description().isBlank()
                     ? null
                     : req.description().trim();
             normalized.add(new AddOnItem(
                     addOnId,
-                    req.title().trim(),
+                    trimmedTitle,
                     description,
                     req.extraPrice(),
                     req.extraDurationMin(),

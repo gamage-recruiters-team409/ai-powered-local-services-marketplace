@@ -1688,4 +1688,183 @@ class ListingServiceImplTest {
         verify(providerEligibilityChecker).assertEligibleToManageListing(PROVIDER_ID, false);
         verify(mediaService).uploadPortfolioImage(PROVIDER_ID, photo);
     }
+
+    @Test
+    @DisplayName("SR-03: blocks percent-encoded MEDIA_IN_USE bypass, preserves query/case variants on update, and enforces delete eligibility")
+    void mediaDeleteAndCleanupUseCanonicalKeysAndEnforceEligibility() {
+        @SuppressWarnings("unchecked")
+        ObjectProvider<ListingMediaUploadService> mediaProvider = mock(ObjectProvider.class);
+        ListingMediaUploadService mediaService = mock(ListingMediaUploadService.class);
+        when(mediaProvider.getIfAvailable()).thenReturn(mediaService);
+
+        ListingServiceImpl mediaAwareService = new ListingServiceImpl(
+                listingRepository,
+                new ListingMapper(),
+                new ListingMediaValidator(),
+                new ListingContentScreeningService(),
+                providerEligibilityChecker,
+                new SriLankaDistrictGeoService(districtCatalog),
+                categoryLookupPortProvider,
+                rateLimitServiceProvider,
+                mongoTemplate,
+                null,
+                mediaProvider
+        );
+
+        String encodedUrl = "https://res.cloudinary.com/demo/image/upload/v1/localserve/service-listings/provider-1/img%2D1.jpg";
+        String queryVariantUrl = "https://res.cloudinary.com/demo/image/upload/v2/localserve/service-listings/provider-1/img-1.JPG?v=9";
+
+        ServiceListing existing = persistedListing("lst-canonical", ListingStatus.ACTIVE);
+        existing.setImages(List.of(encodedUrl));
+        existing.setCoverImageUrl(encodedUrl);
+        stubActiveCategoryHierarchy();
+        when(districtCatalog.isValidDistrict("Colombo")).thenReturn(true);
+        when(listingRepository.findById("lst-canonical")).thenReturn(Optional.of(existing));
+        when(listingRepository.save(any(ServiceListing.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(listingRepository.findByProviderIdOrderByUpdatedAtDesc(PROVIDER_ID)).thenReturn(List.of(existing));
+
+        // 1. Percent-encoded URL must still trigger 409 MEDIA_IN_USE for decoded publicId
+        assertThatThrownBy(() -> mediaAwareService.deleteUnusedListingMedia(
+                PROVIDER_ID, "localserve/service-listings/provider-1/img-1"))
+                .isInstanceOf(ResourceConflictException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).getErrorCode()).isEqualTo("MEDIA_IN_USE"));
+        verify(providerEligibilityChecker).assertEligibleToManageListing(PROVIDER_ID, false);
+
+        // 2. Updating URL to a query/case variant of the same asset must NOT destroy the Cloudinary asset
+        UpdateListingRequest updateReq = new UpdateListingRequest(
+                SUB_CAT_ID,
+                "Updated Electrical Repair",
+                "Complete home breaker panel fault diagnosis, earthing test, and certified wiring maintenance.",
+                PricingModel.FIXED,
+                new BigDecimal("4000.00"),
+                90,
+                ExecutionModel.ON_SITE,
+                "Colombo",
+                "Dehiwala",
+                new GeoPointDto(79.8612, 6.9271),
+                15,
+                List.of("Dehiwala"),
+                List.of(queryVariantUrl),
+                queryVariantUrl,
+                List.of(),
+                false
+        );
+        mediaAwareService.updateListing(PROVIDER_ID, "lst-canonical", updateReq);
+        verify(mediaService, never()).deletePortfolioImageByUrlBestEffort(any(), any());
+    }
+
+    @Test
+    @DisplayName("SR-04/SR-05/SR-06: rejects sub-cent prices & trimmed 1-char add-ons, bounds Pageable & avoids N+1 ratings, maps @Version conflict to 409")
+    void enforcesMonetaryScaleBoundsPageableAvoidsNPlusOneRatingsAndMapsOptimisticLock() {
+        @SuppressWarnings("unchecked")
+        ObjectProvider<ListingRatingPort> ratingPortProvider = mock(ObjectProvider.class);
+        ListingRatingPort ratingPort = mock(ListingRatingPort.class);
+        when(ratingPortProvider.getIfAvailable()).thenReturn(ratingPort);
+
+        ListingServiceImpl hardenedService = new ListingServiceImpl(
+                listingRepository,
+                new ListingMapper(),
+                new ListingMediaValidator(),
+                new ListingContentScreeningService(),
+                providerEligibilityChecker,
+                new SriLankaDistrictGeoService(districtCatalog),
+                categoryLookupPortProvider,
+                rateLimitServiceProvider,
+                mongoTemplate,
+                ratingPortProvider
+        );
+
+        stubActiveCategoryHierarchy();
+        when(districtCatalog.isValidDistrict("Colombo")).thenReturn(true);
+
+        // 1. Sub-cent basePrice rejected (WP07 checkout safety)
+        CreateListingRequest subCentReq = new CreateListingRequest(
+                SUB_CAT_ID,
+                "Certified Electrical Panel Repair",
+                "Complete home breaker panel fault diagnosis, earthing test, and certified wiring maintenance.",
+                PricingModel.FIXED,
+                new BigDecimal("1500.125"),
+                60,
+                ExecutionModel.ON_SITE,
+                "Colombo",
+                "Dehiwala",
+                new GeoPointDto(79.8612, 6.9271),
+                15,
+                List.of("Dehiwala"),
+                List.of("https://cdn.example.com/work.jpg"),
+                "https://cdn.example.com/work.jpg",
+                List.of(),
+                false
+        );
+        assertThatThrownBy(() -> hardenedService.createListing(PROVIDER_ID, subCentReq))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).getErrorCode()).isEqualTo("VALIDATION_FAILED"));
+
+        // 2. Whitespace-padded 1-char add-on title rejected
+        CreateListingRequest shortAddOnReq = new CreateListingRequest(
+                SUB_CAT_ID,
+                "Certified Electrical Panel Repair",
+                "Complete home breaker panel fault diagnosis, earthing test, and certified wiring maintenance.",
+                PricingModel.FIXED,
+                new BigDecimal("1500.00"),
+                60,
+                ExecutionModel.ON_SITE,
+                "Colombo",
+                "Dehiwala",
+                new GeoPointDto(79.8612, 6.9271),
+                15,
+                List.of("Dehiwala"),
+                List.of("https://cdn.example.com/work.jpg"),
+                "https://cdn.example.com/work.jpg",
+                List.of(new AddOnItemRequest("ao-1", " A ", null, new BigDecimal("500.00"), 15, true)),
+                false
+        );
+        assertThatThrownBy(() -> hardenedService.createListing(PROVIDER_ID, shortAddOnReq))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).getErrorCode()).isEqualTo("VALIDATION_FAILED"));
+
+        // 3. SR-05: basePrice sort only resolves WP08 ratings for the sliced page (1 item, not all 3) and handles Pageable.unpaged() + size>100
+        ServiceListing l1 = persistedListing("lst-a", ListingStatus.ACTIVE);
+        l1.setBasePrice(new BigDecimal("5000.00"));
+        ServiceListing l2 = persistedListing("lst-b", ListingStatus.ACTIVE);
+        l2.setBasePrice(new BigDecimal("1500.00"));
+        ServiceListing l3 = persistedListing("lst-c", ListingStatus.ACTIVE);
+        l3.setBasePrice(new BigDecimal("3000.00"));
+        when(listingRepository.findByProviderIdOrderByUpdatedAtDesc(PROVIDER_ID)).thenReturn(List.of(l1, l2, l3));
+        when(ratingPort.findListingRating("lst-b")).thenReturn(Optional.of(new ListingRatingSnapshot(4.7, 11)));
+
+        Page<ListingSummaryResponse> singleCheapest = hardenedService.getMyListings(
+                PROVIDER_ID,
+                null,
+                null,
+                null,
+                PageRequest.of(0, 1, org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.ASC, "basePrice"))
+        );
+        assertThat(singleCheapest.getContent()).extracting(ListingSummaryResponse::id).containsExactly("lst-b");
+        verify(ratingPort, times(1)).findListingRating("lst-b");
+        verify(ratingPort, never()).findListingRating("lst-a");
+        verify(ratingPort, never()).findListingRating("lst-c");
+
+        Page<ListingSummaryResponse> clampedHugePage = hardenedService.getMyListings(
+                PROVIDER_ID, null, null, false, PageRequest.of(0, 2000));
+        assertThat(clampedHugePage.getSize()).isEqualTo(100);
+
+        Page<ListingSummaryResponse> unpagedSafe = hardenedService.getMyListings(
+                PROVIDER_ID, null, null, false, Pageable.unpaged());
+        assertThat(unpagedSafe.getSize()).isEqualTo(20);
+
+        // 4. SR-06: OptimisticLockingFailureException maps to 409 LISTING_CONCURRENT_MODIFICATION, and 404 uses uniform message
+        when(listingRepository.findById("lst-a")).thenReturn(Optional.of(l1));
+        when(listingRepository.save(any(ServiceListing.class)))
+                .thenThrow(new org.springframework.dao.OptimisticLockingFailureException("stale version"));
+        assertThatThrownBy(() -> hardenedService.updateListingStatus(
+                PROVIDER_ID, "lst-a", new UpdateListingStatusRequest(ListingStatus.PAUSED, null)))
+                .isInstanceOf(ResourceConflictException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).getErrorCode()).isEqualTo("LISTING_CONCURRENT_MODIFICATION"));
+
+        when(listingRepository.findById("missing-id")).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> hardenedService.getListingForViewer("missing-id", null, null))
+                .isInstanceOf(ResourceNotFoundException.class)
+                .hasMessage("Listing not found");
+    }
 }
