@@ -3,6 +3,8 @@ import { useState } from 'react'
 import { resolveCategoryIconAsset } from '../services/listingService'
 import styles from '../styles/providerListings.module.css'
 
+const SAFE_MEDIA_SRC_PATTERN = /^(https:\/\/|blob:|\/|data:image\/)/i
+
 /**
  * Smart cover media renderer for Provider Listings cards, table rows, and Step 4 preview.
  * Displays real uploaded photos with smooth fade-in, and falls back gracefully to a clean,
@@ -22,7 +24,8 @@ export function ListingCoverMedia({
   const [loadedSrc, setLoadedSrc] = useState('')
 
   const trimmedSrc = typeof src === 'string' ? src.trim() : ''
-  const hasUsableSrc = Boolean(trimmedSrc) && failedSrc !== trimmedSrc
+  const hasUsableSrc =
+    Boolean(trimmedSrc) && SAFE_MEDIA_SRC_PATTERN.test(trimmedSrc) && failedSrc !== trimmedSrc
   const isImageLoaded = hasUsableSrc && loadedSrc === trimmedSrc
 
   const categoryAsset = resolveCategoryIconAsset({

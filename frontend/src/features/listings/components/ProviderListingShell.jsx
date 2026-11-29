@@ -52,6 +52,23 @@ export function ProviderListingShell({ children }) {
         tokenStore.clear()
       }
     } finally {
+      try {
+        if (typeof window !== 'undefined' && window.sessionStorage) {
+          const keysToRemove = []
+          for (let idx = 0; idx < window.sessionStorage.length; idx += 1) {
+            const key = window.sessionStorage.key(idx)
+            if (
+              key &&
+              (key === 'wp03.providerListings.v1' || key.startsWith('wp03.wizardDraft.new.v1'))
+            ) {
+              keysToRemove.push(key)
+            }
+          }
+          keysToRemove.forEach((key) => window.sessionStorage.removeItem(key))
+        }
+      } catch {
+        // Ignore sessionStorage cleanup issues on logout
+      }
       navigate(LOGIN_PATH, { replace: true })
     }
   }, [auth, navigate])

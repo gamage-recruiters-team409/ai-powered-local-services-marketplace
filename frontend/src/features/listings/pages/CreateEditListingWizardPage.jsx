@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 
 import { useToast } from '../../../shared/components/feedback'
+import { AuthContext } from '../../auth'
 import { CoverageLeafletMap } from '../components/CoverageLeafletMap'
 import { ListingCoverMedia } from '../components/ListingCoverMedia'
 import { WizardLoadingSkeleton } from '../components/ListingSkeletons'
@@ -24,7 +25,7 @@ import {
   IconWorkshop,
   IconX,
 } from '../components/ListingIcons'
-import { useAnimatedNumber, useSlidingIndicator } from '../hooks/useListingMotion'
+import { useAnimatedNumber, useModalFocusTrap, useSlidingIndicator } from '../hooks/useListingMotion'
 import {
   computeListingPayoutBreakdown,
   createListing,
@@ -131,6 +132,78 @@ function StepProgressRing({ numericPct, completed, active }) {
 const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp'])
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 const MAX_IMAGES = 8
+const MAX_MONETARY_AMOUNT = 10_000_000
+const MAX_IMAGE_URL_LENGTH = 2048
+const MAX_SERVICE_AREA_LENGTH = 100
+
+function hasAtMostTwoDecimals(rawValue) {
+  const numeric = Number(rawValue)
+  if (!Number.isFinite(numeric)) return false
+  return Math.abs(numeric * 100 - Math.round(numeric * 100)) < 1e-6
+}
+
+function isDisallowedImageHost(rawHost) {
+  const host = String(rawHost || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '')
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host === '::1' ||
+    host.startsWith('fe80:') ||
+    host.startsWith('fc') ||
+    host.startsWith('fd')
+  ) {
+    return true
+  }
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
+  if (ipv4Match) {
+    const b0 = Number(ipv4Match[1])
+    const b1 = Number(ipv4Match[2])
+    return (
+      b0 === 0 ||
+      b0 === 10 ||
+      b0 === 127 ||
+      (b0 === 100 && b1 >= 64 && b1 <= 127) ||
+      (b0 === 169 && b1 === 254) ||
+      (b0 === 172 && b1 >= 16 && b1 <= 31) ||
+      (b0 === 192 && b1 === 168) ||
+      b0 >= 224
+    )
+  }
+  return !host.includes('.')
+}
+
+function validateExternalHttpsImageUrl(rawUrl) {
+  const trimmed = String(rawUrl || '').trim()
+  if (!trimmed) return { ok: false, reason: 'Please enter an HTTPS image URL.' }
+  if (trimmed.length > MAX_IMAGE_URL_LENGTH) {
+    return { ok: false, reason: `Image link must not exceed ${MAX_IMAGE_URL_LENGTH} characters.` }
+  }
+  let parsed
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return { ok: false, reason: 'Please enter a valid image link starting with https://.' }
+  }
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.username ||
+    parsed.password ||
+    isDisallowedImageHost(parsed.hostname)
+  ) {
+    return { ok: false, reason: 'Please enter a valid public image link starting with https://.' }
+  }
+  if (!/\.(jpg|jpeg|png|webp)$/i.test(parsed.pathname || '')) {
+    return { ok: false, reason: 'Image link must end in .jpg, .jpeg, .png, or .webp.' }
+  }
+  return { ok: true, url: trimmed }
+}
 
 function formatLkrDisplay(value) {
   const numeric = Number(value || 0)
@@ -273,10 +346,21 @@ export function CreateEditListingWizardPage() {
   const isEditMode = Boolean(listingId)
   const navigate = useNavigate()
   const toast = useToast()
+  const auth = useContext(AuthContext)
+  const draftOwnerId = auth?.user?.id || auth?.user?.email || ''
+  const autoBackupKey = draftOwnerId
+    ? `${WIZARD_AUTO_BACKUP_KEY}:${draftOwnerId}`
+    : WIZARD_AUTO_BACKUP_KEY
 
   const fileInputRef = useRef(null)
   const descriptionRef = useRef(null)
+  const cancelDialogRef = useRef(null)
   const trackedBlobUrlsRef = useRef(new Set())
+  const uploadControllersRef = useRef(new Map())
+  const canceledUploadIdsRef = useRef(new Set())
+  const unmountedRef = useRef(false)
+  const submitLockRef = useRef(false)
+  const baseCityManuallyEditedRef = useRef(false)
 
   const [step, setStep] = useState(1)
   const [stepDirection, setStepDirection] = useState('forward')
@@ -338,15 +422,26 @@ export function CreateEditListingWizardPage() {
 
   const clearAutoBackup = useCallback(() => {
     try {
-      window.sessionStorage?.removeItem(WIZARD_AUTO_BACKUP_KEY)
+      window.sessionStorage?.removeItem(autoBackupKey)
     } catch {
       // Ignore storage access issues
     }
-  }, [])
+  }, [autoBackupKey])
+
+  useModalFocusTrap(showCancelConfirm, cancelDialogRef)
 
   useEffect(() => {
+    unmountedRef.current = false
     const trackedUrls = trackedBlobUrlsRef.current
+    const activeControllers = uploadControllersRef.current
+    const canceledIds = canceledUploadIdsRef.current
     return () => {
+      unmountedRef.current = true
+      activeControllers.forEach((ctrl, photoId) => {
+        canceledIds.add(photoId)
+        ctrl.abort()
+      })
+      activeControllers.clear()
       trackedUrls.forEach((blobUrl) => revokeObjectUrlSafely(blobUrl))
       trackedUrls.clear()
     }
@@ -383,16 +478,22 @@ export function CreateEditListingWizardPage() {
           const resolvedCat = resolveEditCategoriesAndSelection(loadedCats, listing)
           setCategories(resolvedCat.augmentedCategories)
 
-          const mappedPhotos = (listing.images || [])
+          const rawImages = (listing.images || [])
             .filter((imgUrl) => typeof imgUrl === 'string' && imgUrl.trim().length > 0)
-            .map((imgUrl, idx) => ({
-              id: `existing-photo-${idx}`,
-              name: imgUrl.split('/').pop() || `portfolio_${idx + 1}.jpg`,
-              httpsUrl: imgUrl,
-              previewUrl: imgUrl,
-              uploading: false,
-              progress: 100,
-            }))
+            .map((imgUrl) => imgUrl.trim())
+          const coverUrl =
+            typeof listing.coverImageUrl === 'string' ? listing.coverImageUrl.trim() : ''
+          const orderedImages = coverUrl
+            ? [coverUrl, ...rawImages.filter((url) => url !== coverUrl)]
+            : rawImages
+          const mappedPhotos = orderedImages.map((imgUrl, idx) => ({
+            id: `existing-photo-${idx}`,
+            name: imgUrl.split('/').pop() || `portfolio_${idx + 1}.jpg`,
+            httpsUrl: imgUrl,
+            previewUrl: imgUrl,
+            uploading: false,
+            progress: 100,
+          }))
 
           const savedLoc = listing.location || { longitude: 79.8612, latitude: 6.9271 }
           const savedRadius = Number(listing.coverageRadiusKm ?? 15)
@@ -407,6 +508,7 @@ export function CreateEditListingWizardPage() {
             (area) => !baselineAutoSet.has(String(area).trim().toLowerCase()),
           )
 
+          baseCityManuallyEditedRef.current = Boolean(listing.baseCity)
           setManualZones(preservedCustomZones)
           setExcludedAutoZones([])
           setIsDirty(false)
@@ -428,6 +530,7 @@ export function CreateEditListingWizardPage() {
             photos: mappedPhotos,
           })
         } else {
+          baseCityManuallyEditedRef.current = false
           setCategories(loadedCats)
           setEditingListingMeta(null)
           setManualZones([])
@@ -466,10 +569,13 @@ export function CreateEditListingWizardPage() {
           }
 
           try {
-            const rawDraft = window.sessionStorage?.getItem(WIZARD_AUTO_BACKUP_KEY)
+            const rawDraft = window.sessionStorage?.getItem(autoBackupKey)
             if (rawDraft) {
               const parsed = JSON.parse(rawDraft)
+              const ownerMatches =
+                !draftOwnerId || !parsed?.ownerId || parsed.ownerId === draftOwnerId
               const hasContent =
+                ownerMatches &&
                 parsed?.form &&
                 (String(parsed.form.title || '').trim().length > 0 ||
                   String(parsed.form.description || '').trim().length > 0 ||
@@ -502,13 +608,13 @@ export function CreateEditListingWizardPage() {
       active = false
       controller.abort()
     }
-  }, [initRetryTick, isEditMode, listingId, toast])
+  }, [autoBackupKey, draftOwnerId, initRetryTick, isEditMode, listingId, toast])
 
   useEffect(() => {
     if (isEditMode || !isDirty || loadingInit) return
     try {
-      const persistedPhotos = (form.photos || [])
-        .filter((photo) => !photo.uploading && /^https?:\/\//i.test(photo.httpsUrl || ''))
+      const safeBackupPhotos = (form.photos || [])
+        .filter((photo) => !photo.uploading && validateExternalHttpsImageUrl(photo.httpsUrl || '').ok)
         .map((photo) => ({
           id: photo.id,
           name: photo.name,
@@ -519,18 +625,19 @@ export function CreateEditListingWizardPage() {
         }))
 
       const snapshot = {
+        ownerId: draftOwnerId,
         savedAt: new Date().toISOString(),
         step,
         form: {
           ...form,
-          photos: persistedPhotos,
+          photos: safeBackupPhotos,
         },
       }
-      window.sessionStorage?.setItem(WIZARD_AUTO_BACKUP_KEY, JSON.stringify(snapshot))
+      window.sessionStorage?.setItem(autoBackupKey, JSON.stringify(snapshot))
     } catch {
       // Storage quota or unavailable
     }
-  }, [form, isDirty, isEditMode, loadingInit, step])
+  }, [autoBackupKey, draftOwnerId, form, isDirty, isEditMode, loadingInit, step])
 
   useEffect(() => {
     const onKeyDown = (event) => {
@@ -544,10 +651,26 @@ export function CreateEditListingWizardPage() {
 
   const handleResumeSavedDraft = () => {
     if (!recoverableDraft?.form) return
+    const sanitizedPhotos = Array.isArray(recoverableDraft.form.photos)
+      ? recoverableDraft.form.photos
+          .filter((photo) => validateExternalHttpsImageUrl(photo?.httpsUrl || '').ok)
+          .map((photo, idx) => ({
+            id: photo.id || `restored-photo-${idx}`,
+            name: String(photo.name || `portfolio_${idx + 1}.jpg`),
+            httpsUrl: photo.httpsUrl,
+            previewUrl: photo.httpsUrl,
+            uploading: false,
+            progress: 100,
+          }))
+      : []
+    const restoredBaseCity = String(recoverableDraft.form.baseCity || '').trim()
+    if (restoredBaseCity && restoredBaseCity !== 'Colombo 05 (Havelock Town)') {
+      baseCityManuallyEditedRef.current = true
+    }
     setForm((prev) => ({
       ...prev,
       ...recoverableDraft.form,
-      photos: Array.isArray(recoverableDraft.form.photos) ? recoverableDraft.form.photos : [],
+      photos: sanitizedPhotos,
       addOns: Array.isArray(recoverableDraft.form.addOns) ? recoverableDraft.form.addOns : [],
     }))
     if (recoverableDraft.step && Number.isFinite(Number(recoverableDraft.step))) {
@@ -811,6 +934,10 @@ export function CreateEditListingWizardPage() {
         const numericPrice = Number(form.basePrice)
         if (!Number.isFinite(numericPrice) || numericPrice < 100) {
           nextErrors.basePrice = 'Base rate must be at least LKR 100.00.'
+        } else if (numericPrice > MAX_MONETARY_AMOUNT) {
+          nextErrors.basePrice = 'Base rate must not exceed LKR 10,000,000.00.'
+        } else if (!hasAtMostTwoDecimals(form.basePrice)) {
+          nextErrors.basePrice = 'Base rate must have at most 2 decimal places.'
         }
         if (!form.durationMin || Number(form.durationMin) < 15) {
           nextErrors.durationMin = 'Estimated duration must be at least 15 minutes.'
@@ -854,7 +981,9 @@ export function CreateEditListingWizardPage() {
       const nextLocation = matched
         ? { longitude: matched.longitude, latitude: matched.latitude }
         : prev.location
-      const nextBaseCity = prev.baseCity || districtName
+      const nextBaseCity = baseCityManuallyEditedRef.current
+        ? prev.baseCity || districtName
+        : districtName
       const nextAreas = autoSyncZones
         ? applyGeoZoneSync(nextLocation, prev.coverageRadiusKm, districtName, {
             nextExcluded: [],
@@ -969,12 +1098,20 @@ export function CreateEditListingWizardPage() {
 
   const handleMapCoordinateChange = (coords) => {
     setIsDirty(true)
+    const nearest = findNearestSriLankaDistrict(coords.latitude, coords.longitude, provinces)
+    const nearestZone = findNearestSriLankaZone(coords.latitude, coords.longitude)
     setForm((prev) => {
+      const nextDistrict = nearest?.name || prev.district
+      const nextBaseCity = baseCityManuallyEditedRef.current
+        ? prev.baseCity
+        : nearestZone?.name || nextDistrict
       const nextAreas = autoSyncZones
-        ? applyGeoZoneSync(coords, prev.coverageRadiusKm, prev.baseCity || prev.district)
+        ? applyGeoZoneSync(coords, prev.coverageRadiusKm, nextBaseCity || nextDistrict)
         : prev.serviceAreas
       return {
         ...prev,
+        district: nextDistrict,
+        baseCity: nextBaseCity,
         location: coords,
         serviceAreas: nextAreas,
       }
@@ -988,13 +1125,19 @@ export function CreateEditListingWizardPage() {
       })
     }
     setGpsStatus(
-      `Pinned on map: ${coords.latitude.toFixed(4)}° N, ${coords.longitude.toFixed(4)}° E`,
+      `Pinned on map: ${nearestZone?.name ? `${nearestZone.name}, ` : ''}${nearest?.name ? `${nearest.name} · ` : ''}${coords.latitude.toFixed(4)}° N, ${coords.longitude.toFixed(4)}° E`,
     )
   }
 
   const addZoneByName = (rawName) => {
     const cleaned = String(rawName || '').trim()
     if (!cleaned) return false
+    if (cleaned.length > MAX_SERVICE_AREA_LENGTH) {
+      toast.warning(`Service area name must not exceed ${MAX_SERVICE_AREA_LENGTH} characters.`, {
+        title: 'Zone Name Too Long',
+      })
+      return false
+    }
     if (form.serviceAreas.length >= MAX_SERVICE_AREAS) {
       toast.warning(`Maximum ${MAX_SERVICE_AREAS} covered zones allowed.`, { title: 'Limit Reached' })
       return false
@@ -1124,6 +1267,14 @@ export function CreateEditListingWizardPage() {
       setAddOnError('Add-on extra price must be greater than LKR 0.00.')
       return
     }
+    if (price > MAX_MONETARY_AMOUNT) {
+      setAddOnError('Add-on extra price must not exceed LKR 10,000,000.00.')
+      return
+    }
+    if (!hasAtMostTwoDecimals(addOnDraft.extraPrice)) {
+      setAddOnError('Add-on extra price must have at most 2 decimal places.')
+      return
+    }
     if (!Number.isFinite(duration) || duration < 0 || duration > 480) {
       setAddOnError('Add-on extra duration must be between 0 and 480 minutes.')
       return
@@ -1134,13 +1285,16 @@ export function CreateEditListingWizardPage() {
       return
     }
 
+    const existingAddOn = editingAddOnId
+      ? form.addOns.find((item) => item.addOnId === editingAddOnId)
+      : null
     const nextItem = {
       addOnId: editingAddOnId || `ao-${Date.now()}`,
       title,
       description: addOnDraft.description.trim(),
       extraPrice: Number(price.toFixed(2)),
       extraDurationMin: Math.round(duration),
-      active: true,
+      active: existingAddOn ? existingAddOn.active !== false : true,
     }
 
     const updatedList = editingAddOnId
@@ -1180,8 +1334,12 @@ export function CreateEditListingWizardPage() {
     }
 
     const validFiles = []
+    let skippedExcessCount = 0
     for (const file of files) {
-      if (validFiles.length >= remaining) break
+      if (validFiles.length >= remaining) {
+        skippedExcessCount += 1
+        continue
+      }
       if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
         setUploadNotice(`Skipped "${file.name}": Only JPG, PNG, and WEBP formats are allowed.`)
         continue
@@ -1192,6 +1350,12 @@ export function CreateEditListingWizardPage() {
         continue
       }
       validFiles.push(file)
+    }
+
+    if (skippedExcessCount > 0) {
+      setUploadNotice(
+        `Only ${remaining} more photo slot${remaining === 1 ? '' : 's'} available (max ${MAX_IMAGES}); ${skippedExcessCount} extra file${skippedExcessCount === 1 ? ' was' : 's were'} skipped.`,
+      )
     }
 
     if (validFiles.length === 0) return
@@ -1235,9 +1399,15 @@ export function CreateEditListingWizardPage() {
 
     await Promise.all(
       pendingEntries.map(async (entry) => {
+        const uploadController = new AbortController()
+        uploadControllersRef.current.set(entry.tempId, uploadController)
         try {
           const { uploaded } = await uploadListingPhoto(entry.file, {
+            signal: uploadController.signal,
             onProgress: (pct) => {
+              if (unmountedRef.current || canceledUploadIdsRef.current.has(entry.tempId)) {
+                return
+              }
               setForm((prev) => ({
                 ...prev,
                 photos: prev.photos.map((photo) =>
@@ -1247,9 +1417,20 @@ export function CreateEditListingWizardPage() {
             },
           })
 
+          uploadControllersRef.current.delete(entry.tempId)
           if (entry.previewUrl) {
             revokeObjectUrlSafely(entry.previewUrl)
             trackedBlobUrlsRef.current.delete(entry.previewUrl)
+          }
+
+          if (unmountedRef.current || canceledUploadIdsRef.current.has(entry.tempId)) {
+            canceledUploadIdsRef.current.delete(entry.tempId)
+            if (uploaded?.publicId) {
+              deleteListingMedia(uploaded.publicId).catch(() => {
+                // Best-effort cleanup of upload that completed right after user removed/discarded it
+              })
+            }
+            return
           }
 
           setForm((prev) => ({
@@ -1270,9 +1451,18 @@ export function CreateEditListingWizardPage() {
             ),
           }))
         } catch (error) {
+          uploadControllersRef.current.delete(entry.tempId)
           if (entry.previewUrl) {
             revokeObjectUrlSafely(entry.previewUrl)
             trackedBlobUrlsRef.current.delete(entry.previewUrl)
+          }
+          const wasCanceled =
+            unmountedRef.current ||
+            canceledUploadIdsRef.current.has(entry.tempId) ||
+            isListingRequestCanceled(error)
+          canceledUploadIdsRef.current.delete(entry.tempId)
+          if (wasCanceled) {
+            return
           }
           const errMsg = extractListingApiError(
             error,
@@ -1296,21 +1486,22 @@ export function CreateEditListingWizardPage() {
       toast.error('Maximum 8 images allowed per listing.', { title: 'Upload Limit Reached' })
       return
     }
-    if (!/^https?:\/\/.+/i.test(trimmed)) {
-      setUploadNotice('Please enter a valid image link starting with https://.')
+    const check = validateExternalHttpsImageUrl(trimmed)
+    if (!check.ok) {
+      setUploadNotice(check.reason)
       return
     }
-    if (!/\.(jpg|jpeg|png|webp)(\?.*)?$/i.test(trimmed)) {
-      setUploadNotice('Image link must end in .jpg, .jpeg, .png, or .webp.')
+    if (form.photos.some((photo) => (photo.httpsUrl || '').trim() === check.url)) {
+      setUploadNotice('This image URL is already attached to your gallery.')
       return
     }
     updateField('photos', [
       ...form.photos,
       {
         id: `photo-url-${Date.now()}`,
-        name: trimmed.split('/').pop() || 'portfolio-image.jpg',
-        httpsUrl: trimmed,
-        previewUrl: trimmed,
+        name: check.url.split('/').pop()?.split('?')[0] || 'portfolio-image.jpg',
+        httpsUrl: check.url,
+        previewUrl: check.url,
         uploading: false,
         progress: 100,
       },
@@ -1357,12 +1548,21 @@ export function CreateEditListingWizardPage() {
 
   const handleRemovePhoto = (photoId) => {
     const target = form.photos.find((item) => item.id === photoId)
+    const activeController = uploadControllersRef.current.get(photoId)
+    if (activeController || target?.uploading) {
+      canceledUploadIdsRef.current.add(photoId)
+      activeController?.abort()
+      uploadControllersRef.current.delete(photoId)
+    }
     updateField(
       'photos',
       form.photos.filter((item) => item.id !== photoId),
     )
     if (target) {
       cleanupUnsavedSessionMedia([target])
+      if (target.previewUrl) {
+        trackedBlobUrlsRef.current.delete(target.previewUrl)
+      }
     }
   }
 
@@ -1375,6 +1575,11 @@ export function CreateEditListingWizardPage() {
   }
 
   const handleConfirmDiscardAndLeave = () => {
+    uploadControllersRef.current.forEach((ctrl, photoId) => {
+      canceledUploadIdsRef.current.add(photoId)
+      ctrl.abort()
+    })
+    uploadControllersRef.current.clear()
     cleanupUnsavedSessionMedia(form.photos)
     setShowCancelConfirm(false)
     clearAutoBackup()
@@ -1385,7 +1590,11 @@ export function CreateEditListingWizardPage() {
     const imageUrls = persistedPhotos.map((photo) => photo.httpsUrl)
     const rawPrice = Number(form.basePrice)
     const hasValidPrice =
-      String(form.basePrice ?? '').trim() !== '' && Number.isFinite(rawPrice) && rawPrice >= 100
+      String(form.basePrice ?? '').trim() !== '' &&
+      Number.isFinite(rawPrice) &&
+      rawPrice >= 100 &&
+      rawPrice <= MAX_MONETARY_AMOUNT &&
+      hasAtMostTwoDecimals(form.basePrice)
     const normalizedPrice = hasValidPrice
       ? Number(rawPrice.toFixed(2))
       : saveAsDraft
@@ -1428,14 +1637,23 @@ export function CreateEditListingWizardPage() {
   }
 
   const handleSubmitListing = async (saveAsDraft) => {
+    if (submitLockRef.current) return
     setVerificationBlockedMsg('')
-    if (saveAsDraft && !effectiveCategoryId) {
-      setErrors((prev) => ({
-        ...prev,
-        categoryId: 'Select an active service category before saving a draft.',
-      }))
-      goToStep(1)
-      return
+    if (saveAsDraft) {
+      if (anyPhotoUploading) {
+        toast.warning('Please wait for active photo uploads to finish (or remove them) before saving a draft.', {
+          title: 'Upload In Progress',
+        })
+        return
+      }
+      if (!effectiveCategoryId || isSelectedCategoryInactive) {
+        setErrors((prev) => ({
+          ...prev,
+          categoryId: 'Select an active service category before saving a draft.',
+        }))
+        goToStep(1)
+        return
+      }
     }
     if (!saveAsDraft) {
       const s1 = validateStep(1)
@@ -1455,6 +1673,7 @@ export function CreateEditListingWizardPage() {
       }
     }
 
+    submitLockRef.current = true
     setSubmittingMode(saveAsDraft ? 'draft' : 'publish')
     setShowCancelConfirm(false)
     try {
@@ -1499,6 +1718,7 @@ export function CreateEditListingWizardPage() {
         title: 'Submission Failed',
       })
     } finally {
+      submitLockRef.current = false
       setSubmittingMode('')
     }
   }
@@ -1520,8 +1740,26 @@ export function CreateEditListingWizardPage() {
   const isSelectedCategoryInactive =
     selectedPrimaryCategory?.active === false || selectedSubcategory?.active === false
 
+  const durationSelectOptions = useMemo(() => {
+    const currentVal = Number(form.durationMin)
+    if (!Number.isFinite(currentVal) || currentVal < 15) {
+      return DURATION_OPTIONS
+    }
+    if (DURATION_OPTIONS.some((opt) => opt.value === currentVal)) {
+      return DURATION_OPTIONS
+    }
+    return [...DURATION_OPTIONS, { label: `${currentVal} Mins`, value: currentVal }].sort(
+      (a, b) => a.value - b.value,
+    )
+  }, [form.durationMin])
+
+  const activeAddOnsForPreview = useMemo(
+    () => form.addOns.filter((ao) => ao.active !== false),
+    [form.addOns],
+  )
+
   const selectedDurationLabel =
-    DURATION_OPTIONS.find((opt) => opt.value === Number(form.durationMin))?.label ||
+    durationSelectOptions.find((opt) => opt.value === Number(form.durationMin))?.label ||
     `${form.durationMin} Mins`
 
   const trimmedDescriptionLength = form.description.trim().length
@@ -1601,7 +1839,12 @@ export function CreateEditListingWizardPage() {
             <button
               type="button"
               className={styles.outlineBtn}
-              disabled={Boolean(submittingMode) || hasNoActiveCategories}
+              disabled={Boolean(submittingMode) || hasNoActiveCategories || anyPhotoUploading}
+              title={
+                anyPhotoUploading
+                  ? 'Wait for active photo uploads to finish before saving draft'
+                  : undefined
+              }
               onClick={() => handleSubmitListing(true)}
             >
               {submittingMode === 'draft' ? 'Saving Draft...' : 'Save Draft'}
@@ -1783,6 +2026,8 @@ export function CreateEditListingWizardPage() {
                     id="listing-title"
                     type="text"
                     maxLength={120}
+                    aria-invalid={Boolean(errors.title) || undefined}
+                    aria-describedby={errors.title ? 'listing-title-error' : undefined}
                     className={`${styles.textInput} ${
                       errors.title ? `${styles.inputError} ${styles.fieldErrorShake}` : ''
                     }`}
@@ -1791,7 +2036,7 @@ export function CreateEditListingWizardPage() {
                     onChange={(event) => updateField('title', event.target.value)}
                   />
                   {errors.title ? (
-                    <p className={styles.fieldErrorText}>{errors.title}</p>
+                    <p id="listing-title-error" className={styles.fieldErrorText}>{errors.title}</p>
                   ) : (
                     <p className={styles.fieldHelper}>
                       Keep it clear and outcome-driven to attract qualified local customers.
@@ -1818,6 +2063,8 @@ export function CreateEditListingWizardPage() {
                     </label>
                     <select
                       id="primary-category"
+                      aria-invalid={Boolean(errors.categoryId) || undefined}
+                      aria-describedby={errors.categoryId ? 'listing-category-error' : undefined}
                       className={`${styles.selectInput} ${
                         errors.categoryId ? `${styles.inputError} ${styles.fieldErrorShake}` : ''
                       }`}
@@ -1869,7 +2116,9 @@ export function CreateEditListingWizardPage() {
                     </select>
                   </div>
                 </div>
-                {errors.categoryId && <p className={styles.fieldErrorText}>{errors.categoryId}</p>}
+                {errors.categoryId && (
+                  <p id="listing-category-error" className={styles.fieldErrorText}>{errors.categoryId}</p>
+                )}
 
                 {/* Selected Category 3D Icon & Platform Fee Strip */}
                 <div className={styles.selectedCategoryStrip}>
@@ -1972,6 +2221,8 @@ export function CreateEditListingWizardPage() {
                     ref={descriptionRef}
                     rows={5}
                     maxLength={3000}
+                    aria-invalid={Boolean(errors.description) || undefined}
+                    aria-describedby={errors.description ? 'listing-description-error' : undefined}
                     className={`${styles.textareaInput} ${
                       errors.description ? `${styles.inputError} ${styles.fieldErrorShake}` : ''
                     }`}
@@ -2000,7 +2251,9 @@ export function CreateEditListingWizardPage() {
                     </span>
                   </div>
 
-                  {errors.description && <p className={styles.fieldErrorText}>{errors.description}</p>}
+                  {errors.description && (
+                    <p id="listing-description-error" className={styles.fieldErrorText}>{errors.description}</p>
+                  )}
                 </div>
               </section>
             </div>
@@ -2092,6 +2345,8 @@ export function CreateEditListingWizardPage() {
                   id="base-city-input"
                   type="text"
                   maxLength={100}
+                  aria-invalid={Boolean(errors.baseCity) || undefined}
+                  aria-describedby={errors.baseCity ? 'listing-base-city-error' : undefined}
                   className={`${styles.textInput} ${
                     errors.baseCity ? `${styles.inputError} ${styles.fieldErrorShake}` : ''
                   }`}
@@ -2101,9 +2356,14 @@ export function CreateEditListingWizardPage() {
                       : 'e.g. Colombo 05 (Havelock Town)'
                   }
                   value={form.baseCity}
-                  onChange={(event) => updateField('baseCity', event.target.value)}
+                  onChange={(event) => {
+                    baseCityManuallyEditedRef.current = true
+                    updateField('baseCity', event.target.value)
+                  }}
                 />
-                {errors.baseCity && <p className={styles.fieldErrorText}>{errors.baseCity}</p>}
+                {errors.baseCity && (
+                  <p id="listing-base-city-error" className={styles.fieldErrorText}>{errors.baseCity}</p>
+                )}
               </div>
 
               <div className={styles.fieldGroup}>
@@ -2215,6 +2475,7 @@ export function CreateEditListingWizardPage() {
                         <div className={styles.controlsGroup}>
                           <input
                             type="text"
+                            maxLength={MAX_SERVICE_AREA_LENGTH}
                             list="wp03-suburb-suggestions"
                             className={styles.textInput}
                             style={{ flex: 1, minWidth: 160, padding: '7px 10px' }}
@@ -2395,7 +2656,10 @@ export function CreateEditListingWizardPage() {
                         id="base-price"
                         type="number"
                         min={100}
-                        step="50"
+                        max={MAX_MONETARY_AMOUNT}
+                        step="0.01"
+                        aria-invalid={Boolean(errors.basePrice) || undefined}
+                        aria-describedby={errors.basePrice ? 'listing-base-price-error' : undefined}
                         className={styles.currencyInnerInput}
                         value={form.basePrice}
                         onChange={(event) => updateField('basePrice', event.target.value)}
@@ -2403,7 +2667,7 @@ export function CreateEditListingWizardPage() {
                       <span className={styles.currencyAddonRight}>LKR</span>
                     </div>
                     {errors.basePrice ? (
-                      <p className={styles.fieldErrorText}>{errors.basePrice}</p>
+                      <p id="listing-base-price-error" className={styles.fieldErrorText}>{errors.basePrice}</p>
                     ) : (
                       <p className={styles.fieldHelper}>Clients see this as the starting commitment price.</p>
                     )}
@@ -2419,7 +2683,7 @@ export function CreateEditListingWizardPage() {
                       value={form.durationMin}
                       onChange={(event) => updateField('durationMin', Number(event.target.value))}
                     >
-                      {DURATION_OPTIONS.map((opt) => (
+                      {durationSelectOptions.map((opt) => (
                         <option key={opt.value} value={opt.value}>
                           {opt.label}
                         </option>
@@ -2443,11 +2707,11 @@ export function CreateEditListingWizardPage() {
                   </span>
                 </div>
 
-                {form.addOns.length > 0 && (
+                {activeAddOnsForPreview.length > 0 && (
                   <div className={styles.payoutAddOnSimRow}>
                     <span className={styles.fieldHelper}>Test-stack add-ons in preview:</span>
                     <div className={styles.zonesList}>
-                      {form.addOns.map((ao) => {
+                      {activeAddOnsForPreview.map((ao) => {
                         const checked = previewSelectedAddOnIds.includes(ao.addOnId)
                         return (
                           <button
@@ -2512,6 +2776,15 @@ export function CreateEditListingWizardPage() {
                 </div>
                 <span className={styles.addOnsChip}>{form.addOns.length} configured</span>
               </div>
+
+              {screeningResult.flagged && (
+                <div className={styles.policyWarningBanner} role="alert">
+                  <span className={styles.inlineIconText}>
+                    <IconShieldAlert size={16} />
+                    <span>Platform Policy: {screeningResult.reasons[0]}</span>
+                  </span>
+                </div>
+              )}
 
               {form.addOns.map((addOn) => {
                 const isConfirmingDelete = pendingDeleteAddOnId === addOn.addOnId
@@ -2609,7 +2882,9 @@ export function CreateEditListingWizardPage() {
                           <input
                             id="addon-price"
                             type="number"
-                            min={1}
+                            min={0.01}
+                            max={MAX_MONETARY_AMOUNT}
+                            step="0.01"
                             className={styles.textInput}
                             value={addOnDraft.extraPrice}
                             onChange={(event) => setAddOnDraft((p) => ({ ...p, extraPrice: event.target.value }))}
@@ -3233,10 +3508,13 @@ export function CreateEditListingWizardPage() {
           }}
         >
           <div
+            ref={cancelDialogRef}
+            tabIndex={-1}
             className={styles.modalDialog}
             role="dialog"
             aria-modal="true"
             aria-labelledby="discard-wizard-title"
+            aria-describedby="discard-wizard-desc"
           >
             <div className={styles.modalHeader}>
               <div className={styles.modalTitleGroup}>
@@ -3256,13 +3534,14 @@ export function CreateEditListingWizardPage() {
                 type="button"
                 className={styles.ghostBtn}
                 aria-label="Close modal"
+                disabled={Boolean(submittingMode)}
                 onClick={() => setShowCancelConfirm(false)}
               >
                 <IconX size={16} />
               </button>
             </div>
 
-            <p className={styles.modalBodyText}>
+            <p id="discard-wizard-desc" className={styles.modalBodyText}>
               Leaving now will discard your unsaved changes. Would you like to keep editing
               {canSaveAsDraft ? ', save a private draft,' : ''} or discard changes?
             </p>
@@ -3271,6 +3550,7 @@ export function CreateEditListingWizardPage() {
               <button
                 type="button"
                 className={styles.outlineBtn}
+                disabled={Boolean(submittingMode)}
                 onClick={() => setShowCancelConfirm(false)}
               >
                 Keep Editing
@@ -3279,7 +3559,7 @@ export function CreateEditListingWizardPage() {
                 <button
                   type="button"
                   className={styles.primaryBtn}
-                  disabled={Boolean(submittingMode)}
+                  disabled={Boolean(submittingMode) || anyPhotoUploading}
                   onClick={() => handleSubmitListing(true)}
                 >
                   Save Draft
@@ -3288,6 +3568,7 @@ export function CreateEditListingWizardPage() {
               <button
                 type="button"
                 className={styles.dangerBtn}
+                disabled={Boolean(submittingMode)}
                 onClick={handleConfirmDiscardAndLeave}
               >
                 Discard Changes

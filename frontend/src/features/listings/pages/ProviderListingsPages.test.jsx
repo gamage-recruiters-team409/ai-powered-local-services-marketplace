@@ -941,4 +941,202 @@ describe('WP03 Provider Listings Dashboard & 4-Step Wizard UI', () => {
       expect(createCall[1].basePrice).toBeNull()
     })
   })
+
+  it('isolates auto-saved sessionStorage drafts per authenticated user (SR-07) and cleans up deleted in-flight uploads (SR-08)', async () => {
+    // 1. SR-07: Provider A's unsaved draft must NOT appear to Provider B in the same browser tab
+    window.sessionStorage.setItem(
+      'wp03.wizardDraft.new.v1:prov-A',
+      JSON.stringify({
+        ownerId: 'prov-A',
+        savedAt: new Date().toISOString(),
+        step: 1,
+        form: {
+          title: 'Provider A Private Unsaved Draft',
+          description: 'Sensitive private draft details belonging strictly to Provider A account.',
+          baseCity: 'Kandy',
+          photos: [],
+          addOns: [],
+        },
+      }),
+    )
+
+    const renderAsUser = (userId) =>
+      render(
+        <AuthContext.Provider
+          value={{
+            user: { id: userId, role: ROLES.PROVIDER, fullName: `Provider ${userId}` },
+            isAuthenticated: true,
+            isInitializing: false,
+            logout: vi.fn(),
+          }}
+        >
+          <ToastProvider>
+            <MemoryRouter initialEntries={['/provider/listings/new']}>
+              <Routes>
+                <Route path="/provider/listings/new" element={<CreateEditListingWizardPage />} />
+                <Route path="/provider/listings" element={<ProviderListingsDashboardPage />} />
+              </Routes>
+            </MemoryRouter>
+          </ToastProvider>
+        </AuthContext.Provider>,
+      )
+
+    renderAsUser('prov-B')
+    expect(await screen.findByText('Create Service Listing')).toBeTruthy()
+    expect(screen.queryByText(/Provider A Private Unsaved Draft/i)).toBeNull()
+
+    cleanup()
+    renderAsUser('prov-A')
+    expect(await screen.findByText(/Provider A Private Unsaved Draft/i)).toBeTruthy()
+
+    // 2. SR-08: Deleting a photo while its upload is still in flight aborts/cleans up orphaned publicId and blocks Save Draft while uploading
+    cleanup()
+    let resolveUpload
+    const deleteSpy = vi.spyOn(listingHttp, 'delete').mockResolvedValue({ data: {} })
+    const basePost = listingHttp.post.getMockImplementation()
+    vi.spyOn(listingHttp, 'post').mockImplementation((url, payload, config) => {
+      if (url === '/listings/media/upload') {
+        return new Promise((resolve) => {
+          resolveUpload = resolve
+        })
+      }
+      return basePost(url, payload, config)
+    })
+
+    renderWithRouter(['/provider/listings/new'])
+    expect(await screen.findByText('Create Service Listing')).toBeTruthy()
+
+    fireEvent.change(screen.getByLabelText(/Service Title/i), {
+      target: { value: 'Reliable Home Generator Maintenance' },
+    })
+    fireEvent.change(screen.getByLabelText(/Detailed Service Scope/i), {
+      target: {
+        value:
+          'Complete standby generator oil change, load bank test, battery inspection, and safety handover.',
+      },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Continue To Pricing & Add-Ons/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /Continue To Portfolio Media/i }))
+
+    const fileInput = await screen.findByLabelText(/Upload portfolio photos/i)
+    const testPhoto = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])], 'gen.jpg', {
+      type: 'image/jpeg',
+    })
+    fireEvent.change(fileInput, { target: { files: [testPhoto] } })
+
+    expect(await screen.findByText(/Uploading/i)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Save Draft' }).disabled).toBe(true)
+
+    // Delete photo while upload is still pending
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    expect(screen.queryByText('gen.jpg')).toBeNull()
+
+    // Simulate upload resolving right after cancellation -> orphan must be deleted on backend
+    resolveUpload({
+      data: {
+        publicId: 'localserve/service-listings/prov-1/orphaned-upload-1',
+        secureUrl:
+          'https://res.cloudinary.com/demo/image/upload/v1/localserve/service-listings/prov-1/orphaned-upload-1.jpg',
+        fileName: 'gen.jpg',
+        contentType: 'image/jpeg',
+        sizeBytes: 4,
+      },
+    })
+
+    await waitFor(() => {
+      expect(deleteSpy).toHaveBeenCalledWith(
+        '/listings/media',
+        expect.objectContaining({
+          params: { publicId: 'localserve/service-listings/prov-1/orphaned-upload-1' },
+        }),
+      )
+    })
+    expect(screen.queryByText('gen.jpg')).toBeNull()
+  })
+
+  it('preserves non-first coverImageUrl & custom duration in Edit Mode (SR-11), syncs baseCity on district switch, rejects http/localhost URLs (SR-13), and auto-clamps out-of-bounds pagination (SR-12)', async () => {
+    // 1. SR-11: District switch updates default Colombo baseCity automatically
+    renderWithRouter(['/provider/listings/new'])
+    expect(await screen.findByText('Create Service Listing')).toBeTruthy()
+
+    fireEvent.change(screen.getByLabelText(/Base City \/ District/i), {
+      target: { value: 'Kandy' },
+    })
+    expect(screen.getByLabelText(/Dispatch Neighbourhood \/ Base City/i).value).toBe('Kandy')
+
+    // 2. SR-11 + SR-13: Edit Mode preserves non-first coverImageUrl and non-preset durationMin (75 mins), and rejects insecure http:// / localhost URLs
+    cleanup()
+    const baseGet = listingHttp.get.getMockImplementation()
+    vi.spyOn(listingHttp, 'get').mockImplementation(async (url, config) => {
+      if (url === '/listings/lst-custom-edit') {
+        return {
+          data: {
+            ...MOCK_BACKEND_LISTINGS[0],
+            id: 'lst-custom-edit',
+            durationMin: 75,
+            images: [
+              'https://cdn.localserve.lk/listings/first.jpg',
+              'https://cdn.localserve.lk/listings/real-cover.jpg',
+            ],
+            coverImageUrl: 'https://cdn.localserve.lk/listings/real-cover.jpg',
+          },
+        }
+      }
+      return baseGet(url, config)
+    })
+
+    renderWithRouter(['/provider/listings/lst-custom-edit/edit'])
+    expect(await screen.findByText('Edit Service Listing')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /Continue To Pricing & Add-Ons/i }))
+    expect(await screen.findByLabelText(/ESTIMATED SERVICE DURATION/i)).toBeTruthy()
+    expect(screen.getByLabelText(/ESTIMATED SERVICE DURATION/i).value).toBe('75')
+
+    fireEvent.click(screen.getByRole('button', { name: /Continue To Portfolio Media/i }))
+    const photoNames = await screen.findAllByText(/(real-cover|first)\.jpg/)
+    expect(photoNames[0].textContent).toBe('real-cover.jpg')
+
+    // SR-13: Plaintext http:// and localhost image links are rejected
+    const urlInput = screen.getByLabelText(/HTTPS image URL/i)
+    fireEvent.change(urlInput, { target: { value: 'http://cdn.example.com/insecure.jpg' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add URL' }))
+    expect(await screen.findByText(/valid public image link starting with https/i)).toBeTruthy()
+
+    fireEvent.change(urlInput, { target: { value: 'https://localhost/internal.jpg' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add URL' }))
+    expect(await screen.findByText(/valid public image link starting with https/i)).toBeTruthy()
+
+    // 3. SR-12: Out-of-bounds pagination auto-clamps back to valid page without "09 to 08"
+    cleanup()
+    vi.spyOn(listingHttp, 'get').mockImplementation(async (url, config) => {
+      if (url === '/listings/me') {
+        const requestedPage = Number(config?.params?.page ?? 0)
+        if (requestedPage === 1) {
+          return {
+            data: {
+              content: [],
+              totalElements: 1,
+              totalPages: 1,
+              number: 1,
+              size: 8,
+            },
+          }
+        }
+        return {
+          data: {
+            content: [MOCK_BACKEND_LISTINGS[0]],
+            totalElements: 1,
+            totalPages: 1,
+            number: 0,
+            size: 8,
+          },
+        }
+      }
+      return baseGet(url, config)
+    })
+
+    renderWithRouter(['/provider/listings'])
+    expect(await screen.findByText('Emergency Pipe Leak Repair & Waterline Diagnostic')).toBeTruthy()
+    expect(screen.queryByText(/Showing entries:\s*09 to 08/i)).toBeNull()
+  })
 })

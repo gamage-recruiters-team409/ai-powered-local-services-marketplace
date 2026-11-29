@@ -424,7 +424,7 @@
 }
 
 .searchInput {
-  padding: 8px 12px 8px 34px;
+  padding: 8px 30px 8px 34px;
   min-width: 210px;
   border-radius: 9px;
   border: 1px solid #cbd5e1;
@@ -967,6 +967,8 @@
   font-size: 13.5px;
   color: #475569;
   line-height: 1.55;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .archiveInfoCard {
@@ -982,6 +984,7 @@
 
 .archiveInfoRow {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 10px;
 }
@@ -1928,6 +1931,8 @@
   border-radius: 10px;
   background: #f8fafc;
   border: 1px solid #e2e8f0;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .reviewCellHighlight {
@@ -1935,6 +1940,8 @@
   border-radius: 10px;
   background: #f0fdfa;
   border: 1.5px solid #5eead4;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .reviewLabel {
@@ -1951,6 +1958,7 @@
   font-size: 14px;
   font-weight: 700;
   color: #0f172a;
+  overflow-wrap: anywhere;
 }
 
 .reviewValueEmerald {
@@ -2914,15 +2922,15 @@
 
 .tabsSlidingPill {
   position: absolute;
-  top: 4px;
+  top: 0;
   left: 0;
-  height: calc(100% - 8px);
   border-radius: 8px;
   background: #0f766e;
   box-shadow: 0 2px 8px rgba(15, 118, 110, 0.28);
   transition:
     transform 0.28s cubic-bezier(0.22, 1, 0.36, 1),
     width 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    height 0.28s cubic-bezier(0.22, 1, 0.36, 1),
     opacity 0.16s ease;
   pointer-events: none;
   z-index: 1;
@@ -2994,15 +3002,15 @@
 
 .viewTogglePill {
   position: absolute;
-  top: 3px;
+  top: 0;
   left: 0;
-  height: calc(100% - 6px);
   border-radius: 7px;
   background: #ffffff;
   box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
   transition:
     transform 0.25s cubic-bezier(0.22, 1, 0.36, 1),
     width 0.25s cubic-bezier(0.22, 1, 0.36, 1),
+    height 0.25s cubic-bezier(0.22, 1, 0.36, 1),
     opacity 0.15s ease;
   pointer-events: none;
   z-index: 1;
@@ -3298,9 +3306,8 @@
 
 .executionSlidingPill {
   position: absolute;
-  top: 4px;
+  top: 0;
   left: 0;
-  height: calc(100% - 8px);
   border-radius: 8px;
   background: #ffffff;
   border: 1px solid #99f6e4;
@@ -3308,6 +3315,7 @@
   transition:
     transform 0.26s cubic-bezier(0.22, 1, 0.36, 1),
     width 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+    height 0.26s cubic-bezier(0.22, 1, 0.36, 1),
     opacity 0.15s ease;
   pointer-events: none;
   z-index: 1;

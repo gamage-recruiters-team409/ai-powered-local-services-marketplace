@@ -90,6 +90,7 @@ export const DURATION_OPTIONS = Object.freeze([
   { label: '30 Mins', value: 30 },
   { label: '1 Hour', value: 60 },
   { label: '1 - 2 Hours', value: 90 },
+  { label: '2 Hours', value: 120 },
   { label: '2 - 3 Hours', value: 150 },
   { label: 'Half Day (4 Hours)', value: 240 },
   { label: 'Full Day (8 Hours)', value: 480 },

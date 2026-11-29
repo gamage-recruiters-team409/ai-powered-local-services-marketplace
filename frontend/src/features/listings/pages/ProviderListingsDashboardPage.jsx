@@ -26,7 +26,7 @@ import {
   IconWorkshop,
   IconX,
 } from '../components/ListingIcons'
-import { useAnimatedNumber, useSlidingIndicator } from '../hooks/useListingMotion'
+import { useAnimatedNumber, useModalFocusTrap, useSlidingIndicator } from '../hooks/useListingMotion'
 import {
   extractListingApiError,
   extractListingErrorCode,
@@ -99,6 +99,12 @@ export function ProviderListingsDashboardPage() {
   const [busyListingId, setBusyListingId] = useState('')
   const [reloadTick, setReloadTick] = useState(0)
   const hasLoadedOnceRef = useRef(false)
+  const actionLockRef = useRef(false)
+  const pauseDialogRef = useRef(null)
+  const archiveDialogRef = useRef(null)
+
+  useModalFocusTrap(Boolean(pauseTarget), pauseDialogRef)
+  useModalFocusTrap(Boolean(archiveTarget), archiveDialogRef)
 
   useEffect(() => {
     const trimmed = searchInput.trim()
@@ -143,10 +149,20 @@ export function ProviderListingsDashboardPage() {
         ])
 
         if (!active) return
+        const nextContent = listRes.pageData.content || []
+        const nextTotalElements = listRes.pageData.totalElements || 0
+        const nextTotalPages = Math.max(1, listRes.pageData.totalPages || 1)
+
+        if (page > 0 && nextContent.length === 0 && nextTotalElements > 0) {
+          setSummary(summaryRes.summary)
+          setPage(Math.max(0, nextTotalPages - 1))
+          return
+        }
+
         setSummary(summaryRes.summary)
-        setListings(listRes.pageData.content || [])
-        setTotalElements(listRes.pageData.totalElements || 0)
-        setTotalPages(Math.max(1, listRes.pageData.totalPages || 1))
+        setListings(nextContent)
+        setTotalElements(nextTotalElements)
+        setTotalPages(nextTotalPages)
         setUsingFallback(Boolean(listRes.isFallback || summaryRes.isFallback))
         if (!hasLoadedOnceRef.current) {
           hasLoadedOnceRef.current = true
@@ -156,6 +172,9 @@ export function ProviderListingsDashboardPage() {
         if (!active || isListingRequestCanceled(error)) {
           return
         }
+        setListings([])
+        setTotalElements(0)
+        setTotalPages(1)
         setErrorMessage(extractListingApiError(error, 'Failed to load service listings.'))
         if (!hasLoadedOnceRef.current) {
           hasLoadedOnceRef.current = true
@@ -253,7 +272,8 @@ export function ProviderListingsDashboardPage() {
   }
 
   const handleConfirmPause = async () => {
-    if (!pauseTarget) return
+    if (!pauseTarget || actionLockRef.current) return
+    actionLockRef.current = true
     setActionBusy(true)
     setBusyListingId(pauseTarget.id)
     try {
@@ -266,12 +286,15 @@ export function ProviderListingsDashboardPage() {
     } catch (error) {
       toast.error(extractListingApiError(error, 'Unable to pause listing.'), { title: 'Action Failed' })
     } finally {
+      actionLockRef.current = false
       setActionBusy(false)
       setBusyListingId('')
     }
   }
 
   const handleResumeListing = async (listing) => {
+    if (!listing || actionLockRef.current) return
+    actionLockRef.current = true
     setActionBusy(true)
     setBusyListingId(listing.id)
     setVerificationNotice('')
@@ -305,13 +328,15 @@ export function ProviderListingsDashboardPage() {
         toast.error(msg, { title: 'Activation Blocked' })
       }
     } finally {
+      actionLockRef.current = false
       setActionBusy(false)
       setBusyListingId('')
     }
   }
 
   const handleConfirmArchive = async () => {
-    if (!archiveTarget) return
+    if (!archiveTarget || actionLockRef.current) return
+    actionLockRef.current = true
     setActionBusy(true)
     setBusyListingId(archiveTarget.id)
     try {
@@ -327,6 +352,7 @@ export function ProviderListingsDashboardPage() {
     } catch (error) {
       toast.error(extractListingApiError(error, 'Unable to archive listing.'), { title: 'Action Failed' })
     } finally {
+      actionLockRef.current = false
       setActionBusy(false)
       setBusyListingId('')
     }
@@ -338,8 +364,28 @@ export function ProviderListingsDashboardPage() {
     activeTab === 'FLAGGED' || activeTab === 'REJECTED' || activeTab === 'INACTIVE'
   const isPausedOrDraftActive = activeTab === 'PAUSED' || activeTab === 'DRAFT'
 
-  const startEntry = totalElements === 0 ? 0 : page * PAGE_SIZE + 1
-  const endEntry = Math.min(totalElements, page * PAGE_SIZE + listings.length)
+  const endEntry = totalElements === 0 ? 0 : Math.min(totalElements, page * PAGE_SIZE + listings.length)
+  const startEntry = totalElements === 0 ? 0 : Math.min(endEntry, page * PAGE_SIZE + 1)
+
+  const handleTabKeyDown = (event, index) => {
+    const count = filterTabs.length
+    let nextIndex = -1
+    if (event.key === 'ArrowRight') {
+      nextIndex = (index + 1) % count
+    } else if (event.key === 'ArrowLeft') {
+      nextIndex = (index - 1 + count) % count
+    } else if (event.key === 'Home') {
+      nextIndex = 0
+    } else if (event.key === 'End') {
+      nextIndex = count - 1
+    }
+    if (nextIndex === -1) return
+    event.preventDefault()
+    const nextTab = filterTabs[nextIndex]
+    handleSelectTab(nextTab.id)
+    const buttons = tabsRailRef.current?.querySelectorAll('[role="tab"]')
+    buttons?.[nextIndex]?.focus()
+  }
 
   return (
     <div className={styles.pageContainer}>
@@ -492,7 +538,7 @@ export function ProviderListingsDashboardPage() {
             style={tabsIndicatorStyle}
             aria-hidden="true"
           />
-          {filterTabs.map((tab) => {
+          {filterTabs.map((tab, tabIndex) => {
             const isSelected = activeTab === tab.id
             const isZeroMuted = tab.count === 0 && !isSelected && tab.id !== 'ALL'
             return (
@@ -501,11 +547,13 @@ export function ProviderListingsDashboardPage() {
                 data-slide-key={tab.id}
                 type="button"
                 role="tab"
+                tabIndex={isSelected ? 0 : -1}
                 aria-selected={isSelected}
                 className={`${styles.tabBtn} ${isSelected ? styles.tabBtnActive : ''} ${
                   isZeroMuted ? styles.tabBtnMuted : ''
                 }`}
                 onClick={() => handleSelectTab(tab.id)}
+                onKeyDown={(event) => handleTabKeyDown(event, tabIndex)}
               >
                 <span>{tab.text}</span>
                 <span className={`${styles.tabCountBadge} ${isSelected ? styles.tabCountBadgeActive : ''}`}>
@@ -915,6 +963,11 @@ export function ProviderListingsDashboardPage() {
                                 <span className={styles.fieldHelper}>· Admin Category Inactive</span>
                               )}
                             </div>
+                            {isFlaggedOrRejected && (
+                              <div className={styles.fieldHelper} style={{ marginTop: 4 }}>
+                                {formatModerationFeedback(listing.moderationReason, listing.moderationFlags)}
+                              </div>
+                            )}
                           </div>
                         </div>
                       </td>
@@ -1060,6 +1113,8 @@ export function ProviderListingsDashboardPage() {
           }}
         >
           <div
+            ref={pauseDialogRef}
+            tabIndex={-1}
             className={styles.modalDialog}
             role="dialog"
             aria-modal="true"
@@ -1127,6 +1182,8 @@ export function ProviderListingsDashboardPage() {
           }}
         >
           <div
+            ref={archiveDialogRef}
+            tabIndex={-1}
             className={styles.modalDialog}
             role="dialog"
             aria-modal="true"
