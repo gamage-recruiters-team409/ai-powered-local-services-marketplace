@@ -1648,6 +1648,9 @@
 }
 
 .aiSuggestBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   padding: 7px 14px;
   border-radius: 8px;
   border: 1px solid #99f6e4;
@@ -1665,6 +1668,11 @@
 
 .aiSuggestBtn:active:not(:disabled) {
   transform: scale(0.98);
+}
+
+.aiSuggestBtn:focus-visible {
+  outline: 2px solid #0d9488;
+  outline-offset: 2px;
 }
 
 .aiSuggestBtn:disabled {
@@ -3379,12 +3387,6 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-}
-
-.aiSuggestBtn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
 }
 
 .dashedAddBtn {

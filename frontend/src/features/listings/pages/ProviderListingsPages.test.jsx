@@ -341,8 +341,11 @@ describe('WP03 Provider Listings Dashboard & 4-Step Wizard UI', () => {
     fireEvent.click(screen.getByRole('button', { name: /Continue To Pricing & Add-Ons/i }))
     expect(await screen.findByText(/must be at least 50 characters to publish/i)).toBeTruthy()
 
-    // Verify AI Suggest Description button slot remains visible but disabled pending WP01 AI-003, then type clean description (>= 50 chars)
-    expect(screen.getByRole('button', { name: /AI Suggest Description/i }).disabled).toBe(true)
+    // Verify AI Suggest button slot remains visible and disabled pending WP01 AI-003, then type clean description (>= 50 chars)
+    const aiSuggestBtn = screen.getByRole('button', { name: /^AI Suggest$/i })
+    expect(aiSuggestBtn.getAttribute('type')).toBe('button')
+    expect(aiSuggestBtn.getAttribute('data-testid')).toBe('listing-ai-suggest-btn')
+    expect(aiSuggestBtn.disabled).toBe(true)
     fireEvent.change(screen.getByLabelText(/Detailed Service Scope/i), {
       target: {
         value:

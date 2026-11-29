@@ -1780,15 +1780,26 @@ export function CreateEditListingWizardPage() {
                     <span className={styles.sectionNumBadge}>03</span>
                     <h2 className={styles.sectionHeading}>Scope &amp; Deliverables</h2>
                   </div>
-                  {/* Integration slot for WP01 AI-003 (Kalana) Listing Description Assistant */}
+                  {/*
+                   * WP01 AI-003 (Kalana) Integration Slot — AI Listing Suggestion Assistant.
+                   * Intentionally disabled until WP01 merges modules/ai/ and wires the click handler post-merge.
+                   * Available inputs in scope:
+                   *   form.title, selectedPrimaryCategory?.name, selectedSubcategory?.name,
+                   *   form.pricingModel, form.executionModel, form.district, form.baseCity, form.description
+                   * Apply generated suggestions via:
+                   *   updateField('title', generatedTitle) / updateField('description', generatedDescription)
+                   */}
                   <button
+                    id="listing-ai-suggest-btn"
                     type="button"
+                    data-testid="listing-ai-suggest-btn"
                     className={styles.aiSuggestBtn}
                     disabled
-                    title="AI Description Assistant — coming soon"
+                    aria-disabled="true"
+                    title="AI Suggest — coming soon"
                   >
-                    <IconSparkles size={14} />
-                    <span>+ AI Suggest Description</span>
+                    <IconSparkles size={14} aria-hidden="true" />
+                    <span>AI Suggest</span>
                   </button>
                 </div>
 
