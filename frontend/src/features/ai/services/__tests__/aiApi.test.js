@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import apiClient from '../../../../shared/services/apiClient';
-import { summarizeDispute } from '../aiApi';
+import { summarizeDispute, generateListingDescription } from '../aiApi';
 
 vi.mock('../../../../shared/services/apiClient', () => ({
   default: {
@@ -59,6 +59,58 @@ describe('aiApi', () => {
         status: 429,
         code: 'AI_LIMIT_REACHED',
         retryAfterSeconds: 45
+      });
+    });
+  });
+
+  describe('generateListingDescription', () => {
+    it('throws an error if payload or title is missing or blank', async () => {
+      await expect(generateListingDescription()).rejects.toThrow('title is required');
+      await expect(generateListingDescription({})).rejects.toThrow('title is required');
+      await expect(generateListingDescription({ title: '   ' })).rejects.toThrow('title is required');
+    });
+
+    it('calls apiClient.post with /ai/listings/description and returns data', async () => {
+      const payload = {
+        title: 'AC Servicing and Repair',
+        categoryName: 'Appliance Repair',
+        keyPoints: 'Quick service, Colombo',
+        tone: 'PROFESSIONAL',
+        length: 'MEDIUM',
+        regenerate: false
+      };
+
+      const mockResponse = {
+        data: {
+          description: 'Reliable and comprehensive air conditioning repair...',
+          generatedAt: '2026-11-29T10:00:00Z',
+          cached: false,
+          remainingToday: 4,
+          advisory: true,
+          screeningIssues: []
+        }
+      };
+
+      apiClient.post.mockResolvedValueOnce(mockResponse);
+
+      const result = await generateListingDescription(payload);
+
+      expect(apiClient.post).toHaveBeenCalledWith('/ai/listings/description', payload);
+      expect(result).toEqual(mockResponse.data);
+    });
+
+    it('propagates apiClient errors with status, code, and retryAfterSeconds', async () => {
+      const apiError = new Error('Daily limit reached');
+      apiError.status = 429;
+      apiError.code = 'AI_LIMIT_REACHED';
+      apiError.retryAfterSeconds = 60;
+
+      apiClient.post.mockRejectedValueOnce(apiError);
+
+      await expect(generateListingDescription({ title: 'Valid Title' })).rejects.toMatchObject({
+        status: 429,
+        code: 'AI_LIMIT_REACHED',
+        retryAfterSeconds: 60
       });
     });
   });

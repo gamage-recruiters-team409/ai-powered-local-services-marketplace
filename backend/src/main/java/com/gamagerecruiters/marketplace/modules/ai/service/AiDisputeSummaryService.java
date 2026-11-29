@@ -1,9 +1,13 @@
 package com.gamagerecruiters.marketplace.modules.ai.service;
 
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 
 import org.slf4j.Logger;
@@ -28,9 +32,39 @@ import com.gamagerecruiters.marketplace.modules.dispute.service.DisputeService;
 public class AiDisputeSummaryService {
 
     private static final Logger log = LoggerFactory.getLogger(AiDisputeSummaryService.class);
+    public static final String PROMPT_VERSION = "v2";
     private static final int MAX_FREE_TEXT_FIELD_LENGTH = 1500;
     private static final int MAX_OUTPUT_LENGTH = 3000;
     private static final String TRUNCATED_MARKER = " [truncated]";
+
+    private static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH)
+            .withZone(ZoneOffset.UTC);
+
+    private static final Map<String, String> EXPLICIT_LABELS = Map.ofEntries(
+            Map.entry("POOR_QUALITY", "Poor quality"),
+            Map.entry("AWAITING_RESPONSE", "Awaiting response"),
+            Map.entry("SERVICE_NOT_DELIVERED", "Service not delivered"),
+            Map.entry("NO_SHOW", "No show"),
+            Map.entry("PRICING_OR_PAYMENT", "Pricing or payment"),
+            Map.entry("PROPERTY_DAMAGE", "Property damage"),
+            Map.entry("CONDUCT", "Conduct"),
+            Map.entry("OTHER", "Other"),
+            Map.entry("CUSTOMER_BEHAVIOUR", "Customer behaviour"),
+            Map.entry("NON_PAYMENT", "Non-payment"),
+            Map.entry("CUSTOMER", "the customer"),
+            Map.entry("PROVIDER", "the provider"),
+            Map.entry("ADMIN", "an admin"),
+            Map.entry("SYSTEM", "the system"),
+            Map.entry("UNDER_REVIEW", "Under review"),
+            Map.entry("RESOLVED", "Resolved"),
+            Map.entry("APPEALED", "Appealed"),
+            Map.entry("RESOLVED_FINAL", "Resolved final"),
+            Map.entry("CLOSED", "Closed"),
+            Map.entry("OPEN", "Open"),
+            Map.entry("REFUND_FULL", "Refund full"),
+            Map.entry("REFUND_PARTIAL", "Refund partial"),
+            Map.entry("RELEASE_TO_PROVIDER", "Release to provider")
+    );
 
     private final AiGateway aiGateway;
     private final DisputeService disputeService;
@@ -72,8 +106,8 @@ public class AiDisputeSummaryService {
 
         String context = buildContext(data);
 
-        // 3. Compute deterministic hash for caching
-        String promptAndContextHash = AiResultCache.computeHash(input, context);
+        // 3. Compute deterministic hash for caching (including prompt version)
+        String promptAndContextHash = AiResultCache.computeHash(PROMPT_VERSION + ":" + input, context);
 
         // 4. Cache lookup (cache hit returns without consuming quota or invoking gateway)
         Optional<String> cachedContent = aiResultCache.get(AiFeature.DISPUTE_SUMMARY, promptAndContextHash);
@@ -142,9 +176,9 @@ public class AiDisputeSummaryService {
     String buildContext(DisputeAiSummaryData data) {
         StringBuilder sb = new StringBuilder();
         sb.append("Dispute ID: ").append(data.id()).append("\n");
-        sb.append("Status: ").append(data.status()).append("\n");
-        sb.append("Category: ").append(data.category()).append("\n");
-        sb.append("Raised by: ").append(data.raisedBy()).append("\n");
+        sb.append("Status: ").append(humanize(data.status())).append("\n");
+        sb.append("Category: ").append(humanize(data.category())).append("\n");
+        sb.append("Raised by: ").append(humanize(data.raisedBy())).append("\n");
 
         sb.append("Raiser description: ")
                 .append(capText(data.raiserDescription()))
@@ -167,27 +201,24 @@ public class AiDisputeSummaryService {
         }
 
         if (data.decision() != null) {
-            sb.append("Original decision: Action=").append(data.decision().action())
+            sb.append("Original decision: Action=").append(humanize(data.decision().action()))
                     .append(", CustomerRefundPercent=").append(data.decision().customerRefundPercent())
                     .append("%, ProviderPenaltyApplied=").append(data.decision().providerPenaltyApplied())
                     .append("\n");
-        } else {
-            sb.append("Original decision: None\n");
         }
 
-        if (data.appeal() != null) {
-            sb.append("Appeal: Outcome=").append(data.appeal().outcome());
+        if (data.appeal() != null && data.appeal().outcome() != null
+                && data.appeal().outcome() != com.gamagerecruiters.marketplace.modules.dispute.dto.AppealStatus.NOT_AVAILABLE) {
+            sb.append("Appeal: Outcome=").append(humanize(data.appeal().outcome()));
             if (data.appeal().finalDecision() != null) {
-                sb.append(", FinalAction=").append(data.appeal().finalDecision().action())
+                sb.append(", FinalAction=").append(humanize(data.appeal().finalDecision().action()))
                         .append(", FinalCustomerRefundPercent=").append(data.appeal().finalDecision().customerRefundPercent())
                         .append("%, FinalProviderPenaltyApplied=").append(data.appeal().finalDecision().providerPenaltyApplied());
             }
             if (data.appeal().finalStatus() != null) {
-                sb.append(", FinalStatus=").append(data.appeal().finalStatus());
+                sb.append(", FinalStatus=").append(humanize(data.appeal().finalStatus()));
             }
             sb.append("\n");
-        } else {
-            sb.append("Appeal: None\n");
         }
 
         // Timeline history (if context exceeds max, drop oldest history items first)
@@ -222,12 +253,31 @@ public class AiDisputeSummaryService {
         }
         StringBuilder sb = new StringBuilder("Status timeline:\n");
         for (DisputeAiSummaryData.HistoryItem item : history) {
-            sb.append("- ").append(item.status())
-                    .append(" at ").append(item.at())
-                    .append(" by ").append(item.role())
+            String formattedDate = item.at() != null ? DATE_FORMATTER.format(item.at()) : "Unknown date";
+            sb.append("- ").append(humanize(item.status()))
+                    .append(" at ").append(formattedDate)
+                    .append(" by ").append(humanize(item.role()))
                     .append("\n");
         }
         return sb.toString();
+    }
+
+    static String humanize(Object enumObj) {
+        if (enumObj == null) {
+            return "";
+        }
+        String name = enumObj.toString().trim();
+        if (name.isEmpty()) {
+            return "";
+        }
+        if (EXPLICIT_LABELS.containsKey(name)) {
+            return EXPLICIT_LABELS.get(name);
+        }
+        String replaced = name.replace('_', ' ').trim().toLowerCase(Locale.ENGLISH);
+        if (replaced.isEmpty()) {
+            return "";
+        }
+        return Character.toUpperCase(replaced.charAt(0)) + replaced.substring(1);
     }
 
     private static String capText(String text) {

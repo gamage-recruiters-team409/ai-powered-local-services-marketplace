@@ -1,6 +1,7 @@
 package com.gamagerecruiters.marketplace.modules.ai.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -127,10 +128,13 @@ class AiDisputeSummaryServiceTest {
 
         // Context must contain key facts and NO internal emails/phones/ids
         assertTrue(req.context().contains("Dispute ID: disp-100"));
-        assertTrue(req.context().contains("Category: POOR_QUALITY"));
-        assertTrue(req.context().contains("Raised by: CUSTOMER"));
+        assertTrue(req.context().contains("Category: Poor quality"));
+        assertTrue(req.context().contains("Raised by: the customer"));
         assertTrue(req.context().contains("receipt.pdf (PDF)"));
-        assertTrue(req.context().contains("REFUND_PARTIAL"));
+        assertTrue(req.context().contains("Refund partial"));
+        assertFalse(req.context().contains("POOR_QUALITY"));
+        assertFalse(req.context().contains("AWAITING_RESPONSE"));
+        assertFalse(req.context().contains("NOT_AVAILABLE"));
         assertFalse(req.context().contains("@"));
         assertFalse(req.context().contains("+94"));
 
@@ -270,5 +274,47 @@ class AiDisputeSummaryServiceTest {
         assertTrue(context.contains("[truncated]"));
         // Overall context capped within limit
         assertTrue(context.length() <= 8000);
+    }
+
+    @Test
+    @DisplayName("A2 polish: omits original decision and appeal lines when decision is null and appeal outcome is NOT_AVAILABLE")
+    void shouldOmitEmptyDecisionAndAppealLines() {
+        DisputeAiSummaryData data = new DisputeAiSummaryData(
+                DISPUTE_ID,
+                DisputeStatus.AWAITING_RESPONSE,
+                DisputeCategory.SERVICE_NOT_DELIVERED,
+                DisputeAiSummaryData.Side.CUSTOMER,
+                "Service not done",
+                null,
+                List.of(),
+                List.of(new DisputeAiSummaryData.HistoryItem(
+                        DisputeStatus.AWAITING_RESPONSE,
+                        Instant.parse("2026-11-20T10:00:00Z"),
+                        DisputeAiSummaryData.ActorKind.CUSTOMER
+                )),
+                null,
+                new DisputeAiSummaryData.AppealResult(AppealStatus.NOT_AVAILABLE, null, null)
+        );
+
+        String context = service.buildContext(data);
+
+        assertFalse(context.contains("Original decision"));
+        assertFalse(context.contains("Appeal:"));
+        assertFalse(context.contains("NOT_AVAILABLE"));
+        assertTrue(context.contains("Service not delivered"));
+        assertTrue(context.contains("Awaiting response"));
+        assertTrue(context.contains("20 Nov 2026"));
+    }
+
+    @Test
+    @DisplayName("A4 polish: promptVersion changes produce different cache hashes")
+    void shouldProduceDifferentCacheKeyOnPromptVersionChange() {
+        String input = AiPromptTemplates.DISPUTE_SUMMARY_INPUT;
+        String context = "Some context";
+
+        String hashV2 = AiResultCache.computeHash(AiDisputeSummaryService.PROMPT_VERSION + ":" + input, context);
+        String hashV3 = AiResultCache.computeHash("v3:" + input, context);
+
+        assertNotEquals(hashV2, hashV3);
     }
 }

@@ -144,6 +144,50 @@ For local manual testing, `LocalGeminiProviderClient` (`modules/ai/gateway/Local
 
 ---
 
-## 6. Upcoming Features
+## 6. AI-003: Provider Listing Description Assistant
 
-- **AI-003: Provider Listing Description Assistant**: Next in sequence, utilizing the same shared `AiUsageLimiter`, `AiResultCache`, and `AiCooldown` foundation for provider service listings.
+### Overview
+`POST /api/v1/ai/listings/description`
+
+Assists service providers in drafting clear, engaging, and professional service descriptions tailored to the Sri Lankan local services marketplace.
+
+### Security
+- Restricted exclusively to the **`PROVIDER`** role via `@PreAuthorize("hasRole('PROVIDER')")`.
+- `CUSTOMER`, `ADMIN`, `SUPER_ADMIN`, and unauthenticated requests are rejected (HTTP 401 / 403).
+- The authenticated provider identity is obtained solely from `CurrentUser.getUserId()`.
+- **Text suggestion only**: This endpoint never creates, saves, or updates any listing in the database.
+
+### Request Body (`AiListingDescriptionRequest`)
+- `title` (required, max 120 chars, no control characters)
+- `categoryName` (optional, max 100 chars, no control characters)
+- `keyPoints` (optional, max 500 chars, no control characters)
+- `existingDescription` (optional, max 3000 chars, no control characters)
+- `tone` (`AiTone`: `PROFESSIONAL` [default], `CASUAL`, `DIRECT`, `CONFIDENT`)
+- `length` (`AiLength`: `SHORT`, `MEDIUM` [default], `LONG`)
+- `regenerate` (boolean, default `false`)
+
+### Flow, Caching & Anti-Circumvention
+1. **Cache Key Isolation**: Keyed by `featureId:SHA256(PROMPT_VERSION + ":" + providerId + ":" + tone + ":" + length + ":" + prompt, context)`. Two providers with identical inputs receive independent cache entries. Cache TTL is 720 hours (30 days).
+2. **Quota & Cooldown**: Daily quota is 5 generations per provider (UTC day). Cache hits do not consume quota. `regenerate=true` bypasses cache lookup and consumes daily quota. Failed gateway calls automatically release reserved quota.
+3. **Post-Processing**: Output markdown symbols (`#`, `*`, `` ` ``) are stripped and extra blank lines are collapsed. If exceeding 3000 characters, it cuts at the last sentence boundary (`.`, `!`, `?`) before 3000 characters.
+4. **Content Screening**: The post-processed text is screened using `ListingContentScreeningService`. If phone numbers, email addresses, or external messaging/URLs are detected, the generated text is returned with `screeningIssues` populated with descriptive warnings for UI feedback.
+5. **Prompt Injection Defense**: Provider-supplied data is enclosed in untrusted data blocks; prompt instructions mandate that the model ignore user-embedded instructions and write plain paragraphs without fabricating guarantees, prices, or credentials.
+
+### Response Body (`AiListingDescriptionResponse`)
+```json
+{
+  "description": "Professional air conditioning repair and maintenance services in Colombo...",
+  "generatedAt": "2026-11-29T10:00:00Z",
+  "cached": false,
+  "remainingToday": 4,
+  "advisory": true,
+  "screeningIssues": []
+}
+```
+
+### Error Codes
+- `400 AI_INVALID_REQUEST`: Validation errors (blank title, exceeding character caps, control characters) or gateway request errors.
+- `401 UNAUTHORIZED`: Unauthenticated request.
+- `403 ACCESS_DENIED`: Caller does not possess the `PROVIDER` role.
+- `429 AI_LIMIT_REACHED`: Daily quota exhausted (5/day) or cooldown active following a provider 429; includes `Retry-After` header.
+- `503 AI_UNAVAILABLE`: AI gateway service failure, timeout, or unconfigured adapter.
