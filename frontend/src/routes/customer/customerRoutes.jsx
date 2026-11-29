@@ -8,6 +8,8 @@ import ProfilePage from '../../features/customer-account/pages/ProfilePage'
 import SavedAddressesPage from '../../features/customer-account/pages/SavedAddressesPage'
 import SettingsPage from '../../features/customer-account/pages/SettingsPage'
 import NotificationsPage from '../../features/messaging-notifications/pages/NotificationsPage'
+import ConversationsPage from '../../features/messaging-notifications/pages/ConversationsPage'
+import ConversationPage from '../../features/messaging-notifications/pages/ConversationPage'
 import { CustomerGuards } from './CustomerGuards'
 import { CustomerLayoutRoute } from './CustomerLayoutRoute'
 
@@ -36,6 +38,8 @@ export const CUSTOMER_ACCOUNT_ROUTES = [
   { path: '/customer/account/payments', element: <PaymentsPage /> },
   { path: '/customer/account/favorites', element: <FavoritesPage /> },
   { path: '/customer/notifications', element: <NotificationsPage /> },
+  { path: '/customer/messages', element: <ConversationsPage /> },
+  { path: '/customer/messages/:bookingId', element: <ConversationPage /> },
 ]
 
 export const CUSTOMER_PAGE_ROUTES = []
