@@ -347,11 +347,6 @@ export default function AdminAccountsPage() {
         ),
       },
       {
-        key: 'lastActive',
-        header: 'LAST ACTIVE',
-        render: () => <span className={styles.subtle}>—</span>,
-      },
-      {
         key: 'actions',
         header: 'ACTIONS',
         render: (_, r) => (
@@ -389,8 +384,12 @@ export default function AdminAccountsPage() {
     ? (summary.byRole.SUPER_ADMIN || 0) + (summary.byRole.ADMIN || 0)
     : undefined
 
+  const activeCount = summary?.byStatus
+    ? summary.byStatus.ACTIVE ?? 0
+    : undefined
+
   const suspendedCount = summary?.byStatus
-    ? summary.byStatus.SUSPENDED || 0
+    ? summary.byStatus.SUSPENDED ?? 0
     : undefined
 
   const accounts = useMemo(() => result.data?.content || result.data?.items || [], [result.data])
@@ -431,10 +430,13 @@ export default function AdminAccountsPage() {
 
         <article className={styles.summaryCard}>
           <div className={styles.summaryTop}>
-            <p className={styles.summaryLabel}>ACTIVE SESSIONS</p>
+            <p className={styles.summaryLabel}>ACTIVE ADMINS</p>
             <span className={styles.summaryIcon}><Icon name="clock" size={18} /></span>
           </div>
-          <p className={styles.summaryFoot}>Not available yet — requires session tracking</p>
+          <p className={styles.summaryValue}>{activeCount !== undefined ? fmt(activeCount) : '—'}</p>
+          <p className={styles.summaryFoot}>
+            {summary?.total ? `${Math.round(((activeCount || 0) / summary.total) * 100)}% active accounts` : 'Accounts active'}
+          </p>
         </article>
 
         <article className={styles.summaryCard}>

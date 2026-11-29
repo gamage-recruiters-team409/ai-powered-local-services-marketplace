@@ -809,12 +809,20 @@
   border: none !important;
   outline: none !important;
   background: transparent !important;
-  padding: 8px 12px !important;
-  width: 60px !important;
+  padding: 8px 10px !important;
+  min-width: 72px !important;
+  width: auto !important;
   text-align: right !important;
   font-weight: 600 !important;
   color: var(--adm-color-heading) !important;
   box-sizing: border-box;
+  -moz-appearance: textfield;
+}
+
+.inputWithUnit input::-webkit-outer-spin-button,
+.inputWithUnit input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
 }
 
 .unitSuffix {

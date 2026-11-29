@@ -239,6 +239,12 @@ export default function AuditLogPage() {
   const totalEvents = result.data?.totalElements ?? result.data?.total
   const totalPages = result.data?.totalPages ?? 1
   const size = result.data?.size ?? 20
+
+  const activeActorsCount = useMemo(() => {
+    if (!logs || logs.length === 0) return 0
+    const actors = new Set(logs.map((l) => l.actorId).filter(Boolean))
+    return actors.size
+  }, [logs])
   const timezone = useMemo(() => {
     try {
       return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Colombo'
@@ -287,7 +293,8 @@ export default function AuditLogPage() {
             <p className={styles.summaryLabel}>ACTIVE ACTORS</p>
             <span className={styles.summaryIcon}><Icon name="users" size={18} /></span>
           </div>
-          <p className={styles.summaryFoot}>Not available yet — requires aggregation</p>
+          <p className={styles.summaryValue}>{result.loading ? '—' : fmt(activeActorsCount)}</p>
+          <p className={styles.summaryFoot}>Unique actors in current stream</p>
         </article>
 
         <article className={styles.summaryCard}>

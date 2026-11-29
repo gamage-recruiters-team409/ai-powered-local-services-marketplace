@@ -49,12 +49,12 @@ describe('Admin Accounts Page', () => {
     // Real summary counts
     await waitFor(() => {
       expect(screen.getByText('7')).toBeTruthy() // Total admins
+      expect(screen.getByText('6')).toBeTruthy() // Active admins
       expect(screen.getByText('2')).toBeTruthy() // Elevated roles (1 super + 1 admin)
       expect(screen.getByText('1')).toBeTruthy() // Suspended
     })
 
-    // Active sessions has no backend data -> placeholder
-    expect(screen.getByText(/requires session tracking/i)).toBeTruthy()
+    expect(screen.getByText('ACTIVE ADMINS')).toBeTruthy()
   })
 
   it('renders accounts table with real name, email, role, and status chips', async () => {

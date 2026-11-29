@@ -29,10 +29,11 @@ describe('Audit Log Page', () => {
     await waitFor(() => {
       expect(screen.getByText('248')).toBeTruthy() // Total audit events
       expect(screen.getByText('248 Total Events')).toBeTruthy()
+      expect(screen.getByText('ACTIVE ACTORS')).toBeTruthy()
     })
 
     // Unavailable placeholders
-    expect(screen.getAllByText(/requires aggregation/i).length).toBe(2)
+    expect(screen.getAllByText(/requires aggregation/i).length).toBe(1)
   })
 
   it('renders table columns with time, actor, action, entity, and bracketed before/after pills', async () => {
