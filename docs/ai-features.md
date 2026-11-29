@@ -138,7 +138,7 @@ The frontend provides the `DisputeAiSummaryCard` component (`features/ai/compone
 For local manual testing, `LocalGeminiProviderClient` (`modules/ai/gateway/LocalGeminiProviderClient.java`) is available under the Spring profile `local`:
 - Directly invokes Google Gemini REST API (`POST https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent`) using Spring's `RestClient`.
 - Passes the API key strictly via the `x-goog-api-key` HTTP header (never in URLs or query strings).
-- Resolves token caps according to `AiLength` (`SHORT`: 512, `MEDIUM`: 1024, `LONG`: 2048) with low temperature (0.2).
+- Resolves token caps according to `AiLength` (`SHORT`: 4096, `MEDIUM`: 6144, `LONG`: 8192) with low temperature (0.2).
 - Zero-leak logging: Prompts, contexts, API keys, and responses are never written to disk or logs.
 - Maps HTTP 429 responses to rate-limit exceptions triggering `AiCooldown`.
 
