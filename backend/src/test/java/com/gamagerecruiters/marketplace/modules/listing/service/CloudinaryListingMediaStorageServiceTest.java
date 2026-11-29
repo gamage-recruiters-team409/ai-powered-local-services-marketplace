@@ -49,11 +49,14 @@ class CloudinaryListingMediaStorageServiceTest {
         CloudinaryListingMediaStorageService service =
                 new CloudinaryListingMediaStorageService(configuredCloudinary(uploader));
 
+        byte[] validWebp = new byte[]{
+                'R', 'I', 'F', 'F', 0x24, 0x00, 0x00, 0x00, 'W', 'E', 'B', 'P', 0x56, 0x50, 0x38, 0x20
+        };
         MockMultipartFile file = new MockMultipartFile(
                 "file",
                 "ac-wash-photo.webp",
                 "image/webp",
-                new byte[]{1, 2, 3, 4}
+                validWebp
         );
 
         ListingMediaUploadResponse response = service.uploadPortfolioImage("prov-1", file);
@@ -61,7 +64,7 @@ class CloudinaryListingMediaStorageServiceTest {
         assertThat(response.secureUrl()).endsWith(".webp");
         assertThat(response.fileName()).isEqualTo("ac-wash-photo.webp");
         assertThat(response.contentType()).isEqualTo("image/webp");
-        assertThat(response.sizeBytes()).isEqualTo(4L);
+        assertThat(response.sizeBytes()).isEqualTo(validWebp.length);
 
         ListingMediaValidator validator = new ListingMediaValidator();
         assertThat(validator.validate(java.util.List.of(response.secureUrl()), response.secureUrl(), true).images())
@@ -105,6 +108,46 @@ class CloudinaryListingMediaStorageServiceTest {
     }
 
     @Test
+    @DisplayName("CR-3: rejects spoofed Content-Type payloads whose magic bytes do not match JPEG, PNG, or WEBP")
+    void rejectsSpoofedImageSignatures() throws IOException {
+        Uploader uploader = mock(Uploader.class);
+        CloudinaryListingMediaStorageService service =
+                new CloudinaryListingMediaStorageService(configuredCloudinary(uploader));
+
+        MockMultipartFile spoofedJpeg = new MockMultipartFile(
+                "file", "evil.jpg", "image/jpeg", "<html><script>alert(1)</script></html>".getBytes());
+        assertThatThrownBy(() -> service.uploadPortfolioImage("prov-1", spoofedJpeg))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> {
+                    ApiException apiEx = (ApiException) ex;
+                    assertThat(apiEx.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(apiEx.getErrorCode()).isEqualTo("INVALID_FILE_SIGNATURE");
+                });
+
+        MockMultipartFile spoofedPng = new MockMultipartFile(
+                "file", "fake.png", "image/png", new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 0x00});
+        assertThatThrownBy(() -> service.uploadPortfolioImage("prov-1", spoofedPng))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> {
+                    ApiException apiEx = (ApiException) ex;
+                    assertThat(apiEx.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(apiEx.getErrorCode()).isEqualTo("INVALID_FILE_SIGNATURE");
+                });
+
+        MockMultipartFile spoofedWebp = new MockMultipartFile(
+                "file", "fake.webp", "image/webp", new byte[]{'R', 'I', 'F', 'F', 0, 0, 0, 0, 'A', 'V', 'I', ' '});
+        assertThatThrownBy(() -> service.uploadPortfolioImage("prov-1", spoofedWebp))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> {
+                    ApiException apiEx = (ApiException) ex;
+                    assertThat(apiEx.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(apiEx.getErrorCode()).isEqualTo("INVALID_FILE_SIGNATURE");
+                });
+
+        verify(uploader, never()).upload(any(byte[].class), anyMap());
+    }
+
+    @Test
     @DisplayName("Fails gracefully with 503 MEDIA_STORAGE_NOT_CONFIGURED when Cloudinary credentials are empty")
     void failsGracefullyWhenUnconfigured() {
         Cloudinary unconfigured = new Cloudinary(Map.of(
@@ -113,7 +156,8 @@ class CloudinaryListingMediaStorageServiceTest {
                 "api_secret", ""
         ));
         CloudinaryListingMediaStorageService service = new CloudinaryListingMediaStorageService(unconfigured);
-        MockMultipartFile file = new MockMultipartFile("file", "work.jpg", "image/jpeg", new byte[]{1, 2, 3});
+        MockMultipartFile file = new MockMultipartFile(
+                "file", "work.jpg", "image/jpeg", new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0});
 
         assertThatThrownBy(() -> service.uploadPortfolioImage("prov-1", file))
                 .isInstanceOf(ApiException.class)

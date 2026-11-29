@@ -1571,4 +1571,121 @@ class ListingServiceImplTest {
         verify(mediaService).deletePortfolioImageByPublicId(
                 PROVIDER_ID, "localserve/service-listings/provider-1/unsaved-temp");
     }
+
+    @Test
+    @DisplayName("CR-1: filters categoryInactive across all provider listings and sorts by basePrice and live WP08 ratingAvg")
+    void filtersCategoryInactiveAndSortsAcrossFullProviderSet() {
+        @SuppressWarnings("unchecked")
+        ObjectProvider<ListingRatingPort> ratingPortProvider = mock(ObjectProvider.class);
+        ListingRatingPort ratingPort = mock(ListingRatingPort.class);
+        when(ratingPortProvider.getIfAvailable()).thenReturn(ratingPort);
+
+        ListingServiceImpl ratedService = new ListingServiceImpl(
+                listingRepository,
+                new ListingMapper(),
+                new ListingMediaValidator(),
+                new ListingContentScreeningService(),
+                providerEligibilityChecker,
+                new SriLankaDistrictGeoService(districtCatalog),
+                categoryLookupPortProvider,
+                rateLimitServiceProvider,
+                mongoTemplate,
+                ratingPortProvider
+        );
+
+        ServiceListing lowRatedExpensive = persistedListing("lst-1", ListingStatus.ACTIVE);
+        lowRatedExpensive.setCategoryId(SUB_CAT_ID);
+        lowRatedExpensive.setBasePrice(new BigDecimal("5000.00"));
+        lowRatedExpensive.setRatingAvg(0.0);
+
+        ServiceListing highRatedCheap = persistedListing("lst-2", ListingStatus.ACTIVE);
+        highRatedCheap.setCategoryId(SUB_CAT_ID);
+        highRatedCheap.setBasePrice(new BigDecimal("1800.00"));
+        highRatedCheap.setRatingAvg(0.0);
+
+        ServiceListing inactiveCategoryListing = persistedListing("lst-3", ListingStatus.ACTIVE);
+        inactiveCategoryListing.setCategoryId("cat-inactive");
+        inactiveCategoryListing.setBasePrice(new BigDecimal("3200.00"));
+        inactiveCategoryListing.setRatingAvg(0.0);
+
+        stubActiveCategoryHierarchy();
+        when(categoryLookupPort.findById("cat-inactive"))
+                .thenReturn(Optional.of(new CategorySnapshot("cat-inactive", "Retired Trade", null, false, new BigDecimal("0.10"))));
+        when(listingRepository.findByProviderIdOrderByUpdatedAtDesc(PROVIDER_ID))
+                .thenReturn(List.of(lowRatedExpensive, highRatedCheap, inactiveCategoryListing));
+        when(ratingPort.findListingRating("lst-1")).thenReturn(Optional.of(new ListingRatingSnapshot(3.5, 4)));
+        when(ratingPort.findListingRating("lst-2")).thenReturn(Optional.of(new ListingRatingSnapshot(4.9, 22)));
+        when(ratingPort.findListingRating("lst-3")).thenReturn(Optional.of(new ListingRatingSnapshot(4.2, 8)));
+
+        // categoryInactive=true finds lst-3 even when page size is 1 (would have been missed by page-0 client filtering)
+        Page<ListingSummaryResponse> inactivePage = ratedService.getMyListings(
+                PROVIDER_ID, null, null, true, PageRequest.of(0, 1));
+        assertThat(inactivePage.getTotalElements()).isEqualTo(1);
+        assertThat(inactivePage.getContent()).extracting(ListingSummaryResponse::id).containsExactly("lst-3");
+        assertThat(inactivePage.getContent().get(0).categoryActive()).isFalse();
+
+        // basePrice ASC sorts across the full provider set
+        Page<ListingSummaryResponse> byPriceAsc = ratedService.getMyListings(
+                PROVIDER_ID,
+                null,
+                null,
+                null,
+                PageRequest.of(0, 3, org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.ASC, "basePrice"))
+        );
+        assertThat(byPriceAsc.getContent()).extracting(ListingSummaryResponse::id)
+                .containsExactly("lst-2", "lst-3", "lst-1");
+
+        // ratingAvg DESC sorts using live WP08 ReviewRatingFacade scores even though stored ServiceListing.ratingAvg is 0.0
+        Page<ListingSummaryResponse> byLiveRating = ratedService.getMyListings(
+                PROVIDER_ID,
+                null,
+                null,
+                null,
+                PageRequest.of(0, 3, org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "ratingAvg"))
+        );
+        assertThat(byLiveRating.getContent()).extracting(ListingSummaryResponse::id)
+                .containsExactly("lst-2", "lst-3", "lst-1");
+        assertThat(byLiveRating.getContent().get(0).ratingAvg()).isEqualTo(4.9);
+    }
+
+    @Test
+    @DisplayName("CR-3: uploadListingMedia enforces active provider eligibility, rate limit, and delegates to storage service")
+    void uploadListingMediaEnforcesEligibilityAndRateLimit() {
+        @SuppressWarnings("unchecked")
+        ObjectProvider<ListingMediaUploadService> mediaProvider = mock(ObjectProvider.class);
+        ListingMediaUploadService mediaService = mock(ListingMediaUploadService.class);
+        when(mediaProvider.getIfAvailable()).thenReturn(mediaService);
+
+        ListingServiceImpl mediaAwareService = new ListingServiceImpl(
+                listingRepository,
+                new ListingMapper(),
+                new ListingMediaValidator(),
+                new ListingContentScreeningService(),
+                providerEligibilityChecker,
+                new SriLankaDistrictGeoService(districtCatalog),
+                categoryLookupPortProvider,
+                rateLimitServiceProvider,
+                mongoTemplate,
+                null,
+                mediaProvider
+        );
+
+        org.springframework.mock.web.MockMultipartFile photo = new org.springframework.mock.web.MockMultipartFile(
+                "file", "work.jpg", "image/jpeg", new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0});
+        com.gamagerecruiters.marketplace.modules.listing.dto.ListingMediaUploadResponse expected =
+                new com.gamagerecruiters.marketplace.modules.listing.dto.ListingMediaUploadResponse(
+                        "localserve/service-listings/provider-1/img-1",
+                        "https://res.cloudinary.com/demo/image/upload/v1/localserve/service-listings/provider-1/img-1.jpg",
+                        "work.jpg",
+                        "image/jpeg",
+                        4L
+                );
+        when(mediaService.uploadPortfolioImage(PROVIDER_ID, photo)).thenReturn(expected);
+
+        com.gamagerecruiters.marketplace.modules.listing.dto.ListingMediaUploadResponse actual =
+                mediaAwareService.uploadListingMedia(PROVIDER_ID, photo);
+        assertThat(actual).isEqualTo(expected);
+        verify(providerEligibilityChecker).assertEligibleToManageListing(PROVIDER_ID, false);
+        verify(mediaService).uploadPortfolioImage(PROVIDER_ID, photo);
+    }
 }

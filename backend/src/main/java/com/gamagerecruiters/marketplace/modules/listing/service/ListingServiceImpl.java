@@ -5,10 +5,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -27,6 +29,7 @@ import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
+import org.springframework.web.multipart.MultipartFile;
 
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
 import com.gamagerecruiters.marketplace.common.exception.ResourceConflictException;
@@ -45,6 +48,7 @@ import com.gamagerecruiters.marketplace.modules.listing.dto.AddOnItemRequest;
 import com.gamagerecruiters.marketplace.modules.listing.dto.AddOnItemResponse;
 import com.gamagerecruiters.marketplace.modules.listing.dto.CreateListingRequest;
 import com.gamagerecruiters.marketplace.modules.listing.dto.GeoPointDto;
+import com.gamagerecruiters.marketplace.modules.listing.dto.ListingMediaUploadResponse;
 import com.gamagerecruiters.marketplace.modules.listing.dto.ListingModerationRequest;
 import com.gamagerecruiters.marketplace.modules.listing.dto.ListingResponse;
 import com.gamagerecruiters.marketplace.modules.listing.dto.ListingSummaryResponse;
@@ -70,6 +74,9 @@ public class ListingServiceImpl implements ListingService {
     private static final String BUCKET_LISTING_CREATE = "listing-create";
     private static final int CREATE_RATE_LIMIT_MAX_REQUESTS = 20;
     private static final Duration CREATE_RATE_LIMIT_WINDOW = Duration.ofMinutes(15);
+    private static final String BUCKET_LISTING_MEDIA_UPLOAD = "listing-media-upload";
+    private static final int MEDIA_UPLOAD_RATE_LIMIT_MAX_REQUESTS = 30;
+    private static final Duration MEDIA_UPLOAD_RATE_LIMIT_WINDOW = Duration.ofMinutes(15);
     private static final Sort RECOMMENDED_LISTING_SORT =
             Sort.by(Sort.Order.desc("updatedAt"), Sort.Order.asc("id"));
 
@@ -265,27 +272,122 @@ public class ListingServiceImpl implements ListingService {
             String search,
             Pageable pageable
     ) {
+        return getMyListings(providerUserId, status, search, null, pageable);
+    }
+
+    @Override
+    public Page<ListingSummaryResponse> getMyListings(
+            String providerUserId,
+            ListingStatus status,
+            String search,
+            Boolean categoryInactive,
+            Pageable pageable
+    ) {
         if (providerUserId == null || providerUserId.isBlank()) {
             throw new AccessDeniedException("Authentication is required to view your listings");
         }
         String trimmedSearch = search == null ? "" : search.trim();
+        Pageable effectivePageable = pageable == null ? PageRequest.of(0, 20) : pageable;
+
+        if (categoryInactive != null || requiresComputedSort(effectivePageable.getSort())) {
+            List<ServiceListing> all = listingRepository.findByProviderIdOrderByUpdatedAtDesc(providerUserId);
+            String searchLower = trimmedSearch.toLowerCase(Locale.ROOT);
+            List<ServiceListing> filtered = all == null ? List.of() : all.stream()
+                    .filter(item -> status == null || item.getStatus() == status)
+                    .filter(item -> searchLower.isEmpty()
+                            || (item.getTitle() != null && item.getTitle().toLowerCase(Locale.ROOT).contains(searchLower)))
+                    .toList();
+
+            Map<String, CategorySnapshot> categories = resolveEffectiveCategoriesForPage(filtered);
+            Map<String, ListingRatingSnapshot> ratings = resolveEffectiveRatingsForPage(filtered);
+
+            List<ListingSummaryResponse> mapped = new ArrayList<>();
+            for (ServiceListing item : filtered) {
+                ListingSummaryResponse summary = listingMapper.toSummaryResponse(
+                        item, categories.get(item.getCategoryId()), true, ratings.get(item.getId()));
+                if (categoryInactive != null && summary.categoryActive() == categoryInactive) {
+                    continue;
+                }
+                mapped.add(summary);
+            }
+
+            mapped.sort(buildSummaryComparator(effectivePageable.getSort()));
+            int total = mapped.size();
+            int fromIndex = (int) Math.min((long) effectivePageable.getPageNumber() * effectivePageable.getPageSize(), total);
+            int toIndex = Math.min(fromIndex + effectivePageable.getPageSize(), total);
+            return new PageImpl<>(mapped.subList(fromIndex, toIndex), effectivePageable, total);
+        }
+
         Page<ServiceListing> page;
         if (trimmedSearch.isEmpty()) {
             page = status == null
-                    ? listingRepository.findByProviderIdOrderByUpdatedAtDesc(providerUserId, pageable)
-                    : listingRepository.findByProviderIdAndStatusOrderByUpdatedAtDesc(providerUserId, status, pageable);
+                    ? listingRepository.findByProviderIdOrderByUpdatedAtDesc(providerUserId, effectivePageable)
+                    : listingRepository.findByProviderIdAndStatusOrderByUpdatedAtDesc(providerUserId, status, effectivePageable);
         } else {
             page = status == null
                     ? listingRepository.findByProviderIdAndTitleContainingIgnoreCaseOrderByUpdatedAtDesc(
-                            providerUserId, trimmedSearch, pageable)
+                            providerUserId, trimmedSearch, effectivePageable)
                     : listingRepository.findByProviderIdAndStatusAndTitleContainingIgnoreCaseOrderByUpdatedAtDesc(
-                            providerUserId, status, trimmedSearch, pageable);
+                            providerUserId, status, trimmedSearch, effectivePageable);
         }
 
         Map<String, CategorySnapshot> categories = resolveEffectiveCategoriesForPage(page.getContent());
         Map<String, ListingRatingSnapshot> ratings = resolveEffectiveRatingsForPage(page.getContent());
         return page.map(item -> listingMapper.toSummaryResponse(
                 item, categories.get(item.getCategoryId()), true, ratings.get(item.getId())));
+    }
+
+    private boolean requiresComputedSort(Sort sort) {
+        if (sort == null || sort.isUnsorted()) {
+            return false;
+        }
+        for (Sort.Order order : sort) {
+            String property = order.getProperty();
+            boolean isDefaultUpdatedDesc = "updatedAt".equals(property) && order.isDescending();
+            if (!isDefaultUpdatedDesc) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Comparator<ListingSummaryResponse> buildSummaryComparator(Sort sort) {
+        Comparator<ListingSummaryResponse> fallbackRecency = Comparator.comparing(
+                ListingSummaryResponse::updatedAt,
+                Comparator.nullsLast(Comparator.reverseOrder())
+        );
+        if (sort == null || sort.isUnsorted()) {
+            return fallbackRecency;
+        }
+
+        Comparator<ListingSummaryResponse> combined = null;
+        for (Sort.Order order : sort) {
+            Comparator<ListingSummaryResponse> step = switch (order.getProperty()) {
+                case "basePrice" -> Comparator.comparing(
+                        ListingSummaryResponse::basePrice,
+                        order.isAscending()
+                                ? Comparator.nullsLast(Comparator.naturalOrder())
+                                : Comparator.nullsLast(Comparator.reverseOrder())
+                );
+                case "ratingAvg" -> {
+                    Comparator<ListingSummaryResponse> avgCmp = order.isAscending()
+                            ? Comparator.comparingDouble(ListingSummaryResponse::ratingAvg)
+                            : Comparator.comparingDouble(ListingSummaryResponse::ratingAvg).reversed();
+                    yield avgCmp.thenComparing(
+                            Comparator.comparingInt(ListingSummaryResponse::ratingCount).reversed()
+                    );
+                }
+                case "updatedAt" -> Comparator.comparing(
+                        ListingSummaryResponse::updatedAt,
+                        order.isAscending()
+                                ? Comparator.nullsLast(Comparator.naturalOrder())
+                                : Comparator.nullsLast(Comparator.reverseOrder())
+                );
+                default -> fallbackRecency;
+            };
+            combined = combined == null ? step : combined.thenComparing(step);
+        }
+        return combined == null ? fallbackRecency : combined.thenComparing(fallbackRecency);
     }
 
     @Override
@@ -746,6 +848,24 @@ public class ListingServiceImpl implements ListingService {
     }
 
     @Override
+    public ListingMediaUploadResponse uploadListingMedia(String providerUserId, MultipartFile file) {
+        providerEligibilityChecker.assertEligibleToManageListing(providerUserId, false);
+        checkMediaUploadRateLimit(providerUserId);
+
+        ListingMediaUploadService mediaService = mediaUploadServiceProvider == null
+                ? null
+                : mediaUploadServiceProvider.getIfAvailable();
+        if (mediaService == null) {
+            throw new ApiException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "MEDIA_STORAGE_NOT_CONFIGURED",
+                    "Direct cloud image upload is not available. Paste an HTTPS image URL instead."
+            );
+        }
+        return mediaService.uploadPortfolioImage(providerUserId, file);
+    }
+
+    @Override
     public void deleteUnusedListingMedia(String providerUserId, String publicId) {
         if (providerUserId == null || providerUserId.isBlank()) {
             throw new AccessDeniedException("Authentication is required to delete listing media");
@@ -951,6 +1071,21 @@ public class ListingServiceImpl implements ListingService {
                     providerUserId,
                     CREATE_RATE_LIMIT_MAX_REQUESTS,
                     CREATE_RATE_LIMIT_WINDOW
+            );
+        }
+    }
+
+    private void checkMediaUploadRateLimit(String providerUserId) {
+        if (rateLimitServiceProvider == null) {
+            return;
+        }
+        RateLimitService rateLimitService = rateLimitServiceProvider.getIfAvailable();
+        if (rateLimitService != null) {
+            rateLimitService.check(
+                    BUCKET_LISTING_MEDIA_UPLOAD,
+                    providerUserId,
+                    MEDIA_UPLOAD_RATE_LIMIT_MAX_REQUESTS,
+                    MEDIA_UPLOAD_RATE_LIMIT_WINDOW
             );
         }
     }

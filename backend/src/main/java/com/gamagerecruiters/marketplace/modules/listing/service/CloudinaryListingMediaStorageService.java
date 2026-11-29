@@ -111,6 +111,22 @@ public class CloudinaryListingMediaStorageService implements ListingMediaUploadS
             );
         }
 
+        if (fileBytes == null || fileBytes.length == 0) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_MEDIA_FILE",
+                    "Portfolio image file is required"
+            );
+        }
+
+        if (!matchesImageMagicBytes(normalizedContentType, fileBytes)) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_FILE_SIGNATURE",
+                    "Uploaded file content does not match the declared image format"
+            );
+        }
+
         String safeProviderId = providerUserId.trim().replaceAll("[^A-Za-z0-9_-]", "_");
         String publicId = UUID.randomUUID().toString();
         String targetFormat = resolveFormatExtension(normalizedContentType);
@@ -322,6 +338,40 @@ public class CloudinaryListingMediaStorageService implements ListingMediaUploadS
 
     private boolean hasText(String value) {
         return value != null && !value.trim().isEmpty();
+    }
+
+    private boolean matchesImageMagicBytes(String contentType, byte[] bytes) {
+        return switch (contentType) {
+            case "image/jpeg" -> isJpegSignature(bytes);
+            case "image/png" -> isPngSignature(bytes);
+            case "image/webp" -> isWebpSignature(bytes);
+            default -> false;
+        };
+    }
+
+    private boolean isJpegSignature(byte[] bytes) {
+        return bytes != null && bytes.length >= 3
+                && (bytes[0] & 0xFF) == 0xFF
+                && (bytes[1] & 0xFF) == 0xD8
+                && (bytes[2] & 0xFF) == 0xFF;
+    }
+
+    private boolean isPngSignature(byte[] bytes) {
+        return bytes != null && bytes.length >= 8
+                && (bytes[0] & 0xFF) == 0x89
+                && (bytes[1] & 0xFF) == 0x50
+                && (bytes[2] & 0xFF) == 0x4E
+                && (bytes[3] & 0xFF) == 0x47
+                && (bytes[4] & 0xFF) == 0x0D
+                && (bytes[5] & 0xFF) == 0x0A
+                && (bytes[6] & 0xFF) == 0x1A
+                && (bytes[7] & 0xFF) == 0x0A;
+    }
+
+    private boolean isWebpSignature(byte[] bytes) {
+        return bytes != null && bytes.length >= 12
+                && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F'
+                && bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P';
     }
 
     private String resolveFormatExtension(String contentType) {

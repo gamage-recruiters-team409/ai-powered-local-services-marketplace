@@ -3,8 +3,6 @@ package com.gamagerecruiters.marketplace.modules.listing.controller;
 import java.net.URI;
 import java.util.List;
 
-import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
@@ -27,7 +25,6 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 
-import com.gamagerecruiters.marketplace.common.exception.ApiException;
 import com.gamagerecruiters.marketplace.common.util.ApiPaths;
 import com.gamagerecruiters.marketplace.modules.auth.security.CurrentUser;
 import com.gamagerecruiters.marketplace.modules.listing.domain.ListingStatus;
@@ -39,7 +36,6 @@ import com.gamagerecruiters.marketplace.modules.listing.dto.ProviderListingDashb
 import com.gamagerecruiters.marketplace.modules.listing.dto.ProvinceGeoDto;
 import com.gamagerecruiters.marketplace.modules.listing.dto.UpdateListingRequest;
 import com.gamagerecruiters.marketplace.modules.listing.dto.UpdateListingStatusRequest;
-import com.gamagerecruiters.marketplace.modules.listing.service.ListingMediaUploadService;
 import com.gamagerecruiters.marketplace.modules.listing.service.ListingService;
 
 import jakarta.validation.Valid;
@@ -57,19 +53,9 @@ import jakarta.validation.Valid;
 public class ListingController {
 
     private final ListingService listingService;
-    private final ObjectProvider<ListingMediaUploadService> mediaUploadServiceProvider;
 
     public ListingController(ListingService listingService) {
-        this(listingService, null);
-    }
-
-    @Autowired
-    public ListingController(
-            ListingService listingService,
-            ObjectProvider<ListingMediaUploadService> mediaUploadServiceProvider
-    ) {
         this.listingService = listingService;
-        this.mediaUploadServiceProvider = mediaUploadServiceProvider;
     }
 
     @PostMapping(path = "/media/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -77,17 +63,7 @@ public class ListingController {
     public ResponseEntity<ListingMediaUploadResponse> uploadListingMedia(
             @RequestPart("file") MultipartFile file
     ) {
-        ListingMediaUploadService uploadService = mediaUploadServiceProvider == null
-                ? null
-                : mediaUploadServiceProvider.getIfAvailable();
-        if (uploadService == null) {
-            throw new ApiException(
-                    HttpStatus.SERVICE_UNAVAILABLE,
-                    "MEDIA_STORAGE_NOT_CONFIGURED",
-                    "Direct cloud image upload is not available. Paste an HTTPS image URL instead."
-            );
-        }
-        ListingMediaUploadResponse uploaded = uploadService.uploadPortfolioImage(CurrentUser.getUserId(), file);
+        ListingMediaUploadResponse uploaded = listingService.uploadListingMedia(CurrentUser.getUserId(), file);
         return ResponseEntity.status(HttpStatus.CREATED).body(uploaded);
     }
 
@@ -114,8 +90,13 @@ public class ListingController {
     public ResponseEntity<Page<ListingSummaryResponse>> getMyListings(
             @RequestParam(required = false) ListingStatus status,
             @RequestParam(required = false) String search,
+            @RequestParam(required = false) Boolean categoryInactive,
             @PageableDefault(size = 20, sort = "updatedAt", direction = Sort.Direction.DESC) Pageable pageable
     ) {
+        if (categoryInactive != null) {
+            return ResponseEntity.ok(
+                    listingService.getMyListings(CurrentUser.getUserId(), status, search, categoryInactive, pageable));
+        }
         return ResponseEntity.ok(listingService.getMyListings(CurrentUser.getUserId(), status, search, pageable));
     }
 

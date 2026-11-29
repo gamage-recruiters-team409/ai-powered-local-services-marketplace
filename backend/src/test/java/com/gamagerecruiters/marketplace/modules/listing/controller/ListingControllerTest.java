@@ -56,7 +56,6 @@ import com.gamagerecruiters.marketplace.modules.listing.dto.ListingResponse;
 import com.gamagerecruiters.marketplace.modules.listing.dto.ListingSummaryResponse;
 import com.gamagerecruiters.marketplace.modules.listing.dto.ProviderListingDashboardSummaryResponse;
 import com.gamagerecruiters.marketplace.modules.listing.dto.ProvinceGeoDto;
-import com.gamagerecruiters.marketplace.modules.listing.service.ListingMediaUploadService;
 import com.gamagerecruiters.marketplace.modules.listing.service.ListingService;
 
 @WebMvcTest(ListingController.class)
@@ -85,9 +84,6 @@ class ListingControllerTest {
 
     @MockitoBean
     private ListingService listingService;
-
-    @MockitoBean
-    private ListingMediaUploadService listingMediaUploadService;
 
     private void mockUser(String token, String userId, Role role) {
         when(tokenService.validateToken(token)).thenReturn(true);
@@ -442,7 +438,7 @@ class ListingControllerTest {
                 .andExpect(jsonPath("$.error").value("ACCESS_DENIED"));
 
         mockUser(PROVIDER_TOKEN, "provider-1", Role.PROVIDER);
-        when(listingMediaUploadService.uploadPortfolioImage(eq("provider-1"), any()))
+        when(listingService.uploadListingMedia(eq("provider-1"), any()))
                 .thenReturn(new ListingMediaUploadResponse(
                         "localserve/service-listings/provider-1/img-1",
                         "https://res.cloudinary.com/demo/image/upload/v1/localserve/service-listings/provider-1/img-1.jpg",
@@ -465,7 +461,7 @@ class ListingControllerTest {
                 "application/octet-stream",
                 new byte[]{1, 2}
         );
-        when(listingMediaUploadService.uploadPortfolioImage(eq("provider-1"), any()))
+        when(listingService.uploadListingMedia(eq("provider-1"), any()))
                 .thenThrow(new ApiException(
                         HttpStatus.BAD_REQUEST,
                         "UNSUPPORTED_IMAGE_FORMAT",
@@ -477,6 +473,27 @@ class ListingControllerTest {
                         .header("Authorization", "Bearer " + PROVIDER_TOKEN))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error").value("UNSUPPORTED_IMAGE_FORMAT"));
+
+        when(listingService.uploadListingMedia(eq("provider-1"), any()))
+                .thenThrow(new RateLimitExceededException(60));
+        mockMvc.perform(multipart(BASE + "/media/upload")
+                        .file(validFile)
+                        .header("Authorization", "Bearer " + PROVIDER_TOKEN))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.error").value("RATE_LIMITED"));
+    }
+
+    @Test
+    @DisplayName("CR-1: GET /api/v1/listings/me forwards categoryInactive filter and sort parameters")
+    void getMyListingsForwardsCategoryInactiveFilter() throws Exception {
+        mockUser(PROVIDER_TOKEN, "provider-1", Role.PROVIDER);
+        when(listingService.getMyListings(eq("provider-1"), eq(null), eq(null), eq(true), any()))
+                .thenReturn(new PageImpl<>(List.of(), PageRequest.of(0, 8), 0));
+
+        mockMvc.perform(get(BASE + "/me?categoryInactive=true&page=0&size=8&sort=ratingAvg,desc")
+                        .header("Authorization", "Bearer " + PROVIDER_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(0));
     }
 
     @Test
