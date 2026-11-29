@@ -32,7 +32,6 @@ import {
   DURATION_OPTIONS,
   extractListingApiError,
   extractListingErrorCode,
-  FALLBACK_CATEGORIES,
   findNearestSriLankaDistrict,
   formatModerationFeedback,
   getDistrictLocations,
@@ -151,8 +150,8 @@ function getSubcategories(rootCategory) {
 function createInitialFormState() {
   return {
     title: '',
-    primaryCategoryId: 'cat-plumbing',
-    subcategoryId: 'cat-leak-repair',
+    primaryCategoryId: '',
+    subcategoryId: '',
     executionModel: 'ON_SITE',
     district: 'Colombo',
     baseCity: 'Colombo 05 (Havelock Town)',
@@ -242,14 +241,30 @@ function resolveEditCategoriesAndSelection(loadedCats, listing) {
   }
 }
 
+function revokeObjectUrlSafely(url) {
+  if (
+    typeof url === 'string' &&
+    url.startsWith('blob:') &&
+    typeof URL !== 'undefined' &&
+    typeof URL.revokeObjectURL === 'function'
+  ) {
+    try {
+      URL.revokeObjectURL(url)
+    } catch {
+      // Ignore revoke errors in non-browser environments
+    }
+  }
+}
+
 function cleanupUnsavedSessionMedia(photosToClean) {
-  const candidates = (Array.isArray(photosToClean) ? photosToClean : []).filter(
-    (item) => item?.uploadedInSession && item?.publicId,
-  )
-  candidates.forEach((item) => {
-    deleteListingMedia(item.publicId).catch(() => {
-      // Best-effort cloud cleanup for unsaved session uploads; never block wizard interaction
-    })
+  const list = Array.isArray(photosToClean) ? photosToClean : []
+  list.forEach((item) => {
+    revokeObjectUrlSafely(item?.previewUrl)
+    if (item?.uploadedInSession && item?.publicId) {
+      deleteListingMedia(item.publicId).catch(() => {
+        // Best-effort cloud cleanup for unsaved session uploads; never block wizard interaction
+      })
+    }
   })
 }
 
@@ -261,6 +276,7 @@ export function CreateEditListingWizardPage() {
 
   const fileInputRef = useRef(null)
   const descriptionRef = useRef(null)
+  const trackedBlobUrlsRef = useRef(new Set())
 
   const [step, setStep] = useState(1)
   const [stepDirection, setStepDirection] = useState('forward')
@@ -270,9 +286,11 @@ export function CreateEditListingWizardPage() {
   const [recoverableDraft, setRecoverableDraft] = useState(null)
 
   const [form, setForm] = useState(createInitialFormState)
-  const [categories, setCategories] = useState(FALLBACK_CATEGORIES)
+  const [categories, setCategories] = useState([])
   const [provinces, setProvinces] = useState(SRI_LANKA_PROVINCES_FALLBACK)
   const [loadingInit, setLoadingInit] = useState(true)
+  const [initError, setInitError] = useState('')
+  const [initRetryTick, setInitRetryTick] = useState(0)
   const [submittingMode, setSubmittingMode] = useState('')
   const [errors, setErrors] = useState({})
   const [verificationBlockedMsg, setVerificationBlockedMsg] = useState('')
@@ -327,25 +345,28 @@ export function CreateEditListingWizardPage() {
   }, [])
 
   useEffect(() => {
+    const trackedUrls = trackedBlobUrlsRef.current
+    return () => {
+      trackedUrls.forEach((blobUrl) => revokeObjectUrlSafely(blobUrl))
+      trackedUrls.clear()
+    }
+  }, [])
+
+  useEffect(() => {
     const controller = new AbortController()
     let active = true
 
     async function loadInitialData() {
       setLoadingInit(true)
+      setInitError('')
       try {
         const [catRes, geoRes] = await Promise.all([
-          getPublicCategories(controller.signal).catch((err) => {
-            if (isListingRequestCanceled(err)) throw err
-            return { categories: FALLBACK_CATEGORIES, isFallback: true }
-          }),
+          getPublicCategories(controller.signal),
           getDistrictLocations(controller.signal),
         ])
         if (!active) return
 
-        const loadedCats =
-          Array.isArray(catRes.categories) && catRes.categories.length > 0
-            ? catRes.categories
-            : FALLBACK_CATEGORIES
+        const loadedCats = Array.isArray(catRes.categories) ? catRes.categories : []
         const loadedProvinces = geoRes.provinces || SRI_LANKA_PROVINCES_FALLBACK
         setProvinces(loadedProvinces)
 
@@ -436,6 +457,12 @@ export function CreateEditListingWizardPage() {
                 subcategoryId: firstActiveSub?.id || '',
               }
             })
+          } else {
+            setForm((prev) => ({
+              ...prev,
+              primaryCategoryId: '',
+              subcategoryId: '',
+            }))
           }
 
           try {
@@ -460,7 +487,9 @@ export function CreateEditListingWizardPage() {
         if (isListingRequestCanceled(error)) {
           return
         }
-        toast.error(extractListingApiError(error, 'Failed to initialize listing form.'), {
+        const message = extractListingApiError(error, 'Failed to load service categories and listing editor.')
+        setInitError(message)
+        toast.error(message, {
           title: 'Load Error',
         })
       } finally {
@@ -473,7 +502,7 @@ export function CreateEditListingWizardPage() {
       active = false
       controller.abort()
     }
-  }, [isEditMode, listingId, toast])
+  }, [initRetryTick, isEditMode, listingId, toast])
 
   useEffect(() => {
     if (isEditMode || !isDirty || loadingInit) return
@@ -1173,6 +1202,9 @@ export function CreateEditListingWizardPage() {
         typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
           ? URL.createObjectURL(file)
           : ''
+      if (objectUrl) {
+        trackedBlobUrlsRef.current.add(objectUrl)
+      }
       return {
         file,
         tempId: `photo-upload-${Date.now()}-${idx}-${Math.random().toString(16).slice(2, 6)}`,
@@ -1215,6 +1247,11 @@ export function CreateEditListingWizardPage() {
             },
           })
 
+          if (entry.previewUrl) {
+            revokeObjectUrlSafely(entry.previewUrl)
+            trackedBlobUrlsRef.current.delete(entry.previewUrl)
+          }
+
           setForm((prev) => ({
             ...prev,
             photos: prev.photos.map((photo) =>
@@ -1225,7 +1262,7 @@ export function CreateEditListingWizardPage() {
                     publicId: uploaded.publicId || '',
                     uploadedInSession: true,
                     httpsUrl: uploaded.secureUrl,
-                    previewUrl: entry.previewUrl || uploaded.secureUrl,
+                    previewUrl: uploaded.secureUrl,
                     uploading: false,
                     progress: 100,
                   }
@@ -1233,6 +1270,10 @@ export function CreateEditListingWizardPage() {
             ),
           }))
         } catch (error) {
+          if (entry.previewUrl) {
+            revokeObjectUrlSafely(entry.previewUrl)
+            trackedBlobUrlsRef.current.delete(entry.previewUrl)
+          }
           const errMsg = extractListingApiError(
             error,
             `Failed to upload "${entry.file.name}". You can paste an HTTPS image link below instead.`,
@@ -1342,13 +1383,30 @@ export function CreateEditListingWizardPage() {
 
   const buildPayload = (saveAsDraft) => {
     const imageUrls = persistedPhotos.map((photo) => photo.httpsUrl)
+    const rawPrice = Number(form.basePrice)
+    const hasValidPrice =
+      String(form.basePrice ?? '').trim() !== '' && Number.isFinite(rawPrice) && rawPrice >= 100
+    const normalizedPrice = hasValidPrice
+      ? Number(rawPrice.toFixed(2))
+      : saveAsDraft
+        ? null
+        : Number.isFinite(rawPrice)
+          ? Number(rawPrice.toFixed(2))
+          : null
+
+    const rawDuration = Number(form.durationMin)
+    const normalizedDuration =
+      Number.isFinite(rawDuration) && rawDuration >= 15 && rawDuration <= 1440
+        ? Math.round(rawDuration)
+        : 60
+
     return {
       categoryId: effectiveCategoryId,
       title: form.title.trim() || 'Untitled Draft Service',
       description: form.description.trim(),
       pricingModel: form.pricingModel,
-      basePrice: form.basePrice ? Number(Number(form.basePrice).toFixed(2)) : null,
-      durationMin: Number(form.durationMin || 60),
+      basePrice: normalizedPrice,
+      durationMin: normalizedDuration,
       executionModel: form.executionModel,
       district: form.district,
       baseCity: form.baseCity.trim() || form.district,
@@ -1371,6 +1429,14 @@ export function CreateEditListingWizardPage() {
 
   const handleSubmitListing = async (saveAsDraft) => {
     setVerificationBlockedMsg('')
+    if (saveAsDraft && !effectiveCategoryId) {
+      setErrors((prev) => ({
+        ...prev,
+        categoryId: 'Select an active service category before saving a draft.',
+      }))
+      goToStep(1)
+      return
+    }
     if (!saveAsDraft) {
       const s1 = validateStep(1)
       if (!s1) {
@@ -1414,6 +1480,10 @@ export function CreateEditListingWizardPage() {
             { title: 'Resubmitted for Review' },
           )
         }
+      } else if (saved.status === 'PAUSED') {
+        toast.success(`"${saved.title}" changes saved (listing remains paused).`, {
+          title: 'Changes Saved',
+        })
       } else {
         toast.success(`"${saved.title}" is now live in the marketplace.`, { title: 'Listing Published' })
       }
@@ -1444,6 +1514,9 @@ export function CreateEditListingWizardPage() {
   const isModeratedEdit =
     isEditMode &&
     (editingListingMeta?.status === 'FLAGGED' || editingListingMeta?.status === 'REJECTED')
+  const isPausedEdit = isEditMode && editingListingMeta?.status === 'PAUSED'
+  const hasNoActiveCategories =
+    !loadingInit && !initError && !categories.some((cat) => cat.active !== false)
   const isSelectedCategoryInactive =
     selectedPrimaryCategory?.active === false || selectedSubcategory?.active === false
 
@@ -1462,6 +1535,38 @@ export function CreateEditListingWizardPage() {
 
   if (loadingInit) {
     return <WizardLoadingSkeleton />
+  }
+
+  if (initError) {
+    return (
+      <div className={styles.wizardWrap}>
+        <div className={styles.emptyCard} role="alert">
+          <div className={styles.emptyIconCircle}>
+            <IconAlertTriangle size={24} />
+          </div>
+          <h1 className={styles.emptyTitle}>Unable to load listing editor</h1>
+          <p className={styles.emptyText}>{initError}</p>
+          <div className={styles.controlsGroup}>
+            <button
+              type="button"
+              className={styles.outlineBtn}
+              onClick={() => navigate('/provider/listings')}
+            >
+              <IconArrowLeft size={14} />
+              <span>Back to Listings</span>
+            </button>
+            <button
+              type="button"
+              className={styles.primaryBtn}
+              onClick={() => setInitRetryTick((tick) => tick + 1)}
+            >
+              <IconRefresh size={14} />
+              <span>Retry</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    )
   }
 
   return (
@@ -1496,7 +1601,7 @@ export function CreateEditListingWizardPage() {
             <button
               type="button"
               className={styles.outlineBtn}
-              disabled={Boolean(submittingMode)}
+              disabled={Boolean(submittingMode) || hasNoActiveCategories}
               onClick={() => handleSubmitListing(true)}
             >
               {submittingMode === 'draft' ? 'Saving Draft...' : 'Save Draft'}
@@ -1504,6 +1609,26 @@ export function CreateEditListingWizardPage() {
           )}
         </div>
       </div>
+
+      {hasNoActiveCategories && (
+        <div className={styles.policyWarningBanner} role="alert">
+          <span className={styles.inlineIconText}>
+            <IconAlertTriangle size={17} />
+            <span>
+              <strong>No Active Service Categories Available:</strong> An administrator must publish at least one
+              active service category before new listings can be created.
+            </span>
+          </span>
+          <button
+            type="button"
+            className={styles.outlineBtn}
+            onClick={() => setInitRetryTick((tick) => tick + 1)}
+          >
+            <IconRefresh size={14} />
+            <span>Refresh Categories</span>
+          </button>
+        </div>
+      )}
 
       {/* Auto-Saved Local Draft Recovery Banner */}
       {recoverableDraft && !isEditMode && (
@@ -3072,19 +3197,23 @@ export function CreateEditListingWizardPage() {
             <button
               type="button"
               className={styles.primaryBtn}
-              disabled={Boolean(submittingMode)}
+              disabled={Boolean(submittingMode) || hasNoActiveCategories}
               onClick={() => handleSubmitListing(false)}
             >
               <span>
                 {submittingMode === 'publish'
                   ? isModeratedEdit
                     ? 'Resubmitting...'
-                    : 'Publishing Listing...'
+                    : isPausedEdit
+                      ? 'Saving Changes...'
+                      : 'Publishing Listing...'
                   : isModeratedEdit
                     ? 'Save Fixes & Resubmit for Review'
-                    : isEditMode
-                      ? 'Save Changes & Publish'
-                      : 'Publish Service Listing'}
+                    : isPausedEdit
+                      ? 'Save Changes (Keep Paused)'
+                      : isEditMode
+                        ? 'Save Changes & Publish'
+                        : 'Publish Service Listing'}
               </span>
               {!submittingMode && <IconArrowRight size={15} />}
             </button>

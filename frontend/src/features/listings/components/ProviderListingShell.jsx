@@ -1,7 +1,6 @@
 import { useCallback, useContext, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 
-import { ToastProvider } from '../../../shared/components/feedback'
 import { ProviderLayout } from '../../../shared/layouts/provider'
 import tokenStore from '../../../shared/services/tokenStore'
 import {
@@ -21,9 +20,9 @@ const FALLBACK_PROVIDER_USER = {
 }
 
 /**
- * Wraps WP03 Provider Listing screens inside the shared WP02 ProviderLayout
- * and WP06 ToastProvider, binding the authenticated provider identity and logout
- * from WP01 AuthContext.
+ * Wraps WP03 Provider Listing screens inside the shared WP02 ProviderLayout,
+ * binding the authenticated provider identity and logout from WP01 AuthContext.
+ * ToastProvider is supplied globally at the root in App.jsx.
  */
 export function ProviderListingShell({ children }) {
   const navigate = useNavigate()
@@ -35,7 +34,8 @@ export function ProviderListingShell({ children }) {
       return FALLBACK_PROVIDER_USER
     }
     const displayName =
-      currentUser.name ||
+      currentUser.fullName?.trim() ||
+      currentUser.name?.trim() ||
       (currentUser.email ? currentUser.email.split('@')[0] : '') ||
       FALLBACK_PROVIDER_USER.name
     return {
@@ -57,11 +57,9 @@ export function ProviderListingShell({ children }) {
   }, [auth, navigate])
 
   return (
-    <ToastProvider>
-      <ProviderLayout user={providerUser} onLogout={handleLogout}>
-        {children}
-      </ProviderLayout>
-    </ToastProvider>
+    <ProviderLayout user={providerUser} onLogout={handleLogout}>
+      {children}
+    </ProviderLayout>
   )
 }
 

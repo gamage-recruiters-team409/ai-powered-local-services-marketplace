@@ -296,7 +296,14 @@ export function ProviderListingsDashboardPage() {
       if (code === 'PROVIDER_NOT_VERIFIED' || code === 'PROVIDER_VERIFICATION_UNAVAILABLE') {
         setVerificationNotice(msg)
       }
-      toast.error(msg, { title: 'Activation Blocked' })
+      if (listing.status === 'DRAFT' && code === 'VALIDATION_FAILED') {
+        toast.warning(`${msg} Opening editor so you can complete the required fields.`, {
+          title: 'Complete Draft Before Publishing',
+        })
+        navigate(`/provider/listings/${listing.id}/edit`)
+      } else {
+        toast.error(msg, { title: 'Activation Blocked' })
+      }
     } finally {
       setActionBusy(false)
       setBusyListingId('')
@@ -1052,7 +1059,13 @@ export function ProviderListingsDashboardPage() {
             }
           }}
         >
-          <div className={styles.modalDialog} role="dialog" aria-modal="true" aria-labelledby="pause-modal-title">
+          <div
+            className={styles.modalDialog}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="pause-modal-title"
+            aria-describedby="pause-modal-desc"
+          >
             <div className={styles.modalHeader}>
               <div className={styles.modalTitleGroup}>
                 <span className={styles.modalIconAmber}>
@@ -1074,7 +1087,7 @@ export function ProviderListingsDashboardPage() {
               </button>
             </div>
 
-            <p className={styles.modalBodyText}>
+            <p id="pause-modal-desc" className={styles.modalBodyText}>
               Temporarily disables new customer bookings for this service while keeping it visible as paused in
               customer favourites. Use this when you are fully booked or away. You can reactivate anytime with one
               click.
@@ -1113,7 +1126,13 @@ export function ProviderListingsDashboardPage() {
             }
           }}
         >
-          <div className={styles.modalDialog} role="dialog" aria-modal="true" aria-labelledby="archive-modal-title">
+          <div
+            className={styles.modalDialog}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="archive-modal-title"
+            aria-describedby="archive-modal-desc"
+          >
             <div className={styles.modalHeader}>
               <div className={styles.modalTitleGroup}>
                 <span className={styles.modalIconRed}>
@@ -1137,7 +1156,7 @@ export function ProviderListingsDashboardPage() {
               </button>
             </div>
 
-            <p className={styles.modalBodyText}>
+            <p id="archive-modal-desc" className={styles.modalBodyText}>
               This service listing will be permanently removed from customer view and cannot be reactivated.
               Customers will no longer find or book this service. All existing and in-progress bookings remain intact.
             </p>

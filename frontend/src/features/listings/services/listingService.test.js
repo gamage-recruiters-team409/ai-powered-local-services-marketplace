@@ -54,8 +54,8 @@ describe('listingService utilities & live shared apiClient integration', () => {
     expect(findNearestSriLankaDistrict(7.2906, 80.6337).name).toBe('Kandy')
   })
 
-  it('calls live backend endpoints via shared apiClient and sorts page items accurately', async () => {
-    vi.spyOn(listingHttp, 'get').mockImplementation(async (url) => {
+  it('calls live backend endpoints via shared apiClient and forwards backend sort and categoryInactive params (CR-1)', async () => {
+    const getSpy = vi.spyOn(listingHttp, 'get').mockImplementation(async (url) => {
       if (url === '/listings/me/summary') {
         return {
           data: {
@@ -66,7 +66,7 @@ describe('listingService utilities & live shared apiClient integration', () => {
             archivedCount: 0,
             flaggedCount: 0,
             rejectedCount: 0,
-            categoryInactiveCount: 0,
+            categoryInactiveCount: 1,
           },
         }
       }
@@ -74,8 +74,8 @@ describe('listingService utilities & live shared apiClient integration', () => {
         return {
           data: {
             content: [
+              { id: 'lst-2', title: 'Low Rate Leak Fix', basePrice: 2200, status: 'PAUSED', categoryActive: false },
               { id: 'lst-1', title: 'High Rate Plumbing', basePrice: 4500, status: 'ACTIVE', categoryActive: true },
-              { id: 'lst-2', title: 'Low Rate Leak Fix', basePrice: 2200, status: 'PAUSED', categoryActive: true },
             ],
             totalElements: 2,
             totalPages: 1,
@@ -91,9 +91,18 @@ describe('listingService utilities & live shared apiClient integration', () => {
     expect(summaryRes.isFallback).toBe(false)
     expect(summaryRes.summary.totalListings).toBe(2)
 
-    const listRes = await getMyListings({ status: 'ALL', sortBy: 'price_asc' })
+    const listRes = await getMyListings({ status: 'ALL', sortBy: 'price_asc', categoryInactiveOnly: true })
     expect(listRes.isFallback).toBe(false)
     expect(listRes.pageData.content.map((item) => item.id)).toEqual(['lst-2', 'lst-1'])
+    expect(getSpy).toHaveBeenCalledWith(
+      '/listings/me',
+      expect.objectContaining({
+        params: expect.objectContaining({
+          categoryInactive: true,
+          sort: 'basePrice,asc',
+        }),
+      }),
+    )
   })
 
   it('executes create, update, and status transitions against live apiClient without silent mock fallback', async () => {
@@ -214,7 +223,7 @@ describe('listingService utilities & live shared apiClient integration', () => {
     expect(breakdown.addOnsDurationMin).toBe(30)
 
     const progressValues = []
-    vi.spyOn(listingHttp, 'post').mockImplementationOnce(async (_url, _body, config) => {
+    const postSpy = vi.spyOn(listingHttp, 'post').mockImplementationOnce(async (_url, _body, config) => {
       config?.onUploadProgress?.({ loaded: 50, total: 100 })
       return {
         data: {
@@ -234,6 +243,7 @@ describe('listingService utilities & live shared apiClient integration', () => {
     expect(uploadRes.isFallback).toBe(false)
     expect(uploadRes.uploaded.secureUrl).toContain('res.cloudinary.com')
     expect(progressValues).toEqual([50, 100])
+    expect(postSpy.mock.calls[0][2]?.headers).toBeUndefined()
 
     const deleteSpy = vi.spyOn(listingHttp, 'delete').mockResolvedValueOnce({ status: 204 })
     const delRes = await deleteListingMedia('localserve/service-listings/prov-1/photo-1')

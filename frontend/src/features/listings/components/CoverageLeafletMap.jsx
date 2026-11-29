@@ -4,7 +4,7 @@ import 'leaflet/dist/leaflet.css'
 
 import { SRI_LANKA_BOUNDS } from '../services/sriLankaZones'
 import styles from '../styles/providerListings.module.css'
-import { IconClock, IconGps, IconMapPin, IconUsers } from './ListingIcons'
+import { IconGps, IconMapPin } from './ListingIcons'
 
 function getZoomForRadius(radiusKm) {
   if (radiusKm <= 5) return 13
@@ -60,7 +60,7 @@ export function CoverageLeafletMap({
         zoomControl: true,
       })
 
-      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
         attribution: '&copy; OpenStreetMap contributors',
         maxZoom: 18,
       }).addTo(mapInstance)
@@ -138,7 +138,7 @@ export function CoverageLeafletMap({
     }
   }, [latitude, longitude, radiusKm])
 
-  const estHouseholds = Math.max(12, Math.round(Number(radiusKm || 0) * 9.5))
+  const numericRadiusKm = Math.max(0, Number(radiusKm || 0))
 
   return (
     <div
@@ -170,14 +170,14 @@ export function CoverageLeafletMap({
 
       <div className={styles.leafletBottomOverlay}>
         <span className={styles.coverageStatPill}>
-          <IconClock size={13} className={styles.iconTeal} />
-          <span>Avg. Emergency Response:</span>
-          <strong>32 mins</strong>
+          <IconGps size={13} className={styles.iconTeal} />
+          <span>Coverage Radius:</span>
+          <strong>{numericRadiusKm > 0 ? `${numericRadiusKm} km` : 'Base Location Only'}</strong>
         </span>
         <span className={styles.coverageStatPill}>
-          <IconUsers size={13} className={styles.iconTeal} />
-          <span>Est. Reach:</span>
-          <strong>{estHouseholds}k households</strong>
+          <IconMapPin size={13} className={styles.iconTeal} />
+          <span>Dispatch Base:</span>
+          <strong>{districtLabel}</strong>
         </span>
       </div>
     </div>

@@ -173,7 +173,9 @@ describe('WP03 Provider Listings Dashboard & 4-Step Wizard UI', () => {
       if (url === '/listings/me') {
         const params = config.params || {}
         let filtered = [...dbListings]
-        if (params.status) {
+        if (params.categoryInactive === true || params.categoryInactive === 'true') {
+          filtered = filtered.filter((item) => item.categoryActive === false)
+        } else if (params.status) {
           filtered = filtered.filter((item) => item.status === params.status)
         }
         if (params.search) {
@@ -246,7 +248,9 @@ describe('WP03 Provider Listings Dashboard & 4-Step Wizard UI', () => {
           ? 'DRAFT'
           : prevStatus === 'FLAGGED' || prevStatus === 'REJECTED'
             ? 'FLAGGED'
-            : 'ACTIVE',
+            : prevStatus === 'PAUSED'
+              ? 'PAUSED'
+              : 'ACTIVE',
         moderationFlags: [],
         updatedAt: new Date().toISOString(),
       }
@@ -865,5 +869,76 @@ describe('WP03 Provider Listings Dashboard & 4-Step Wizard UI', () => {
     cleanup()
     renderWithRouter(['/provider/listings/new'])
     expect(screen.getByTestId('wizard-loading-skeleton')).toBeTruthy()
+  })
+
+  it('surfaces honest live category load error with Retry instead of fake fallback categories (CR-2) and renders truthful map pills (CR-4)', async () => {
+    const baseGet = listingHttp.get.getMockImplementation()
+    let failOnce = true
+    vi.spyOn(listingHttp, 'get').mockImplementation(async (url, config) => {
+      if (url === '/categories' && failOnce) {
+        failOnce = false
+        throw new Error('Categories service unavailable')
+      }
+      return baseGet(url, config)
+    })
+
+    renderWithRouter(['/provider/listings/new'])
+
+    expect(await screen.findByText('Unable to load listing editor')).toBeTruthy()
+    expect(screen.getAllByText('Categories service unavailable').length).toBeGreaterThanOrEqual(1)
+    expect(screen.queryByDisplayValue('cat-plumbing')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /Retry/i }))
+    expect(await screen.findByText('Create Service Listing')).toBeTruthy()
+
+    // CR-4: Truthful map overlay pills (zero fabricated response times or household counts)
+    expect(screen.getByText(/Coverage Radius:/i)).toBeTruthy()
+    expect(screen.getByText(/Dispatch Base:/i)).toBeTruthy()
+    expect(screen.queryByText(/32 mins/i)).toBeNull()
+    expect(screen.queryByText(/households/i)).toBeNull()
+  })
+
+  it('keeps PAUSED listings honestly labeled on Step 4 edit (CR-5) and omits sub-minimum basePrice on Save Draft (CR-6)', async () => {
+    // 1. Editing a PAUSED listing displays truthful button & toast without claiming "Listing Published"
+    renderWithRouter(['/provider/listings/lst-1003/edit'])
+    expect(await screen.findByText('Edit Service Listing')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /Continue To Pricing & Add-Ons/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /Continue To Portfolio Media/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /Continue To Review & Publish/i }))
+
+    const keepPausedBtn = await screen.findByRole('button', { name: /Save Changes \(Keep Paused\)/i })
+    fireEvent.click(keepPausedBtn)
+
+    expect(await screen.findByText(/changes saved \(listing remains paused\)/i)).toBeTruthy()
+    expect(screen.queryByText(/is now live in the marketplace/i)).toBeNull()
+
+    // 2. Saving a draft with a sub-minimum basePrice (< 100) sends basePrice: null instead of failing @DecimalMin
+    cleanup()
+    const postSpy = vi.spyOn(listingHttp, 'post')
+    renderWithRouter(['/provider/listings/new'])
+    expect(await screen.findByText('Create Service Listing')).toBeTruthy()
+
+    fireEvent.change(screen.getByLabelText(/Service Title/i), {
+      target: { value: 'Draft Service Without Final Rate' },
+    })
+    fireEvent.change(screen.getByLabelText(/Detailed Service Scope/i), {
+      target: {
+        value:
+          'Complete domestic inspection and diagnostic checklist before setting final service pricing.',
+      },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Continue To Pricing & Add-Ons/i }))
+    fireEvent.change(await screen.findByLabelText(/BASE RATE \(LKR\)/i), {
+      target: { value: '0' },
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save Draft' }))
+    await waitFor(() => {
+      const createCall = postSpy.mock.calls.find(([url]) => url === '/listings')
+      expect(createCall).toBeTruthy()
+      expect(createCall[1].saveAsDraft).toBe(true)
+      expect(createCall[1].basePrice).toBeNull()
+    })
   })
 })

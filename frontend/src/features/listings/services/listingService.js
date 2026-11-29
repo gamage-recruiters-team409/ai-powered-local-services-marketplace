@@ -808,7 +808,6 @@ export async function uploadListingPhoto(file, { onProgress, signal } = {}) {
 
   const response = await listingHttp.post('/listings/media/upload', formData, {
     signal,
-    headers: { 'Content-Type': 'multipart/form-data' },
     onUploadProgress: (progressEvent) => {
       if (typeof onProgress === 'function' && progressEvent?.total) {
         const pct = Math.min(99, Math.round((progressEvent.loaded / progressEvent.total) * 100))
@@ -905,7 +904,9 @@ export async function getMyListings(
   }
 
   const params = { page, size }
-  if (status && status !== 'ALL' && !categoryInactiveOnly) {
+  if (categoryInactiveOnly) {
+    params.categoryInactive = true
+  } else if (status && status !== 'ALL') {
     params.status = status
   }
   if (search.trim()) {
@@ -917,18 +918,12 @@ export async function getMyListings(
   else params.sort = 'updatedAt,desc'
 
   const response = await listingHttp.get('/listings/me', { params, signal })
-  const rawContent = Array.isArray(response?.data?.content) ? response.data.content : []
-  const filteredContent = categoryInactiveOnly
-    ? rawContent.filter((item) => item.categoryActive === false)
-    : rawContent
-  const content = sortBy === 'newest' ? filteredContent : sortListingsItems(filteredContent, sortBy)
+  const content = Array.isArray(response?.data?.content) ? response.data.content : []
 
   return {
     pageData: {
       content,
-      totalElements: categoryInactiveOnly
-        ? content.length
-        : (response?.data?.totalElements ?? content.length),
+      totalElements: response?.data?.totalElements ?? content.length,
       totalPages: Math.max(1, response?.data?.totalPages ?? 1),
       number: response?.data?.number ?? page,
       size: response?.data?.size ?? size,
