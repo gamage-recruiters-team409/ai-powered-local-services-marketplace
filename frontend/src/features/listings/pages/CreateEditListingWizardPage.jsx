@@ -399,7 +399,6 @@ export function CreateEditListingWizardPage() {
   })
   const [addOnError, setAddOnError] = useState('')
 
-  const [imageUrlInput, setImageUrlInput] = useState('')
   const [uploadNotice, setUploadNotice] = useState('')
   const [isDragOverDropzone, setIsDragOverDropzone] = useState(false)
   const [draggedPhotoId, setDraggedPhotoId] = useState(null)
@@ -948,7 +947,7 @@ export function CreateEditListingWizardPage() {
         if (anyPhotoUploading) {
           nextErrors.photos = 'Please wait for your selected photos to finish uploading.'
         } else if (persistedPhotos.length === 0) {
-          nextErrors.photos = 'Upload or paste at least 1 portfolio photo before publishing.'
+          nextErrors.photos = 'Upload at least 1 portfolio photo before publishing.'
         }
       }
 
@@ -1466,7 +1465,7 @@ export function CreateEditListingWizardPage() {
           }
           const errMsg = extractListingApiError(
             error,
-            `Failed to upload "${entry.file.name}". You can paste an HTTPS image link below instead.`,
+            `Failed to upload "${entry.file.name}". Please try again.`,
           )
           setForm((prev) => ({
             ...prev,
@@ -1477,37 +1476,6 @@ export function CreateEditListingWizardPage() {
         }
       }),
     )
-  }
-
-  const handleAddImageUrl = () => {
-    const trimmed = imageUrlInput.trim()
-    if (!trimmed) return
-    if (form.photos.length >= MAX_IMAGES) {
-      toast.error('Maximum 8 images allowed per listing.', { title: 'Upload Limit Reached' })
-      return
-    }
-    const check = validateExternalHttpsImageUrl(trimmed)
-    if (!check.ok) {
-      setUploadNotice(check.reason)
-      return
-    }
-    if (form.photos.some((photo) => (photo.httpsUrl || '').trim() === check.url)) {
-      setUploadNotice('This image URL is already attached to your gallery.')
-      return
-    }
-    updateField('photos', [
-      ...form.photos,
-      {
-        id: `photo-url-${Date.now()}`,
-        name: check.url.split('/').pop()?.split('?')[0] || 'portfolio-image.jpg',
-        httpsUrl: check.url,
-        previewUrl: check.url,
-        uploading: false,
-        progress: 100,
-      },
-    ])
-    setImageUrlInput('')
-    setUploadNotice('')
   }
 
   const handleSetCoverPhoto = (photoId) => {
@@ -3020,26 +2988,6 @@ export function CreateEditListingWizardPage() {
                 >
                   <IconPlus size={15} />
                   <span>Select Photos From Computer</span>
-                </button>
-              </div>
-
-              <div className={styles.districtRow}>
-                <input
-                  type="url"
-                  className={styles.textInput}
-                  placeholder="Or paste HTTPS image URL (e.g. https://res.cloudinary.com/.../work-1.jpg)"
-                  aria-label="HTTPS image URL"
-                  value={imageUrlInput}
-                  onChange={(event) => setImageUrlInput(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') {
-                      event.preventDefault()
-                      handleAddImageUrl()
-                    }
-                  }}
-                />
-                <button type="button" className={styles.outlineBtn} onClick={handleAddImageUrl}>
-                  Add URL
                 </button>
               </div>
 

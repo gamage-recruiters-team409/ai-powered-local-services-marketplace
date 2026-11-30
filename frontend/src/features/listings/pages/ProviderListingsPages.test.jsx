@@ -208,13 +208,16 @@ describe('WP03 Provider Listings Dashboard & 4-Step Wizard UI', () => {
 
     vi.spyOn(listingHttp, 'post').mockImplementation(async (url, payload) => {
       if (url === '/listings/media/upload') {
+        const uploadedFile = payload?.get?.('file')
+        const uploadedName = uploadedFile?.name || 'uploaded-work.jpg'
+        const suffix = `${Date.now()}-${Math.random().toString(16).slice(2, 6)}`
         return {
           data: {
-            publicId: `localserve/service-listings/prov-1/upload-${Date.now()}`,
-            secureUrl: `https://res.cloudinary.com/demo/image/upload/v1/localserve/service-listings/prov-1/uploaded-${Date.now()}.jpg`,
-            fileName: 'uploaded-work.jpg',
-            contentType: 'image/jpeg',
-            sizeBytes: 2048,
+            publicId: `localserve/service-listings/prov-1/upload-${suffix}`,
+            secureUrl: `https://res.cloudinary.com/demo/image/upload/v1/localserve/service-listings/prov-1/uploaded-${suffix}.jpg`,
+            fileName: uploadedName,
+            contentType: uploadedFile?.type || 'image/jpeg',
+            sizeBytes: uploadedFile?.size || 2048,
           },
         }
       }
@@ -376,20 +379,20 @@ describe('WP03 Provider Listings Dashboard & 4-Step Wizard UI', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save Add-On' }))
     expect(await screen.findByText('Roof Collector Valve Replacement')).toBeTruthy()
 
-    // Advance to Step 3: Portfolio Media (starts honestly empty without fake URLs; test upload + URL paste + keyboard reorder)
+    // Advance to Step 3: Portfolio Media (direct cloud upload + keyboard reorder; manual URL input removed)
     fireEvent.click(screen.getByRole('button', { name: /Continue To Portfolio Media/i }))
     expect(await screen.findByRole('heading', { name: 'Media Dropzone' })).toBeTruthy()
     expect(screen.getByText(/No portfolio photos added yet/i)).toBeTruthy()
+    expect(screen.queryByLabelText(/HTTPS image URL/i)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Add URL' })).toBeNull()
 
     const fileInput = screen.getByLabelText('Upload portfolio photos')
     const samplePhoto = new File(['jpeg-bytes'], 'heater-install.jpg', { type: 'image/jpeg' })
     fireEvent.change(fileInput, { target: { files: [samplePhoto] } })
     expect(await screen.findByText(/1 \/ 8/)).toBeTruthy()
 
-    fireEvent.change(screen.getByLabelText('HTTPS image URL'), {
-      target: { value: 'https://res.cloudinary.com/demo/image/upload/v1/solar-2.jpg' },
-    })
-    fireEvent.click(screen.getByRole('button', { name: 'Add URL' }))
+    const secondPhoto = new File(['jpeg-bytes-2'], 'solar-2.jpg', { type: 'image/jpeg' })
+    fireEvent.change(fileInput, { target: { files: [secondPhoto] } })
     expect(await screen.findByText(/2 \/ 8/)).toBeTruthy()
 
     // Keyboard reorder: move second photo earlier to become cover
@@ -412,19 +415,26 @@ describe('WP03 Provider Listings Dashboard & 4-Step Wizard UI', () => {
     const unverifiedErr = new Error('Provider verification must be APPROVED before publishing listings')
     unverifiedErr.status = 403
     unverifiedErr.code = 'PROVIDER_NOT_VERIFIED'
-    vi.spyOn(listingHttp, 'post')
-      .mockRejectedValueOnce(unverifiedErr)
-      .mockImplementationOnce(async (_url, payload) => {
-        const draft = {
-          id: 'lst-draft-unverified',
-          ...payload,
-          status: 'DRAFT',
-          categoryName: 'Plumbing & Water Systems',
-          categoryActive: true,
-        }
-        dbListings = [draft, ...dbListings]
-        return { data: draft }
-      })
+    const basePost = listingHttp.post.getMockImplementation()
+    let rejectedPublish = false
+    vi.spyOn(listingHttp, 'post').mockImplementation(async (url, payload, config) => {
+      if (url === '/listings/media/upload') {
+        return basePost(url, payload, config)
+      }
+      if (!rejectedPublish) {
+        rejectedPublish = true
+        throw unverifiedErr
+      }
+      const draft = {
+        id: 'lst-draft-unverified',
+        ...payload,
+        status: 'DRAFT',
+        categoryName: 'Plumbing & Water Systems',
+        categoryActive: true,
+      }
+      dbListings = [draft, ...dbListings]
+      return { data: draft }
+    })
 
     renderWithRouter(['/provider/listings/new'])
     expect(await screen.findByText('Create Service Listing')).toBeTruthy()
@@ -440,10 +450,10 @@ describe('WP03 Provider Listings Dashboard & 4-Step Wizard UI', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: /Continue To Pricing & Add-Ons/i }))
     fireEvent.click(screen.getByRole('button', { name: /Continue To Portfolio Media/i }))
-    fireEvent.change(screen.getByLabelText('HTTPS image URL'), {
-      target: { value: 'https://res.cloudinary.com/demo/image/upload/v1/pipe-work.jpg' },
+    const photoInput = await screen.findByLabelText('Upload portfolio photos')
+    fireEvent.change(photoInput, {
+      target: { files: [new File(['jpeg-bytes'], 'pipe-work.jpg', { type: 'image/jpeg' })] },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Add URL' }))
     expect(await screen.findByText(/1 \/ 8/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /Continue To Review & Publish/i }))
 
@@ -1095,16 +1105,8 @@ describe('WP03 Provider Listings Dashboard & 4-Step Wizard UI', () => {
     fireEvent.click(screen.getByRole('button', { name: /Continue To Portfolio Media/i }))
     const photoNames = await screen.findAllByText(/(real-cover|first)\.jpg/)
     expect(photoNames[0].textContent).toBe('real-cover.jpg')
-
-    // SR-13: Plaintext http:// and localhost image links are rejected
-    const urlInput = screen.getByLabelText(/HTTPS image URL/i)
-    fireEvent.change(urlInput, { target: { value: 'http://cdn.example.com/insecure.jpg' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Add URL' }))
-    expect(await screen.findByText(/valid public image link starting with https/i)).toBeTruthy()
-
-    fireEvent.change(urlInput, { target: { value: 'https://localhost/internal.jpg' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Add URL' }))
-    expect(await screen.findByText(/valid public image link starting with https/i)).toBeTruthy()
+    expect(screen.queryByLabelText(/HTTPS image URL/i)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Add URL' })).toBeNull()
 
     // 3. SR-12: Out-of-bounds pagination auto-clamps back to valid page without "09 to 08"
     cleanup()
