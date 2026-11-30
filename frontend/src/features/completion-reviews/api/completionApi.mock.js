@@ -105,6 +105,9 @@ export async function confirmCompletion(bookingId) {
  * so the real image is shown in the preview. It only lasts until the page is reloaded.
  * Real uploads need the media endpoint.
  */
+/** The mock keeps the whole photo flow (dev previews and tests). */
+export const supportsCompletionPhotos = true
+
 export async function uploadCompletionPhoto(file) {
   let url = `mock://completion-photo/${encodeURIComponent(file.name)}`
   try {

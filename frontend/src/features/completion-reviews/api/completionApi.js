@@ -68,9 +68,12 @@ export async function uploadEvidence() {
 }
 
 /**
- * Photo upload is not available yet: the media upload endpoint is still to be agreed.
- * Until then the mock API is used for photos.
+ * Completion photos (S02): the upload endpoint is the next WP08 backend milestone, so the real API
+ * does not offer photos yet. The Mark Completed form hides the photo picker when this is false and
+ * completes with the note only. The mock API keeps the full photo flow for the dev previews.
  */
+export const supportsCompletionPhotos = false
+
 export async function uploadCompletionPhoto() {
   throw new Error('Photo upload is not available yet')
 }

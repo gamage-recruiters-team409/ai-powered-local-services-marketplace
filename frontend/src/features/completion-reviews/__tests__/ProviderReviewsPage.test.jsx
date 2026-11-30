@@ -22,7 +22,7 @@ const summary = { providerId: 'p-1', averageRating: 3.7, reviewCount: 3, ratingC
 
 function fakeApi(overrides = {}) {
   return {
-    getProviderReviews: vi.fn().mockResolvedValue(reviews),
+    getProviderReviews: vi.fn().mockResolvedValue({ reviews, total: reviews.length, complete: true }),
     getRatingSummary: vi.fn().mockResolvedValue(summary),
     replyToReview: vi.fn().mockImplementation(async (id, { text }) => ({
       ...reviews.find((r) => r.id === id),
@@ -104,7 +104,7 @@ describe('S11 Provider My Reviews', () => {
   })
 
   it('shows the empty state and does not ask for a summary without reviews', async () => {
-    const api = fakeApi({ getProviderReviews: vi.fn().mockResolvedValue([]) })
+    const api = fakeApi({ getProviderReviews: vi.fn().mockResolvedValue({ reviews: [], total: 0, complete: true }) })
     renderPage(api)
 
     expect(await screen.findByText('No reviews yet')).toBeTruthy()

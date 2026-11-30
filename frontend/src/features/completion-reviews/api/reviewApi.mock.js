@@ -5,6 +5,7 @@
  */
 
 import { EDIT_WINDOW_HOURS, REVIEW_STATUS } from '../utils/reviewUtils'
+import { REVIEW_PAGE_SIZE, collectReviewPages, pageOf } from '../utils/reviewPaging'
 
 const DELAY_MS = 500
 const HOUR_MS = 60 * 60 * 1000
@@ -106,11 +107,15 @@ export function seedDemoReviews(now = new Date()) {
   seedProviderReview({ id: 'prv-5', customerName: 'Kasun Jayasuriya', serviceTitle: 'Deep cleaning', rating: 3, comment: null, status: REVIEW_STATUS.REMOVED, createdAt: ago(12 * DAY_MS) })
 }
 
-export async function getMyReviews() {
+export async function getMyReviewsPage(page = 0, size = REVIEW_PAGE_SIZE) {
   const list = [...reviews.values()]
     .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
     .map(copy)
-  return wait(list)
+  return wait(pageOf(list, page, size))
+}
+
+export function getMyReviews() {
+  return collectReviewPages(getMyReviewsPage)
 }
 
 export const supportsToReview = true
@@ -163,11 +168,15 @@ export async function updateReview(reviewId, { rating, comment }) {
 
 // ---------------------------------------------------------------- provider (S11–S12)
 
-export async function getProviderReviews() {
+export async function getProviderReviewsPage(page = 0, size = REVIEW_PAGE_SIZE) {
   const list = [...providerReviews.values()]
     .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
     .map(copy)
-  return wait(list)
+  return wait(pageOf(list, page, size))
+}
+
+export function getProviderReviews() {
+  return collectReviewPages(getProviderReviewsPage)
 }
 
 export async function getRatingSummary(providerId) {

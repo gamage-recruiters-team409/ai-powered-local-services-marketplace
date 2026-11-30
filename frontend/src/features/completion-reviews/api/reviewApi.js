@@ -9,6 +9,7 @@ import axios from 'axios'
 
 // Temporary: the dev token helper lives in the admin feature until a shared auth client exists (WP01).
 import { getAccessToken } from '../../disputes-admin/services/authBridge'
+import { REVIEW_PAGE_SIZE, collectReviewPages } from '../utils/reviewPaging'
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL
 
@@ -25,10 +26,15 @@ http.interceptors.request.use((config) => {
   return config
 })
 
-/** S09 "My reviews" – the customer's own reviews, newest first (one page of up to 50). */
-export async function getMyReviews() {
-  const { data } = await http.get('/reviews/me', { params: { page: 0, size: 50 } })
-  return data?.content ?? []
+/** One page of the customer's own reviews, newest first (ReviewPageResponse). */
+export async function getMyReviewsPage(page = 0, size = REVIEW_PAGE_SIZE) {
+  const { data } = await http.get('/reviews/me', { params: { page, size } })
+  return data
+}
+
+/** S08/S09 – all of the customer's reviews, page by page: { reviews, total, complete } (see reviewPaging.js). */
+export function getMyReviews() {
+  return collectReviewPages(getMyReviewsPage)
 }
 
 /** S07 – body: { bookingId, rating (1–5), comment (optional, max 1000) }. */
@@ -64,10 +70,15 @@ export async function getBookingSummary() {
 
 // ---------------------------------------------------------------- provider (S11–S12)
 
-/** S11 – all reviews of the signed-in provider (any status), newest first. */
-export async function getProviderReviews() {
-  const { data } = await http.get('/providers/me/reviews', { params: { page: 0, size: 50 } })
-  return data?.content ?? []
+/** One page of the signed-in provider's published reviews, newest first (ReviewPageResponse). */
+export async function getProviderReviewsPage(page = 0, size = REVIEW_PAGE_SIZE) {
+  const { data } = await http.get('/providers/me/reviews', { params: { page, size } })
+  return data
+}
+
+/** S11 – all of the provider's reviews, page by page: { reviews, total, complete } (see reviewPaging.js). */
+export function getProviderReviews() {
+  return collectReviewPages(getProviderReviewsPage)
 }
 
 /** S11 – average, count and per-star counts from PUBLISHED reviews only. */

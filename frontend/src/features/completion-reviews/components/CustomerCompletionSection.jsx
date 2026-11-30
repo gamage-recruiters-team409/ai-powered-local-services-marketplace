@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { Button } from '../../../shared/components/forms'
 import { completionApi, completionErrorMessage } from '../api'
@@ -27,7 +27,6 @@ const MINUTE_MS = 60 * 1000
  *
  * The booking details page (WP05, Disura) passes the booking; this card owns the customer flow:
  * Confirm Completion (S04), Raise Issue (S05) and Report No-Show (S06).
- * Remount it with a new `key` if the booking is reloaded from outside.
  *
  * Props
  * - booking: { id, ref, title, providerName, slotStart, slotEnd, status }
@@ -61,6 +60,14 @@ export default function CustomerCompletionSection({
   const [action, setAction] = useState({ loading: false, error: null })
   const [newDispute, setNewDispute] = useState(null) // { id, kind: 'ISSUE' | 'NO_SHOW' }
   const [tick, setTick] = useState(() => new Date())
+  const mounted = useRef(false)
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   const now = fixedNow ?? tick
 
   // Load the completion record once (none exists before the provider starts the service).
@@ -98,6 +105,10 @@ export default function CustomerCompletionSection({
   const evidenceSupported = Boolean(api.supportsEvidence)
 
   const changeStatus = (next) => {
+    if (!mounted.current) {
+      // A late response for a section that was replaced (other booking or newer status): ignore it.
+      return
+    }
     setStatus(next)
     onBookingStatusChange?.(next)
   }

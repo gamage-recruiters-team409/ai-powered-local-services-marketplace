@@ -14,7 +14,7 @@ import { canEditReview, editBlockedReason, editableUntil } from '../utils/review
 /**
  * S08 – Reviews_Customer_EditReview (/customer/reviews/:reviewId/edit).
  * Opened from S09 "Edit". The review comes through router state; on a direct visit it is found
- * in the customer's own reviews (there is no single-review endpoint).
+ * in the customer's own reviews, read page by page (there is no single-review endpoint).
  */
 export default function EditReviewPage({ api = reviewApi, now: fixedNow }) {
   const { reviewId } = useParams()
@@ -32,7 +32,8 @@ export default function EditReviewPage({ api = reviewApi, now: fixedNow }) {
     let active = true
     api
       .getMyReviews()
-      .then(async (reviews) => {
+      .then(async ({ reviews }) => {
+        // All pages are read, so a review older than the first page is found too.
         const found = reviews.find((r) => r.id === reviewId)
         if (!active) {
           return

@@ -33,19 +33,22 @@ export default function MyReviewsPage({ api = reviewApi, now: fixedNow }) {
   const location = useLocation()
   const flash = location.state?.flash ?? null
 
-  const [state, setState] = useState({ loading: true, error: null, toReview: [], reviews: [], bookings: {} })
+  const [state, setState] = useState({ loading: true, error: null, toReview: [], reviews: [], bookings: {}, partial: null })
   const [tab, setTab] = useState(location.state?.tab ?? null)
 
   const load = useCallback(async () => {
     setState((prev) => ({ ...prev, loading: true, error: null }))
     try {
-      const [reviews, toReview] = await Promise.all([api.getMyReviews(), api.getBookingsToReview()])
+      // All pages of the customer's reviews (see utils/reviewPaging.js)
+      const [mine, toReview] = await Promise.all([api.getMyReviews(), api.getBookingsToReview()])
+      const reviews = mine.reviews
       const summaries = await Promise.all(reviews.map((review) => api.getBookingSummary(review.bookingId)))
       const bookings = {}
       reviews.forEach((review, i) => {
         bookings[review.bookingId] = summaries[i]
       })
-      setState({ loading: false, error: null, toReview, reviews, bookings })
+      const partial = mine.complete ? null : { shown: reviews.length, total: mine.total }
+      setState({ loading: false, error: null, toReview, reviews, bookings, partial })
     } catch (error) {
       setState((prev) => ({ ...prev, loading: false, error: reviewErrorMessage(error) }))
     }
@@ -118,6 +121,12 @@ export default function MyReviewsPage({ api = reviewApi, now: fixedNow }) {
               navigate(`/customer/reviews/new/${encodeURIComponent(booking.id)}`, { state: { booking } })
             }
           />
+        )}
+
+        {!state.loading && !state.error && activeTab === 'reviews' && state.partial && (
+          <p className="rv-note" role="note">
+            Showing your latest {state.partial.shown} of {state.partial.total} reviews.
+          </p>
         )}
 
         {!state.loading && !state.error && activeTab === 'reviews' && (

@@ -31,7 +31,7 @@ const EMPTY_SUMMARY = { averageRating: 0, reviewCount: 0, ratingCounts: {} }
  * with the inline S12 reply form. Providers cannot delete reviews (BR-012).
  */
 export default function ProviderReviewsPage({ api = reviewApi }) {
-  const [state, setState] = useState({ loading: true, error: null, reviews: [], summary: EMPTY_SUMMARY })
+  const [state, setState] = useState({ loading: true, error: null, reviews: [], summary: EMPTY_SUMMARY, partial: null })
   const [filters, setFilters] = useState({ rating: 'all', sort: 'newest', notReplied: false })
   const [replyingTo, setReplyingTo] = useState(null)
   const [replyError, setReplyError] = useState(null)
@@ -40,10 +40,13 @@ export default function ProviderReviewsPage({ api = reviewApi }) {
   const load = useCallback(async () => {
     setState((prev) => ({ ...prev, loading: true, error: null }))
     try {
-      const reviews = await api.getProviderReviews()
+      // All pages of the provider's reviews, so filters and "Not replied" cover every review (utils/reviewPaging.js)
+      const all = await api.getProviderReviews()
+      const reviews = all.reviews
       // The summary endpoint needs the provider ID; every review carries it.
       const summary = reviews.length > 0 ? await api.getRatingSummary(reviews[0].providerId) : EMPTY_SUMMARY
-      setState({ loading: false, error: null, reviews, summary: summary ?? EMPTY_SUMMARY })
+      const partial = all.complete ? null : { shown: reviews.length, total: all.total }
+      setState({ loading: false, error: null, reviews, summary: summary ?? EMPTY_SUMMARY, partial })
     } catch (error) {
       setState((prev) => ({ ...prev, loading: false, error: reviewErrorMessage(error) }))
     }
@@ -92,7 +95,13 @@ export default function ProviderReviewsPage({ api = reviewApi }) {
               <StatCard
                 label="Not replied"
                 value={notRepliedCount(state.reviews)}
-                hint={notRepliedCount(state.reviews) > 0 ? 'Reply to build trust' : null}
+                hint={
+                  state.partial
+                    ? `In your latest ${state.partial.shown} reviews`
+                    : notRepliedCount(state.reviews) > 0
+                      ? 'Reply to build trust'
+                      : null
+                }
               />
             </div>
 
@@ -102,6 +111,12 @@ export default function ProviderReviewsPage({ api = reviewApi }) {
               <p className="rv-flash" role="status">
                 <CompletionIcon name="checkCircle" size={18} />
                 {flash}
+              </p>
+            )}
+
+            {state.partial && (
+              <p className="rv-note" role="note">
+                Filters and the “Not replied” count cover your latest {state.partial.shown} of {state.partial.total} reviews.
               </p>
             )}
 

@@ -6,10 +6,15 @@ import * as realModerationApi from './moderationApi'
 import * as mockModerationApi from './moderationApi.mock'
 
 /**
- * Set VITE_USE_COMPLETION_MOCK=true in frontend/.env (local only) to use the mock API.
- * Pages receive the API through props, so switching needs no page changes.
+ * The in-memory mock APIs are used only in a development build (npm run dev / tests) AND with
+ * VITE_USE_COMPLETION_MOCK=true in the local frontend/.env. A production build always uses the real backend,
+ * even if the flag is set by mistake.
  */
-export const useCompletionMock = import.meta.env.VITE_USE_COMPLETION_MOCK === 'true'
+export function shouldUseCompletionMock(env) {
+  return env?.DEV === true && env?.VITE_USE_COMPLETION_MOCK === 'true'
+}
+
+export const useCompletionMock = shouldUseCompletionMock(import.meta.env)
 
 export const completionApi = useCompletionMock ? mockApi : realApi
 

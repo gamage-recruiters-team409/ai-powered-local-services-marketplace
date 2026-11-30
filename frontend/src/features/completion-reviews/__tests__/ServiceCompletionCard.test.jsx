@@ -54,7 +54,8 @@ describe('ServiceCompletionCard (for the WP05 Booking Details pages)', () => {
     expect(props.booking).toEqual({ id: 'bk-1', status: 'COMPLETION_PENDING', slotStart: '2026-11-21T04:00:00Z', slotEnd: '2026-11-21T06:00:00Z' })
     expect(props.hasReview).toBe(true)
     expect(props.disputeUrlFor('d 1')).toBe('/customer/disputes/d%201')
-    expect(props.onBookingStatusChange).toBe(onStatusChange)
+    props.onBookingStatusChange('COMPLETED')
+    expect(onStatusChange).toHaveBeenCalledWith('COMPLETED')
   })
 
   it('shows the provider view from CONFIRMED with the provider dispute link', () => {

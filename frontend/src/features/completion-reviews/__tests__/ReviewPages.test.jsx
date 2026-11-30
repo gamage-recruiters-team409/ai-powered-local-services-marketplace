@@ -13,6 +13,9 @@ vi.setConfig({ testTimeout: 20000 })
 
 afterEach(() => cleanup())
 
+/** api.getMyReviews() result: every page read (see utils/reviewPaging.js). */
+const allPages = (reviews) => ({ reviews, total: reviews.length, complete: true })
+
 const NOW = new Date('2026-11-18T10:00:00Z')
 const hoursAgo = (h) => new Date(NOW.getTime() - h * 3600 * 1000).toISOString()
 
@@ -25,7 +28,7 @@ const removed = { id: 'rv-3', bookingId: 'bk-7', rating: 1, comment: null, statu
 function fakeApi(overrides = {}) {
   return {
     supportsToReview: true,
-    getMyReviews: vi.fn().mockResolvedValue([published, replied, removed]),
+    getMyReviews: vi.fn().mockResolvedValue(allPages([published, replied, removed])),
     getBookingsToReview: vi.fn().mockResolvedValue([booking]),
     getBookingSummary: vi.fn().mockResolvedValue(null),
     createReview: vi.fn().mockResolvedValue({ ...published, id: 'rv-new', bookingId: 'bk-1' }),
@@ -78,7 +81,7 @@ describe('S09 My Reviews', () => {
 
   it('shows the empty state with "Browse services"', async () => {
     const user = userEvent.setup()
-    renderAt('/customer/reviews', fakeApi({ getMyReviews: vi.fn().mockResolvedValue([]), getBookingsToReview: vi.fn().mockResolvedValue([]) }))
+    renderAt('/customer/reviews', fakeApi({ getMyReviews: vi.fn().mockResolvedValue(allPages([])), getBookingsToReview: vi.fn().mockResolvedValue([]) }))
 
     expect(await screen.findByText('No reviews yet')).toBeTruthy()
     await user.click(screen.getByRole('button', { name: 'Browse services' }))
@@ -95,7 +98,7 @@ describe('S09 My Reviews', () => {
 
   it('shows the error with a retry button', async () => {
     const user = userEvent.setup()
-    const api = fakeApi({ getMyReviews: vi.fn().mockRejectedValueOnce({ response: { status: 500 } }).mockResolvedValue([]) })
+    const api = fakeApi({ getMyReviews: vi.fn().mockRejectedValueOnce({ response: { status: 500 } }).mockResolvedValue(allPages([])) })
     renderAt('/customer/reviews', api)
 
     expect(await screen.findByText('Something went wrong. Please try again.')).toBeTruthy()

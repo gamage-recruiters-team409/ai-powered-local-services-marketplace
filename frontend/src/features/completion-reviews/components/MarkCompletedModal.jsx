@@ -7,10 +7,19 @@ import PhotoPicker from './PhotoPicker'
 import { AUTO_CONFIRM_HOURS, NOTE_MAX_LENGTH } from '../utils/completionUtils'
 
 /**
- * S02 – "Mark service as completed" form: optional note (max 500) and photos.
- * `onSubmit({ completionNote, files })` is called with the valid photo files; the parent uploads and saves.
+ * S02 – "Mark service as completed" form: optional note (max 500) and, when the API supports them, photos.
+ * `onSubmit({ completionNote, files })` is called with the valid photo files (always [] without photo support);
+ * the parent uploads and saves.
  */
-export default function MarkCompletedModal({ isOpen, onClose, onSubmit, booking, loading = false, error = null }) {
+export default function MarkCompletedModal({
+  isOpen,
+  onClose,
+  onSubmit,
+  booking,
+  allowPhotos = false,
+  loading = false,
+  error = null,
+}) {
   const [note, setNote] = useState('')
   const [photos, setPhotos] = useState([])
 
@@ -23,7 +32,7 @@ export default function MarkCompletedModal({ isOpen, onClose, onSubmit, booking,
     }
     onSubmit({
       completionNote: note.trim() || null,
-      files: photos.map((photo) => photo.file),
+      files: allowPhotos ? photos.map((photo) => photo.file) : [],
     })
   }
 
@@ -62,7 +71,7 @@ export default function MarkCompletedModal({ isOpen, onClose, onSubmit, booking,
           disabled={loading}
         />
 
-        <PhotoPicker items={photos} onChange={setPhotos} disabled={loading} />
+        {allowPhotos && <PhotoPicker items={photos} onChange={setPhotos} disabled={loading} />}
 
         {hasInvalidPhotos && (
           <p className="sc-field-hint">Remove the photos marked in red to continue.</p>

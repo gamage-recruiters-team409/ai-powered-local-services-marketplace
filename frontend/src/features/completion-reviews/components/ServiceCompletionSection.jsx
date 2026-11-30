@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { Button } from '../../../shared/components/forms'
 import { completionApi, completionErrorMessage } from '../api'
@@ -34,7 +34,6 @@ const MINUTE_MS = 60 * 1000
  * The booking details page (WP05) passes the booking; this card owns the completion
  * flow: Start Service (S01), Mark Completed (S02), Completion details (S03) and
  * Report No-Show (S06, provider view: "The customer was not available").
- * Remount it with a new `key` if the booking is reloaded from outside.
  *
  * Props
  * - booking: { id, ref, title, customerName, providerName, slotStart, slotEnd, status }
@@ -68,6 +67,14 @@ export default function ServiceCompletionSection({
   const [action, setAction] = useState({ loading: false, error: null })
   const [justStarted, setJustStarted] = useState(false)
   const [tick, setTick] = useState(() => new Date())
+  const mounted = useRef(false)
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   const now = fixedNow ?? tick
 
   // Load the completion record once (none exists before the service starts).
@@ -97,6 +104,10 @@ export default function ServiceCompletionSection({
   const customer = shortName(booking.customerName)
 
   const changeStatus = (next) => {
+    if (!mounted.current) {
+      // A late response for a section that was replaced (other booking or newer status): ignore it.
+      return
+    }
     setStatus(next)
     onBookingStatusChange?.(next)
   }
@@ -130,8 +141,10 @@ export default function ServiceCompletionSection({
     setAction({ loading: true, error: null })
     try {
       const photoUrls = []
-      for (const file of files) {
-        photoUrls.push(await api.uploadCompletionPhoto(file))
+      if (api.supportsCompletionPhotos) {
+        for (const file of files ?? []) {
+          photoUrls.push(await api.uploadCompletionPhoto(file))
+        }
       }
       const result = await api.markCompleted(booking.id, { completionNote, photoUrls })
       setLoad({ loading: false, completion: result, error: null })
@@ -287,6 +300,7 @@ export default function ServiceCompletionSection({
         <MarkCompletedModal
           isOpen
           booking={booking}
+          allowPhotos={Boolean(api.supportsCompletionPhotos)}
           onClose={closeModal}
           onSubmit={handleMarkCompleted}
           loading={action.loading}
