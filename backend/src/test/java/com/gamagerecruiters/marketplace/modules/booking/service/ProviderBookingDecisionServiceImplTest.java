@@ -157,6 +157,21 @@ class ProviderBookingDecisionServiceImplTest {
     }
 
     @Test
+    @DisplayName("A visit of a recurring booking cannot be accepted or declined alone → 409 USE_SERIES_DECISION")
+    void seriesVisitRefused() {
+        loginAs(PROVIDER, Role.PROVIDER);
+        Booking booking = pending();
+        booking.setSeriesId("series-1");
+
+        assertThatThrownBy(() -> service.accept("b-1"))
+                .satisfies(e -> assertThat(((ApiException) e).getErrorCode()).isEqualTo("USE_SERIES_DECISION"));
+        assertThatThrownBy(() -> service.decline("b-1", new DeclineBookingRequest(BookingDeclineReason.NOT_AVAILABLE,
+                null))).satisfies(e -> assertThat(((ApiException) e).getErrorCode()).isEqualTo("USE_SERIES_DECISION"));
+        verify(bookingRepository, never()).save(any(Booking.class));
+        verifyNoInteractions(notifier);
+    }
+
+    @Test
     @DisplayName("Accept: provider no longer APPROVED (paused/expired) → 409 PROVIDER_NOT_BOOKABLE, nothing saved")
     void acceptNotApproved() {
         loginAs(PROVIDER, Role.PROVIDER);

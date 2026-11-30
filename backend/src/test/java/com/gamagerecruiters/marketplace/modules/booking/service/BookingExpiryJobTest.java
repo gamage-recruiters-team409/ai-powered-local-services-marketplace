@@ -3,6 +3,7 @@ package com.gamagerecruiters.marketplace.modules.booking.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -73,6 +74,27 @@ class BookingExpiryJobTest {
         assertThat(unpaid.getTimeline().get(0).getReason()).isEqualTo("Payment not completed in time");
         verify(notifier).requestExpired(request);
         verify(notifier).paymentExpired(unpaid);
+    }
+
+    @Test
+    @DisplayName("Visits of one recurring booking expire together: all expired, but ONE notification per series")
+    void seriesNotifiedOnce() {
+        Booking first = booking("b-1", BookingStatus.PENDING_PROVIDER);
+        Booking second = booking("b-2", BookingStatus.PENDING_PROVIDER);
+        Booking single = booking("b-3", BookingStatus.PENDING_PROVIDER);
+        first.setSeriesId("series-1");
+        second.setSeriesId("series-1");
+        when(bookingRepository.findTop100ByStatusAndResponseDeadlineBeforeOrderByResponseDeadlineAsc(
+                BookingStatus.PENDING_PROVIDER, NOW)).thenReturn(List.of(first, second, single));
+        when(bookingRepository.save(any(Booking.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        BookingExpiryJob.Result result = job(true).run();
+
+        assertThat(result.requestsExpired()).isEqualTo(3);
+        assertThat(second.getStatus()).isEqualTo(BookingStatus.EXPIRED);
+        verify(notifier).requestExpired(first);
+        verify(notifier, never()).requestExpired(second);
+        verify(notifier).requestExpired(single);
     }
 
     @Test

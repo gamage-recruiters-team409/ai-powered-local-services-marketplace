@@ -2,7 +2,9 @@ package com.gamagerecruiters.marketplace.modules.booking.service;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Consumer;
 
 import org.slf4j.Logger;
@@ -126,12 +128,16 @@ public class BookingExpiryJob {
 
     private int expireAll(List<Booking> bookings, String reason, Instant now, Consumer<Booking> onExpired) {
         int expired = 0;
+        // Visits of one recurring booking share their deadlines and expire together: notify once per series.
+        Set<String> notifiedSeries = new HashSet<>();
         for (Booking booking : bookings) {
             try {
                 booking.changeStatus(BookingStatus.EXPIRED, BookingStatusChange.SYSTEM, reason, now);
                 Booking saved = bookingRepository.save(booking);
                 expired++;
-                onExpired.accept(saved == null ? booking : saved);
+                if (booking.getSeriesId() == null || notifiedSeries.add(booking.getSeriesId())) {
+                    onExpired.accept(saved == null ? booking : saved);
+                }
             } catch (OptimisticLockingFailureException | ResourceConflictException e) {
                 log.info("event=BOOKING_EXPIRY_SKIPPED bookingId={} cause={}", booking.getId(),
                         e.getClass().getSimpleName());

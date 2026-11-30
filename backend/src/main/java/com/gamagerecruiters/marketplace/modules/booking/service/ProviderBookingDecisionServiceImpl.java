@@ -123,6 +123,11 @@ public class ProviderBookingDecisionServiceImpl implements ProviderBookingDecisi
         Booking booking = bookingRepository.findById(bookingId)
                 .orElseThrow(() -> new ResourceNotFoundException("BOOKING_NOT_FOUND", "Booking not found"));
         OwnershipChecker.assertOwner(providerId, booking.getProviderId());
+        if (booking.getSeriesId() != null) {
+            // A recurring booking is answered once for all visits (UC-13), never visit by visit.
+            throw new ResourceConflictException("USE_SERIES_DECISION",
+                    "This visit is part of a recurring booking. Please accept or decline the whole series.");
+        }
         if (booking.getStatus() != BookingStatus.PENDING_PROVIDER) {
             throw new ResourceConflictException("INVALID_STATUS_TRANSITION",
                     "Only a pending booking request can be accepted or declined");

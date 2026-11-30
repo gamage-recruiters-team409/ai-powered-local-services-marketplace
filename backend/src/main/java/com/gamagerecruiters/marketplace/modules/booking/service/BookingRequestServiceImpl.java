@@ -127,14 +127,14 @@ public class BookingRequestServiceImpl implements BookingRequestService {
      * UC-05 E5: a customer who reached the review threshold of cancellations in the window may have only
      * {@code customer-max-pending-when-restricted} pending request(s) until the restriction ends.
      */
-    private void assertNotLimitedByCancellations(String customerId) {
+    private void assertNotLimitedByCancellations(String customerId, int newRequests) {
         Instant now = Instant.now(clock);
         Optional<Instant> restrictedUntil = cancellationTracker.customerRestrictedUntil(customerId, now);
         if (restrictedUntil.isEmpty()) {
             return;
         }
         long pending = bookingRepository.countByCustomerIdAndStatus(customerId, BookingStatus.PENDING_PROVIDER);
-        if (pending >= cancellationPolicy.maxPendingWhenRestricted()) {
+        if (pending + newRequests > cancellationPolicy.maxPendingWhenRestricted()) {
             String until = LOCAL_DATE.format(restrictedUntil.get()) + " " + LOCAL_TIME.format(restrictedUntil.get());
             throw new ResourceConflictException("BOOKING_LIMIT_REACHED",
                     "Because of recent cancellations you can have only " + cancellationPolicy.maxPendingWhenRestricted()
@@ -142,31 +142,27 @@ public class BookingRequestServiceImpl implements BookingRequestService {
         }
     }
 
-    private static TransactionOperations transactionTemplate(MongoTransactionManager manager) {
-        return manager == null ? null : new TransactionTemplate(manager);
-    }
-
-    @Override
-    public BookingResponse createBookingRequest(CreateBookingRequest request) {
-        String customerId = CurrentUser.getUserId();
-        if (customerId == null) {
-            throw new ApiException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Authentication is required");
-        }
+    /**
+     * Every check before booking requests are created (also used for a recurring series, with
+     * {@code newRequests} = number of visits): creation available, not self-booking, cancellation limit, listing
+     * bookable (WP03), provider approved (WP02), duration schedulable. Returns the listing price snapshot.
+     */
+    PriceSnapshotResponse checkBookable(String customerId, String providerId, String listingId,
+                                        List<String> addOnIds, int newRequests) {
         if (!creationEnabled || transactions == null) {
             // Kill switch, and fail closed when MongoDB transactions are not available.
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "BOOKING_CREATION_UNAVAILABLE",
                     "Booking requests are not available yet. Please try again later.");
         }
-        if (customerId.equals(request.providerId())) {
+        if (customerId.equals(providerId)) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "SELF_BOOKING_NOT_ALLOWED",
                     "You cannot book your own service");
         }
-        assertNotLimitedByCancellations(customerId);
+        assertNotLimitedByCancellations(customerId, newRequests);
 
         // WP03: 404 when missing, 409 LISTING_NOT_BOOKABLE when not ACTIVE / hidden / inactive category.
-        PriceSnapshotResponse listing = listingService.getListingPriceSnapshot(request.listingId(),
-                request.addOnIds());
-        if (listing.providerId() == null || !listing.providerId().equals(request.providerId())) {
+        PriceSnapshotResponse listing = listingService.getListingPriceSnapshot(listingId, addOnIds);
+        if (listing.providerId() == null || !listing.providerId().equals(providerId)) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "LISTING_PROVIDER_MISMATCH",
                     "This service does not belong to the selected provider");
         }
@@ -186,6 +182,21 @@ public class BookingRequestServiceImpl implements BookingRequestService {
                             + BookingDurationPolicy.MAX_SCHEDULED_MINUTES / 60
                             + " hours and cannot be booked as one visit");
         }
+        return listing;
+    }
+
+    private static TransactionOperations transactionTemplate(MongoTransactionManager manager) {
+        return manager == null ? null : new TransactionTemplate(manager);
+    }
+
+    @Override
+    public BookingResponse createBookingRequest(CreateBookingRequest request) {
+        String customerId = CurrentUser.getUserId();
+        if (customerId == null) {
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Authentication is required");
+        }
+        PriceSnapshotResponse listing = checkBookable(customerId, request.providerId(), request.listingId(),
+                request.addOnIds(), 1);
 
         Booking saved = createInTransactionWithRetry(customerId, request, listing);
 
@@ -231,6 +242,14 @@ public class BookingRequestServiceImpl implements BookingRequestService {
                 "Another booking for this provider is being processed. Please try again.");
     }
 
+    TransactionOperations transactions() {
+        return transactions;
+    }
+
+    void pauseBeforeRetry() {
+        sleepBeforeRetry();
+    }
+
     static boolean isTransientTransactionError(Throwable error) {
         for (Throwable t = error; t != null; t = t.getCause()) {
             if (t instanceof MongoException mongo
@@ -257,8 +276,9 @@ public class BookingRequestServiceImpl implements BookingRequestService {
         }
     }
 
-    private Booking newBooking(String customerId, CreateBookingRequest request, PriceSnapshotResponse listing,
-                               Instant now) {
+    /** A new PENDING_PROVIDER booking (not saved); also used for each visit of a recurring series. */
+    Booking newBooking(String customerId, CreateBookingRequest request, PriceSnapshotResponse listing,
+                       Instant now) {
         // Calendar time on the 15-minute grid; the real service minutes stay in the price snapshot.
         int duration = BookingDurationPolicy.toScheduledMinutes(listing.totalDurationMin());
         Instant start = request.slotStart();
@@ -322,7 +342,7 @@ public class BookingRequestServiceImpl implements BookingRequestService {
         return (value == null || value.isBlank()) ? null : value.trim();
     }
 
-    private BookingResponse toResponse(Booking booking) {
+    BookingResponse toResponse(Booking booking) {
         BookingAddress a = booking.getAddress();
         BookingAddressRequest address = a == null ? null
                 : new BookingAddressRequest(a.getLine1(), a.getLine2(), a.getCity(), a.getDistrict(), a.getPostalCode());

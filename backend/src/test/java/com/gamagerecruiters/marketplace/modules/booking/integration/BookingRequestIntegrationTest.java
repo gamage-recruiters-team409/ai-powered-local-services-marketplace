@@ -69,7 +69,15 @@ import com.gamagerecruiters.marketplace.modules.booking.domain.BookingCancelReas
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatusChange;
 import com.gamagerecruiters.marketplace.modules.booking.dto.CancelBookingRequest;
 import com.gamagerecruiters.marketplace.modules.booking.service.BookingCancellationService;
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingSeries;
+import com.gamagerecruiters.marketplace.modules.booking.domain.SeriesFrequency;
+import com.gamagerecruiters.marketplace.modules.booking.dto.CreateSeriesRequest;
+import com.gamagerecruiters.marketplace.modules.booking.dto.SeriesDecisionResponse;
+import com.gamagerecruiters.marketplace.modules.booking.dto.SeriesPreviewRequest;
+import com.gamagerecruiters.marketplace.modules.booking.dto.SeriesPreviewResponse;
+import com.gamagerecruiters.marketplace.modules.booking.dto.SeriesResponse;
 import com.gamagerecruiters.marketplace.modules.booking.service.BookingRequestService;
+import com.gamagerecruiters.marketplace.modules.booking.service.BookingSeriesService;
 import com.gamagerecruiters.marketplace.modules.listing.domain.PricingModel;
 import com.gamagerecruiters.marketplace.modules.listing.dto.PriceSnapshotResponse;
 import com.gamagerecruiters.marketplace.modules.listing.service.ListingService;
@@ -145,6 +153,7 @@ class BookingRequestIntegrationTest {
     @BeforeEach
     void setUp() {
         mongoTemplate.remove(new Query(), Booking.class);
+        mongoTemplate.remove(new Query(), BookingSeries.class);
         mongoTemplate.remove(Query.query(Criteria.where("providerId").is(PROVIDER)), "blocked_dates");
         // Provider works every day 08:00–20:00 Colombo, 30 minutes buffer.
         List<WeeklyHoursRequest> week = new ArrayList<>();
@@ -458,6 +467,127 @@ class BookingRequestIntegrationTest {
                 .isInstanceOf(ApiException.class)
                 .satisfies(e -> assertThat(((ApiException) e).getErrorCode()).isEqualTo("BOOKING_LIMIT_REACHED"));
         assertThat(storedOpenBookings()).isEqualTo(1);
+    }
+
+    // ---------- Recurring bookings (C-10, UC-13) ----------
+
+    @Autowired
+    private BookingSeriesService seriesService;
+
+    private static Instant daysAheadAt(int days, String localTime) {
+        LocalDate date = LocalDate.now(SlotServiceImpl.BUSINESS_ZONE).plusDays(days);
+        return date.atTime(LocalTime.parse(localTime)).atZone(SlotServiceImpl.BUSINESS_ZONE).toInstant();
+    }
+
+    private static CreateSeriesRequest seriesRequest(List<Instant> starts) {
+        return new CreateSeriesRequest(PROVIDER, "listing-1", List.of(), SeriesFrequency.WEEKLY, starts,
+                new BookingAddressRequest("12 Temple Road", null, "Nugegoda", "Colombo", "10250"), null);
+    }
+
+    @Test
+    @DisplayName("Real MongoDB: weekly series of 3 → 1 series + 3 PENDING visits; provider accepts once → all AWAITING_PAYMENT, one deadline")
+    void seriesCreateAndAccept() {
+        List<Instant> starts = List.of(daysAheadAt(7, "10:00"), daysAheadAt(14, "10:00"), daysAheadAt(21, "10:00"));
+        loginAs("customer-s1");
+        SeriesPreviewResponse preview = seriesService.preview(new SeriesPreviewRequest(PROVIDER, "listing-1",
+                List.of(), starts.get(0), SeriesFrequency.WEEKLY, 3));
+        assertThat(preview.visits()).extracting(SeriesPreviewResponse.Visit::slotStart).containsExactlyElementsOf(starts);
+        assertThat(preview.availableCount()).isEqualTo(3);
+
+        SeriesResponse created = seriesService.create(seriesRequest(starts));
+
+        List<Booking> visits = mongoTemplate.find(Query.query(Criteria.where("seriesId").is(created.seriesId())),
+                Booking.class);
+        assertThat(visits).hasSize(3).allSatisfy(b -> {
+            assertThat(b.getStatus()).isEqualTo(BookingStatus.PENDING_PROVIDER);
+            assertThat(b.getResponseDeadline()).isEqualTo(created.responseDeadline());
+        });
+        assertThat(mongoTemplate.findById(created.seriesId(), BookingSeries.class).getRef()).startsWith("SR-");
+
+        SecurityContextHolder.clearContext();
+        loginAsProvider();
+        SeriesDecisionResponse accepted = seriesService.accept(created.seriesId());
+
+        List<Booking> after = mongoTemplate.find(Query.query(Criteria.where("seriesId").is(created.seriesId())),
+                Booking.class);
+        assertThat(accepted.bookingIds()).hasSize(3);
+        assertThat(after).allSatisfy(b -> {
+            assertThat(b.getStatus()).isEqualTo(BookingStatus.AWAITING_PAYMENT);
+            assertThat(b.getPaymentDueAt()).isEqualTo(accepted.paymentDueAt());
+        });
+    }
+
+    @Test
+    @DisplayName("Real MongoDB: one visit's slot already booked → series refused, nothing of it saved (all or nothing)")
+    void seriesAllOrNothing() {
+        List<Instant> starts = List.of(daysAheadAt(8, "11:00"), daysAheadAt(15, "11:00"), daysAheadAt(22, "11:00"));
+        loginAs("customer-other");
+        bookingRequestService.createBookingRequest(request(starts.get(1)));
+
+        loginAs("customer-s2");
+        assertThatThrownBy(() -> seriesService.create(seriesRequest(starts)))
+                .isInstanceOf(ApiException.class)
+                .satisfies(e -> assertThat(((ApiException) e).getErrorCode()).isEqualTo("SERIES_SLOT_UNAVAILABLE"));
+
+        assertThat(mongoTemplate.count(new Query(), BookingSeries.class)).isZero();
+        assertThat(storedOpenBookings()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("Real MongoDB: a series and single requests for the same slot at the same moment → that slot is booked once")
+    void seriesAndSingleRequestsAtOnce() throws Exception {
+        Instant contested = daysAheadAt(9, "14:00");
+        List<Instant> starts = List.of(contested, daysAheadAt(16, "14:00"), daysAheadAt(23, "14:00"));
+        int singles = 5;
+        ExecutorService executor = Executors.newFixedThreadPool(singles + 1);
+        CountDownLatch ready = new CountDownLatch(singles + 1);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            Future<String> series = executor.submit(() -> {
+                loginAs("customer-series");
+                ready.countDown();
+                start.await();
+                try {
+                    seriesService.create(seriesRequest(starts));
+                    return "CREATED";
+                } catch (ApiException e) {
+                    return e.getErrorCode();
+                } finally {
+                    SecurityContextHolder.clearContext();
+                }
+            });
+            List<Future<String>> others = new ArrayList<>();
+            for (int i = 0; i < singles; i++) {
+                String customer = "customer-single-" + i;
+                others.add(executor.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    return attempt(customer, contested);
+                }));
+            }
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+
+            String seriesOutcome = series.get(60, TimeUnit.SECONDS);
+            List<String> outcomes = new ArrayList<>();
+            for (Future<String> f : others) {
+                outcomes.add(f.get(60, TimeUnit.SECONDS));
+            }
+            long onContested = mongoTemplate.count(Query.query(Criteria.where("providerId").is(PROVIDER)
+                    .and("slotStart").is(contested).and("status").in(BookingStatus.OPEN_STATUSES)), Booking.class);
+            log.info("Series vs single requests: series={}, singles={}, bookings on contested slot={}",
+                    seriesOutcome, outcomes, onContested);
+
+            assertThat(onContested).isEqualTo(1);
+            assertThat(seriesOutcome).isIn("CREATED", "SERIES_SLOT_UNAVAILABLE", "BOOKING_BUSY");
+            long singleCreated = outcomes.stream().filter("CREATED"::equals).count();
+            assertThat(singleCreated + ("CREATED".equals(seriesOutcome) ? 1 : 0)).isEqualTo(1);
+            // All or nothing: either the whole series exists or none of it.
+            assertThat(mongoTemplate.count(Query.query(Criteria.where("seriesId").exists(true)), Booking.class))
+                    .isIn(0L, 3L);
+        } finally {
+            executor.shutdownNow();
+        }
     }
 
     private String attempt(String customer, Instant slot) {
