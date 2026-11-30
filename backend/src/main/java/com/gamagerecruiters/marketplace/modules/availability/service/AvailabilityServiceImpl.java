@@ -61,7 +61,10 @@ public class AvailabilityServiceImpl implements AvailabilityService {
     private final MongoTemplate mongoTemplate;
     private final Clock clock;
 
-    /** Booking module check for bookings on the date (optional, so availability never depends on booking). */
+    /**
+     * Booking module check for bookings on the date. Injected through availability's own interface, so this module
+     * never depends on the booking module; blocking a date is refused while it is missing (fail closed).
+     */
     private BlockedDateBookingCheck bookingCheck;
 
     @Autowired(required = false)
@@ -177,6 +180,12 @@ public class AvailabilityServiceImpl implements AvailabilityService {
             throw new ResourceConflictException("BLOCKED_DATE_EXISTS", "This date is already blocked");
         }
 
+        if (bookingCheck == null) {
+            // Fail closed: without the booking check a date with bookings could be blocked.
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "BLOCK_DATE_UNAVAILABLE",
+                    "Blocking dates is not available right now. Please try again later.");
+        }
+
         BlockedDate blockedDate = new BlockedDate();
         blockedDate.setProviderId(providerId);
         blockedDate.setDate(dateText);
@@ -185,9 +194,8 @@ public class AvailabilityServiceImpl implements AvailabilityService {
         blockedDate.setCreatedAt(Instant.now(clock));
 
         try {
-            BlockedDate saved = bookingCheck == null
-                ? blockedDateRepository.save(blockedDate)
-                : bookingCheck.createIfNoBookingsToHandle(providerId, date,
+            // Checks the bookings and saves inside one guarded transaction (serialised with booking creation).
+            BlockedDate saved = bookingCheck.createIfNoBookingsToHandle(providerId, date,
                     () -> blockedDateRepository.save(blockedDate));
             return AvailabilityMapper.toResponse(saved);
         } catch (DuplicateKeyException e) {
