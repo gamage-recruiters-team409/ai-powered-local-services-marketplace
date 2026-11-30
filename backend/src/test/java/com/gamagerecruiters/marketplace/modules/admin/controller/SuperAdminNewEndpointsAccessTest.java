@@ -145,6 +145,7 @@ class SuperAdminNewEndpointsAccessTest {
                 MetricItem.available(3L, "AdminAccountService"), new DisputeBreakdown(2, 2, 1, 0), List.of()
         );
         when(analyticsService.getSummary()).thenReturn(analyticsRes);
+        when(analyticsService.getSummary(any())).thenReturn(analyticsRes);
 
         mockMvc.perform(get(ANALYTICS_URL).header("Authorization", auth))
                 .andExpect(status().isOk())

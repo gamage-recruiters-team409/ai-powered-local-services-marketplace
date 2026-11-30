@@ -370,6 +370,79 @@ class PlatformSettingsServiceTest {
     }
 
     @Test
+    @DisplayName("updateGroup: executes in single transaction when TransactionOperations is provided")
+    void executesInSingleTransactionWhenAvailable() {
+        org.springframework.transaction.support.TransactionOperations txOperations =
+                new org.springframework.transaction.support.TransactionOperations() {
+                    @Override
+                    public <T> T execute(org.springframework.transaction.support.TransactionCallback<T> action) {
+                        return action.doInTransaction(new org.springframework.transaction.support.SimpleTransactionStatus());
+                    }
+                };
+
+        PlatformSettingsService txService = new PlatformSettingsService(
+                repository, auditLogService, mongoTemplate, txOperations, CLOCK
+        );
+
+        PlatformSetting flag = new PlatformSetting("ai_flag_threshold", 0.60, "DECIMAL", "ai_thresholds", "sys", NOW, 1L);
+        PlatformSetting highRisk = new PlatformSetting("ai_high_risk_threshold", 0.85, "DECIMAL", "ai_thresholds", "sys", NOW, 1L);
+        when(repository.findByGroupOrderByKeyAsc("ai_thresholds")).thenReturn(List.of(flag, highRisk));
+
+        AdminAuditLog pendingLog = AdminAuditLog.pending("corr-tx", ADMIN_ID, Role.SUPER_ADMIN,
+                AdminAuditAction.PLATFORM_SETTINGS_UPDATED, "setting:ai_thresholds", null, null, null, "diff", NOW);
+        org.springframework.test.util.ReflectionTestUtils.setField(pendingLog, "id", "audit-tx");
+        when(auditLogService.recordPending(any())).thenReturn(pendingLog);
+
+        com.mongodb.client.result.UpdateResult matched = com.mongodb.client.result.UpdateResult.acknowledged(1L, 1L, null);
+        when(mongoTemplate.updateFirst(any(org.springframework.data.mongodb.core.query.Query.class),
+                any(org.springframework.data.mongodb.core.query.Update.class),
+                org.mockito.ArgumentMatchers.eq(PlatformSettingsService.SETTINGS_GROUPS_COLLECTION)))
+                .thenReturn(matched);
+
+        UpdatePlatformSettingsRequest request = new UpdatePlatformSettingsRequest(1L, Map.of(
+                "ai_flag_threshold", 0.70,
+                "ai_high_risk_threshold", 0.90
+        ));
+
+        PlatformSettingsGroupResponse response = txService.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "ai_thresholds", request);
+
+        assertThat(response.version()).isEqualTo(2L);
+        verify(repository).saveAll(any());
+        verify(auditLogService).markSuccess("audit-tx");
+    }
+
+    @Test
+    @DisplayName("updateGroup: overlapping update with conflicting version does not overwrite version metadata")
+    void overlappingUpdatePreventsVersionOverwrite() {
+        PlatformSetting notice = new PlatformSetting("min_booking_notice_hours", 3, "INTEGER", "booking", "sys", NOW, 1L);
+        when(repository.findByGroupOrderByKeyAsc("booking")).thenReturn(List.of(notice));
+
+        AdminAuditLog pendingLog = AdminAuditLog.pending("corr-overlap", ADMIN_ID, Role.SUPER_ADMIN,
+                AdminAuditAction.PLATFORM_SETTINGS_UPDATED, "setting:booking", null, null, null, "diff", NOW);
+        org.springframework.test.util.ReflectionTestUtils.setField(pendingLog, "id", "audit-overlap");
+        when(auditLogService.recordPending(any())).thenReturn(pendingLog);
+
+        // Competing admin already advanced version from 1 to 2
+        com.mongodb.client.result.UpdateResult conflict = com.mongodb.client.result.UpdateResult.acknowledged(0L, 0L, null);
+        when(mongoTemplate.updateFirst(any(org.springframework.data.mongodb.core.query.Query.class),
+                any(org.springframework.data.mongodb.core.query.Update.class),
+                org.mockito.ArgumentMatchers.eq(PlatformSettingsService.SETTINGS_GROUPS_COLLECTION)))
+                .thenReturn(conflict);
+
+        UpdatePlatformSettingsRequest request = new UpdatePlatformSettingsRequest(1L, Map.of("min_booking_notice_hours", 4));
+
+        ApiException ex = catchThrowableOfType(
+                () -> service.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "booking", request),
+                ApiException.class
+        );
+
+        assertThat(ex.getStatus()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(ex.getErrorCode()).isEqualTo("SETTINGS_VERSION_CONFLICT");
+        verify(repository, org.mockito.Mockito.never()).saveAll(any());
+        verify(auditLogService).markFailed("audit-overlap", "SETTINGS_VERSION_CONFLICT");
+    }
+
+    @Test
     @DisplayName("internal typed accessors return typed values or defaults")
     void internalAccessors() {
         when(repository.findByKey("default_buffer_minutes"))

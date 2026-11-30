@@ -13,14 +13,18 @@ import java.util.UUID;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.MongoTransactionManager;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionOperations;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
 import com.gamagerecruiters.marketplace.modules.admin.domain.AdminAuditAction;
@@ -65,23 +69,44 @@ public class PlatformSettingsService {
     private final PlatformSettingRepository repository;
     private final AdminAuditLogService auditLogService;
     private final MongoTemplate mongoTemplate;
+    private final TransactionOperations transactions;
     private final Clock clock;
 
     @Autowired
     public PlatformSettingsService(PlatformSettingRepository repository,
                                    AdminAuditLogService auditLogService,
+                                   MongoTemplate mongoTemplate,
+                                   ObjectProvider<MongoTransactionManager> transactionManager) {
+        this(repository, auditLogService, mongoTemplate, transactionTemplate(transactionManager.getIfAvailable()), Clock.systemUTC());
+    }
+
+    public PlatformSettingsService(PlatformSettingRepository repository,
+                                   AdminAuditLogService auditLogService,
                                    MongoTemplate mongoTemplate) {
-        this(repository, auditLogService, mongoTemplate, Clock.systemUTC());
+        this(repository, auditLogService, mongoTemplate, (TransactionOperations) null, Clock.systemUTC());
     }
 
     public PlatformSettingsService(PlatformSettingRepository repository,
                                    AdminAuditLogService auditLogService,
                                    MongoTemplate mongoTemplate,
                                    Clock clock) {
+        this(repository, auditLogService, mongoTemplate, (TransactionOperations) null, clock);
+    }
+
+    public PlatformSettingsService(PlatformSettingRepository repository,
+                                   AdminAuditLogService auditLogService,
+                                   MongoTemplate mongoTemplate,
+                                   TransactionOperations transactions,
+                                   Clock clock) {
         this.repository = repository;
         this.auditLogService = auditLogService;
         this.mongoTemplate = mongoTemplate;
+        this.transactions = transactions;
         this.clock = clock;
+    }
+
+    private static TransactionOperations transactionTemplate(MongoTransactionManager manager) {
+        return manager == null ? null : new TransactionTemplate(manager);
     }
 
     /**
@@ -208,16 +233,18 @@ public class PlatformSettingsService {
 
         long settingsMaxVersion = currentSettings.stream().mapToLong(PlatformSetting::getVersion).max().orElse(1L);
         long currentVersion = settingsMaxVersion;
+        long effectiveCurrentVersion = currentVersion;
         if (mongoTemplate != null) {
             org.bson.Document groupDoc = mongoTemplate.findById(normalized, org.bson.Document.class, SETTINGS_GROUPS_COLLECTION);
             if (groupDoc != null && groupDoc.get("version") instanceof Number n) {
-                currentVersion = Math.max(settingsMaxVersion, n.longValue());
+                effectiveCurrentVersion = Math.max(settingsMaxVersion, n.longValue());
             }
         }
+        final long finalCurrentVersion = effectiveCurrentVersion;
 
-        if (request.version() == null || !request.version().equals(currentVersion)) {
+        if (request.version() == null || !request.version().equals(finalCurrentVersion)) {
             throw new ApiException(HttpStatus.CONFLICT, "SETTINGS_VERSION_CONFLICT",
-                    "Settings have been modified by another administrator (version " + currentVersion + "). Please reload latest settings.");
+                    "Settings have been modified by another administrator (version " + finalCurrentVersion + "). Please reload latest settings.");
         }
 
         Map<String, Object> newValues = request.values();
@@ -246,7 +273,7 @@ public class PlatformSettingsService {
 
         StringBuilder diff = new StringBuilder("[").append(normalized).append("] ");
         boolean hasChanges = false;
-        long nextVersion = currentVersion + 1;
+        long nextVersion = finalCurrentVersion + 1;
         Instant now = clock.instant();
 
         List<PlatformSetting> toSave = new ArrayList<>();
@@ -289,40 +316,63 @@ public class PlatformSettingsService {
 
         AdminAuditLog recordedAudit = auditLogService.recordPending(pending);
 
-        // Atomic group-level version check and update: ensures only one competing request succeeds for a given group version
-        if (mongoTemplate != null) {
-            Query versionQuery = Query.query(Criteria.where("_id").is(normalized).and("version").is(currentVersion));
-            Update versionUpdate = new Update()
-                    .set("version", nextVersion)
-                    .set("updatedAt", now)
-                    .set("updatedBy", actorId);
-            com.mongodb.client.result.UpdateResult versionResult =
-                    mongoTemplate.updateFirst(versionQuery, versionUpdate, SETTINGS_GROUPS_COLLECTION);
-            if (versionResult == null || versionResult.getMatchedCount() == 0) {
-                auditLogService.markFailed(recordedAudit.getId(), "SETTINGS_VERSION_CONFLICT");
-                throw new ApiException(HttpStatus.CONFLICT, "SETTINGS_VERSION_CONFLICT",
-                        "Settings have been modified by another administrator (version " + currentVersion + "). Please reload latest settings.");
-            }
-        }
-
+        // Atomic group-level version check and settings persistence:
+        // When MongoDB transaction support is available, executes both group-version update
+        // and setting document persistence within a single atomic ACID transaction.
+        // Otherwise, uses conditional optimistic version check followed by clean rollback.
         try {
-            repository.saveAll(toSave);
+            if (transactions != null) {
+                transactions.executeWithoutResult(status -> {
+                    if (mongoTemplate != null) {
+                        Query versionQuery = Query.query(Criteria.where("_id").is(normalized).and("version").is(finalCurrentVersion));
+                        Update versionUpdate = new Update()
+                                .set("version", nextVersion)
+                                .set("updatedAt", now)
+                                .set("updatedBy", actorId);
+                        com.mongodb.client.result.UpdateResult versionResult =
+                                mongoTemplate.updateFirst(versionQuery, versionUpdate, SETTINGS_GROUPS_COLLECTION);
+                        if (versionResult == null || versionResult.getMatchedCount() == 0) {
+                            throw new ApiException(HttpStatus.CONFLICT, "SETTINGS_VERSION_CONFLICT",
+                                    "Settings have been modified by another administrator (version " + finalCurrentVersion + "). Please reload latest settings.");
+                        }
+                    }
+                    repository.saveAll(toSave);
+                });
+            } else {
+                if (mongoTemplate != null) {
+                    Query versionQuery = Query.query(Criteria.where("_id").is(normalized).and("version").is(finalCurrentVersion));
+                    Update versionUpdate = new Update()
+                            .set("version", nextVersion)
+                            .set("updatedAt", now)
+                            .set("updatedBy", actorId);
+                    com.mongodb.client.result.UpdateResult versionResult =
+                            mongoTemplate.updateFirst(versionQuery, versionUpdate, SETTINGS_GROUPS_COLLECTION);
+                    if (versionResult == null || versionResult.getMatchedCount() == 0) {
+                        throw new ApiException(HttpStatus.CONFLICT, "SETTINGS_VERSION_CONFLICT",
+                                "Settings have been modified by another administrator (version " + finalCurrentVersion + "). Please reload latest settings.");
+                    }
+                }
+                repository.saveAll(toSave);
+            }
             auditLogService.markSuccess(recordedAudit.getId());
             log.info("event=PLATFORM_SETTINGS_SAVED group={} actorId={} version={}", normalized, actorId, nextVersion);
+        } catch (ApiException ex) {
+            auditLogService.markFailed(recordedAudit.getId(), ex.getErrorCode());
+            throw ex;
         } catch (RuntimeException ex) {
             auditLogService.markFailed(recordedAudit.getId(), ex.getClass().getSimpleName());
-            // Roll back group version and revert any partially applied setting changes
+            // Roll back group version only if it was modified and matches nextVersion (prevents overwriting another update)
             if (mongoTemplate != null) {
                 mongoTemplate.updateFirst(
                         Query.query(Criteria.where("_id").is(normalized).and("version").is(nextVersion)),
-                        new Update().set("version", currentVersion),
+                        new Update().set("version", finalCurrentVersion),
                         SETTINGS_GROUPS_COLLECTION
                 );
             }
             for (PlatformSetting s : currentSettings) {
                 if (previousValues.containsKey(s.getKey())) {
                     s.setValue(previousValues.get(s.getKey()));
-                    s.setVersion(currentVersion);
+                    s.setVersion(finalCurrentVersion);
                 }
             }
             try {
