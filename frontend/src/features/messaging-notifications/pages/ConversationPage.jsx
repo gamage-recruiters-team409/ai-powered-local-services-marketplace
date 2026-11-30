@@ -22,30 +22,88 @@ export function ConversationPage() {
   const { refresh } = useUnreadCounts();
   const { messages, status, error, hasOlder, loadOlder, send, sending, retry, newMessagesWaiting, clearNewMessagesWaiting } = useConversationMessages(bookingId);
   const conversationId = messages[0]?.conversationId;
+  const latestIncomingId = [...messages].reverse().find((message) => message.senderId !== user?.id)?.id || null;
   const [body, setBody] = useState('');
   const listRef = useRef(null);
   const inputRef = useRef(null);
-  const notificationSweepDoneRef = useRef(false);
+  const notificationSweepFirstRunRef = useRef(false);
+  const notificationSweepIncomingIdRef = useRef(null);
+  const notificationSweepInFlightRef = useRef(false);
   const initialScrollRef = useRef(true);
 
   useEffect(() => {
-    notificationSweepDoneRef.current = false;
+    notificationSweepFirstRunRef.current = false;
+    notificationSweepIncomingIdRef.current = null;
+    notificationSweepInFlightRef.current = false;
     initialScrollRef.current = true;
   }, [bookingId]);
 
   useEffect(() => {
-    if (status !== 'ready' || !conversationId || notificationSweepDoneRef.current) return undefined;
-    notificationSweepDoneRef.current = true;
+    if (status !== 'ready' || !conversationId) return undefined;
+
     let cancelled = false;
-    listNotifications({ page: 0, size: 50, unread: true })
-      .then(async (page) => {
-        const matching = (page.content || []).filter((item) => item.type === 'NEW_MESSAGE' && item.data?.conversationId === conversationId);
+    let timer = null;
+
+    const sweep = async () => {
+      if (cancelled || notificationSweepInFlightRef.current) return;
+      const isFirstRun = !notificationSweepFirstRunRef.current;
+      const hasNewIncoming = latestIncomingId !== notificationSweepIncomingIdRef.current;
+      if (!isFirstRun && !hasNewIncoming) return;
+
+      notificationSweepInFlightRef.current = true;
+      try {
+        const page = await listNotifications({ page: 0, size: 50, unread: true });
+        if (cancelled) return;
+        const matching = (page.content || []).filter(
+          (item) => item.type === 'NEW_MESSAGE' && item.data?.conversationId === conversationId,
+        );
         await Promise.all(matching.map((item) => markNotificationRead(item.id).catch(() => undefined)));
-        if (!cancelled) await refresh();
-      })
-      .catch(() => undefined);
-    return () => { cancelled = true; };
-  }, [bookingId, conversationId, refresh, status]);
+        if (!cancelled && (matching.length > 0 || isFirstRun)) {
+          await refresh();
+        }
+        if (!cancelled) {
+          notificationSweepFirstRunRef.current = true;
+          notificationSweepIncomingIdRef.current = latestIncomingId;
+        }
+      } catch {
+        // Notification cleanup is best-effort and must never interrupt the conversation.
+      } finally {
+        notificationSweepInFlightRef.current = false;
+      }
+    };
+
+    const runScheduledSweep = () => {
+      timer = null;
+      if (document.visibilityState !== 'visible') return;
+      if (notificationSweepInFlightRef.current) {
+        timer = setTimeout(runScheduledSweep, 1500);
+        return;
+      }
+      void sweep();
+    };
+
+    const scheduleSweep = () => {
+      if (timer || document.visibilityState !== 'visible') return;
+      timer = setTimeout(() => {
+        runScheduledSweep();
+      }, 1500);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') scheduleSweep();
+    };
+
+    if (document.visibilityState === 'visible') {
+      scheduleSweep();
+    }
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [status, conversationId, latestIncomingId, refresh]);
 
   useEffect(() => {
     if (status !== 'ready' || messages.length === 0) return;

@@ -16,7 +16,10 @@ import ConversationPage from './ConversationPage';
 
 function messagePage(content) { return { content, page: 0, size: 50, totalElements: content.length, totalPages: 1 }; }
 function renderPage() { return render(<MemoryRouter initialEntries={['/customer/messages/booking-1']}><ToastProvider><Routes><Route path="/customer/messages/:bookingId" element={<ConversationPage />} /></Routes></ToastProvider></MemoryRouter>); }
-beforeEach(() => { vi.clearAllMocks(); pollMessages.mockResolvedValue({ content: [], hasMore: false, nextSince: null, nextMessageId: null }); listNotifications.mockResolvedValue({ content: [] }); Element.prototype.scrollTo = vi.fn(); });
+function setVisibility(value) { Object.defineProperty(document, 'visibilityState', { configurable: true, value }); }
+function incomingMessage(id, createdAt) { return { id, conversationId: 'c1', senderId: 'other', body: id, status: 'VISIBLE', createdAt }; }
+async function flushPromises() { await act(async () => { await Promise.resolve(); await Promise.resolve(); }); }
+beforeEach(() => { vi.resetAllMocks(); setVisibility('visible'); pollMessages.mockResolvedValue({ content: [], hasMore: false, nextSince: null, nextMessageId: null }); listNotifications.mockResolvedValue({ content: [] }); Element.prototype.scrollTo = vi.fn(); });
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 describe('ConversationPage', () => {
@@ -37,7 +40,21 @@ describe('ConversationPage', () => {
   });
   it('shows the counter at two thousand characters', async () => { listMessages.mockResolvedValue(messagePage([])); renderPage(); const input = await screen.findByLabelText('Message'); fireEvent.change(input, { target: { value: 'x'.repeat(2000) } }); expect(screen.getByText('2000/2000')).toBeTruthy(); });
   it('shows the not-available state for a forbidden conversation', async () => { listMessages.mockRejectedValue({ status: 403 }); renderPage(); expect(await screen.findByText(/This conversation is not available/)).toBeTruthy(); });
-  it('marks matching message notifications read and refreshes once', async () => { listMessages.mockResolvedValue(messagePage([{ id: '1', conversationId: 'c1', senderId: 'other', body: 'Hello', status: 'VISIBLE', createdAt: '2026-01-01T10:00:00Z' }])); listNotifications.mockResolvedValue({ content: [{ id: 'n1', type: 'NEW_MESSAGE', data: { conversationId: 'c1' } }] }); markNotificationRead.mockResolvedValue({}); renderPage(); await screen.findByText('Hello'); await waitFor(() => expect(markNotificationRead).toHaveBeenCalledWith('n1')); await waitFor(() => expect(unread.refresh).toHaveBeenCalledTimes(1)); });
+  it('runs the notification-read sweep 1500 ms after the first load and refreshes', async () => {
+    vi.useFakeTimers();
+    listMessages.mockResolvedValue(messagePage([incomingMessage('first', '2026-01-01T10:00:00Z')]));
+    listNotifications.mockResolvedValue({ content: [{ id: 'n1', type: 'NEW_MESSAGE', data: { conversationId: 'c1' } }] });
+    markNotificationRead.mockResolvedValue({});
+    renderPage();
+    await flushPromises();
+    expect(screen.getByText('first')).toBeTruthy();
+    expect(listNotifications).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1499); });
+    expect(listNotifications).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(markNotificationRead).toHaveBeenCalledWith('n1');
+    expect(unread.refresh).toHaveBeenCalledTimes(1);
+  });
   it('shows an error toast when loading older messages fails without unhandled rejection', async () => {
     listMessages.mockResolvedValueOnce({ ...messagePage([{ id: 'new', conversationId: 'c1', senderId: 'other', body: 'Latest', status: 'VISIBLE', createdAt: '2026-01-01T11:00:00Z' }]), totalPages: 2 }).mockRejectedValueOnce(new Error('offline'));
     renderPage();
@@ -46,18 +63,78 @@ describe('ConversationPage', () => {
     expect(await screen.findByText('Could not load older messages')).toBeTruthy();
     expect(screen.getByText('Latest')).toBeTruthy();
   });
-  it('runs the notification-read sweep once when later polling adds messages', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    listMessages.mockResolvedValue(messagePage([{ id: '1', conversationId: 'c1', senderId: 'other', body: 'First', status: 'VISIBLE', createdAt: '2026-01-01T10:00:00Z' }]));
-    listNotifications.mockResolvedValue({ content: [{ id: 'n1', type: 'NEW_MESSAGE', data: { conversationId: 'c1' } }] });
+  it('runs another notification-read sweep when polling adds a new incoming message', async () => {
+    vi.useFakeTimers();
+    listMessages.mockResolvedValue(messagePage([incomingMessage('first', '2026-01-01T10:00:00Z')]));
+    listNotifications
+      .mockResolvedValueOnce({ content: [{ id: 'n1', type: 'NEW_MESSAGE', data: { conversationId: 'c1' } }] })
+      .mockResolvedValueOnce({ content: [{ id: 'n2', type: 'NEW_MESSAGE', data: { conversationId: 'c1' } }] });
     markNotificationRead.mockResolvedValue({});
-    pollMessages.mockResolvedValueOnce({ content: [], hasMore: false, nextSince: null, nextMessageId: null }).mockResolvedValueOnce({ content: [{ id: '2', conversationId: 'c1', senderId: 'other', body: 'Later', status: 'VISIBLE', createdAt: '2026-01-01T11:00:00Z' }], hasMore: false, nextSince: '2026-01-01T11:00:00Z', nextMessageId: '2' });
+    pollMessages.mockResolvedValueOnce({ content: [], hasMore: false, nextSince: null, nextMessageId: null }).mockResolvedValueOnce({ content: [incomingMessage('later', '2026-01-01T11:00:00Z')], hasMore: false, nextSince: '2026-01-01T11:00:00Z', nextMessageId: 'later' });
     renderPage();
-    await screen.findByText('First');
-    await waitFor(() => expect(unread.refresh).toHaveBeenCalledTimes(1));
-    await act(async () => { vi.advanceTimersByTime(5000); });
-    expect(await screen.findByText('Later')).toBeTruthy();
-    expect(listNotifications).toHaveBeenCalledTimes(1);
+    await flushPromises();
+    expect(screen.getByText('first')).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
     expect(unread.refresh).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(screen.getByText('later')).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(markNotificationRead).toHaveBeenCalledWith('n2');
+    expect(unread.refresh).toHaveBeenCalledTimes(2);
+  });
+  it('does not schedule another sweep for my own sent message', async () => {
+    vi.useFakeTimers();
+    listMessages.mockResolvedValue(messagePage([incomingMessage('first', '2026-01-01T10:00:00Z')]));
+    listNotifications.mockResolvedValue({ content: [] });
+    sendMessage.mockResolvedValue({ id: 'mine', conversationId: 'c1', senderId: 'me', body: 'Mine', status: 'VISIBLE', createdAt: '2026-01-01T11:00:00Z' });
+    renderPage();
+    await flushPromises();
+    expect(screen.getByText('first')).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(listNotifications).toHaveBeenCalledTimes(1);
+    fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Mine' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await flushPromises();
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(listNotifications).toHaveBeenCalledTimes(1);
+  });
+  it('does not repeat the sweep when polling adds no new incoming message', async () => {
+    vi.useFakeTimers();
+    listMessages.mockResolvedValue(messagePage([incomingMessage('first', '2026-01-01T10:00:00Z')]));
+    listNotifications.mockResolvedValue({ content: [] });
+    renderPage();
+    await flushPromises();
+    expect(screen.getByText('first')).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(listNotifications).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(listNotifications).toHaveBeenCalledTimes(1);
+  });
+  it('waits for a hidden tab to become visible before scheduling the sweep', async () => {
+    vi.useFakeTimers();
+    setVisibility('hidden');
+    listMessages.mockResolvedValue(messagePage([incomingMessage('first', '2026-01-01T10:00:00Z')]));
+    listNotifications.mockResolvedValue({ content: [] });
+    renderPage();
+    await flushPromises();
+    expect(screen.getByText('first')).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(listNotifications).not.toHaveBeenCalled();
+    setVisibility('visible');
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')); await vi.advanceTimersByTimeAsync(1500); });
+    expect(listNotifications).toHaveBeenCalledTimes(1);
+  });
+  it('swallows failed notification cleanup requests without showing an error', async () => {
+    vi.useFakeTimers();
+    listMessages.mockResolvedValue(messagePage([incomingMessage('first', '2026-01-01T10:00:00Z')]));
+    listNotifications.mockRejectedValue(new Error('Unavailable'));
+    renderPage();
+    await flushPromises();
+    expect(screen.getByText('first')).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(listNotifications).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });
