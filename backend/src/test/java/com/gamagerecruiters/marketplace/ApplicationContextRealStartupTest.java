@@ -39,9 +39,11 @@ import com.gamagerecruiters.marketplace.modules.customer.service.FavouriteListin
 import com.gamagerecruiters.marketplace.modules.customer.service.ProfileImageCleanupService;
 import com.gamagerecruiters.marketplace.modules.dispute.port.PayoutHoldPort;
 import com.gamagerecruiters.marketplace.modules.dispute.repository.DisputeRepository;
+import com.gamagerecruiters.marketplace.modules.listing.repository.ListingMediaAssetRepository;
 import com.gamagerecruiters.marketplace.modules.listing.repository.ListingRepository;
 import com.gamagerecruiters.marketplace.modules.listing.service.CatalogCategoryLookupAdapter;
 import com.gamagerecruiters.marketplace.modules.listing.service.CloudinaryListingMediaStorageService;
+import com.gamagerecruiters.marketplace.modules.listing.service.ListingMediaLifecycleCoordinator;
 import com.gamagerecruiters.marketplace.modules.listing.service.ListingMediaUploadService;
 import com.gamagerecruiters.marketplace.modules.listing.service.ListingRatingPort;
 import com.gamagerecruiters.marketplace.modules.listing.service.ProviderVerificationLookupAdapter;
@@ -128,6 +130,9 @@ class ApplicationContextRealStartupTest {
 
         @MockitoBean
         private ListingRepository listingRepository;
+
+        @MockitoBean
+        private ListingMediaAssetRepository listingMediaAssetRepository;
 
         @MockitoBean
         private ConversationRepository conversationRepository;
@@ -233,6 +238,14 @@ class ApplicationContextRealStartupTest {
                                 CloudinaryListingMediaStorageService.class,
                                 applicationContext.getBean(ListingMediaUploadService.class),
                                 "WP03 must wire the real Cloudinary listing media upload service");
+
+                ListingMediaLifecycleCoordinator mediaCoordinator =
+                                applicationContext.getBean(ListingMediaLifecycleCoordinator.class);
+                assertNotNull(mediaCoordinator, "ListingMediaLifecycleCoordinator bean must exist");
+                assertEquals(
+                                true,
+                                mediaCoordinator.isPersistentBacked(),
+                                "ListingMediaLifecycleCoordinator must be backed by persistent ListingMediaAssetRepository");
         }
 
         @Test

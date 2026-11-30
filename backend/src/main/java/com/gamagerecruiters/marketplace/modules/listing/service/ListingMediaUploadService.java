@@ -57,6 +57,13 @@ public interface ListingMediaUploadService {
     }
 
     /**
+     * Reports whether direct cloud media storage credentials are missing on this server.
+     */
+    default boolean isUnconfigured() {
+        return false;
+    }
+
+    /**
      * Enforces ownership of application-managed Cloudinary asset URLs at the listing create/update
      * boundary while permitting legitimate external HTTPS image URLs.
      */

@@ -256,7 +256,7 @@ public class CloudinaryListingMediaStorageService implements ListingMediaUploadS
                     )
             );
             String outcome = destroyResult == null ? null : stringValue(destroyResult.get("result"));
-            boolean deleted = "ok".equalsIgnoreCase(outcome);
+            boolean deleted = "ok".equalsIgnoreCase(outcome) || "not found".equalsIgnoreCase(outcome);
             log.info("event=LISTING_MEDIA_CLEANUP_RESULT providerId={} publicId={} result={}",
                     providerUserId, publicId, outcome == null ? "unknown" : outcome);
             return deleted;
@@ -338,6 +338,11 @@ public class CloudinaryListingMediaStorageService implements ListingMediaUploadS
             );
         }
         validateOwnedPublicId(providerUserId, publicId);
+    }
+
+    @Override
+    public boolean isUnconfigured() {
+        return !isCloudinaryConfigured();
     }
 
     @Override

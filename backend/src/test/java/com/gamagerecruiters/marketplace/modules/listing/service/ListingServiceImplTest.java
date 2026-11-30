@@ -2348,4 +2348,250 @@ class ListingServiceImplTest {
         assertThat(summary.categoryInactiveCount()).isEqualTo(2);
         assertThat(summary.pausedCount()).isEqualTo(1);
     }
+
+    @Test
+    @DisplayName("F2 persistent lifecycle: deleted and auto-cleaned managed assets remain blocked after coordinator recreation while active/external URLs succeed")
+    void deletedManagedAssetsRemainBlockedAfterCoordinatorRecreation() throws Exception {
+        java.util.concurrent.ConcurrentHashMap<String, com.gamagerecruiters.marketplace.modules.listing.domain.ListingMediaAsset> assetStore =
+                new java.util.concurrent.ConcurrentHashMap<>();
+        com.gamagerecruiters.marketplace.modules.listing.repository.ListingMediaAssetRepository persistentAssetRepo =
+                mock(com.gamagerecruiters.marketplace.modules.listing.repository.ListingMediaAssetRepository.class);
+        when(persistentAssetRepo.save(any(com.gamagerecruiters.marketplace.modules.listing.domain.ListingMediaAsset.class)))
+                .thenAnswer(inv -> {
+                    com.gamagerecruiters.marketplace.modules.listing.domain.ListingMediaAsset asset = inv.getArgument(0);
+                    assetStore.put(asset.getCanonicalPublicId(), asset);
+                    return asset;
+                });
+        when(persistentAssetRepo.findById(any(String.class)))
+                .thenAnswer(inv -> Optional.ofNullable(assetStore.get(inv.getArgument(0))));
+        when(persistentAssetRepo.findAllById(any()))
+                .thenAnswer(inv -> {
+                    Iterable<String> ids = inv.getArgument(0);
+                    java.util.List<com.gamagerecruiters.marketplace.modules.listing.domain.ListingMediaAsset> found = new java.util.ArrayList<>();
+                    for (String id : ids) {
+                        com.gamagerecruiters.marketplace.modules.listing.domain.ListingMediaAsset a = assetStore.get(id);
+                        if (a != null) {
+                            found.add(a);
+                        }
+                    }
+                    return found;
+                });
+
+        com.cloudinary.Uploader uploader = mock(com.cloudinary.Uploader.class);
+        when(uploader.destroy(any(String.class), any())).thenReturn(Map.of("result", "ok"));
+        com.cloudinary.Cloudinary cloudinary = org.mockito.Mockito.spy(new com.cloudinary.Cloudinary(Map.of(
+                "cloud_name", "demo-cloud",
+                "api_key", "demo-key",
+                "api_secret", "demo-secret",
+                "secure", "true"
+        )));
+        org.mockito.Mockito.lenient().when(cloudinary.uploader()).thenReturn(uploader);
+        CloudinaryListingMediaStorageService realMediaService = new CloudinaryListingMediaStorageService(cloudinary);
+
+        @SuppressWarnings("unchecked")
+        ObjectProvider<ListingMediaUploadService> mediaProvider = mock(ObjectProvider.class);
+        when(mediaProvider.getIfAvailable()).thenReturn(realMediaService);
+
+        // Instance 1 (before simulated restart): delete one asset explicitly and one via updateListing automatic cleanup
+        ListingMediaLifecycleCoordinator coordinatorBeforeRestart = new ListingMediaLifecycleCoordinator(persistentAssetRepo);
+        ListingServiceImpl serviceBeforeRestart = new ListingServiceImpl(
+                listingRepository,
+                new ListingMapper(),
+                new ListingMediaValidator(),
+                new ListingContentScreeningService(),
+                providerEligibilityChecker,
+                new SriLankaDistrictGeoService(districtCatalog),
+                categoryLookupPortProvider,
+                rateLimitServiceProvider,
+                mongoTemplate,
+                null,
+                mediaProvider,
+                coordinatorBeforeRestart
+        );
+
+        String explicitDeletedPid = "localserve/service-listings/provider-1/explicit-deleted";
+        String explicitDeletedUrl = "https://res.cloudinary.com/demo-cloud/image/upload/v1/" + explicitDeletedPid + ".jpg";
+        String autoCleanedPid = "localserve/service-listings/provider-1/auto-cleaned";
+        String autoCleanedUrl = "https://res.cloudinary.com/demo-cloud/image/upload/v1/" + autoCleanedPid + ".jpg";
+        String activeOwnPid = "localserve/service-listings/provider-1/still-active";
+        String activeOwnUrl = "https://res.cloudinary.com/demo-cloud/image/upload/v1/" + activeOwnPid + ".jpg";
+        String otherProviderUrl = "https://res.cloudinary.com/demo-cloud/image/upload/v1/localserve/service-listings/provider-2/foreign.jpg";
+        String externalUrl = "https://cdn.example.com/external-legit.jpg";
+
+        coordinatorBeforeRestart.recordUploaded(PROVIDER_ID, explicitDeletedPid);
+        coordinatorBeforeRestart.recordUploaded(PROVIDER_ID, autoCleanedPid);
+        coordinatorBeforeRestart.recordUploaded(PROVIDER_ID, activeOwnPid);
+
+        stubActiveCategoryHierarchy();
+        when(districtCatalog.isValidDistrict("Colombo")).thenReturn(true);
+        when(listingRepository.save(any(ServiceListing.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(listingRepository.findByProviderIdOrderByUpdatedAtDesc(PROVIDER_ID)).thenReturn(List.of());
+        when(listingRepository.findOtherProviderListingsWithMediaMatching(eq(PROVIDER_ID), any())).thenReturn(List.of());
+
+        // 1. Explicit deletion persists DELETED into ListingMediaAssetRepository
+        serviceBeforeRestart.deleteUnusedListingMedia(PROVIDER_ID, explicitDeletedPid);
+        assertThat(assetStore.get(explicitDeletedPid).getStatus())
+                .isEqualTo(com.gamagerecruiters.marketplace.modules.listing.domain.ListingMediaAssetStatus.DELETED);
+
+        // 2. Automatic removed-media cleanup persists DELETED into ListingMediaAssetRepository
+        ServiceListing existingListing = persistedListing("lst-clean-1", ListingStatus.ACTIVE);
+        existingListing.setImages(List.of(autoCleanedUrl));
+        existingListing.setCoverImageUrl(autoCleanedUrl);
+        when(listingRepository.findById("lst-clean-1")).thenReturn(Optional.of(existingListing));
+
+        UpdateListingRequest removeImgUpdate = new UpdateListingRequest(
+                SUB_CAT_ID,
+                "Updated Listing Replacing Image",
+                "Complete home breaker panel fault diagnosis, earthing test, and certified wiring maintenance.",
+                PricingModel.FIXED,
+                new BigDecimal("3500.00"),
+                60,
+                ExecutionModel.ON_SITE,
+                "Colombo",
+                "Dehiwala",
+                new GeoPointDto(79.8612, 6.9271),
+                15,
+                List.of("Dehiwala"),
+                List.of(activeOwnUrl),
+                activeOwnUrl,
+                List.of(),
+                false
+        );
+        serviceBeforeRestart.updateListing(PROVIDER_ID, "lst-clean-1", removeImgUpdate);
+        assertThat(assetStore.get(autoCleanedPid).getStatus())
+                .isEqualTo(com.gamagerecruiters.marketplace.modules.listing.domain.ListingMediaAssetStatus.DELETED);
+
+        // 3. Simulate full application restart: brand-new coordinator & service instances (zero shared in-memory state!)
+        ListingMediaLifecycleCoordinator coordinatorAfterRestart = new ListingMediaLifecycleCoordinator(persistentAssetRepo);
+        ListingServiceImpl serviceAfterRestart = new ListingServiceImpl(
+                listingRepository,
+                new ListingMapper(),
+                new ListingMediaValidator(),
+                new ListingContentScreeningService(),
+                providerEligibilityChecker,
+                new SriLankaDistrictGeoService(districtCatalog),
+                categoryLookupPortProvider,
+                rateLimitServiceProvider,
+                mongoTemplate,
+                null,
+                mediaProvider,
+                coordinatorAfterRestart
+        );
+
+        // Explicitly deleted asset MUST remain rejected on createListing & updateListing after restart
+        CreateListingRequest attachExplicitDeleted = new CreateListingRequest(
+                SUB_CAT_ID,
+                "Reattach Deleted Asset Test Listing",
+                "Complete home breaker panel fault diagnosis, earthing test, and certified wiring maintenance.",
+                PricingModel.FIXED,
+                new BigDecimal("3500.00"),
+                60,
+                ExecutionModel.ON_SITE,
+                "Colombo",
+                "Dehiwala",
+                new GeoPointDto(79.8612, 6.9271),
+                15,
+                List.of("Dehiwala"),
+                List.of(explicitDeletedUrl),
+                explicitDeletedUrl,
+                List.of(),
+                false
+        );
+        assertThatThrownBy(() -> serviceAfterRestart.createListing(PROVIDER_ID, attachExplicitDeleted))
+                .isInstanceOf(ResourceConflictException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).getErrorCode()).isEqualTo("MEDIA_DELETED"));
+
+        UpdateListingRequest updateWithExplicitDeleted = new UpdateListingRequest(
+                SUB_CAT_ID,
+                "Update With Deleted Asset Test",
+                "Complete home breaker panel fault diagnosis, earthing test, and certified wiring maintenance.",
+                PricingModel.FIXED,
+                new BigDecimal("3500.00"),
+                60,
+                ExecutionModel.ON_SITE,
+                "Colombo",
+                "Dehiwala",
+                new GeoPointDto(79.8612, 6.9271),
+                15,
+                List.of("Dehiwala"),
+                List.of(explicitDeletedUrl),
+                explicitDeletedUrl,
+                List.of(),
+                false
+        );
+        assertThatThrownBy(() -> serviceAfterRestart.updateListing(PROVIDER_ID, "lst-clean-1", updateWithExplicitDeleted))
+                .isInstanceOf(ResourceConflictException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).getErrorCode()).isEqualTo("MEDIA_DELETED"));
+
+        // Auto-cleaned asset MUST also remain rejected after restart
+        CreateListingRequest attachAutoCleaned = new CreateListingRequest(
+                SUB_CAT_ID,
+                "Reattach Auto Cleaned Asset Test",
+                "Complete home breaker panel fault diagnosis, earthing test, and certified wiring maintenance.",
+                PricingModel.FIXED,
+                new BigDecimal("3500.00"),
+                60,
+                ExecutionModel.ON_SITE,
+                "Colombo",
+                "Dehiwala",
+                new GeoPointDto(79.8612, 6.9271),
+                15,
+                List.of("Dehiwala"),
+                List.of(autoCleanedUrl),
+                autoCleanedUrl,
+                List.of(),
+                false
+        );
+        assertThatThrownBy(() -> serviceAfterRestart.createListing(PROVIDER_ID, attachAutoCleaned))
+                .isInstanceOf(ResourceConflictException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).getErrorCode()).isEqualTo("MEDIA_DELETED"));
+
+        // Active own asset + external HTTPS URL remain allowed; cross-provider managed asset remains blocked (403)
+        CreateListingRequest attachActiveAndExternal = new CreateListingRequest(
+                SUB_CAT_ID,
+                "Valid Active And External Asset Listing",
+                "Complete home breaker panel fault diagnosis, earthing test, and certified wiring maintenance.",
+                PricingModel.FIXED,
+                new BigDecimal("3500.00"),
+                60,
+                ExecutionModel.ON_SITE,
+                "Colombo",
+                "Dehiwala",
+                new GeoPointDto(79.8612, 6.9271),
+                15,
+                List.of("Dehiwala"),
+                List.of(activeOwnUrl, externalUrl),
+                activeOwnUrl,
+                List.of(),
+                false
+        );
+        ListingResponse validCreated = serviceAfterRestart.createListing(PROVIDER_ID, attachActiveAndExternal);
+        assertThat(validCreated.images()).containsExactly(activeOwnUrl, externalUrl);
+
+        CreateListingRequest attachForeign = new CreateListingRequest(
+                SUB_CAT_ID,
+                "Cross Provider Managed Asset Blocked Test",
+                "Complete home breaker panel fault diagnosis, earthing test, and certified wiring maintenance.",
+                PricingModel.FIXED,
+                new BigDecimal("3500.00"),
+                60,
+                ExecutionModel.ON_SITE,
+                "Colombo",
+                "Dehiwala",
+                new GeoPointDto(79.8612, 6.9271),
+                15,
+                List.of("Dehiwala"),
+                List.of(otherProviderUrl),
+                otherProviderUrl,
+                List.of(),
+                false
+        );
+        assertThatThrownBy(() -> serviceAfterRestart.createListing(PROVIDER_ID, attachForeign))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> {
+                    ApiException apiEx = (ApiException) ex;
+                    assertThat(apiEx.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+                    assertThat(apiEx.getErrorCode()).isEqualTo("MEDIA_OWNERSHIP_DENIED");
+                });
+    }
 }
