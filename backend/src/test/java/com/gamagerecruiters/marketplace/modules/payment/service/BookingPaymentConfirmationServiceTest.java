@@ -22,6 +22,7 @@ import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingParticipants;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingPaymentSnapshot;
 import com.gamagerecruiters.marketplace.modules.booking.service.BookingFacade;
@@ -585,5 +586,82 @@ class BookingPaymentConfirmationServiceTest {
 
         assertNull(SecurityContextHolder.getContext()
                 .getAuthentication());
+    }
+
+    @Test
+    void acceptsExpiredBookingForRefundRecovery() {
+        when(snapshot.status()).thenReturn(BookingStatus.EXPIRED);
+
+        assertDoesNotThrow(
+                () -> service.requireExpiredBookingForRefund(payment));
+
+        verify(bookingFacade, never())
+                .markPaymentConfirmed(BOOKING_ID, PAYMENT_ID);
+    }
+
+    @Test
+    void rejectsAwaitingPaymentBookingForRefundRecovery() {
+        when(snapshot.status()).thenReturn(
+                BookingStatus.AWAITING_PAYMENT);
+
+        assertThrows(IllegalStateException.class,
+                () -> service.requireExpiredBookingForRefund(payment));
+    }
+
+    @Test
+    void rejectsConfirmedBookingForRefundRecovery() {
+        when(snapshot.status()).thenReturn(BookingStatus.CONFIRMED);
+
+        assertThrows(IllegalStateException.class,
+                () -> service.requireExpiredBookingForRefund(payment));
+    }
+
+    @Test
+    void rejectsExpiredBookingWithMismatchedAmount() {
+        when(snapshot.status()).thenReturn(BookingStatus.EXPIRED);
+        when(snapshot.amount()).thenReturn(
+                AMOUNT.add(BigDecimal.ONE));
+
+        assertThrows(IllegalStateException.class,
+                () -> service.requireExpiredBookingForRefund(payment));
+    }
+
+    @Test
+    void rejectsExpiredBookingWithMismatchedCustomer() {
+        when(snapshot.status()).thenReturn(BookingStatus.EXPIRED);
+        when(snapshot.customerId()).thenReturn("another_customer");
+
+        assertThrows(IllegalStateException.class,
+                () -> service.requireExpiredBookingForRefund(payment));
+    }
+
+    @Test
+    void expiredBookingRecoveryRequiresActiveTransaction() {
+        TransactionSynchronizationManager
+                .setActualTransactionActive(false);
+
+        assertThrows(IllegalStateException.class,
+                () -> service.requireExpiredBookingForRefund(payment));
+
+        verifyNoInteractions(bookingFacade);
+    }
+
+    @Test
+    void expiredBookingRecoveryRejectsAuthenticatedUser() {
+        var authentication =
+                new UsernamePasswordAuthenticationToken(
+                        "customer", "credentials",
+                        List.of(new SimpleGrantedAuthority("ROLE_CUSTOMER")));
+
+        SecurityContextHolder.getContext()
+                .setAuthentication(authentication);
+
+        assertThrows(IllegalStateException.class,
+                () -> service.requireExpiredBookingForRefund(payment));
+
+        assertSame(authentication,
+                SecurityContextHolder.getContext().getAuthentication());
+
+        verifyNoInteractions(bookingFacade);
     }
 }

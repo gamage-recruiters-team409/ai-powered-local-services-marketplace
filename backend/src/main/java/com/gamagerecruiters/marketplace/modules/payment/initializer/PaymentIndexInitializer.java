@@ -53,6 +53,8 @@ public class PaymentIndexInitializer {
 
     static final String CUSTOMER_HISTORY_INDEX = "customerId_1_createdAt_-1__id_-1";
 
+    static final String CHECKOUT_EXPIRY_INDEX = "status_1__id_1";
+
     private static final Logger log = LoggerFactory.getLogger(PaymentIndexInitializer.class);
 
     private final MongoTemplate mongoTemplate;
@@ -82,6 +84,9 @@ public class PaymentIndexInitializer {
 
         // Support paginated customer payment history without booking-ID scans.
         ensureCustomerHistoryIndex();
+
+        // Support bounded Checkout expiry candidate scans.
+        ensureCheckoutExpiryIndex();
 
         log.info("Payment transaction indexes verified successfully.");
     }
@@ -403,5 +408,74 @@ public class PaymentIndexInitializer {
                         + ". Automatic index deletion is disabled "
                         + "to protect financial records. "
                         + "Manual database migration is required.");
+    }
+
+    /**
+     * Creates or validates the index used by bounded Checkout expiry scans.
+     * Existing incompatible indexes require an explicit migration.
+     */
+    void ensureCheckoutExpiryIndex() {
+        try {
+            ensureCollectionExists();
+
+            MongoCollection<Document> collection =
+                    mongoTemplate.getCollection(PAYMENTS_COLLECTION);
+
+            Document expectedKey = new Document("status", 1)
+                    .append("_id", 1);
+
+            List<Document> indexes =
+                    collection.listIndexes().into(new ArrayList<>());
+
+            Document existing =
+                    findByName(indexes, CHECKOUT_EXPIRY_INDEX);
+
+            if (existing == null) {
+                Document conflicting =
+                        findByExactKey(indexes, expectedKey);
+
+                if (conflicting != null) {
+                    throw incompatible(
+                            CHECKOUT_EXPIRY_INDEX, conflicting);
+                }
+
+                collection.createIndex(
+                        Indexes.ascending("status", "_id"),
+                        new IndexOptions()
+                                .name(CHECKOUT_EXPIRY_INDEX)
+                                .unique(false));
+
+                indexes = collection.listIndexes()
+                        .into(new ArrayList<>());
+
+                existing = findByName(
+                        indexes, CHECKOUT_EXPIRY_INDEX);
+
+                if (existing == null) {
+                    throw new IllegalStateException(
+                            "Checkout expiry index was not found after creation");
+                }
+            }
+
+            if (!hasExpectedCompoundKey(existing, expectedKey)
+                    || !hasExpectedUniqueness(existing, false)
+                    || existing.get("partialFilterExpression") != null
+                    || existing.get("sparse") != null
+                    || existing.get("expireAfterSeconds") != null
+                    || Boolean.TRUE.equals(existing.get("hidden"))) {
+
+                throw incompatible(CHECKOUT_EXPIRY_INDEX, existing);
+            }
+
+            log.info("Payment Checkout expiry index verified: {}",
+                    CHECKOUT_EXPIRY_INDEX);
+
+        } catch (IllegalStateException exception) {
+            throw exception;
+        } catch (Exception exception) {
+            throw new IllegalStateException(
+                    "Unable to create or verify Checkout expiry index",
+                    exception);
+        }
     }
 }
