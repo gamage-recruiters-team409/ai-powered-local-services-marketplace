@@ -2,6 +2,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  iconCatCivil,
+  iconCatHvac,
+  iconCatPlumbing,
+  iconCatSafety,
+  iconCatSolar,
+} from '../assets'
+import {
   computeListingPayoutBreakdown,
   createListing,
   deleteListingMedia,
@@ -308,5 +315,40 @@ describe('sriLankaZones Haversine geo-catalog & hybrid merge utilities', () => {
     expect(nearestNugegoda?.name).toBe('Nugegoda')
     expect(nearestNugegoda?.district).toBe('Colombo')
     expect(findNearestSriLankaZone(undefined, 79.9)).toBeNull()
+  })
+
+  it('honors AdminCategoriesPage explicit icon IDs before keyword matching and inherits parent icons on subcategories', () => {
+    expect(
+      resolveCategoryIconAsset({ name: 'Pest Control', slug: 'pest-control', icon: 'shield' }),
+    ).toBe(iconCatSafety)
+    expect(
+      resolveCategoryIconAsset({ name: 'Wiring Repair1', slug: 'wiring-repair1', icon: 'water' }),
+    ).toBe(iconCatPlumbing)
+    expect(resolveCategoryIconAsset({ name: 'New', slug: 'new', icon: 'temp' })).toBe(iconCatHvac)
+    expect(resolveCategoryIconAsset({ name: 'new adding', slug: 'new-adding', icon: 'grid' })).toBe(
+      iconCatCivil,
+    )
+
+    const normalized = normalizeCategoryTree([
+      {
+        id: 'root-solar',
+        name: 'Solar Energy',
+        icon: 'sun',
+        commissionRate: 0.1,
+        active: true,
+        subcategories: [
+          {
+            id: 'sub-1',
+            name: 'Generic Subcategory',
+            icon: '',
+            parentId: 'root-solar',
+            commissionRate: 0.1,
+            active: true,
+          },
+        ],
+      },
+    ])
+    expect(normalized[0].subcategories[0].icon).toBe('sun')
+    expect(resolveCategoryIconAsset(normalized[0].subcategories[0])).toBe(iconCatSolar)
   })
 })

@@ -186,6 +186,7 @@ export function normalizeCategoryTree(rawCategories = []) {
         : []
     const normalizedSubs = rawSubs.map((sub) => ({
       ...sub,
+      icon: sub?.icon || root?.icon || '',
       parentId: sub?.parentId ?? root.id,
       commissionRate: Number.isFinite(Number(sub?.commissionRate))
         ? Number(sub.commissionRate)
@@ -194,6 +195,7 @@ export function normalizeCategoryTree(rawCategories = []) {
     }))
     return {
       ...root,
+      icon: root?.icon || '',
       commissionRate: rootRate,
       active: root?.active !== false,
       subcategories: normalizedSubs,
@@ -204,29 +206,111 @@ export function normalizeCategoryTree(rawCategories = []) {
 
 export const FALLBACK_CATEGORIES = Object.freeze(normalizeCategoryTree(RAW_FALLBACK_CATEGORIES))
 
+const CATEGORY_ICON_BY_KEY = {
+  electrician: iconCatElectrical,
+  electrical: iconCatElectrical,
+  electricity: iconCatElectrical,
+  power: iconCatElectrical,
+  plug: iconCatElectrical,
+  sun: iconCatSolar,
+  solar: iconCatSolar,
+  renewable: iconCatSolar,
+  water: iconCatPlumbing,
+  plumbing: iconCatPlumbing,
+  temp: iconCatHvac,
+  hvac: iconCatHvac,
+  ac: iconCatHvac,
+  climate: iconCatHvac,
+  pencil: iconCatWoodwork,
+  saw: iconCatWoodwork,
+  carpentry: iconCatWoodwork,
+  woodwork: iconCatWoodwork,
+  grid: iconCatCivil,
+  masonry: iconCatCivil,
+  civil: iconCatCivil,
+  bricks: iconCatCivil,
+  wrench: iconCatAppliance,
+  appliance: iconCatAppliance,
+  roller: iconCatPainting,
+  paint: iconCatPainting,
+  painting: iconCatPainting,
+  sparkles: iconCatCleaning,
+  clean: iconCatCleaning,
+  cleaning: iconCatCleaning,
+  sanitization: iconCatCleaning,
+  camera: iconCatCctv,
+  cctv: iconCatCctv,
+  security: iconCatCctv,
+  plant: iconCatGardening,
+  garden: iconCatGardening,
+  gardening: iconCatGardening,
+  landscaping: iconCatGardening,
+  lawn: iconCatGardening,
+  shield: iconCatSafety,
+  safety: iconCatSafety,
+  protection: iconCatSafety,
+  pest: iconCatSafety,
+  salon: iconCatBeauty,
+  beauty: iconCatBeauty,
+  hairdryer: iconCatBeauty,
+  dryer: iconCatBeauty,
+  scissors: iconCatBarbering,
+  barber: iconCatBarbering,
+  barbering: iconCatBarbering,
+  grooming: iconCatBarbering,
+  haircut: iconCatBarbering,
+  comb: iconCatBarbering,
+  lotus: iconCatWellness,
+  wellness: iconCatWellness,
+  spa: iconCatWellness,
+  massage: iconCatWellness,
+  yoga: iconCatWellness,
+  laptop: iconCatItTech,
+  it: iconCatItTech,
+  tech: iconCatItTech,
+  computer: iconCatItTech,
+  software: iconCatItTech,
+  package: iconCatMoving,
+  moving: iconCatMoving,
+  delivery: iconCatMoving,
+  assembly: iconCatMoving,
+  courier: iconCatMoving,
+  box: iconCatMoving,
+  video: iconCatVideo,
+  photography: iconCatVideo,
+  videography: iconCatVideo,
+  media: iconCatVideo,
+  filming: iconCatVideo,
+}
+
 const CATEGORY_ICON_MATCHERS = [
-  { pattern: /solar|renewable|inverter/i, asset: iconCatSolar },
-  { pattern: /electr|wiring|breaker/i, asset: iconCatElectrical },
-  { pattern: /plumb|pipe|water|leak|drain/i, asset: iconCatPlumbing },
-  { pattern: /hvac|air[\s-]*cond|ac\b|cooling/i, asset: iconCatHvac },
-  { pattern: /wood|carpent|cabinet|furniture/i, asset: iconCatWoodwork },
-  { pattern: /civil|mason|tile|roof|concret/i, asset: iconCatCivil },
-  { pattern: /appliance|fridge|washing/i, asset: iconCatAppliance },
-  { pattern: /paint|finish|waterproof/i, asset: iconCatPainting },
-  { pattern: /clean|sanit|janitor|pest/i, asset: iconCatCleaning },
-  { pattern: /cctv|camera|alarm|security/i, asset: iconCatCctv },
-  { pattern: /garden|landscap|lawn|tree/i, asset: iconCatGardening },
-  { pattern: /beauty|salon|bridal|makeup/i, asset: iconCatBeauty },
-  { pattern: /barber|groom/i, asset: iconCatBarbering },
-  { pattern: /wellness|spa|massage|fitness/i, asset: iconCatWellness },
-  { pattern: /it\b|computer|laptop|network|tech/i, asset: iconCatItTech },
-  { pattern: /mov|relocat|pack|assembl|transport/i, asset: iconCatMoving },
-  { pattern: /photo|video|event|media/i, asset: iconCatVideo },
+  { pattern: /solar|renewable|inverter|\bsun\b/i, asset: iconCatSolar },
+  { pattern: /electr|wiring|switchboard|breaker|\bpower\b/i, asset: iconCatElectrical },
+  { pattern: /civil|mason|tile|tiling|plaster|waterproof|brick|concret/i, asset: iconCatCivil },
+  { pattern: /plumb|pipe|drain|tank|bath|water(?!proof)|leak/i, asset: iconCatPlumbing },
+  { pattern: /hvac|air[\s_-]*cond|\bac\b|climate|cooling/i, asset: iconCatHvac },
+  { pattern: /wood|carpent|cabinet|furniture|\bsaw\b/i, asset: iconCatWoodwork },
+  { pattern: /appliance|fridge|refrigerator|washing|microwave|oven/i, asset: iconCatAppliance },
+  { pattern: /paint|finish|roller/i, asset: iconCatPainting },
+  { pattern: /clean|sanit|janitor|sparkle/i, asset: iconCatCleaning },
+  { pattern: /cctv|camera|alarm|surveillance|doorbell/i, asset: iconCatCctv },
+  { pattern: /garden|landscap|lawn|tree|plant/i, asset: iconCatGardening },
+  { pattern: /shield|safety|security|pest|protect/i, asset: iconCatSafety },
+  { pattern: /beauty|salon|bridal|makeup|dryer/i, asset: iconCatBeauty },
+  { pattern: /barber|scissor|comb|groom|haircut/i, asset: iconCatBarbering },
+  { pattern: /wellness|spa|massage|fitness|yoga|lotus/i, asset: iconCatWellness },
+  { pattern: /\bit\b|computer|laptop|network|tech|software/i, asset: iconCatItTech },
+  { pattern: /mov|relocat|pack|assembl|transport|delivery|courier/i, asset: iconCatMoving },
+  { pattern: /photo|video|event|media|film/i, asset: iconCatVideo },
 ]
 
 export function resolveCategoryIconAsset(category) {
   if (!category) return iconCatSafety
-  const haystack = `${category.icon || ''} ${category.slug || ''} ${category.name || ''}`
+  const explicitKey = String(category.icon || '').trim().toLowerCase()
+  if (explicitKey && CATEGORY_ICON_BY_KEY[explicitKey]) {
+    return CATEGORY_ICON_BY_KEY[explicitKey]
+  }
+  const haystack = `${category.slug || ''} ${category.name || ''}`
   const hit = CATEGORY_ICON_MATCHERS.find((entry) => entry.pattern.test(haystack))
   return hit ? hit.asset : iconCatSafety
 }
