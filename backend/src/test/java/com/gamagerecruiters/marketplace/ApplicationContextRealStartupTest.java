@@ -27,11 +27,16 @@ import com.gamagerecruiters.marketplace.modules.auth.security.RateLimitService;
 import com.gamagerecruiters.marketplace.modules.availability.repository.AvailabilityRuleRepository;
 import com.gamagerecruiters.marketplace.modules.availability.repository.BlockedDateRepository;
 import com.gamagerecruiters.marketplace.modules.booking.repository.BookingRepository;
+import com.gamagerecruiters.marketplace.modules.booking.repository.CalendarFeedTokenRepository;
 import com.gamagerecruiters.marketplace.modules.catalog.repository.CategoryRepository;
 import com.gamagerecruiters.marketplace.modules.completion.repository.ServiceCompletionRepository;
 import com.gamagerecruiters.marketplace.modules.customer.repository.CustomerAddressRepository;
 import com.gamagerecruiters.marketplace.modules.customer.repository.CustomerFavouriteRepository;
+import com.gamagerecruiters.marketplace.modules.customer.repository.ProfileImageCleanupRepository;
 import com.gamagerecruiters.marketplace.modules.customer.service.BookingOpenBookingsChecker;
+import com.gamagerecruiters.marketplace.modules.customer.service.CustomerProfileImageStorage;
+import com.gamagerecruiters.marketplace.modules.customer.service.FavouriteListingLookupAdapter;
+import com.gamagerecruiters.marketplace.modules.customer.service.ProfileImageCleanupService;
 import com.gamagerecruiters.marketplace.modules.dispute.port.PayoutHoldPort;
 import com.gamagerecruiters.marketplace.modules.dispute.repository.DisputeRepository;
 import com.gamagerecruiters.marketplace.modules.listing.repository.ListingRepository;
@@ -46,6 +51,8 @@ import com.gamagerecruiters.marketplace.modules.payment.repository.PaymentReposi
 import com.gamagerecruiters.marketplace.modules.payment.repository.PayoutAllocationRepository;
 import com.gamagerecruiters.marketplace.modules.payment.repository.PayoutRepository;
 import com.gamagerecruiters.marketplace.modules.payment.repository.ProviderEarningsStateRepository;
+import com.gamagerecruiters.marketplace.modules.payment.repository.RefundOperationRepository;
+import com.gamagerecruiters.marketplace.modules.payment.repository.StripeWebhookEventRepository;
 import com.gamagerecruiters.marketplace.modules.payment.service.DisputePayoutHoldAdapter;
 import com.gamagerecruiters.marketplace.modules.provider.repository.ProviderProfileRepository;
 import com.gamagerecruiters.marketplace.modules.review.repository.ReviewRepository;
@@ -77,12 +84,18 @@ class ApplicationContextRealStartupTest {
 
         @MockitoBean
         private BookingRepository bookingRepository;
+        
+        @MockitoBean
+        private CalendarFeedTokenRepository calendarFeedTokenRepository;
 
         @MockitoBean
         private CustomerAddressRepository customerAddressRepository;
 
         @MockitoBean
         private CustomerFavouriteRepository customerFavouriteRepository;
+
+        @MockitoBean
+        private ProfileImageCleanupRepository profileImageCleanupRepository;
 
         @MockitoBean
         private ProviderProfileRepository providerProfileRepository;
@@ -125,6 +138,14 @@ class ApplicationContextRealStartupTest {
 
         @MockitoBean
         private ProviderEarningsStateRepository providerEarningsStateRepository;
+
+        // Isolates refund operation persistence in the startup test.
+        @MockitoBean
+        private RefundOperationRepository refundOperationRepository;
+
+        // Isolates Stripe webhook persistence in the startup test.
+        @MockitoBean
+        private StripeWebhookEventRepository stripeWebhookEventRepository;
 
         @MockitoBean
         private PayoutRepository payoutRepository;
@@ -176,6 +197,18 @@ class ApplicationContextRealStartupTest {
                 assertNotNull(
                                 applicationContext.getBean(ProviderVerificationLookupAdapter.class),
                                 "ProviderVerificationLookupAdapter bean must exist");
+
+                assertNotNull(
+                                applicationContext.getBean(FavouriteListingLookupAdapter.class),
+                                "FavouriteListingLookupAdapter bean must exist");
+
+                assertNotNull(
+                                applicationContext.getBean(CustomerProfileImageStorage.class),
+                                "CustomerProfileImageStorage bean must exist");
+
+                assertNotNull(
+                                applicationContext.getBean(ProfileImageCleanupService.class),
+                                "ProfileImageCleanupService bean must exist");
 
                 assertInstanceOf(
                                 DisputePayoutHoldAdapter.class,

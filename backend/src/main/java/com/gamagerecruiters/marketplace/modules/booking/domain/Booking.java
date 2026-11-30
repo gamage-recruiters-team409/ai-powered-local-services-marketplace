@@ -3,6 +3,7 @@ package com.gamagerecruiters.marketplace.modules.booking.domain;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 import org.springframework.data.annotation.Id;
 import org.springframework.data.annotation.Version;
@@ -45,8 +46,20 @@ public class Booking {
     /** C-02: provider must respond before the earlier of 12 h after the request or 1 h before the start. */
     private Instant responseDeadline;
 
+    /** When the provider accepted the request (PENDING_PROVIDER → AWAITING_PAYMENT). */
+    private Instant acceptedAt;
+
+    /** Payment must be completed by this time (acceptedAt + payment window). */
+    private Instant paymentDueAt;
+
+    /** Price, commission and duration captured from the listing at creation (immutable). */
+    private BookingPriceSnapshot priceSnapshot;
+
     private BookingStatus status;
     private List<BookingStatusChange> timeline = new ArrayList<>();
+
+    /** Reschedule history (FR-BOOK-007); at most one PENDING at a time. */
+    private List<RescheduleRequest> rescheduleRequests = new ArrayList<>();
 
     private Instant createdAt;
     private Instant updatedAt;
@@ -204,5 +217,49 @@ public class Booking {
 
     public void setVersion(Long version) {
         this.version = version;
+    }
+
+    public BookingPriceSnapshot getPriceSnapshot() {
+        return priceSnapshot;
+    }
+
+    public void setPriceSnapshot(BookingPriceSnapshot priceSnapshot) {
+        this.priceSnapshot = priceSnapshot;
+    }
+
+    public Instant getAcceptedAt() {
+        return acceptedAt;
+    }
+
+    public void setAcceptedAt(Instant acceptedAt) {
+        this.acceptedAt = acceptedAt;
+    }
+
+    public Instant getPaymentDueAt() {
+        return paymentDueAt;
+    }
+
+    public void setPaymentDueAt(Instant paymentDueAt) {
+        this.paymentDueAt = paymentDueAt;
+    }
+
+    public List<RescheduleRequest> getRescheduleRequests() {
+        return rescheduleRequests;
+    }
+
+    public void setRescheduleRequests(List<RescheduleRequest> rescheduleRequests) {
+        this.rescheduleRequests = rescheduleRequests == null ? new ArrayList<>() : rescheduleRequests;
+    }
+
+    /** The open reschedule request, if any. */
+    public Optional<RescheduleRequest> pendingReschedule() {
+        return rescheduleRequests == null ? Optional.empty()
+                : rescheduleRequests.stream().filter(RescheduleRequest::isPending).findFirst();
+    }
+
+    /** How many times this booking has actually been moved. */
+    public long approvedRescheduleCount() {
+        return rescheduleRequests == null ? 0
+                : rescheduleRequests.stream().filter(r -> r.getStatus() == RescheduleStatus.APPROVED).count();
     }
 }

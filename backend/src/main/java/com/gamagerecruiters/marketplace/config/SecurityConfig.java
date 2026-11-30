@@ -41,6 +41,8 @@ public class SecurityConfig {
             ApiPaths.API_V1 + "/auth/resend-verification",
             ApiPaths.API_V1 + "/auth/forgot-password",
             ApiPaths.API_V1 + "/auth/reset-password",
+            // Stripe authenticates webhook requests using its signed payload.
+            ApiPaths.API_V1 + "/payments/stripe/webhook",
             ApiPaths.API_V1 + "/categories/**"
     };
 
@@ -94,6 +96,8 @@ public class SecurityConfig {
                                 ApiPaths.API_V1 + "/listings/*"
                         ).permitAll()
                         .requestMatchers(HttpMethod.GET, "/ws").permitAll()
+                        // Booking calendar feed: calendar apps cannot log in; the secret in the link is the key.
+                        .requestMatchers(HttpMethod.GET, ApiPaths.API_V1 + "/calendar/feed/*").permitAll()
                         .anyRequest().authenticated()
                 )
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
@@ -107,7 +111,13 @@ public class SecurityConfig {
         configuration.setAllowedOrigins(allowedOrigins);
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-Requested-With", "Accept"));
-        configuration.setExposedHeaders(List.of("Authorization"));
+        configuration.setExposedHeaders(List.of(
+                "Authorization",
+                "Content-Disposition",
+                "X-Export-Rows",
+                "X-Export-Truncated",
+                "X-Export-Source-Limited"
+        ));
         configuration.setAllowCredentials(true);
         configuration.setMaxAge(3600L);
 

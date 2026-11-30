@@ -10,6 +10,8 @@ import SettingsPage from '../../features/customer-account/pages/SettingsPage'
 import NotificationsPage from '../../features/messaging-notifications/pages/NotificationsPage'
 import ConversationsPage from '../../features/messaging-notifications/pages/ConversationsPage'
 import ConversationPage from '../../features/messaging-notifications/pages/ConversationPage'
+import { CustomerDisputePage } from '../../features/disputes/pages/CustomerDisputePage'
+import { MyDisputesPage } from '../../features/disputes/pages/MyDisputesPage'
 import { CustomerGuards } from './CustomerGuards'
 import { CustomerLayoutRoute } from './CustomerLayoutRoute'
 
@@ -40,6 +42,9 @@ export const CUSTOMER_ACCOUNT_ROUTES = [
   { path: '/customer/notifications', element: <NotificationsPage /> },
   { path: '/customer/messages', element: <ConversationsPage /> },
   { path: '/customer/messages/:bookingId', element: <ConversationPage /> },
+  // WP09 – My Disputes (sidebar item "My Disputes", active on the list and on each dispute)
+  { path: '/customer/disputes', element: <MyDisputesPage role="CUSTOMER" /> },
+  { path: '/customer/disputes/:disputeId', element: <CustomerDisputePage /> },
 ]
 
 export const CUSTOMER_PAGE_ROUTES = []
