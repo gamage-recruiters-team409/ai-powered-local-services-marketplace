@@ -964,7 +964,20 @@ describe('WP03 Provider Listings Dashboard & 4-Step Wizard UI', () => {
           title: 'Provider A Private Unsaved Draft',
           description: 'Sensitive private draft details belonging strictly to Provider A account.',
           baseCity: 'Kandy',
-          photos: [],
+          photos: [
+            {
+              id: 'p-sess-1',
+              name: 'temp-photo.jpg',
+              publicId: 'localserve/service-listings/prov-A/temp-photo-1',
+              uploadedInSession: true,
+              httpsUrl:
+                'https://res.cloudinary.com/demo/image/upload/v1/localserve/service-listings/prov-A/temp-photo-1.jpg',
+              previewUrl:
+                'https://res.cloudinary.com/demo/image/upload/v1/localserve/service-listings/prov-A/temp-photo-1.jpg',
+              uploading: false,
+              progress: 100,
+            },
+          ],
           addOns: [],
         },
       }),
@@ -996,13 +1009,23 @@ describe('WP03 Provider Listings Dashboard & 4-Step Wizard UI', () => {
     expect(screen.queryByText(/Provider A Private Unsaved Draft/i)).toBeNull()
 
     cleanup()
+    const deleteSpy = vi.spyOn(listingHttp, 'delete').mockResolvedValue({ data: {} })
     renderAsUser('prov-A')
     expect(await screen.findByText(/Provider A Private Unsaved Draft/i)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Start Fresh' }))
+    await waitFor(() => {
+      expect(deleteSpy).toHaveBeenCalledWith(
+        '/listings/media',
+        expect.objectContaining({
+          params: { publicId: 'localserve/service-listings/prov-A/temp-photo-1' },
+        }),
+      )
+    })
 
     // 2. SR-08: Deleting a photo while its upload is still in flight aborts/cleans up orphaned publicId and blocks Save Draft while uploading
     cleanup()
     let resolveUpload
-    const deleteSpy = vi.spyOn(listingHttp, 'delete').mockResolvedValue({ data: {} })
+    deleteSpy.mockClear()
     const basePost = listingHttp.post.getMockImplementation()
     vi.spyOn(listingHttp, 'post').mockImplementation((url, payload, config) => {
       if (url === '/listings/media/upload') {

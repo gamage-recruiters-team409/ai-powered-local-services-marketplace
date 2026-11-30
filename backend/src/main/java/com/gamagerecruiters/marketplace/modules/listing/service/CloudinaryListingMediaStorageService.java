@@ -204,7 +204,7 @@ public class CloudinaryListingMediaStorageService implements ListingMediaUploadS
         }
 
         try {
-            cloudinary.uploader().destroy(
+            Map<?, ?> destroyResult = cloudinary.uploader().destroy(
                     normalizedPublicId,
                     ObjectUtils.asMap(
                             "resource_type", RESOURCE_TYPE,
@@ -212,6 +212,20 @@ public class CloudinaryListingMediaStorageService implements ListingMediaUploadS
                             "invalidate", true
                     )
             );
+            String outcome = destroyResult == null ? null : stringValue(destroyResult.get("result"));
+            if (outcome != null && !"ok".equalsIgnoreCase(outcome) && !"not found".equalsIgnoreCase(outcome)) {
+                log.warn("event=LISTING_MEDIA_DELETE_UNEXPECTED providerId={} publicId={} result={}",
+                        providerUserId, normalizedPublicId, outcome);
+                throw new ApiException(
+                        HttpStatus.BAD_GATEWAY,
+                        "MEDIA_DELETE_FAILED",
+                        "Portfolio image deletion from cloud storage failed"
+                );
+            }
+            log.info("event=LISTING_MEDIA_DELETED providerId={} publicId={} result={}",
+                    providerUserId, normalizedPublicId, outcome == null ? "ok" : outcome);
+        } catch (ApiException ex) {
+            throw ex;
         } catch (IOException | RuntimeException ex) {
             log.warn("event=LISTING_MEDIA_DELETE_FAILED providerId={} publicId={} cause={}",
                     providerUserId, normalizedPublicId, ex.getClass().getSimpleName());
@@ -234,7 +248,7 @@ public class CloudinaryListingMediaStorageService implements ListingMediaUploadS
         }
         String publicId = ownedPublicId.get();
         try {
-            cloudinary.uploader().destroy(
+            Map<?, ?> destroyResult = cloudinary.uploader().destroy(
                     publicId,
                     ObjectUtils.asMap(
                             "resource_type", RESOURCE_TYPE,
@@ -242,7 +256,11 @@ public class CloudinaryListingMediaStorageService implements ListingMediaUploadS
                             "invalidate", true
                     )
             );
-            return true;
+            String outcome = destroyResult == null ? null : stringValue(destroyResult.get("result"));
+            boolean deleted = "ok".equalsIgnoreCase(outcome);
+            log.info("event=LISTING_MEDIA_CLEANUP_RESULT providerId={} publicId={} result={}",
+                    providerUserId, publicId, outcome == null ? "unknown" : outcome);
+            return deleted;
         } catch (IOException | RuntimeException ex) {
             log.warn("event=LISTING_MEDIA_CLEANUP_FAILED providerId={} publicId={} cause={}",
                     providerUserId, publicId, ex.getClass().getSimpleName());

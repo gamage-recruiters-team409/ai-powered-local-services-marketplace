@@ -617,6 +617,8 @@ export function CreateEditListingWizardPage() {
         .map((photo) => ({
           id: photo.id,
           name: photo.name,
+          publicId: typeof photo.publicId === 'string' ? photo.publicId : '',
+          uploadedInSession: Boolean(photo.uploadedInSession),
           httpsUrl: photo.httpsUrl,
           previewUrl: photo.httpsUrl,
           uploading: false,
@@ -656,6 +658,8 @@ export function CreateEditListingWizardPage() {
           .map((photo, idx) => ({
             id: photo.id || `restored-photo-${idx}`,
             name: String(photo.name || `portfolio_${idx + 1}.jpg`),
+            publicId: typeof photo.publicId === 'string' ? photo.publicId : '',
+            uploadedInSession: Boolean(photo.uploadedInSession),
             httpsUrl: photo.httpsUrl,
             previewUrl: photo.httpsUrl,
             uploading: false,
