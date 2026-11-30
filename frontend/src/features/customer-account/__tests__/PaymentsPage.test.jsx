@@ -416,6 +416,41 @@ describe('PaymentsPage', () => {
         expect(screen.queryByRole('dialog', { name: /payment receipt/i })).toBeNull();
       });
     });
+
+    it('closes receipt modal when clicking the backdrop', async () => {
+      paymentsApi.getMyPayments.mockResolvedValueOnce(mockPaymentsResponse);
+      paymentsApi.getReceipt.mockResolvedValueOnce({
+        receiptReference: 'RCPT-2026-001',
+        paymentId: 'pay-1',
+        bookingId: 'bk-1042',
+        amount: 6500,
+        currency: 'LKR',
+        paidAt: '2026-10-12T10:00:00Z',
+      });
+
+      render(
+        <MemoryRouter>
+          <PaymentsPage />
+        </MemoryRouter>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText(/#BK-1042/i)).toBeTruthy();
+      });
+
+      fireEvent.click(screen.getAllByTestId('Link_ViewReceipt')[0]);
+
+      await waitFor(() => {
+        expect(screen.getByRole('dialog', { name: /payment receipt/i })).toBeTruthy();
+      });
+
+      const backdrop = screen.getByTestId('receipt-modal-backdrop');
+      fireEvent.click(backdrop);
+
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog', { name: /payment receipt/i })).toBeNull();
+      });
+    });
   });
 
   describe('RefundDetailsModal integration', () => {
@@ -552,6 +587,121 @@ describe('PaymentsPage', () => {
       await waitFor(() => {
         expect(screen.queryByRole('dialog', { name: /refund details/i })).toBeNull();
       });
+    });
+
+    it('shows custom message when refund API returns PAYMENT_NOT_FOUND', async () => {
+      paymentsApi.getMyPayments.mockResolvedValueOnce(mockPaymentsResponse);
+      paymentsApi.getRefunds.mockRejectedValueOnce({
+        response: { data: { error: 'PAYMENT_NOT_FOUND' } },
+      });
+
+      render(
+        <MemoryRouter>
+          <PaymentsPage />
+        </MemoryRouter>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText(/#BK-1038/i)).toBeTruthy();
+      });
+
+      fireEvent.click(screen.getAllByTestId('Link_ViewRefundDetails')[0]);
+
+      await waitFor(() => {
+        const dialog = screen.getByRole('dialog', { name: /refund details/i });
+        expect(within(dialog).getByText("We couldn't find refund details for this payment.")).toBeTruthy();
+      });
+    });
+
+    it('closes refund modal when clicking the backdrop', async () => {
+      paymentsApi.getMyPayments.mockResolvedValueOnce(mockPaymentsResponse);
+      paymentsApi.getRefunds.mockResolvedValueOnce({
+        content: [],
+        page: 0,
+        size: 5,
+        totalElements: 0,
+        totalPages: 0,
+      });
+
+      render(
+        <MemoryRouter>
+          <PaymentsPage />
+        </MemoryRouter>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText(/#BK-1038/i)).toBeTruthy();
+      });
+
+      fireEvent.click(screen.getAllByTestId('Link_ViewRefundDetails')[0]);
+
+      await waitFor(() => {
+        expect(screen.getByRole('dialog', { name: /refund details/i })).toBeTruthy();
+      });
+
+      const backdrop = screen.getByTestId('refund-modal-backdrop');
+      fireEvent.click(backdrop);
+
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog', { name: /refund details/i })).toBeNull();
+      });
+    });
+
+    it('leaves only one dialog in document when opening refund details while receipt modal is open', async () => {
+      paymentsApi.getMyPayments.mockResolvedValueOnce(mockPaymentsResponse);
+      paymentsApi.getReceipt.mockResolvedValueOnce({
+        receiptReference: 'RCPT-2026-001',
+        paymentId: 'pay-1',
+        bookingId: 'bk-1042',
+        amount: 6500,
+        currency: 'LKR',
+        paidAt: '2026-10-12T10:00:00Z',
+      });
+      paymentsApi.getRefunds.mockResolvedValueOnce({
+        content: [
+          {
+            refundId: 'ref-1',
+            paymentId: 'pay-2',
+            bookingId: 'bk-1038',
+            amount: 12000,
+            currency: 'LKR',
+            status: 'PROCESSING',
+            createdAt: '2026-09-28T15:00:00Z',
+            completedAt: null,
+          },
+        ],
+        page: 0,
+        size: 5,
+        totalElements: 1,
+        totalPages: 1,
+      });
+
+      render(
+        <MemoryRouter>
+          <PaymentsPage />
+        </MemoryRouter>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText(/#BK-1042/i)).toBeTruthy();
+      });
+
+      // 1. Open receipt modal
+      fireEvent.click(screen.getAllByTestId('Link_ViewReceipt')[0]);
+      await waitFor(() => {
+        expect(screen.getByRole('dialog', { name: /payment receipt/i })).toBeTruthy();
+      });
+      expect(screen.getAllByRole('dialog')).toHaveLength(1);
+
+      // 2. Open refund details modal
+      fireEvent.click(screen.getAllByTestId('Link_ViewRefundDetails')[0]);
+      await waitFor(() => {
+        expect(screen.getByRole('dialog', { name: /refund details/i })).toBeTruthy();
+      });
+
+      // 3. Confirm only one dialog exists and previous receipt dialog is gone
+      expect(screen.getAllByRole('dialog')).toHaveLength(1);
+      expect(screen.queryByRole('dialog', { name: /payment receipt/i })).toBeNull();
     });
 
     it('shows refund status badges with correct mapping', async () => {

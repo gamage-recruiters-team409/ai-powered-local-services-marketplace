@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { getRefunds } from '../services/paymentsApi';
 import { getRefundStatusInfo } from '../config/refundStatus';
 import { StatusBadge } from './StatusBadge';
@@ -40,7 +41,17 @@ function RefundDetailsModalContent({ paymentId, onClose }) {
   const openerRef = useRef(null);
   const activeRequestIdRef = useRef(0);
 
-  // Focus trap and accessibility
+  // Lock body scroll while modal is mounted
+  useEffect(() => {
+    const originalOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    return () => {
+      document.body.style.overflow = originalOverflow;
+    };
+  }, []);
+
+  // Focus trap, escape key, and focus restoration
   useEffect(() => {
     openerRef.current = document.activeElement;
 
@@ -100,8 +111,22 @@ function RefundDetailsModalContent({ paymentId, onClose }) {
       })
       .catch((err) => {
         if (!cancelled && requestId === activeRequestIdRef.current) {
-          const serverMsg = err.response?.data?.error || err.response?.data?.message || err.message;
-          setResult({ page, data: null, error: serverMsg || 'Failed to load refund details.' });
+          const status = err.status || err.response?.status;
+          const errorCode = err.code || err.response?.data?.code || err.response?.data?.error;
+          if (errorCode === 'PAYMENT_NOT_FOUND' || errorCode === 'Payment not found' || status === 404) {
+            setResult({
+              page,
+              data: null,
+              error: "We couldn't find refund details for this payment.",
+            });
+          } else {
+            const serverMsg = err.response?.data?.message || err.message;
+            setResult({
+              page,
+              data: null,
+              error: serverMsg || 'Failed to load refund details.',
+            });
+          }
         }
       });
 
@@ -120,29 +145,30 @@ function RefundDetailsModalContent({ paymentId, onClose }) {
   const start = totalElements === 0 ? 0 : page * pageSize + 1;
   const end = Math.min(page * pageSize + refunds.length, totalElements);
 
-  return (
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
     <div
-      className={baseStyles.modalBackdrop}
+      className={styles.modalOverlay}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
       data-testid="refund-modal-backdrop"
     >
       <div
-        className={baseStyles.modalContent}
-        style={{ maxWidth: '600px' }}
+        className={styles.modalDialog}
         role="dialog"
         aria-modal="true"
         aria-labelledby="refund-modal-title"
         ref={dialogRef}
       >
-        <div className={baseStyles.modalHeader}>
-          <h2 id="refund-modal-title" className={baseStyles.modalTitle}>
+        <div className={styles.modalHeader}>
+          <h2 id="refund-modal-title" className={styles.modalTitle}>
             Refund Details
           </h2>
           <button
             type="button"
-            className={baseStyles.modalCloseBtn}
+            className={styles.modalCloseBtn}
             onClick={onClose}
             aria-label="Close refund dialog"
           >
@@ -226,7 +252,8 @@ function RefundDetailsModalContent({ paymentId, onClose }) {
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 

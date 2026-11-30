@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { getReceipt, downloadReceipt } from '../services/paymentsApi';
 import baseStyles from '../customerAccount.module.css';
 import styles from './PaymentModals.module.css';
@@ -34,7 +35,17 @@ function ReceiptModalContent({ paymentId, onClose }) {
   const openerRef = useRef(null);
   const activeRequestIdRef = useRef(0);
 
-  // Focus trap and accessibility
+  // Lock body scroll while modal is mounted
+  useEffect(() => {
+    const originalOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    return () => {
+      document.body.style.overflow = originalOverflow;
+    };
+  }, []);
+
+  // Focus trap, escape key, and focus restoration
   useEffect(() => {
     openerRef.current = document.activeElement;
 
@@ -64,7 +75,6 @@ function ReceiptModalContent({ paymentId, onClose }) {
 
     window.addEventListener('keydown', handleKeyDown);
 
-    // Initial focus into modal
     const timer = setTimeout(() => {
       const focusable = dialogRef.current?.querySelector('button:not([disabled])');
       if (focusable) focusable.focus();
@@ -97,10 +107,11 @@ function ReceiptModalContent({ paymentId, onClose }) {
       .catch((err) => {
         if (!cancelled && requestId === activeRequestIdRef.current) {
           const status = err.status || err.response?.status;
-          if (status === 404) {
+          const errorCode = err.code || err.response?.data?.code || err.response?.data?.error;
+          if (status === 404 || errorCode === 'RECEIPT_NOT_FOUND' || errorCode === 'PAYMENT_NOT_FOUND') {
             setError('No receipt is available for this payment yet.');
           } else {
-            const serverMsg = err.response?.data?.error || err.response?.data?.message || err.message;
+            const serverMsg = err.response?.data?.message || err.message;
             setError(serverMsg || 'Failed to load receipt details.');
           }
           setLoading(false);
@@ -147,28 +158,30 @@ function ReceiptModalContent({ paymentId, onClose }) {
     }
   }, [paymentId, downloading, receipt]);
 
-  return (
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
     <div
-      className={baseStyles.modalBackdrop}
+      className={styles.modalOverlay}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
       data-testid="receipt-modal-backdrop"
     >
       <div
-        className={baseStyles.modalContent}
+        className={styles.modalDialog}
         role="dialog"
         aria-modal="true"
         aria-labelledby="receipt-modal-title"
         ref={dialogRef}
       >
-        <div className={baseStyles.modalHeader}>
-          <h2 id="receipt-modal-title" className={baseStyles.modalTitle}>
+        <div className={styles.modalHeader}>
+          <h2 id="receipt-modal-title" className={styles.modalTitle}>
             Payment Receipt
           </h2>
           <button
             type="button"
-            className={baseStyles.modalCloseBtn}
+            className={styles.modalCloseBtn}
             onClick={onClose}
             aria-label="Close receipt dialog"
           >
@@ -234,7 +247,8 @@ function ReceiptModalContent({ paymentId, onClose }) {
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 

@@ -49,8 +49,7 @@ export function PaymentsPage() {
     data: null,
     error: null,
   });
-  const [selectedReceiptPaymentId, setSelectedReceiptPaymentId] = useState(null);
-  const [selectedRefundPaymentId, setSelectedRefundPaymentId] = useState(null);
+  const [activeModal, setActiveModal] = useState(null);
 
   const loading = result.key !== page;
   const payments = result.data?.content || [];
@@ -132,7 +131,7 @@ export function PaymentsPage() {
             <button
               type="button"
               data-testid="Link_ViewRefundDetails"
-              onClick={() => setSelectedRefundPaymentId(p.paymentId)}
+              onClick={() => setActiveModal({ type: 'refunds', paymentId: p.paymentId })}
               style={{
                 background: 'none',
                 border: 'none',
@@ -243,7 +242,7 @@ export function PaymentsPage() {
                               <button
                                 type="button"
                                 data-testid="Link_ViewReceipt"
-                                onClick={() => setSelectedReceiptPaymentId(p.paymentId)}
+                                onClick={() => setActiveModal({ type: 'receipt', paymentId: p.paymentId })}
                                 style={{
                                   background: 'none',
                                   border: 'none',
@@ -302,14 +301,14 @@ export function PaymentsPage() {
       </div>
 
       <ReceiptModal
-        isOpen={Boolean(selectedReceiptPaymentId)}
-        paymentId={selectedReceiptPaymentId}
-        onClose={() => setSelectedReceiptPaymentId(null)}
+        isOpen={activeModal?.type === 'receipt'}
+        paymentId={activeModal?.type === 'receipt' ? activeModal.paymentId : null}
+        onClose={() => setActiveModal(null)}
       />
       <RefundDetailsModal
-        isOpen={Boolean(selectedRefundPaymentId)}
-        paymentId={selectedRefundPaymentId}
-        onClose={() => setSelectedRefundPaymentId(null)}
+        isOpen={activeModal?.type === 'refunds'}
+        paymentId={activeModal?.type === 'refunds' ? activeModal.paymentId : null}
+        onClose={() => setActiveModal(null)}
       />
     </CustomerPage>
   );
