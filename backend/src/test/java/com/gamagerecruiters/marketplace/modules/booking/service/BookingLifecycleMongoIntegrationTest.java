@@ -141,7 +141,8 @@ class BookingLifecycleMongoIntegrationTest {
         policy = new BookingPaymentPolicy(15, 15);
         BookingNotifier notifier = Mockito.mock(BookingNotifier.class);
         facade = new BookingFacadeImpl(bookingRepository, policy, notifier, clock);
-        expiryJob = new BookingExpiryJob(bookingRepository, policy, notifier, clock, true);
+        expiryJob = new BookingExpiryJob(bookingRepository, policy, notifier, new SeriesNotificationLedger(mongoTemplate),
+                clock, true);
     }
 
     @AfterEach
@@ -408,6 +409,48 @@ class BookingLifecycleMongoIntegrationTest {
         assertThatThrownBy(() -> calendarService.feed(firstToken)).isInstanceOf(ResourceNotFoundException.class);
         assertThat(calendarService.feed(secondUrl.substring(secondUrl.lastIndexOf('/') + 1).replace(".ics", "")))
                 .contains("BEGIN:VCALENDAR");
+    }
+
+    // ---------- PR #73 F2: one expiry notification per series across separate runs ----------
+
+    @Test
+    @DisplayName("F2 (real MongoDB): series visits expiring in two separate runs → ONE notification per event")
+    void seriesExpiryNotifiedOnceAcrossRuns() {
+        mongoTemplate.remove(new Query(), com.gamagerecruiters.marketplace.modules.booking.domain.BookingSeries.class);
+        com.gamagerecruiters.marketplace.modules.booking.domain.BookingSeries series =
+                new com.gamagerecruiters.marketplace.modules.booking.domain.BookingSeries();
+        series.setRef("SR-F2-" + UUID.randomUUID());
+        series.setCustomerId("cust-f2");
+        series.setProviderId("prov-f2");
+        series = mongoTemplate.insert(series);
+        Booking first = save("cust-f2", "prov-f2", BookingStatus.PENDING_PROVIDER, SAME_SLOT);
+        Booking second = save("cust-f2", "prov-f2", BookingStatus.PENDING_PROVIDER, SAME_SLOT.plus(Duration.ofDays(7)));
+        first.setSeriesId(series.getId());
+        first.setResponseDeadline(NOW.minusSeconds(60));
+        bookingRepository.save(first);
+        // The second visit is not due yet in run 1 (e.g. it fell outside the batch); due in run 2.
+        second.setSeriesId(series.getId());
+        second.setResponseDeadline(NOW.plusSeconds(60));
+        second = bookingRepository.save(second);
+
+        BookingNotifier notifier = Mockito.mock(BookingNotifier.class);
+        BookingExpiryJob job = new BookingExpiryJob(bookingRepository, policy, notifier,
+                new SeriesNotificationLedger(mongoTemplate), Clock.fixed(NOW, ZoneOffset.UTC), true);
+
+        assertThat(job.run().requestsExpired()).isEqualTo(1);
+        Booking stillPending = bookingRepository.findById(second.getId()).orElseThrow();
+        stillPending.setResponseDeadline(NOW.minusSeconds(1));
+        bookingRepository.save(stillPending);
+        assertThat(job.run().requestsExpired()).isEqualTo(1);
+
+        assertThat(statusOf(first.getId())).isEqualTo(BookingStatus.EXPIRED);
+        assertThat(statusOf(second.getId())).isEqualTo(BookingStatus.EXPIRED);
+        Mockito.verify(notifier, Mockito.times(1)).requestExpired(Mockito.any(Booking.class));
+        // Request expiry and payment expiry are separate events on the same series.
+        SeriesNotificationLedger ledger = new SeriesNotificationLedger(mongoTemplate);
+        assertThat(ledger.markOnce(series.getId(), SeriesNotificationLedger.Event.REQUEST_EXPIRED, NOW)).isFalse();
+        assertThat(ledger.markOnce(series.getId(), SeriesNotificationLedger.Event.PAYMENT_EXPIRED, NOW)).isTrue();
+        assertThat(ledger.markOnce(series.getId(), SeriesNotificationLedger.Event.PAYMENT_EXPIRED, NOW)).isFalse();
     }
 
     // ---------- PR #65 F1: block-date is all-or-nothing (real MongoDB transaction) ----------

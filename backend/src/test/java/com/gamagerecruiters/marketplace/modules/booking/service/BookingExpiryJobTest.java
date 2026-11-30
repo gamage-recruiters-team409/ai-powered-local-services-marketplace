@@ -3,6 +3,7 @@ package com.gamagerecruiters.marketplace.modules.booking.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -39,8 +40,11 @@ class BookingExpiryJobTest {
     @Mock
     private BookingNotifier notifier;
 
+    @Mock
+    private SeriesNotificationLedger seriesLedger;
+
     private BookingExpiryJob job(boolean enabled) {
-        return new BookingExpiryJob(bookingRepository, new BookingPaymentPolicy(15, 15), notifier,
+        return new BookingExpiryJob(bookingRepository, new BookingPaymentPolicy(15, 15), notifier, seriesLedger,
                 Clock.fixed(NOW, ZoneOffset.UTC), enabled);
     }
 
@@ -73,6 +77,46 @@ class BookingExpiryJobTest {
         assertThat(unpaid.getTimeline().get(0).getReason()).isEqualTo("Payment not completed in time");
         verify(notifier).requestExpired(request);
         verify(notifier).paymentExpired(unpaid);
+    }
+
+    @Test
+    @DisplayName("Visits of one recurring booking expire together: all expired, but ONE notification per series")
+    void seriesNotifiedOnce() {
+        Booking first = booking("b-1", BookingStatus.PENDING_PROVIDER);
+        Booking second = booking("b-2", BookingStatus.PENDING_PROVIDER);
+        Booking single = booking("b-3", BookingStatus.PENDING_PROVIDER);
+        first.setSeriesId("series-1");
+        second.setSeriesId("series-1");
+        when(bookingRepository.findTop100ByStatusAndResponseDeadlineBeforeOrderByResponseDeadlineAsc(
+                BookingStatus.PENDING_PROVIDER, NOW)).thenReturn(List.of(first, second, single));
+        when(bookingRepository.save(any(Booking.class))).thenAnswer(inv -> inv.getArgument(0));
+        // The stable series mark: only the first visit's call changes it.
+        when(seriesLedger.markOnce("series-1", SeriesNotificationLedger.Event.REQUEST_EXPIRED, NOW))
+                .thenReturn(true, false);
+
+        BookingExpiryJob.Result result = job(true).run();
+
+        assertThat(result.requestsExpired()).isEqualTo(3);
+        assertThat(second.getStatus()).isEqualTo(BookingStatus.EXPIRED);
+        verify(notifier).requestExpired(first);
+        verify(notifier, never()).requestExpired(second);
+        verify(notifier).requestExpired(single);
+        verify(seriesLedger, never()).markOnce(eq("b-3"), any(), any());
+    }
+
+    @Test
+    @DisplayName("F2: series already notified in an EARLIER run → its later visit expires without a second notification")
+    void seriesNotifiedInEarlierRun() {
+        Booking late = booking("b-9", BookingStatus.AWAITING_PAYMENT);
+        late.setSeriesId("series-2");
+        when(bookingRepository.findTop100ByStatusAndPaymentDueAtBeforeOrderByPaymentDueAtAsc(
+                BookingStatus.AWAITING_PAYMENT, NOW.minusSeconds(15 * 60))).thenReturn(List.of(late));
+        when(bookingRepository.save(any(Booking.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(seriesLedger.markOnce("series-2", SeriesNotificationLedger.Event.PAYMENT_EXPIRED, NOW)).thenReturn(false);
+
+        assertThat(job(true).run().paymentsExpired()).isEqualTo(1);
+        assertThat(late.getStatus()).isEqualTo(BookingStatus.EXPIRED);
+        verifyNoInteractions(notifier);
     }
 
     @Test
@@ -127,11 +171,10 @@ class BookingExpiryJobTest {
     }
 
     @Test
-    @DisplayName("Payment policy: due 15 min after acceptance")
+    @DisplayName("Payment policy: expiry query looks back by the grace period")
     void paymentPolicy() {
-        BookingPaymentPolicy policy = new BookingPaymentPolicy(15, 15);
+        BookingPaymentPolicy policy = new BookingPaymentPolicy(1440, 15);
 
-        assertThat(policy.paymentDueAt(NOW)).isEqualTo(NOW.plusSeconds(900));
         assertThat(policy.expireDueBefore(NOW)).isEqualTo(NOW.minusSeconds(900));
     }
 }

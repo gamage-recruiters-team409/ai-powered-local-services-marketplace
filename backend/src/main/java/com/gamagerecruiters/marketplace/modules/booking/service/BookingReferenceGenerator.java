@@ -22,10 +22,19 @@ public class BookingReferenceGenerator {
     private final SecureRandom random = new SecureRandom();
 
     public String next(Instant createdAt) {
+        return "BK-" + DATE.format(createdAt) + "-" + randomCode();
+    }
+
+    /** Reference of a recurring booking series, e.g. SR-20261130-K7M2QX. */
+    public String nextSeries(Instant createdAt) {
+        return "SR-" + DATE.format(createdAt) + "-" + randomCode();
+    }
+
+    private String randomCode() {
         StringBuilder code = new StringBuilder(RANDOM_LENGTH);
         for (int i = 0; i < RANDOM_LENGTH; i++) {
             code.append(ALPHABET.charAt(random.nextInt(ALPHABET.length())));
         }
-        return "BK-" + DATE.format(createdAt) + "-" + code;
+        return code.toString();
     }
 }

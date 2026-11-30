@@ -56,9 +56,9 @@ public enum BookingStatus {
         // Provider accepts / declines, request expires, customer withdraws the request.
         ALLOWED_TRANSITIONS.put(PENDING_PROVIDER,
                 EnumSet.of(AWAITING_PAYMENT, DECLINED, EXPIRED, CANCELLED_BY_CUSTOMER));
-        // Payment authorised, payment timeout, customer cancels before paying.
+        // Payment authorised, payment timeout, customer or provider cancels before payment (C-01).
         ALLOWED_TRANSITIONS.put(AWAITING_PAYMENT,
-                EnumSet.of(CONFIRMED, EXPIRED, CANCELLED_BY_CUSTOMER));
+                EnumSet.of(CONFIRMED, EXPIRED, CANCELLED_BY_CUSTOMER, CANCELLED_BY_PROVIDER));
         // Service started, cancelled by either party, dispute opened.
         ALLOWED_TRANSITIONS.put(CONFIRMED,
                 EnumSet.of(IN_PROGRESS, CANCELLED_BY_CUSTOMER, CANCELLED_BY_PROVIDER, DISPUTED));
