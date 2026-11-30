@@ -8,7 +8,10 @@ import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.BookingSummary;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.BookingUserStats;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.DailyCount;
+import com.gamagerecruiters.marketplace.modules.booking.dto.stats.FulfillmentRates;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.LateStart;
+import com.gamagerecruiters.marketplace.modules.booking.dto.stats.MonthlyCompletion;
+import com.gamagerecruiters.marketplace.modules.booking.dto.stats.ProviderCompletion;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.RepeatCancellation;
 
 /**
@@ -48,4 +51,20 @@ public interface BookingStatsFacade {
 
     /** Bookings created per day from {@code from} to {@code to} inclusive (max 366 days, zero days included). */
     List<DailyCount> countCreatedPerDay(LocalDate from, LocalDate to);
+
+    /**
+     * Platform completion and cancellation numbers for bookings whose slot starts from {@code from} to {@code to}
+     * inclusive (Asia/Colombo, max 366 days). See {@link FulfillmentRates} for how each number is counted.
+     */
+    FulfillmentRates getPlatformFulfillmentRates(LocalDate from, LocalDate to);
+
+    /**
+     * Providers with the most COMPLETED bookings whose slot starts from {@code from} to {@code to} (max 366 days),
+     * most completed first, then higher completion rate, then providerId. Only providers with at least one
+     * completed booking. {@code limit} 1–50.
+     */
+    List<ProviderCompletion> getTopProvidersByCompletedBookings(int limit, LocalDate from, LocalDate to);
+
+    /** This month and the 5 months before it (oldest first, every month present), by slot start month. */
+    List<MonthlyCompletion> getSixMonthCompletionHistory();
 }
