@@ -18,6 +18,7 @@ import com.gamagerecruiters.marketplace.modules.admin.dto.AdminAccountResponse;
 import com.gamagerecruiters.marketplace.modules.admin.dto.AdminAccountSummaryResponse;
 import com.gamagerecruiters.marketplace.modules.admin.dto.AdminPageResponse;
 import com.gamagerecruiters.marketplace.modules.admin.dto.AdminStatusChangeResponse;
+import com.gamagerecruiters.marketplace.modules.admin.dto.ChangeAdminRoleRequest;
 import com.gamagerecruiters.marketplace.modules.admin.dto.ChangeAdminStatusRequest;
 import com.gamagerecruiters.marketplace.modules.admin.dto.CreateAdminAccountRequest;
 import com.gamagerecruiters.marketplace.modules.admin.security.SuperAdminAccess;
@@ -70,6 +71,14 @@ public class AdminAccountController {
             @Valid @RequestBody ChangeAdminStatusRequest request) {
         return ResponseEntity.ok(adminAccountService.changeStatus(
                 actorId(), CurrentUser.getRole(), userId, request.status(), request.reason()));
+    }
+
+    @PatchMapping("/{userId}/role")
+    public ResponseEntity<AdminAccountResponse> changeRole(
+            @PathVariable String userId,
+            @Valid @RequestBody ChangeAdminRoleRequest request) {
+        return ResponseEntity.ok(adminAccountService.changeRole(
+                actorId(), CurrentUser.getRole(), userId, request.role(), request.reason()));
     }
 
     private static String actorId() {
