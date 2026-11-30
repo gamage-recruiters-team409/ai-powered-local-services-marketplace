@@ -290,4 +290,50 @@ class CloudinaryListingMediaStorageServiceTest {
                 "https://res.cloudinary.com/demo-cloud/image/upload/v1/localserve/service-listings/prov-1/err-1.webp"
         )).isFalse();
     }
+
+    @Test
+    @DisplayName("F1: enforces managed Cloudinary asset ownership across transforms/encoding/traversal while preserving external HTTPS URLs")
+    void enforcesManagedAssetOwnershipAndPreservesExternalHttpsUrls() {
+        Uploader uploader = mock(Uploader.class);
+        CloudinaryListingMediaStorageService service =
+                new CloudinaryListingMediaStorageService(configuredCloudinary(uploader));
+
+        // Own managed assets (standard, transformed, percent-encoded) are permitted and extracted canonically
+        String ownStandard = "https://res.cloudinary.com/demo-cloud/image/upload/v1/localserve/service-listings/prov-1/img-1.jpg";
+        String ownTransformed = "https://res.cloudinary.com/demo-cloud/image/upload/c_fill,w_600/v9/localserve/service-listings/prov-1/img-1.png";
+        String ownEncoded = "https://res.cloudinary.com/demo-cloud/image/upload/v1/localserve/service-listings/prov%2D1/img%2D1.webp";
+        assertThat(service.extractManagedPublicIdFromUrl(ownStandard))
+                .contains("localserve/service-listings/prov-1/img-1");
+        assertThat(service.extractManagedPublicIdFromUrl(ownTransformed))
+                .contains("localserve/service-listings/prov-1/img-1");
+        assertThat(service.extractManagedPublicIdFromUrl(ownEncoded))
+                .contains("localserve/service-listings/prov-1/img-1");
+        service.assertCanReferenceMediaUrl("prov-1", ownStandard);
+        service.assertCanReferenceMediaUrl("prov-1", ownTransformed);
+        service.assertCanReferenceMediaUrl("prov-1", ownEncoded);
+
+        // External HTTPS URLs and other Cloudinary clouds remain permitted
+        service.assertCanReferenceMediaUrl("prov-1", "https://cdn.example.com/photos/work-1.jpg");
+        service.assertCanReferenceMediaUrl(
+                "prov-1",
+                "https://res.cloudinary.com/other-cloud/image/upload/v1/localserve/service-listings/prov-2/img-1.jpg"
+        );
+
+        // Cross-provider managed assets on our cloud (plain, transformed, encoded, repeated slashes, traversal) are rejected with 403
+        for (String foreignManagedUrl : java.util.List.of(
+                "https://res.cloudinary.com/demo-cloud/image/upload/v1/localserve/service-listings/prov-2/img-9.jpg",
+                "https://res.cloudinary.com/demo-cloud/image/upload/c_scale,w_400/v2/localserve/service-listings/prov-2/img-9.jpg",
+                "https://res.cloudinary.com/demo-cloud/image/upload/v1/localserve/service-listings/prov%2D2/img-9.jpg",
+                "https://res.cloudinary.com/demo-cloud//image//upload//v1//localserve//service-listings//prov-2//img-9.jpg",
+                "https://res.cloudinary.com/demo-cloud/image/upload/v1/localserve/service-listings/prov-1/../prov-2/img-9.jpg"
+        )) {
+            assertThatThrownBy(() -> service.assertCanReferenceMediaUrl("prov-1", foreignManagedUrl))
+                    .isInstanceOf(ApiException.class)
+                    .satisfies(ex -> {
+                        ApiException apiEx = (ApiException) ex;
+                        assertThat(apiEx.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+                        assertThat(apiEx.getErrorCode()).isEqualTo("MEDIA_OWNERSHIP_DENIED");
+                    });
+        }
+    }
 }

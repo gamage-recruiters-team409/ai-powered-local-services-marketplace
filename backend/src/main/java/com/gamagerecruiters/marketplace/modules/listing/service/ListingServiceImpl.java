@@ -84,6 +84,8 @@ public class ListingServiceImpl implements ListingService {
     private static final Pattern SAFE_ADD_ON_ID_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
     private static final Pattern CLOUDINARY_VERSION_SEGMENT = Pattern.compile("/image/upload/v\\d+/");
     private static final Pattern SUPPORTED_IMAGE_EXT_SUFFIX = Pattern.compile("\\.(jpg|jpeg|png|webp)$", Pattern.CASE_INSENSITIVE);
+    private static final String MANAGED_MEDIA_FOLDER_PREFIX = "localserve/service-listings/";
+    private static final String MANAGED_MEDIA_URL_REGEX = "res\\.cloudinary\\.com|localserve/service-listings";
     private static final String BUCKET_LISTING_CREATE = "listing-create";
     private static final int CREATE_RATE_LIMIT_MAX_REQUESTS = 20;
     private static final Duration CREATE_RATE_LIMIT_WINDOW = Duration.ofMinutes(15);
@@ -107,6 +109,7 @@ public class ListingServiceImpl implements ListingService {
     private final MongoTemplate mongoTemplate;
     private final ObjectProvider<ListingRatingPort> listingRatingPortProvider;
     private final ObjectProvider<ListingMediaUploadService> mediaUploadServiceProvider;
+    private final ListingMediaLifecycleCoordinator mediaLifecycleCoordinator;
 
     public ListingServiceImpl(
             ListingRepository listingRepository,
@@ -205,7 +208,6 @@ public class ListingServiceImpl implements ListingService {
         );
     }
 
-    @Autowired
     public ListingServiceImpl(
             ListingRepository listingRepository,
             ListingMapper listingMapper,
@@ -219,6 +221,37 @@ public class ListingServiceImpl implements ListingService {
             ObjectProvider<ListingRatingPort> listingRatingPortProvider,
             ObjectProvider<ListingMediaUploadService> mediaUploadServiceProvider
     ) {
+        this(
+                listingRepository,
+                listingMapper,
+                mediaValidator,
+                contentScreeningService,
+                providerEligibilityChecker,
+                districtGeoService,
+                categoryLookupPortProvider,
+                rateLimitServiceProvider,
+                mongoTemplate,
+                listingRatingPortProvider,
+                mediaUploadServiceProvider,
+                new ListingMediaLifecycleCoordinator()
+        );
+    }
+
+    @Autowired
+    public ListingServiceImpl(
+            ListingRepository listingRepository,
+            ListingMapper listingMapper,
+            ListingMediaValidator mediaValidator,
+            ListingContentScreeningService contentScreeningService,
+            ProviderEligibilityChecker providerEligibilityChecker,
+            SriLankaDistrictGeoService districtGeoService,
+            ObjectProvider<CategoryLookupPort> categoryLookupPortProvider,
+            ObjectProvider<RateLimitService> rateLimitServiceProvider,
+            MongoTemplate mongoTemplate,
+            ObjectProvider<ListingRatingPort> listingRatingPortProvider,
+            ObjectProvider<ListingMediaUploadService> mediaUploadServiceProvider,
+            ListingMediaLifecycleCoordinator mediaLifecycleCoordinator
+    ) {
         this.listingRepository = listingRepository;
         this.listingMapper = listingMapper;
         this.mediaValidator = mediaValidator;
@@ -230,6 +263,9 @@ public class ListingServiceImpl implements ListingService {
         this.mongoTemplate = mongoTemplate;
         this.listingRatingPortProvider = listingRatingPortProvider;
         this.mediaUploadServiceProvider = mediaUploadServiceProvider;
+        this.mediaLifecycleCoordinator = mediaLifecycleCoordinator != null
+                ? mediaLifecycleCoordinator
+                : new ListingMediaLifecycleCoordinator();
     }
 
     @Override
@@ -277,7 +313,12 @@ public class ListingServiceImpl implements ListingService {
             applyPublishScreening(listing, ListingStatus.ACTIVE);
         }
 
-        ServiceListing saved = listingRepository.save(listing);
+        ListingMediaUploadService mediaService = resolveMediaUploadService();
+        Set<String> managedAssetKeys = extractManagedAssetLockKeys(mediaService, collectListingImageUrls(listing));
+        ServiceListing saved = mediaLifecycleCoordinator.executeWithAssetLocks(managedAssetKeys, () -> {
+            mediaLifecycleCoordinator.assertNotDeleted(managedAssetKeys);
+            return saveListingSafely(listing);
+        });
         return listingMapper.toResponse(saved, category, true);
     }
 
@@ -496,6 +537,7 @@ public class ListingServiceImpl implements ListingService {
         long flagged = 0;
         long rejected = 0;
         long categoryInactive = 0;
+        long bookable = 0;
 
         for (ServiceListing item : all) {
             switch (item.getStatus()) {
@@ -507,8 +549,12 @@ public class ListingServiceImpl implements ListingService {
                 case REJECTED -> rejected++;
             }
             CategorySnapshot cat = categories.get(item.getCategoryId());
-            if (cat == null || !cat.active()) {
+            boolean effectiveCategoryActive = cat != null && cat.active();
+            if (!effectiveCategoryActive) {
                 categoryInactive++;
+            }
+            if (listingMapper.isAvailableForBooking(item, effectiveCategoryActive)) {
+                bookable++;
             }
         }
 
@@ -520,7 +566,8 @@ public class ListingServiceImpl implements ListingService {
                 archived,
                 flagged,
                 rejected,
-                categoryInactive
+                categoryInactive,
+                bookable
         );
     }
 
@@ -705,7 +752,12 @@ public class ListingServiceImpl implements ListingService {
         applyEditStatusAndScreening(existing, currentStatus, keepAsDraft);
         existing.setUpdatedAt(Instant.now());
 
-        ServiceListing saved = saveListingSafely(existing);
+        ListingMediaUploadService mediaService = resolveMediaUploadService();
+        Set<String> managedAssetKeys = extractManagedAssetLockKeys(mediaService, collectListingImageUrls(existing));
+        ServiceListing saved = mediaLifecycleCoordinator.executeWithAssetLocks(managedAssetKeys, () -> {
+            mediaLifecycleCoordinator.assertNotDeleted(managedAssetKeys);
+            return saveListingSafely(existing);
+        });
         cleanupRemovedMediaBestEffort(providerUserId, saved, previousImages);
         return listingMapper.toResponse(saved, category, true, resolveEffectiveRating(saved.getId()));
     }
@@ -942,9 +994,7 @@ public class ListingServiceImpl implements ListingService {
         providerEligibilityChecker.assertEligibleToManageListing(providerUserId, false);
         checkMediaUploadRateLimit(providerUserId);
 
-        ListingMediaUploadService mediaService = mediaUploadServiceProvider == null
-                ? null
-                : mediaUploadServiceProvider.getIfAvailable();
+        ListingMediaUploadService mediaService = resolveMediaUploadService();
         if (mediaService == null) {
             throw new ApiException(
                     HttpStatus.SERVICE_UNAVAILABLE,
@@ -952,7 +1002,11 @@ public class ListingServiceImpl implements ListingService {
                     "Direct cloud image upload is not available. Paste an HTTPS image URL instead."
             );
         }
-        return mediaService.uploadPortfolioImage(providerUserId, file);
+        ListingMediaUploadResponse uploaded = mediaService.uploadPortfolioImage(providerUserId, file);
+        if (uploaded != null && uploaded.publicId() != null) {
+            mediaLifecycleCoordinator.clearDeleted(uploaded.publicId());
+        }
+        return uploaded;
     }
 
     @Override
@@ -971,9 +1025,7 @@ public class ListingServiceImpl implements ListingService {
                     "Media publicId is required"
             );
         }
-        ListingMediaUploadService mediaService = mediaUploadServiceProvider == null
-                ? null
-                : mediaUploadServiceProvider.getIfAvailable();
+        ListingMediaUploadService mediaService = resolveMediaUploadService();
         if (mediaService == null) {
             throw new ApiException(
                     HttpStatus.SERVICE_UNAVAILABLE,
@@ -982,21 +1034,21 @@ public class ListingServiceImpl implements ListingService {
             );
         }
 
-        List<ServiceListing> providerListings = listingRepository.findByProviderIdOrderByUpdatedAtDesc(providerUserId);
-        if (providerListings != null) {
-            for (ServiceListing listing : providerListings) {
-                for (String url : collectListingImageUrls(listing)) {
-                    if (urlReferencesPublicId(mediaService, providerUserId, url, trimmedPublicId)) {
-                        throw new ResourceConflictException(
-                                "MEDIA_IN_USE",
-                                "This image is still attached to a saved listing. Remove it from the listing and save changes instead."
-                        );
-                    }
-                }
-            }
-        }
+        // Verify ownership before inspecting references across persisted listings (prevents IDOR & existence leak).
+        mediaService.assertOwnedPublicId(providerUserId, trimmedPublicId);
 
-        mediaService.deletePortfolioImageByPublicId(providerUserId, trimmedPublicId);
+        String assetLockKey = trimmedPublicId.toLowerCase(Locale.ROOT);
+        mediaLifecycleCoordinator.executeWithAssetLock(assetLockKey, () -> {
+            if (isPublicIdReferencedByAnyListing(mediaService, providerUserId, trimmedPublicId)) {
+                throw new ResourceConflictException(
+                        "MEDIA_IN_USE",
+                        "This image is still attached to a saved listing. Remove it from the listing and save changes instead."
+                );
+            }
+
+            mediaService.deletePortfolioImageByPublicId(providerUserId, trimmedPublicId);
+            mediaLifecycleCoordinator.markDeleted(assetLockKey);
+        });
     }
 
     private void cleanupRemovedMediaBestEffort(
@@ -1004,10 +1056,10 @@ public class ListingServiceImpl implements ListingService {
             ServiceListing savedListing,
             List<String> previousImageUrls
     ) {
-        if (previousImageUrls == null || previousImageUrls.isEmpty() || mediaUploadServiceProvider == null) {
+        if (previousImageUrls == null || previousImageUrls.isEmpty()) {
             return;
         }
-        ListingMediaUploadService mediaService = mediaUploadServiceProvider.getIfAvailable();
+        ListingMediaUploadService mediaService = resolveMediaUploadService();
         if (mediaService == null) {
             return;
         }
@@ -1024,22 +1076,154 @@ public class ListingServiceImpl implements ListingService {
             return;
         }
 
-        Set<String> otherListingUrls = new LinkedHashSet<>();
-        List<ServiceListing> providerListings = listingRepository.findByProviderIdOrderByUpdatedAtDesc(providerUserId);
-        if (providerListings != null) {
-            for (ServiceListing other : providerListings) {
-                if (other != null && (savedListing.getId() == null || !savedListing.getId().equals(other.getId()))) {
-                    otherListingUrls.addAll(collectListingImageUrls(other));
+        for (String removedUrl : removedUrls) {
+            String removedKey = canonicalMediaKey(mediaService, providerUserId, removedUrl);
+            String assetLockKey = extractManagedAssetLockKey(mediaService, removedUrl);
+            mediaLifecycleCoordinator.executeWithAssetLock(assetLockKey, () -> {
+                if (isMediaUrlReferencedByAnyListing(mediaService, providerUserId, removedUrl, removedKey)) {
+                    return;
+                }
+                boolean destroyed = mediaService.deletePortfolioImageByUrlBestEffort(providerUserId, removedUrl);
+                if (destroyed && assetLockKey != null) {
+                    mediaLifecycleCoordinator.markDeleted(assetLockKey);
+                }
+            });
+        }
+    }
+
+    private boolean isPublicIdReferencedByAnyListing(
+            ListingMediaUploadService mediaService,
+            String providerUserId,
+            String publicId
+    ) {
+        for (ServiceListing listing : collectListingsCandidateForMediaCheck(providerUserId)) {
+            for (String url : collectListingImageUrls(listing)) {
+                if (urlReferencesPublicId(mediaService, providerUserId, url, publicId)) {
+                    return true;
                 }
             }
         }
-        Set<String> otherCanonicalKeys = extractCanonicalMediaKeys(mediaService, providerUserId, otherListingUrls);
+        return false;
+    }
 
-        for (String removedUrl : removedUrls) {
-            String removedKey = canonicalMediaKey(mediaService, providerUserId, removedUrl);
-            if (!otherListingUrls.contains(removedUrl) && (removedKey == null || !otherCanonicalKeys.contains(removedKey))) {
-                mediaService.deletePortfolioImageByUrlBestEffort(providerUserId, removedUrl);
+    private boolean isMediaUrlReferencedByAnyListing(
+            ListingMediaUploadService mediaService,
+            String providerUserId,
+            String targetUrl,
+            String targetCanonicalKey
+    ) {
+        for (ServiceListing listing : collectListingsCandidateForMediaCheck(providerUserId)) {
+            for (String url : collectListingImageUrls(listing)) {
+                if (url.equals(targetUrl)) {
+                    return true;
+                }
+                if (targetCanonicalKey != null) {
+                    String candidateKey = canonicalMediaKey(mediaService, providerUserId, url);
+                    if (targetCanonicalKey.equals(candidateKey)) {
+                        return true;
+                    }
+                }
             }
+        }
+        return false;
+    }
+
+    private List<ServiceListing> collectListingsCandidateForMediaCheck(String providerUserId) {
+        List<ServiceListing> candidates = new ArrayList<>();
+        List<ServiceListing> providerListings = listingRepository.findByProviderIdOrderByUpdatedAtDesc(providerUserId);
+        if (providerListings != null) {
+            for (ServiceListing listing : providerListings) {
+                if (listing != null) {
+                    candidates.add(listing);
+                }
+            }
+        }
+        List<ServiceListing> otherProviderListings =
+                listingRepository.findOtherProviderListingsWithMediaMatching(providerUserId, MANAGED_MEDIA_URL_REGEX);
+        if (otherProviderListings != null) {
+            for (ServiceListing listing : otherProviderListings) {
+                if (listing != null) {
+                    candidates.add(listing);
+                }
+            }
+        }
+        return candidates;
+    }
+
+    private ListingMediaUploadService resolveMediaUploadService() {
+        return mediaUploadServiceProvider == null ? null : mediaUploadServiceProvider.getIfAvailable();
+    }
+
+    private void assertManagedMediaOwnership(
+            String providerUserId,
+            List<String> images,
+            String coverImageUrl
+    ) {
+        ListingMediaUploadService mediaService = resolveMediaUploadService();
+        if (mediaService == null) {
+            return;
+        }
+        if (images != null) {
+            for (String url : images) {
+                if (url != null && !url.isBlank()) {
+                    mediaService.assertCanReferenceMediaUrl(providerUserId, url);
+                }
+            }
+        }
+        if (coverImageUrl != null && !coverImageUrl.isBlank()) {
+            mediaService.assertCanReferenceMediaUrl(providerUserId, coverImageUrl);
+        }
+    }
+
+    private Set<String> extractManagedAssetLockKeys(
+            ListingMediaUploadService mediaService,
+            Collection<String> imageUrls
+    ) {
+        Set<String> keys = new LinkedHashSet<>();
+        if (imageUrls == null || imageUrls.isEmpty()) {
+            return keys;
+        }
+        for (String url : imageUrls) {
+            String key = extractManagedAssetLockKey(mediaService, url);
+            if (key != null) {
+                keys.add(key);
+            }
+        }
+        return keys;
+    }
+
+    private String extractManagedAssetLockKey(
+            ListingMediaUploadService mediaService,
+            String imageUrl
+    ) {
+        String trimmed = trimToNull(imageUrl);
+        if (trimmed == null) {
+            return null;
+        }
+        if (mediaService != null) {
+            Optional<String> managed = mediaService.extractManagedPublicIdFromUrl(trimmed);
+            if (managed.isPresent()) {
+                return managed.get().toLowerCase(Locale.ROOT);
+            }
+        }
+        try {
+            URI uri = URI.create(trimmed);
+            if (uri.getHost() == null || !"res.cloudinary.com".equalsIgnoreCase(uri.getHost())) {
+                return null;
+            }
+            String decodedPath = uri.getPath();
+            if (decodedPath == null || decodedPath.isBlank()) {
+                return null;
+            }
+            String lowerPath = decodedPath.toLowerCase(Locale.ROOT);
+            int idx = lowerPath.indexOf("/" + MANAGED_MEDIA_FOLDER_PREFIX);
+            if (idx < 0) {
+                return null;
+            }
+            String managedTail = lowerPath.substring(idx + 1);
+            return SUPPORTED_IMAGE_EXT_SUFFIX.matcher(managedTail).replaceFirst("");
+        } catch (IllegalArgumentException ex) {
+            return null;
         }
     }
 
@@ -1071,6 +1255,10 @@ public class ListingServiceImpl implements ListingService {
             return null;
         }
         if (mediaService != null) {
+            Optional<String> managed = mediaService.extractManagedPublicIdFromUrl(trimmed);
+            if (managed.isPresent()) {
+                return "pid:" + managed.get().toLowerCase(Locale.ROOT);
+            }
             Optional<String> extracted = mediaService.extractOwnedPublicIdFromUrl(providerUserId, trimmed);
             if (extracted.isPresent()) {
                 return "pid:" + extracted.get().toLowerCase(Locale.ROOT);
@@ -1121,6 +1309,10 @@ public class ListingServiceImpl implements ListingService {
             return false;
         }
         if (mediaService != null) {
+            Optional<String> managed = mediaService.extractManagedPublicIdFromUrl(imageUrl);
+            if (managed.isPresent() && managed.get().equalsIgnoreCase(publicId)) {
+                return true;
+            }
             Optional<String> extracted = mediaService.extractOwnedPublicIdFromUrl(providerUserId, imageUrl);
             if (extracted.isPresent() && extracted.get().equalsIgnoreCase(publicId)) {
                 return true;
@@ -1508,6 +1700,7 @@ public class ListingServiceImpl implements ListingService {
         Integer effectiveCoverageRadiusKm = coverageRadiusKm != null ? coverageRadiusKm : DEFAULT_DRAFT_COVERAGE_RADIUS_KM;
 
         ValidatedMedia media = mediaValidator.validate(rawImages, rawCoverImageUrl, publishing);
+        assertManagedMediaOwnership(target.getProviderId(), media.images(), media.coverImageUrl());
         List<AddOnItem> addOns = normalizeAddOns(rawAddOns);
 
         target.setTitle(trimmedTitle);
@@ -1543,6 +1736,7 @@ public class ListingServiceImpl implements ListingService {
         );
         validateLocationBounds(point);
         mediaValidator.validate(existing.getImages(), existing.getCoverImageUrl(), true);
+        assertManagedMediaOwnership(existing.getProviderId(), existing.getImages(), existing.getCoverImageUrl());
     }
 
     private void validatePublishRequiredFields(

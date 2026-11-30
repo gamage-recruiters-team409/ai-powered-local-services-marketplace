@@ -47,7 +47,6 @@ public class CloudinaryListingMediaStorageService implements ListingMediaUploadS
     private static final int MAX_FILENAME_LENGTH = 120;
     private static final Pattern SAFE_PROVIDER_SEGMENT_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{1,128}$");
     private static final Pattern SAFE_ASSET_ID_PATTERN = Pattern.compile("^[A-Za-z0-9_-]{1,128}$");
-    private static final Pattern VERSION_PREFIX_PATTERN = Pattern.compile("^v\\d+/");
     private static final Pattern SUPPORTED_EXT_PATTERN = Pattern.compile("\\.(jpg|jpeg|png|webp)$", Pattern.CASE_INSENSITIVE);
 
     private final Cloudinary cloudinary;
@@ -269,8 +268,8 @@ public class CloudinaryListingMediaStorageService implements ListingMediaUploadS
     }
 
     @Override
-    public Optional<String> extractOwnedPublicIdFromUrl(String providerUserId, String imageUrl) {
-        if (!hasText(providerUserId) || !hasText(imageUrl)) {
+    public Optional<String> extractManagedPublicIdFromUrl(String imageUrl) {
+        if (!hasText(imageUrl)) {
             return Optional.empty();
         }
         URI uri;
@@ -286,6 +285,7 @@ public class CloudinaryListingMediaStorageService implements ListingMediaUploadS
         if (path == null || path.isBlank()) {
             return Optional.empty();
         }
+        String normalizedPath = path.replaceAll("/+", "/");
         String configuredCloud = cloudinary != null && cloudinary.config != null
                 ? cloudinary.config.cloudName
                 : null;
@@ -293,16 +293,66 @@ public class CloudinaryListingMediaStorageService implements ListingMediaUploadS
             return Optional.empty();
         }
         String expectedUploadPrefix = "/" + configuredCloud.trim() + "/" + RESOURCE_TYPE + "/" + DELIVERY_TYPE + "/";
-        if (!path.startsWith(expectedUploadPrefix)) {
+        if (!normalizedPath.toLowerCase(Locale.ROOT).startsWith(expectedUploadPrefix.toLowerCase(Locale.ROOT))) {
             return Optional.empty();
         }
-        String remainder = path.substring(expectedUploadPrefix.length());
-        remainder = VERSION_PREFIX_PATTERN.matcher(remainder).replaceFirst("");
-        String withoutExtension = SUPPORTED_EXT_PATTERN.matcher(remainder).replaceFirst("");
-        if (!isStrictlyOwnedPublicId(providerUserId, withoutExtension)) {
+        String remainder = normalizedPath.substring(expectedUploadPrefix.length());
+        String managedPrefix = BASE_FOLDER + "/";
+        String lowerRemainder = remainder.toLowerCase(Locale.ROOT);
+        int managedStart = -1;
+        if (lowerRemainder.startsWith(managedPrefix)) {
+            managedStart = 0;
+        } else {
+            int nestedIdx = lowerRemainder.indexOf("/" + managedPrefix);
+            if (nestedIdx >= 0) {
+                managedStart = nestedIdx + 1;
+            }
+        }
+        if (managedStart < 0) {
+            return Optional.empty();
+        }
+        String managedTail = remainder.substring(managedStart);
+        String withoutExtension = SUPPORTED_EXT_PATTERN.matcher(managedTail).replaceFirst("");
+        if (!hasText(withoutExtension)) {
             return Optional.empty();
         }
         return Optional.of(withoutExtension);
+    }
+
+    @Override
+    public Optional<String> extractOwnedPublicIdFromUrl(String providerUserId, String imageUrl) {
+        if (!hasText(providerUserId) || !hasText(imageUrl)) {
+            return Optional.empty();
+        }
+        return extractManagedPublicIdFromUrl(imageUrl)
+                .filter(candidate -> isStrictlyOwnedPublicId(providerUserId, candidate));
+    }
+
+    @Override
+    public void assertOwnedPublicId(String providerUserId, String publicId) {
+        if (providerUserId == null || providerUserId.isBlank()) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_PROVIDER_ID",
+                    "Authenticated provider ID is required"
+            );
+        }
+        validateOwnedPublicId(providerUserId, publicId);
+    }
+
+    @Override
+    public void assertCanReferenceMediaUrl(String providerUserId, String imageUrl) {
+        Optional<String> managedPublicId = extractManagedPublicIdFromUrl(imageUrl);
+        if (managedPublicId.isEmpty()) {
+            return;
+        }
+        if (!hasText(providerUserId) || !isStrictlyOwnedPublicId(providerUserId, managedPublicId.get())) {
+            throw new ApiException(
+                    HttpStatus.FORBIDDEN,
+                    "MEDIA_OWNERSHIP_DENIED",
+                    "You can only reference managed portfolio images uploaded to your own listing folder"
+            );
+        }
     }
 
     private String validateOwnedPublicId(String providerUserId, String rawPublicId) {

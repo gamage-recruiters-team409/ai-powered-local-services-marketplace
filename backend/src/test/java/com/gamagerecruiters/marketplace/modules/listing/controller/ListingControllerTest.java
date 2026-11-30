@@ -289,7 +289,7 @@ class ListingControllerTest {
         mockUser(CUSTOMER_TOKEN, "cust-1", Role.CUSTOMER);
 
         when(listingService.getMyListingsSummary("provider-1"))
-                .thenReturn(new ProviderListingDashboardSummaryResponse(5, 4, 1, 0, 0, 0, 0, 1));
+                .thenReturn(new ProviderListingDashboardSummaryResponse(5, 4, 1, 0, 0, 0, 0, 1, 3));
         when(listingService.getMyListings(eq("provider-1"), eq(ListingStatus.ACTIVE), eq("Pipe"), any()))
                 .thenReturn(new PageImpl<>(List.of(), PageRequest.of(0, 20), 0));
         when(listingService.getDistrictLocations())
@@ -301,6 +301,8 @@ class ListingControllerTest {
                         .header("Authorization", "Bearer " + PROVIDER_TOKEN))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalListings").value(5))
+                .andExpect(jsonPath("$.activeCount").value(4))
+                .andExpect(jsonPath("$.bookableCount").value(3))
                 .andExpect(jsonPath("$.categoryInactiveCount").value(1));
 
         mockMvc.perform(get(BASE + "/me/summary")

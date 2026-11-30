@@ -85,6 +85,7 @@ export function ProviderListingsDashboardPage() {
     flaggedCount: 0,
     rejectedCount: 0,
     categoryInactiveCount: 0,
+    bookableCount: 0,
   })
 
   const [loading, setLoading] = useState(true)
@@ -213,6 +214,12 @@ export function ProviderListingsDashboardPage() {
 
   const animatedTotal = Math.round(useAnimatedNumber(summary.totalListings))
   const animatedActive = Math.round(useAnimatedNumber(summary.activeCount))
+  const hasAuthoritativeBookableCount = typeof summary.bookableCount === 'number'
+  const authoritativeBookableCount = hasAuthoritativeBookableCount ? summary.bookableCount : null
+  const activePolicyPausedCount =
+    hasAuthoritativeBookableCount
+      ? Math.max(0, Number(summary.activeCount || 0) - authoritativeBookableCount)
+      : 0
   const animatedPausedDraft = Math.round(
     useAnimatedNumber(Number(summary.pausedCount || 0) + Number(summary.draftCount || 0)),
   )
@@ -458,8 +465,21 @@ export function ProviderListingsDashboardPage() {
           </div>
           <div className={styles.kpiValueRow}>
             <span className={styles.kpiValue}>{animatedActive}</span>
-            <span className={styles.kpiMetaPositive}>Publicly Bookable</span>
+            <span
+              className={
+                activePolicyPausedCount > 0 ? styles.kpiMetaMuted : styles.kpiMetaPositive
+              }
+            >
+              Active Status
+            </span>
           </div>
+          {hasAuthoritativeBookableCount && (
+            <div className={styles.kpiFooterHint}>
+              {activePolicyPausedCount > 0
+                ? `${authoritativeBookableCount} Publicly Bookable · ${activePolicyPausedCount} Policy-Disabled`
+                : `${authoritativeBookableCount} Publicly Bookable`}
+            </div>
+          )}
         </button>
 
         <button

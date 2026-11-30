@@ -161,7 +161,7 @@ public class ListingMapper {
         return category != null && category.active();
     }
 
-    private boolean isAvailableForBooking(ServiceListing listing, boolean categoryActive) {
+    public boolean isAvailableForBooking(ServiceListing listing, boolean categoryActive) {
         return listing.getStatus() == ListingStatus.ACTIVE
                 && !listing.isHiddenByProviderSuspension()
                 && categoryActive;

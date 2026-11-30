@@ -16,6 +16,7 @@ import static org.mockito.Mockito.when;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -1866,5 +1867,485 @@ class ListingServiceImplTest {
         assertThatThrownBy(() -> hardenedService.getListingForViewer("missing-id", null, null))
                 .isInstanceOf(ResourceNotFoundException.class)
                 .hasMessage("Listing not found");
+    }
+
+    @Test
+    @DisplayName("F1: blocks cross-provider managed Cloudinary references on create/update while preserving external HTTPS URLs and guarding deletion/cleanup across all providers")
+    void crossProviderManagedMediaOwnershipAndGlobalReferenceProtection() throws Exception {
+        com.cloudinary.Uploader uploader = mock(com.cloudinary.Uploader.class);
+        com.cloudinary.Cloudinary cloudinary = org.mockito.Mockito.spy(new com.cloudinary.Cloudinary(Map.of(
+                "cloud_name", "demo-cloud",
+                "api_key", "demo-key",
+                "api_secret", "demo-secret",
+                "secure", "true"
+        )));
+        org.mockito.Mockito.lenient().when(cloudinary.uploader()).thenReturn(uploader);
+        CloudinaryListingMediaStorageService realMediaService = new CloudinaryListingMediaStorageService(cloudinary);
+
+        @SuppressWarnings("unchecked")
+        ObjectProvider<ListingMediaUploadService> mediaProvider = mock(ObjectProvider.class);
+        when(mediaProvider.getIfAvailable()).thenReturn(realMediaService);
+
+        ListingServiceImpl service = new ListingServiceImpl(
+                listingRepository,
+                new ListingMapper(),
+                new ListingMediaValidator(),
+                new ListingContentScreeningService(),
+                providerEligibilityChecker,
+                new SriLankaDistrictGeoService(districtCatalog),
+                categoryLookupPortProvider,
+                rateLimitServiceProvider,
+                mongoTemplate,
+                null,
+                mediaProvider,
+                new ListingMediaLifecycleCoordinator()
+        );
+
+        String provider1AssetPid = "localserve/service-listings/provider-1/asset-1";
+        String provider1AssetUrl = "https://res.cloudinary.com/demo-cloud/image/upload/v1/" + provider1AssetPid + ".jpg";
+        String provider1TransformedUrl = "https://res.cloudinary.com/demo-cloud/image/upload/c_fill,w_600/v2/" + provider1AssetPid + ".jpg";
+        String externalUrl = "https://cdn.example.com/legit-external-photo.jpg";
+
+        stubActiveCategoryHierarchy();
+        when(districtCatalog.isValidDistrict("Colombo")).thenReturn(true);
+        when(listingRepository.save(any(ServiceListing.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        // 1. Provider 2 cannot create or update a listing referencing Provider 1's managed Cloudinary asset
+        CreateListingRequest crossProviderCreate = new CreateListingRequest(
+                SUB_CAT_ID,
+                "Certified Electrical Panel Repair",
+                "Complete home breaker panel fault diagnosis, earthing test, and certified wiring maintenance.",
+                PricingModel.FIXED,
+                new BigDecimal("3500.00"),
+                60,
+                ExecutionModel.ON_SITE,
+                "Colombo",
+                "Dehiwala",
+                new GeoPointDto(79.8612, 6.9271),
+                15,
+                List.of("Dehiwala"),
+                List.of(provider1AssetUrl),
+                provider1AssetUrl,
+                List.of(),
+                false
+        );
+        assertThatThrownBy(() -> service.createListing("provider-2", crossProviderCreate))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> {
+                    ApiException apiEx = (ApiException) ex;
+                    assertThat(apiEx.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+                    assertThat(apiEx.getErrorCode()).isEqualTo("MEDIA_OWNERSHIP_DENIED");
+                });
+
+        ServiceListing provider2Listing = persistedListing("lst-p2", ListingStatus.ACTIVE);
+        provider2Listing.setProviderId("provider-2");
+        when(listingRepository.findById("lst-p2")).thenReturn(Optional.of(provider2Listing));
+
+        UpdateListingRequest crossProviderUpdate = new UpdateListingRequest(
+                SUB_CAT_ID,
+                "Certified Electrical Panel Repair",
+                "Complete home breaker panel fault diagnosis, earthing test, and certified wiring maintenance.",
+                PricingModel.FIXED,
+                new BigDecimal("3500.00"),
+                60,
+                ExecutionModel.ON_SITE,
+                "Colombo",
+                "Dehiwala",
+                new GeoPointDto(79.8612, 6.9271),
+                15,
+                List.of("Dehiwala"),
+                List.of(provider1TransformedUrl),
+                provider1TransformedUrl,
+                List.of(),
+                false
+        );
+        assertThatThrownBy(() -> service.updateListing("provider-2", "lst-p2", crossProviderUpdate))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> {
+                    ApiException apiEx = (ApiException) ex;
+                    assertThat(apiEx.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+                    assertThat(apiEx.getErrorCode()).isEqualTo("MEDIA_OWNERSHIP_DENIED");
+                });
+
+        // 2. Legitimate external HTTPS images remain accepted on createListing
+        CreateListingRequest externalCreate = new CreateListingRequest(
+                SUB_CAT_ID,
+                "Certified Electrical Panel Repair",
+                "Complete home breaker panel fault diagnosis, earthing test, and certified wiring maintenance.",
+                PricingModel.FIXED,
+                new BigDecimal("3500.00"),
+                60,
+                ExecutionModel.ON_SITE,
+                "Colombo",
+                "Dehiwala",
+                new GeoPointDto(79.8612, 6.9271),
+                15,
+                List.of("Dehiwala"),
+                List.of(externalUrl),
+                externalUrl,
+                List.of(),
+                false
+        );
+        ListingResponse externalCreated = service.createListing("provider-2", externalCreate);
+        assertThat(externalCreated.images()).containsExactly(externalUrl);
+
+        // 3. Even if another provider's legacy listing in DB still references Provider 1's managed asset,
+        //    both explicit deletion (409 MEDIA_IN_USE) AND automatic cleanup on update MUST NOT destroy it.
+        ServiceListing legacyForeignListing = persistedListing("lst-foreign-ref", ListingStatus.ACTIVE);
+        legacyForeignListing.setProviderId("provider-2");
+        legacyForeignListing.setImages(List.of(provider1AssetUrl));
+        legacyForeignListing.setCoverImageUrl(provider1AssetUrl);
+
+        ServiceListing provider1Listing = persistedListing("lst-p1", ListingStatus.ACTIVE);
+        provider1Listing.setProviderId(PROVIDER_ID);
+        provider1Listing.setImages(List.of(provider1AssetUrl));
+        provider1Listing.setCoverImageUrl(provider1AssetUrl);
+
+        when(listingRepository.findById("lst-p1")).thenReturn(Optional.of(provider1Listing));
+        when(listingRepository.findByProviderIdOrderByUpdatedAtDesc(PROVIDER_ID)).thenReturn(List.of());
+        when(listingRepository.findOtherProviderListingsWithMediaMatching(eq(PROVIDER_ID), any()))
+                .thenReturn(List.of(legacyForeignListing));
+
+        // Explicit deletion by Provider 1 is blocked with 409 MEDIA_IN_USE
+        assertThatThrownBy(() -> service.deleteUnusedListingMedia(PROVIDER_ID, provider1AssetPid))
+                .isInstanceOf(ResourceConflictException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).getErrorCode()).isEqualTo("MEDIA_IN_USE"));
+
+        // Explicit deletion attempt by Provider 2 on Provider 1's asset fails with 403 (not 409 existence leak)
+        assertThatThrownBy(() -> service.deleteUnusedListingMedia("provider-2", provider1AssetPid))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> {
+                    ApiException apiEx = (ApiException) ex;
+                    assertThat(apiEx.getStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+                    assertThat(apiEx.getErrorCode()).isEqualTo("MEDIA_OWNERSHIP_DENIED");
+                });
+
+        // Automatic cleanup when Provider 1 removes the image from their listing skips destroying the shared asset
+        UpdateListingRequest p1RemoveAsset = new UpdateListingRequest(
+                SUB_CAT_ID,
+                "Certified Electrical Panel Repair",
+                "Complete home breaker panel fault diagnosis, earthing test, and certified wiring maintenance.",
+                PricingModel.FIXED,
+                new BigDecimal("3500.00"),
+                60,
+                ExecutionModel.ON_SITE,
+                "Colombo",
+                "Dehiwala",
+                new GeoPointDto(79.8612, 6.9271),
+                15,
+                List.of("Dehiwala"),
+                List.of(externalUrl),
+                externalUrl,
+                List.of(),
+                false
+        );
+        service.updateListing(PROVIDER_ID, "lst-p1", p1RemoveAsset);
+        verify(uploader, never()).destroy(eq(provider1AssetPid), any());
+    }
+
+    @Test
+    @DisplayName("F2: concurrent media attachment and explicit/automatic deletion never leaves a persisted broken media reference")
+    void concurrentAttachmentAndDeletionNeverProducesBrokenMediaReference() throws Exception {
+        java.util.List<ServiceListing> persistedStore = new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.Set<String> destroyedPublicIds = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+        java.util.concurrent.atomic.AtomicReference<java.util.concurrent.CountDownLatch> destroyEnteredLatch =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<java.util.concurrent.CountDownLatch> destroyReleaseLatch =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<java.util.concurrent.CountDownLatch> saveEnteredLatch =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<java.util.concurrent.CountDownLatch> saveReleaseLatch =
+                new java.util.concurrent.atomic.AtomicReference<>();
+
+        com.cloudinary.Uploader uploader = mock(com.cloudinary.Uploader.class);
+        when(uploader.destroy(any(String.class), any())).thenAnswer(inv -> {
+            String pid = inv.getArgument(0);
+            java.util.concurrent.CountDownLatch entered = destroyEnteredLatch.get();
+            if (entered != null) {
+                entered.countDown();
+            }
+            java.util.concurrent.CountDownLatch release = destroyReleaseLatch.get();
+            if (release != null) {
+                release.await(3, java.util.concurrent.TimeUnit.SECONDS);
+            }
+            destroyedPublicIds.add(pid.toLowerCase(java.util.Locale.ROOT));
+            return Map.of("result", "ok");
+        });
+
+        com.cloudinary.Cloudinary cloudinary = org.mockito.Mockito.spy(new com.cloudinary.Cloudinary(Map.of(
+                "cloud_name", "demo-cloud",
+                "api_key", "demo-key",
+                "api_secret", "demo-secret",
+                "secure", "true"
+        )));
+        org.mockito.Mockito.lenient().when(cloudinary.uploader()).thenReturn(uploader);
+        CloudinaryListingMediaStorageService realMediaService = new CloudinaryListingMediaStorageService(cloudinary);
+
+        @SuppressWarnings("unchecked")
+        ObjectProvider<ListingMediaUploadService> mediaProvider = mock(ObjectProvider.class);
+        when(mediaProvider.getIfAvailable()).thenReturn(realMediaService);
+
+        ListingRepository concurrentRepo = mock(ListingRepository.class);
+        when(concurrentRepo.save(any(ServiceListing.class))).thenAnswer(inv -> {
+            ServiceListing toSave = inv.getArgument(0);
+            java.util.concurrent.CountDownLatch entered = saveEnteredLatch.get();
+            if (entered != null) {
+                entered.countDown();
+            }
+            java.util.concurrent.CountDownLatch release = saveReleaseLatch.get();
+            if (release != null) {
+                release.await(3, java.util.concurrent.TimeUnit.SECONDS);
+            }
+            if (toSave.getId() == null) {
+                toSave.setId("lst-" + java.util.UUID.randomUUID());
+            }
+            persistedStore.removeIf(item -> toSave.getId().equals(item.getId()));
+            persistedStore.add(toSave);
+            return toSave;
+        });
+        when(concurrentRepo.findById(any(String.class))).thenAnswer(inv -> {
+            String id = inv.getArgument(0);
+            return persistedStore.stream().filter(item -> id.equals(item.getId())).findFirst();
+        });
+        when(concurrentRepo.findByProviderIdOrderByUpdatedAtDesc(any(String.class))).thenAnswer(inv -> {
+            String provider = inv.getArgument(0);
+            return persistedStore.stream().filter(item -> provider.equals(item.getProviderId())).toList();
+        });
+        when(concurrentRepo.findOtherProviderListingsWithMediaMatching(any(String.class), any(String.class)))
+                .thenAnswer(inv -> {
+                    String provider = inv.getArgument(0);
+                    return persistedStore.stream().filter(item -> !provider.equals(item.getProviderId())).toList();
+                });
+
+        ListingServiceImpl concurrentService = new ListingServiceImpl(
+                concurrentRepo,
+                new ListingMapper(),
+                new ListingMediaValidator(),
+                new ListingContentScreeningService(),
+                providerEligibilityChecker,
+                new SriLankaDistrictGeoService(districtCatalog),
+                categoryLookupPortProvider,
+                rateLimitServiceProvider,
+                mongoTemplate,
+                null,
+                mediaProvider,
+                new ListingMediaLifecycleCoordinator()
+        );
+
+        stubActiveCategoryHierarchy();
+        when(districtCatalog.isValidDistrict("Colombo")).thenReturn(true);
+
+        java.util.concurrent.ExecutorService executor = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            // Scenario A: Explicit delete enters first; concurrent create tries to attach the same asset -> create MUST fail with 409 MEDIA_DELETED
+            String pidA = "localserve/service-listings/provider-1/race-delete-first";
+            String urlA = "https://res.cloudinary.com/demo-cloud/image/upload/v1/" + pidA + ".jpg";
+            java.util.concurrent.CountDownLatch dEnteredA = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.CountDownLatch dReleaseA = new java.util.concurrent.CountDownLatch(1);
+            destroyEnteredLatch.set(dEnteredA);
+            destroyReleaseLatch.set(dReleaseA);
+
+            java.util.concurrent.Future<?> deleteFutureA = executor.submit(
+                    () -> concurrentService.deleteUnusedListingMedia(PROVIDER_ID, pidA));
+            assertThat(dEnteredA.await(3, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+
+            CreateListingRequest createReqA = new CreateListingRequest(
+                    SUB_CAT_ID,
+                    "Concurrent Attachment Race Test Listing",
+                    "Complete home breaker panel fault diagnosis, earthing test, and certified wiring maintenance.",
+                    PricingModel.FIXED,
+                    new BigDecimal("3500.00"),
+                    60,
+                    ExecutionModel.ON_SITE,
+                    "Colombo",
+                    "Dehiwala",
+                    new GeoPointDto(79.8612, 6.9271),
+                    15,
+                    List.of("Dehiwala"),
+                    List.of(urlA),
+                    urlA,
+                    List.of(),
+                    false
+            );
+            java.util.concurrent.Future<ListingResponse> createFutureA = executor.submit(
+                    () -> concurrentService.createListing(PROVIDER_ID, createReqA));
+            Thread.sleep(60);
+            dReleaseA.countDown();
+
+            deleteFutureA.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertThatThrownBy(() -> createFutureA.get(5, java.util.concurrent.TimeUnit.SECONDS))
+                    .isInstanceOf(java.util.concurrent.ExecutionException.class)
+                    .hasCauseInstanceOf(ResourceConflictException.class)
+                    .satisfies(ex -> assertThat(((ApiException) ex.getCause()).getErrorCode()).isEqualTo("MEDIA_DELETED"));
+            assertThat(destroyedPublicIds).contains(pidA);
+            assertThat(persistedStore).noneMatch(item -> item.getImages().contains(urlA));
+
+            // Scenario B: Create enters first; concurrent explicit delete tries to destroy the same asset -> delete MUST fail with 409 MEDIA_IN_USE
+            destroyEnteredLatch.set(null);
+            destroyReleaseLatch.set(null);
+            String pidB = "localserve/service-listings/provider-1/race-create-first";
+            String urlB = "https://res.cloudinary.com/demo-cloud/image/upload/v1/" + pidB + ".jpg";
+            java.util.concurrent.CountDownLatch sEnteredB = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.CountDownLatch sReleaseB = new java.util.concurrent.CountDownLatch(1);
+            saveEnteredLatch.set(sEnteredB);
+            saveReleaseLatch.set(sReleaseB);
+
+            CreateListingRequest createReqB = new CreateListingRequest(
+                    SUB_CAT_ID,
+                    "Concurrent Create First Race Test Listing",
+                    "Complete home breaker panel fault diagnosis, earthing test, and certified wiring maintenance.",
+                    PricingModel.FIXED,
+                    new BigDecimal("3500.00"),
+                    60,
+                    ExecutionModel.ON_SITE,
+                    "Colombo",
+                    "Dehiwala",
+                    new GeoPointDto(79.8612, 6.9271),
+                    15,
+                    List.of("Dehiwala"),
+                    List.of(urlB),
+                    urlB,
+                    List.of(),
+                    false
+            );
+            java.util.concurrent.Future<ListingResponse> createFutureB = executor.submit(
+                    () -> concurrentService.createListing(PROVIDER_ID, createReqB));
+            assertThat(sEnteredB.await(3, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+
+            java.util.concurrent.Future<?> deleteFutureB = executor.submit(
+                    () -> concurrentService.deleteUnusedListingMedia(PROVIDER_ID, pidB));
+            Thread.sleep(60);
+            sReleaseB.countDown();
+
+            ListingResponse createdB = createFutureB.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(createdB.images()).containsExactly(urlB);
+            assertThatThrownBy(() -> deleteFutureB.get(5, java.util.concurrent.TimeUnit.SECONDS))
+                    .isInstanceOf(java.util.concurrent.ExecutionException.class)
+                    .hasCauseInstanceOf(ResourceConflictException.class)
+                    .satisfies(ex -> assertThat(((ApiException) ex.getCause()).getErrorCode()).isEqualTo("MEDIA_IN_USE"));
+            assertThat(destroyedPublicIds).doesNotContain(pidB);
+
+            // Scenario C: Automatic removed-media cleanup on updateListing vs concurrent createListing attaching the same asset
+            saveEnteredLatch.set(null);
+            saveReleaseLatch.set(null);
+            String pidC = "localserve/service-listings/provider-1/race-auto-cleanup";
+            String urlC = "https://res.cloudinary.com/demo-cloud/image/upload/v1/" + pidC + ".jpg";
+            String replacementUrl = "https://cdn.example.com/replacement.jpg";
+
+            ServiceListing existingForUpdate = persistedListing("lst-update-c", ListingStatus.ACTIVE);
+            existingForUpdate.setImages(List.of(urlC));
+            existingForUpdate.setCoverImageUrl(urlC);
+            persistedStore.add(existingForUpdate);
+
+            java.util.concurrent.CountDownLatch startGate = new java.util.concurrent.CountDownLatch(1);
+            UpdateListingRequest removeAssetUpdate = new UpdateListingRequest(
+                    SUB_CAT_ID,
+                    "Updated Listing Removing Managed Asset",
+                    "Complete home breaker panel fault diagnosis, earthing test, and certified wiring maintenance.",
+                    PricingModel.FIXED,
+                    new BigDecimal("3500.00"),
+                    60,
+                    ExecutionModel.ON_SITE,
+                    "Colombo",
+                    "Dehiwala",
+                    new GeoPointDto(79.8612, 6.9271),
+                    15,
+                    List.of("Dehiwala"),
+                    List.of(replacementUrl),
+                    replacementUrl,
+                    List.of(),
+                    false
+            );
+            CreateListingRequest attachSameAssetCreate = new CreateListingRequest(
+                    SUB_CAT_ID,
+                    "Second Listing Attaching Same Asset",
+                    "Complete home breaker panel fault diagnosis, earthing test, and certified wiring maintenance.",
+                    PricingModel.FIXED,
+                    new BigDecimal("3500.00"),
+                    60,
+                    ExecutionModel.ON_SITE,
+                    "Colombo",
+                    "Dehiwala",
+                    new GeoPointDto(79.8612, 6.9271),
+                    15,
+                    List.of("Dehiwala"),
+                    List.of(urlC),
+                    urlC,
+                    List.of(),
+                    false
+            );
+
+            java.util.concurrent.Future<ListingResponse> updateFutureC = executor.submit(() -> {
+                startGate.await(3, java.util.concurrent.TimeUnit.SECONDS);
+                return concurrentService.updateListing(PROVIDER_ID, "lst-update-c", removeAssetUpdate);
+            });
+            java.util.concurrent.Future<ListingResponse> createFutureC = executor.submit(() -> {
+                startGate.await(3, java.util.concurrent.TimeUnit.SECONDS);
+                return concurrentService.createListing(PROVIDER_ID, attachSameAssetCreate);
+            });
+            startGate.countDown();
+
+            updateFutureC.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            boolean secondCreateSucceeded = false;
+            try {
+                createFutureC.get(5, java.util.concurrent.TimeUnit.SECONDS);
+                secondCreateSucceeded = true;
+            } catch (java.util.concurrent.ExecutionException ex) {
+                assertThat(ex.getCause()).isInstanceOf(ResourceConflictException.class);
+                assertThat(((ApiException) ex.getCause()).getErrorCode()).isEqualTo("MEDIA_DELETED");
+            }
+
+            // Universal F2 invariant: zero persisted listings may ever reference a destroyed asset
+            for (ServiceListing persisted : persistedStore) {
+                for (String img : persisted.getImages()) {
+                    Optional<String> managedPid = realMediaService.extractManagedPublicIdFromUrl(img);
+                    if (managedPid.isPresent()) {
+                        assertThat(destroyedPublicIds)
+                                .as("Persisted listing %s must not reference destroyed asset %s", persisted.getId(), managedPid.get())
+                                .doesNotContain(managedPid.get().toLowerCase(java.util.Locale.ROOT));
+                    }
+                }
+            }
+            if (secondCreateSucceeded) {
+                assertThat(destroyedPublicIds).doesNotContain(pidC);
+            } else {
+                assertThat(destroyedPublicIds).contains(pidC);
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("F3: dashboard summary distinguishes lifecycle ACTIVE count from authoritative bookableCount when categories are inactive")
+    void dashboardSummaryComputesAuthoritativeBookableCountExcludingInactiveCategories() {
+        ServiceListing bookable1 = persistedListing("l-bookable-1", ListingStatus.ACTIVE);
+        ServiceListing bookable2 = persistedListing("l-bookable-2", ListingStatus.ACTIVE);
+        ServiceListing activeInactiveCat = persistedListing("l-active-inactive-cat", ListingStatus.ACTIVE);
+        activeInactiveCat.setCategoryId("cat-inactive");
+        ServiceListing activeInactiveParent = persistedListing("l-active-inactive-parent", ListingStatus.ACTIVE);
+        activeInactiveParent.setCategoryId("cat-child-of-inactive");
+        ServiceListing activeHiddenBySuspension = persistedListing("l-active-suspended", ListingStatus.ACTIVE);
+        activeHiddenBySuspension.setHiddenByProviderSuspension(true);
+        ServiceListing pausedActiveCat = persistedListing("l-paused", ListingStatus.PAUSED);
+
+        when(listingRepository.findByProviderIdOrderByUpdatedAtDesc(PROVIDER_ID)).thenReturn(List.of(
+                bookable1, bookable2, activeInactiveCat, activeInactiveParent, activeHiddenBySuspension, pausedActiveCat
+        ));
+        stubActiveCategoryHierarchy();
+        when(categoryLookupPort.findById("cat-inactive")).thenReturn(Optional.of(
+                new CategorySnapshot("cat-inactive", "Retired Service", null, false, new BigDecimal("0.10"))));
+        when(categoryLookupPort.findById("cat-child-of-inactive")).thenReturn(Optional.of(
+                new CategorySnapshot("cat-child-of-inactive", "Sub Service", "cat-parent-off", true, new BigDecimal("0.10"))));
+        when(categoryLookupPort.findById("cat-parent-off")).thenReturn(Optional.of(
+                new CategorySnapshot("cat-parent-off", "Disabled Root", null, false, new BigDecimal("0.10"))));
+
+        ProviderListingDashboardSummaryResponse summary = listingService.getMyListingsSummary(PROVIDER_ID);
+        assertThat(summary.totalListings()).isEqualTo(6);
+        assertThat(summary.activeCount()).isEqualTo(5);
+        assertThat(summary.bookableCount()).isEqualTo(2);
+        assertThat(summary.categoryInactiveCount()).isEqualTo(2);
+        assertThat(summary.pausedCount()).isEqualTo(1);
     }
 }

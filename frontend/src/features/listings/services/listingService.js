@@ -820,6 +820,9 @@ function buildLocalSummary(listings) {
       if (item.status === 'FLAGGED') acc.flaggedCount += 1
       if (item.status === 'REJECTED') acc.rejectedCount += 1
       if (item.categoryActive === false) acc.categoryInactiveCount += 1
+      if (item.status === 'ACTIVE' && item.categoryActive !== false && item.availableForBooking !== false) {
+        acc.bookableCount += 1
+      }
       return acc
     },
     {
@@ -831,6 +834,7 @@ function buildLocalSummary(listings) {
       flaggedCount: 0,
       rejectedCount: 0,
       categoryInactiveCount: 0,
+      bookableCount: 0,
     },
   )
 }

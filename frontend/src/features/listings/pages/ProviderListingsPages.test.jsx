@@ -122,6 +122,9 @@ function buildSummary(items) {
       if (item.status === 'FLAGGED') acc.flaggedCount += 1
       if (item.status === 'REJECTED') acc.rejectedCount += 1
       if (item.categoryActive === false) acc.categoryInactiveCount += 1
+      if (item.status === 'ACTIVE' && item.categoryActive !== false && item.availableForBooking !== false) {
+        acc.bookableCount += 1
+      }
       return acc
     },
     {
@@ -133,6 +136,7 @@ function buildSummary(items) {
       flaggedCount: 0,
       rejectedCount: 0,
       categoryInactiveCount: 0,
+      bookableCount: 0,
     },
   )
 }
@@ -1163,5 +1167,72 @@ describe('WP03 Provider Listings Dashboard & 4-Step Wizard UI', () => {
     renderWithRouter(['/provider/listings'])
     expect(await screen.findByText('Emergency Pipe Leak Repair & Waterline Diagnostic')).toBeTruthy()
     expect(screen.queryByText(/Showing entries:\s*09 to 08/i)).toBeNull()
+  })
+
+  it('F3: distinguishes lifecycle-active count from authoritative backend bookableCount even when category-inactive ACTIVE listings are off-page', async () => {
+    const baseGet = listingHttp.get.getMockImplementation()
+    vi.spyOn(listingHttp, 'get').mockImplementation(async (url, config) => {
+      if (url === '/listings/me/summary') {
+        return {
+          data: {
+            totalListings: 4,
+            activeCount: 3,
+            pausedCount: 1,
+            draftCount: 0,
+            archivedCount: 0,
+            flaggedCount: 0,
+            rejectedCount: 0,
+            categoryInactiveCount: 1,
+            bookableCount: 2,
+          },
+        }
+      }
+      if (url === '/listings/me') {
+        // Page 0 contains only a single fully bookable listing — KPI must still report authoritative backend 2/3, not page-local counts
+        return {
+          data: {
+            content: [MOCK_BACKEND_LISTINGS[0]],
+            totalElements: 4,
+            totalPages: 2,
+            number: 0,
+            size: 1,
+          },
+        }
+      }
+      return baseGet(url, config)
+    })
+
+    renderWithRouter(['/provider/listings'])
+    expect(await screen.findByText('Emergency Pipe Leak Repair & Waterline Diagnostic')).toBeTruthy()
+    expect(screen.getByText('ACTIVE SERVICES')).toBeTruthy()
+    expect(screen.getByText('Active Status')).toBeTruthy()
+    expect(screen.getByText('2 Publicly Bookable · 1 Policy-Disabled')).toBeTruthy()
+
+    // When all ACTIVE listings are publicly bookable, displays authoritative bookable count cleanly without policy-disabled text
+    cleanup()
+    vi.spyOn(listingHttp, 'get').mockImplementation(async (url, config) => {
+      if (url === '/listings/me/summary') {
+        return {
+          data: {
+            totalListings: 2,
+            activeCount: 2,
+            pausedCount: 0,
+            draftCount: 0,
+            archivedCount: 0,
+            flaggedCount: 0,
+            rejectedCount: 0,
+            categoryInactiveCount: 0,
+            bookableCount: 2,
+          },
+        }
+      }
+      return baseGet(url, config)
+    })
+
+    renderWithRouter(['/provider/listings'])
+    expect(await screen.findByText('Emergency Pipe Leak Repair & Waterline Diagnostic')).toBeTruthy()
+    expect(screen.getByText('Active Status')).toBeTruthy()
+    expect(screen.getByText('2 Publicly Bookable')).toBeTruthy()
+    expect(screen.queryByText(/Policy-Disabled/i)).toBeNull()
   })
 })
