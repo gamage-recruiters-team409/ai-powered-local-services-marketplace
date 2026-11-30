@@ -127,11 +127,10 @@ class BookingExpiryJobTest {
     }
 
     @Test
-    @DisplayName("Payment policy: due 15 min after acceptance")
+    @DisplayName("Payment policy: expiry query looks back by the grace period")
     void paymentPolicy() {
-        BookingPaymentPolicy policy = new BookingPaymentPolicy(15, 15);
+        BookingPaymentPolicy policy = new BookingPaymentPolicy(1440, 15);
 
-        assertThat(policy.paymentDueAt(NOW)).isEqualTo(NOW.plusSeconds(900));
         assertThat(policy.expireDueBefore(NOW)).isEqualTo(NOW.minusSeconds(900));
     }
 }

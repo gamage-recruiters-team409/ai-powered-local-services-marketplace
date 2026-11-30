@@ -72,9 +72,16 @@ public class ProviderBookingDecisionServiceImpl implements ProviderBookingDecisi
                     "Your provider account cannot accept bookings right now");
         }
 
+        Instant paymentDueAt = paymentPolicy.paymentDueAt(now, booking.getSlotStart());
+        if (!paymentDueAt.isAfter(now)) {
+            // Defensive: the response deadline (1 hour before the start) normally prevents this.
+            throw new ResourceConflictException("TOO_LATE_TO_ACCEPT",
+                    "This booking starts too soon for the customer to pay in time");
+        }
+
         booking.changeStatus(BookingStatus.AWAITING_PAYMENT, providerId, "Accepted by provider", now);
         booking.setAcceptedAt(now);
-        booking.setPaymentDueAt(paymentPolicy.paymentDueAt(now));
+        booking.setPaymentDueAt(paymentDueAt);
         Booking saved = save(booking);
         log.info("Booking accepted: ref={}, paymentDueAt={}", saved.getRef(), saved.getPaymentDueAt());
         notifier.accepted(saved);
