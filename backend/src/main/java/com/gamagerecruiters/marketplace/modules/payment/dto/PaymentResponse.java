@@ -32,7 +32,11 @@ public record PaymentResponse(
         String currency,
         PaymentStatus status,
         BigDecimal refundedAmount,
-        Instant createdAt) {
+        Instant createdAt,
+        String receiptReference,
+        String refundReference,
+        String refundStatus,
+        Instant paidAt) {
 
     /**
      * Converts a payment entity into a customer-facing response.
@@ -58,6 +62,34 @@ public record PaymentResponse(
                 payment.getCurrency(),
                 payment.getStatus(),
                 payment.getRefundedAmount(),
-                payment.getCreatedAt());
+                payment.getCreatedAt(),
+                payment.getReceiptReference(),
+                payment.getRefundReference(),
+                mapCustomerRefundStatus(payment.getRefundStatus()),
+                payment.getPaidAt());
+    }
+
+    /**
+     * Maps internal refund states to the customer-facing API contract.
+     *
+     * <p>Preserves null, existing customer-facing values, and unknown
+     * values for backward compatibility. This mapping does not modify
+     * persisted refund state or financial execution logic.</p>
+     *
+     * @param refundStatus persisted refund status
+     * @return customer-facing refund status
+     */
+    private static String mapCustomerRefundStatus(String refundStatus) {
+
+        if (refundStatus == null) {
+            return null;
+        }
+
+        return switch (refundStatus) {
+            case "PENDING" -> "PROCESSING";
+            case "SUCCEEDED" -> "COMPLETED";
+            case "REQUIRES_RECONCILIATION" -> "UNDER_REVIEW";
+            default -> refundStatus;
+        };
     }
 }

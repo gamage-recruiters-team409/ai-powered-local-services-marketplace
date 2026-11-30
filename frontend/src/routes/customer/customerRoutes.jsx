@@ -7,6 +7,8 @@ import PaymentsPage from '../../features/customer-account/pages/PaymentsPage'
 import ProfilePage from '../../features/customer-account/pages/ProfilePage'
 import SavedAddressesPage from '../../features/customer-account/pages/SavedAddressesPage'
 import SettingsPage from '../../features/customer-account/pages/SettingsPage'
+import { CustomerDisputePage } from '../../features/disputes/pages/CustomerDisputePage'
+import { MyDisputesPage } from '../../features/disputes/pages/MyDisputesPage'
 import { CustomerGuards } from './CustomerGuards'
 import { CustomerLayoutRoute } from './CustomerLayoutRoute'
 
@@ -37,6 +39,9 @@ export const CUSTOMER_ACCOUNT_ROUTES = [
   { path: '/customer/account/deactivate', element: <DeactivatePage /> },
   { path: '/customer/account/payments', element: <PaymentsPage /> },
   { path: '/customer/account/favorites', element: <FavoritesPage /> },
+  // WP09 – My Disputes (sidebar item "My Disputes", active on the list and on each dispute)
+  { path: '/customer/disputes', element: <MyDisputesPage role="CUSTOMER" /> },
+  { path: '/customer/disputes/:disputeId', element: <CustomerDisputePage /> },
   // WP08 – Reviews (S07–S09); the "My Reviews" sidebar item stays active on the sub-pages
   { path: '/customer/reviews', lazy: reviewPage(() => import('../../features/completion-reviews/pages/MyReviewsPage')) },
   {

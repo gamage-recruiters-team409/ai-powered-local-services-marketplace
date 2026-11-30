@@ -43,6 +43,13 @@ public class ProviderEarningsState {
     @Field(targetType = FieldType.DECIMAL128)
     private BigDecimal paidOut = BigDecimal.ZERO;
 
+    @Field(targetType = FieldType.DECIMAL128)
+    private BigDecimal payoutReserved = BigDecimal.ZERO;
+
+    // Earnings reserved exclusively for active refund operations.
+    @Field(targetType = FieldType.DECIMAL128)
+    private BigDecimal refundReserved = BigDecimal.ZERO;
+
     private long lastSequenceNumber = 0L;
 
     public ProviderEarningsState() {
@@ -157,6 +164,8 @@ public class ProviderEarningsState {
         BigDecimal nextAvailable = available;
         BigDecimal nextHeld = held;
         BigDecimal nextPaidOut = paidOut;
+        BigDecimal nextPayoutReserved = getPayoutReserved();
+        BigDecimal nextRefundReserved = getRefundReserved();
 
         switch (entry.getEventType()) {
             case EARNING_PENDING ->
@@ -165,6 +174,11 @@ public class ProviderEarningsState {
             case EARNING_AVAILABLE -> {
                 nextPending = nextPending.subtract(amount);
                 nextAvailable = nextAvailable.add(amount);
+            }
+
+            case EARNING_HOLD_FROM_PENDING -> {
+                nextPending = nextPending.subtract(amount);
+                nextHeld = nextHeld.add(amount);
             }
 
             case EARNING_HOLD -> {
@@ -176,9 +190,28 @@ public class ProviderEarningsState {
                 nextHeld = nextHeld.subtract(amount);
                 nextAvailable = nextAvailable.add(amount);
             }
+            case EARNING_RELEASE_TO_PENDING -> {
+                nextHeld = nextHeld.subtract(amount);
+                nextPending = nextPending.add(amount);
+            }
 
             case PAYOUT_DEBIT -> {
                 nextAvailable = nextAvailable.subtract(amount);
+                nextPaidOut = nextPaidOut.add(amount);
+            }
+
+            case PAYOUT_RESERVE -> {
+                nextAvailable = nextAvailable.subtract(amount);
+                nextPayoutReserved = nextPayoutReserved.add(amount);
+            }
+
+            case PAYOUT_RELEASE -> {
+                nextPayoutReserved = nextPayoutReserved.subtract(amount);
+                nextAvailable = nextAvailable.add(amount);
+            }
+
+            case PAYOUT_SETTLE -> {
+                nextPayoutReserved = nextPayoutReserved.subtract(amount);
                 nextPaidOut = nextPaidOut.add(amount);
             }
 
@@ -190,12 +223,47 @@ public class ProviderEarningsState {
 
             case REFUND_FROM_HELD ->
                 nextHeld = nextHeld.subtract(amount);
+
+            case REFUND_RESERVE_FROM_PENDING -> {
+                nextPending = nextPending.subtract(amount);
+                nextRefundReserved = nextRefundReserved.add(amount);
+            }
+
+            case REFUND_RESERVE_FROM_AVAILABLE -> {
+                nextAvailable = nextAvailable.subtract(amount);
+                nextRefundReserved = nextRefundReserved.add(amount);
+            }
+
+            case REFUND_RESERVE_FROM_HELD -> {
+                nextHeld = nextHeld.subtract(amount);
+                nextRefundReserved = nextRefundReserved.add(amount);
+            }
+
+            case REFUND_RELEASE_TO_PENDING -> {
+                nextRefundReserved = nextRefundReserved.subtract(amount);
+                nextPending = nextPending.add(amount);
+            }
+
+            case REFUND_RELEASE_TO_AVAILABLE -> {
+                nextRefundReserved = nextRefundReserved.subtract(amount);
+                nextAvailable = nextAvailable.add(amount);
+            }
+
+            case REFUND_RELEASE_TO_HELD -> {
+                nextRefundReserved = nextRefundReserved.subtract(amount);
+                nextHeld = nextHeld.add(amount);
+            }
+
+            case REFUND_SETTLE ->
+                nextRefundReserved = nextRefundReserved.subtract(amount);
         }
 
         // Reject invalid financial transitions before changing state.
         if (nextPending.signum() < 0
                 || nextAvailable.signum() < 0
-                || nextHeld.signum() < 0) {
+                || nextHeld.signum() < 0
+                || nextPayoutReserved.signum() < 0
+                || nextRefundReserved.signum() < 0) {
             throw new IllegalStateException(
                     "Ledger event would create a negative earnings balance");
         }
@@ -204,6 +272,32 @@ public class ProviderEarningsState {
         available = nextAvailable;
         held = nextHeld;
         paidOut = nextPaidOut;
+        payoutReserved = nextPayoutReserved;
+        refundReserved = nextRefundReserved;
+    }
+
+    /**
+     * Returns zero when legacy MongoDB documents lack payoutReserved.
+     */
+    public BigDecimal getPayoutReserved() {
+        return payoutReserved == null ? BigDecimal.ZERO : payoutReserved;
+    }
+
+    public void setPayoutReserved(BigDecimal payoutReserved) {
+        this.payoutReserved = payoutReserved;
+    }
+
+    /**
+     * Returns zero for legacy documents without refundReserved.
+     */
+    public BigDecimal getRefundReserved() {
+        return refundReserved == null
+                ? BigDecimal.ZERO
+                : refundReserved;
+    }
+
+    public void setRefundReserved(BigDecimal refundReserved) {
+        this.refundReserved = refundReserved;
     }
 
     public long getLastSequenceNumber() {

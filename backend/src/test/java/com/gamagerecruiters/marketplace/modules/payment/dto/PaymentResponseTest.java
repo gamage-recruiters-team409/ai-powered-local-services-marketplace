@@ -2,14 +2,18 @@
 package com.gamagerecruiters.marketplace.modules.payment.dto;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigDecimal;
 import java.time.Instant;
 
 import org.junit.jupiter.api.Test;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gamagerecruiters.marketplace.modules.payment.domain.Payment;
 import com.gamagerecruiters.marketplace.modules.payment.domain.PaymentStatus;
 
@@ -124,7 +128,7 @@ class PaymentResponseTest {
     void excludesInternalPaymentFieldsFromResponseRecord() {
         var recordComponents = PaymentResponse.class.getRecordComponents();
 
-        assertEquals(7, recordComponents.length);
+        assertEquals(11, recordComponents.length);
 
         for (var component : recordComponents) {
             String fieldName = component.getName();
@@ -136,5 +140,148 @@ class PaymentResponseTest {
                             || fieldName.equals("updatedAt"),
                     "Internal field must not be exposed: " + fieldName);
         }
+    }
+
+    @Test
+    void mapsPersistedPaymentMetadata() {
+        Payment payment = new Payment();
+
+        payment.setReceiptReference("receipt-123");
+        payment.setRefundReference("refund-456");
+        payment.setRefundStatus("PROCESSING");
+        payment.setPaidAt(java.time.Instant.parse("2026-11-19T06:30:00Z"));
+
+        PaymentResponse response = PaymentResponse.from(payment);
+
+        org.junit.jupiter.api.Assertions.assertEquals(
+                "receipt-123", response.receiptReference());
+        org.junit.jupiter.api.Assertions.assertEquals(
+                "refund-456", response.refundReference());
+        org.junit.jupiter.api.Assertions.assertEquals(
+                "PROCESSING", response.refundStatus());
+        org.junit.jupiter.api.Assertions.assertEquals(
+                java.time.Instant.parse("2026-11-19T06:30:00Z"),
+                response.paidAt());
+    }
+
+    @Test
+    void serializesToExpectedCamelCaseJsonContract() throws Exception {
+        Payment payment = createPayment();
+        payment.setReceiptReference("rcpt-999");
+        payment.setRefundReference("ref-888");
+        payment.setRefundStatus("PROCESSING");
+        payment.setPaidAt(Instant.parse("2026-11-11T17:05:00Z"));
+
+        PaymentResponse response = PaymentResponse.from(payment);
+
+        ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
+        String json = objectMapper.writeValueAsString(response);
+        JsonNode tree = objectMapper.readTree(json);
+
+        // Required customer contract fields in camelCase
+        assertTrue(tree.has("paymentId"), "Must have paymentId");
+        assertTrue(tree.has("bookingId"), "Must have bookingId");
+        assertTrue(tree.has("amount"), "Must have amount");
+        assertTrue(tree.has("currency"), "Must have currency");
+        assertTrue(tree.has("status"), "Must have status");
+        assertTrue(tree.has("refundedAmount"), "Must have refundedAmount");
+        assertTrue(tree.has("createdAt"), "Must have createdAt");
+        assertTrue(tree.has("receiptReference"), "Must have receiptReference");
+        assertTrue(tree.has("refundReference"), "Must have refundReference");
+        assertTrue(tree.has("refundStatus"), "Must have refundStatus");
+        assertTrue(tree.has("paidAt"), "Must have paidAt");
+
+        // Values match
+        assertEquals("payment-123", tree.get("paymentId").asText());
+        assertEquals("rcpt-999", tree.get("receiptReference").asText());
+        assertEquals("ref-888", tree.get("refundReference").asText());
+        assertEquals("PROCESSING", tree.get("refundStatus").asText());
+
+        // Internal fields never exposed
+        assertFalse(tree.has("gatewayRef"), "Internal gatewayRef must not be exposed");
+        assertFalse(tree.has("commissionRate"), "Internal commissionRate must not be exposed");
+        assertFalse(tree.has("commissionAmount"), "Internal commissionAmount must not be exposed");
+    }
+
+    /**
+     * Verifies customer-facing refund status compatibility.
+     */
+    @Test
+    void mapsSucceededRefundToCompleted() {
+        Payment payment = createPayment();
+        payment.setRefundStatus("SUCCEEDED");
+
+        assertEquals(
+                "COMPLETED",
+                PaymentResponse.from(payment).refundStatus());
+
+        // Response mapping must not modify persisted refund state.
+        assertEquals("SUCCEEDED", payment.getRefundStatus());
+    }
+
+    @Test
+    void mapsPendingRefundToProcessing() {
+        Payment payment = createPayment();
+        payment.setRefundStatus("PENDING");
+
+        assertEquals(
+                "PROCESSING",
+                PaymentResponse.from(payment).refundStatus());
+
+        assertEquals("PENDING", payment.getRefundStatus());
+    }
+
+    @Test
+    void mapsReconciliationRefundToUnderReview() {
+        Payment payment = createPayment();
+        payment.setRefundStatus("REQUIRES_RECONCILIATION");
+
+        assertEquals(
+                "UNDER_REVIEW",
+                PaymentResponse.from(payment).refundStatus());
+
+        assertEquals(
+                "REQUIRES_RECONCILIATION",
+                payment.getRefundStatus());
+    }
+
+    @Test
+    void preservesExistingCustomerFacingRefundStatuses() {
+        String[] statuses = {
+                "PROCESSING",
+                "COMPLETED",
+                "UNDER_REVIEW",
+                "FAILED"
+        };
+
+        for (String status : statuses) {
+            Payment payment = createPayment();
+            payment.setRefundStatus(status);
+
+            assertEquals(
+                    status,
+                    PaymentResponse.from(payment).refundStatus());
+
+            assertEquals(status, payment.getRefundStatus());
+        }
+    }
+
+    @Test
+    void preservesUnknownRefundStatusForCompatibility() {
+        Payment payment = createPayment();
+        payment.setRefundStatus("FUTURE_STATUS");
+
+        assertEquals(
+                "FUTURE_STATUS",
+                PaymentResponse.from(payment).refundStatus());
+    }
+
+    @Test
+    void preservesNullRefundStatus() {
+        Payment payment = createPayment();
+        payment.setRefundStatus(null);
+
+        assertNull(PaymentResponse.from(payment).refundStatus());
+        assertNull(payment.getRefundStatus());
     }
 }
