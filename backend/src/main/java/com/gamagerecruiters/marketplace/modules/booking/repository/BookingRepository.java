@@ -33,6 +33,12 @@ public interface BookingRepository extends MongoRepository<Booking, String> {
     /** Accepted bookings whose payment due time has passed (expiry job). */
     List<Booking> findTop100ByStatusAndPaymentDueAtBeforeOrderByPaymentDueAtAsc(BookingStatus status, Instant before);
 
+    /** The visits of a recurring booking, earliest first; uses seriesId_1. */
+    List<Booking> findBySeriesIdOrderBySlotStartAsc(String seriesId);
+
+    /** Customer's requests in one status (cancellation limit); uses customerId_1_status_1. */
+    long countByCustomerIdAndStatus(String customerId, BookingStatus status);
+
     /** Customer's bookings (My Bookings); uses customerId_1_status_1. */
     Page<Booking> findByCustomerId(String customerId, Pageable pageable);
 

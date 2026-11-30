@@ -26,7 +26,7 @@ public class BookingDecisionController {
         this.decisionService = decisionService;
     }
 
-    /** PENDING_PROVIDER → AWAITING_PAYMENT (payment due in 15 minutes). */
+    /** PENDING_PROVIDER → AWAITING_PAYMENT (payment due 24 hours later, or 15 minutes before the start if sooner). */
     @PostMapping("/accept")
     @PreAuthorize("hasRole('PROVIDER')")
     public ResponseEntity<BookingDecisionResponse> accept(@PathVariable String bookingId) {

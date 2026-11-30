@@ -12,6 +12,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 import com.gamagerecruiters.marketplace.modules.booking.domain.Booking;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingDeclineReason;
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingParty;
 import com.gamagerecruiters.marketplace.modules.booking.domain.RescheduleRequest;
 import com.gamagerecruiters.marketplace.modules.notification.domain.NotificationReason;
 import com.gamagerecruiters.marketplace.modules.notification.domain.NotificationType;
@@ -78,6 +79,22 @@ public class BookingNotifier {
     public void confirmed(Booking booking) {
         send(NotificationType.BOOKING_CONFIRMED, booking.getCustomerId(), booking, null);
         send(NotificationType.BOOKING_CONFIRMED, booking.getProviderId(), booking, null);
+    }
+
+    /** Customer withdrew a pending request → provider. */
+    public void withdrawn(Booking booking) {
+        send(NotificationType.BOOKING_WITHDRAWN, booking.getProviderId(), booking, NotificationReason.CUSTOMER_REQUEST);
+    }
+
+    /** Booking cancelled by one party → the other party, with who asked for it as the reason. */
+    public void cancelled(Booking booking, BookingParty cancelledBy) {
+        if (cancelledBy == BookingParty.CUSTOMER) {
+            send(NotificationType.BOOKING_CANCELLED, booking.getProviderId(), booking,
+                    NotificationReason.CUSTOMER_REQUEST);
+        } else {
+            send(NotificationType.BOOKING_CANCELLED, booking.getCustomerId(), booking,
+                    NotificationReason.PROVIDER_REQUEST);
+        }
     }
 
     /** New time proposed → the other party; slotStart is the PROPOSED time. */

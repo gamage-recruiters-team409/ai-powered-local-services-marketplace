@@ -1,0 +1,299 @@
+package com.gamagerecruiters.marketplace.modules.booking.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.Optional;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+
+import com.gamagerecruiters.marketplace.common.exception.ApiException;
+import com.gamagerecruiters.marketplace.common.exception.ResourceNotFoundException;
+import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
+import com.gamagerecruiters.marketplace.modules.auth.security.UserPrincipal;
+import com.gamagerecruiters.marketplace.modules.booking.domain.Booking;
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingCancelReason;
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingParty;
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
+import com.gamagerecruiters.marketplace.modules.booking.dto.CancelBookingRequest;
+import com.gamagerecruiters.marketplace.modules.booking.dto.CancelBookingResponse;
+import com.gamagerecruiters.marketplace.modules.booking.dto.CancellationPreviewResponse;
+import com.gamagerecruiters.marketplace.modules.booking.repository.BookingRepository;
+
+@ExtendWith(MockitoExtension.class)
+class BookingCancellationServiceImplTest {
+
+    private static final Instant NOW = Instant.parse("2026-11-30T06:00:00Z");
+    private static final String CUSTOMER = "cust-1";
+    private static final String PROVIDER = "prov-1";
+
+    @Mock
+    private BookingRepository bookingRepository;
+
+    @Mock
+    private CancellationTracker cancellationTracker;
+
+    @Mock
+    private BookingNotifier notifier;
+
+    private BookingCancellationServiceImpl service;
+    private Booking booking;
+
+    @BeforeEach
+    void setUp() {
+        service = new BookingCancellationServiceImpl(bookingRepository, cancellationTracker,
+                new CancellationPolicy(30, 3, 5, 7, 1), notifier, Clock.fixed(NOW, ZoneOffset.UTC));
+    }
+
+    @AfterEach
+    void clearSecurity() {
+        SecurityContextHolder.clearContext();
+    }
+
+    private static void loginAs(String userId, Role role) {
+        UserPrincipal principal = new UserPrincipal(userId, userId + "@test.local", role);
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities()));
+    }
+
+    private Booking stored(BookingStatus status) {
+        booking = new Booking();
+        booking.setId("b-1");
+        booking.setRef("BK-1");
+        booking.setCustomerId(CUSTOMER);
+        booking.setProviderId(PROVIDER);
+        booking.setStatus(status);
+        booking.setSlotStart(NOW.plus(Duration.ofDays(2)));
+        booking.setSlotEnd(NOW.plus(Duration.ofDays(2)).plus(Duration.ofHours(1)));
+        when(bookingRepository.findById("b-1")).thenReturn(Optional.of(booking));
+        return booking;
+    }
+
+    private void givenSaveReturnsArgument() {
+        when(bookingRepository.save(any(Booking.class))).thenAnswer(inv -> inv.getArgument(0));
+    }
+
+    private static CancelBookingRequest reason(BookingCancelReason reason) {
+        return new CancelBookingRequest(reason, null);
+    }
+
+    private static void assertCode(Throwable e, String code) {
+        assertThat(((ApiException) e).getErrorCode()).isEqualTo(code);
+    }
+
+    // ---------- customer ----------
+
+    @Test
+    @DisplayName("Customer withdraws a pending request → CANCELLED_BY_CUSTOMER, provider gets BOOKING_WITHDRAWN, counted")
+    void customerWithdraws() {
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        stored(BookingStatus.PENDING_PROVIDER);
+        givenSaveReturnsArgument();
+        when(cancellationTracker.count(CUSTOMER, BookingParty.CUSTOMER, NOW)).thenReturn(1L);
+
+        CancelBookingResponse response = service.cancel("b-1", reason(BookingCancelReason.CHANGE_OF_PLANS));
+
+        assertThat(response.status()).isEqualTo(BookingStatus.CANCELLED_BY_CUSTOMER);
+        assertThat(response.countsTowardsLimit()).isTrue();
+        assertThat(response.cancellationsInWindow()).isEqualTo(1);
+        assertThat(response.windowDays()).isEqualTo(30);
+        assertThat(booking.getTimeline()).hasSize(1);
+        assertThat(booking.getTimeline().get(0).getFromStatus()).isEqualTo(BookingStatus.PENDING_PROVIDER);
+        assertThat(booking.getTimeline().get(0).getChangedBy()).isEqualTo(CUSTOMER);
+        assertThat(booking.getTimeline().get(0).getReason()).isEqualTo("Withdrawn by customer: Change of plans");
+        verify(notifier).withdrawn(booking);
+        verify(notifier, never()).cancelled(any(), any());
+    }
+
+    @Test
+    @DisplayName("Customer cancels before paying → CANCELLED_BY_CUSTOMER, provider gets BOOKING_CANCELLED")
+    void customerCancelsBeforePaying() {
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        stored(BookingStatus.AWAITING_PAYMENT);
+        givenSaveReturnsArgument();
+
+        CancelBookingResponse response = service.cancel("b-1",
+                new CancelBookingRequest(BookingCancelReason.OTHER, "  Moving house  "));
+
+        assertThat(response.status()).isEqualTo(BookingStatus.CANCELLED_BY_CUSTOMER);
+        assertThat(booking.getTimeline().get(0).getReason()).isEqualTo("Cancelled by customer: Other - Moving house");
+        verify(notifier).cancelled(booking, BookingParty.CUSTOMER);
+    }
+
+    // ---------- provider ----------
+
+    @Test
+    @DisplayName("Provider cancels before payment → CANCELLED_BY_PROVIDER, customer notified, NOT counted (no penalty)")
+    void providerCancelsBeforePayment() {
+        loginAs(PROVIDER, Role.PROVIDER);
+        stored(BookingStatus.AWAITING_PAYMENT);
+        givenSaveReturnsArgument();
+
+        CancelBookingResponse response = service.cancel("b-1", reason(BookingCancelReason.EMERGENCY));
+
+        assertThat(response.status()).isEqualTo(BookingStatus.CANCELLED_BY_PROVIDER);
+        assertThat(response.countsTowardsLimit()).isFalse();
+        assertThat(booking.getTimeline().get(0).getReason()).isEqualTo("Cancelled by provider: Emergency");
+        verify(notifier).cancelled(booking, BookingParty.PROVIDER);
+    }
+
+    @Test
+    @DisplayName("Provider on a pending request → 409 DECLINE_INSTEAD, nothing saved")
+    void providerMustDeclinePending() {
+        loginAs(PROVIDER, Role.PROVIDER);
+        stored(BookingStatus.PENDING_PROVIDER);
+
+        assertThatThrownBy(() -> service.cancel("b-1", reason(BookingCancelReason.EMERGENCY)))
+                .satisfies(e -> assertCode(e, "DECLINE_INSTEAD"));
+        verify(bookingRepository, never()).save(any(Booking.class));
+        verifyNoInteractions(notifier);
+    }
+
+    // ---------- refused ----------
+
+    @ParameterizedTest(name = "{0} → 409 PAID_CANCELLATION_UNAVAILABLE")
+    @EnumSource(value = BookingStatus.class, names = {"CONFIRMED", "IN_PROGRESS"})
+    @DisplayName("Paid booking: refused until the WP07 refund / penalty integration, booking untouched")
+    void paidBookingRefused(BookingStatus status) {
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        stored(status);
+
+        assertThatThrownBy(() -> service.cancel("b-1", reason(BookingCancelReason.CHANGE_OF_PLANS)))
+                .satisfies(e -> assertCode(e, "PAID_CANCELLATION_UNAVAILABLE"));
+        assertThat(booking.getStatus()).isEqualTo(status);
+        verify(bookingRepository, never()).save(any(Booking.class));
+        verifyNoInteractions(notifier);
+    }
+
+    @ParameterizedTest(name = "{0} → 409 BOOKING_NOT_CANCELLABLE")
+    @EnumSource(value = BookingStatus.class, names = {"COMPLETED", "DECLINED", "EXPIRED", "CANCELLED_BY_CUSTOMER",
+            "CANCELLED_BY_PROVIDER", "COMPLETION_PENDING", "DISPUTED"})
+    @DisplayName("Finished or other statuses cannot be cancelled")
+    void notCancellable(BookingStatus status) {
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        stored(status);
+
+        assertThatThrownBy(() -> service.cancel("b-1", reason(BookingCancelReason.CHANGE_OF_PLANS)))
+                .satisfies(e -> assertCode(e, "BOOKING_NOT_CANCELLABLE"));
+        verify(bookingRepository, never()).save(any(Booking.class));
+    }
+
+    // ---------- reason validation (C-09) ----------
+
+    @Test
+    @DisplayName("A provider reason used by the customer → 400 INVALID_CANCEL_REASON")
+    void reasonOfOtherParty() {
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        stored(BookingStatus.PENDING_PROVIDER);
+
+        assertThatThrownBy(() -> service.cancel("b-1", reason(BookingCancelReason.ILLNESS)))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(e.getErrorCode()).isEqualTo("INVALID_CANCEL_REASON");
+                });
+        verify(bookingRepository, never()).save(any(Booking.class));
+    }
+
+    @Test
+    @DisplayName("Other without a note → 400 CANCEL_NOTE_REQUIRED; note with a dropdown reason → 400 CANCEL_NOTE_NOT_ALLOWED")
+    void noteRules() {
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        stored(BookingStatus.PENDING_PROVIDER);
+
+        assertThatThrownBy(() -> service.cancel("b-1", new CancelBookingRequest(BookingCancelReason.OTHER, "  ")))
+                .satisfies(e -> assertCode(e, "CANCEL_NOTE_REQUIRED"));
+        assertThatThrownBy(() -> service.cancel("b-1",
+                new CancelBookingRequest(BookingCancelReason.CHANGE_OF_PLANS, "because")))
+                .satisfies(e -> assertCode(e, "CANCEL_NOTE_NOT_ALLOWED"));
+        verify(bookingRepository, never()).save(any(Booking.class));
+    }
+
+    // ---------- access and concurrency ----------
+
+    @Test
+    @DisplayName("Not part of the booking → 403; unknown booking → 404")
+    void access() {
+        loginAs("stranger", Role.CUSTOMER);
+        stored(BookingStatus.PENDING_PROVIDER);
+
+        assertThatThrownBy(() -> service.cancel("b-1", reason(BookingCancelReason.CHANGE_OF_PLANS)))
+                .isInstanceOf(AccessDeniedException.class);
+        when(bookingRepository.findById("missing")).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> service.preview("missing")).isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    @DisplayName("Changed at the same time (e.g. payment confirmed) → 409 BOOKING_UPDATE_CONFLICT, nobody notified")
+    void concurrentChange() {
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        stored(BookingStatus.AWAITING_PAYMENT);
+        when(bookingRepository.save(any(Booking.class))).thenThrow(new OptimisticLockingFailureException("version"));
+
+        assertThatThrownBy(() -> service.cancel("b-1", reason(BookingCancelReason.CHANGE_OF_PLANS)))
+                .satisfies(e -> assertCode(e, "BOOKING_UPDATE_CONFLICT"));
+        verifyNoInteractions(notifier);
+    }
+
+    // ---------- preview ----------
+
+    @Test
+    @DisplayName("Preview (customer, pending): withdraw, counted, customer reasons, 30-day count and thresholds")
+    void previewCustomer() {
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        stored(BookingStatus.PENDING_PROVIDER);
+        when(cancellationTracker.count(CUSTOMER, BookingParty.CUSTOMER, NOW)).thenReturn(2L);
+
+        CancellationPreviewResponse preview = service.preview("b-1");
+
+        assertThat(preview.party()).isEqualTo(BookingParty.CUSTOMER);
+        assertThat(preview.canCancel()).isTrue();
+        assertThat(preview.unavailableCode()).isNull();
+        assertThat(preview.withdraw()).isTrue();
+        assertThat(preview.countsTowardsLimit()).isTrue();
+        assertThat(preview.cancellationsInWindow()).isEqualTo(2);
+        assertThat(preview.warningThreshold()).isEqualTo(3);
+        assertThat(preview.reviewThreshold()).isEqualTo(5);
+        assertThat(preview.reasons()).extracting(CancellationPreviewResponse.ReasonOption::code)
+                .containsExactly("CHANGE_OF_PLANS", "FOUND_ANOTHER_PROVIDER", "BOOKED_BY_MISTAKE", "OTHER");
+        assertThat(preview.reasons()).filteredOn(CancellationPreviewResponse.ReasonOption::noteRequired)
+                .extracting(CancellationPreviewResponse.ReasonOption::code).containsExactly("OTHER");
+    }
+
+    @Test
+    @DisplayName("Preview (provider, confirmed): cannot cancel yet, code PAID_CANCELLATION_UNAVAILABLE, provider reasons")
+    void previewProviderPaid() {
+        loginAs(PROVIDER, Role.PROVIDER);
+        stored(BookingStatus.CONFIRMED);
+
+        CancellationPreviewResponse preview = service.preview("b-1");
+
+        assertThat(preview.party()).isEqualTo(BookingParty.PROVIDER);
+        assertThat(preview.canCancel()).isFalse();
+        assertThat(preview.unavailableCode()).isEqualTo("PAID_CANCELLATION_UNAVAILABLE");
+        assertThat(preview.countsTowardsLimit()).isTrue();
+        assertThat(preview.reasons()).extracting(CancellationPreviewResponse.ReasonOption::code)
+                .containsExactly("EMERGENCY", "ILLNESS", "EQUIPMENT_OR_VEHICLE_PROBLEM", "OTHER");
+    }
+}

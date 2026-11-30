@@ -27,6 +27,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import com.gamagerecruiters.marketplace.modules.booking.domain.Booking;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingAddress;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingDeclineReason;
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingParty;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
 import com.gamagerecruiters.marketplace.modules.booking.domain.RescheduleRequest;
 import com.gamagerecruiters.marketplace.modules.notification.domain.NotificationReason;
@@ -114,6 +115,32 @@ class BookingNotifierTest {
         assertThat(event.type()).isEqualTo(NotificationType.BOOKING_DECLINED);
         assertThat(event.recipientUserId()).isEqualTo("cust-1");
         assertThat(event.data()).containsEntry("reason", expected.name());
+    }
+
+    @Test
+    @DisplayName("Customer withdrew a request → provider BOOKING_WITHDRAWN, reason CUSTOMER_REQUEST")
+    void withdrawn() {
+        notifier.withdrawn(booking(BookingStatus.CANCELLED_BY_CUSTOMER));
+
+        NotificationEvent event = sent(1).get(0);
+        assertThat(event.type()).isEqualTo(NotificationType.BOOKING_WITHDRAWN);
+        assertThat(event.recipientUserId()).isEqualTo("prov-1");
+        assertThat(event.data()).containsEntry("reason", "CUSTOMER_REQUEST")
+                .containsEntry("bookingStatus", "CANCELLED_BY_CUSTOMER");
+    }
+
+    @Test
+    @DisplayName("Cancelled → the OTHER party: customer cancels → provider; provider cancels → customer")
+    void cancelled() {
+        notifier.cancelled(booking(BookingStatus.CANCELLED_BY_CUSTOMER), BookingParty.CUSTOMER);
+        notifier.cancelled(booking(BookingStatus.CANCELLED_BY_PROVIDER), BookingParty.PROVIDER);
+
+        List<NotificationEvent> events = sent(2);
+        assertThat(events).extracting(NotificationEvent::type).containsOnly(NotificationType.BOOKING_CANCELLED);
+        assertThat(events.get(0).recipientUserId()).isEqualTo("prov-1");
+        assertThat(events.get(0).data()).containsEntry("reason", "CUSTOMER_REQUEST");
+        assertThat(events.get(1).recipientUserId()).isEqualTo("cust-1");
+        assertThat(events.get(1).data()).containsEntry("reason", "PROVIDER_REQUEST");
     }
 
     @Test
