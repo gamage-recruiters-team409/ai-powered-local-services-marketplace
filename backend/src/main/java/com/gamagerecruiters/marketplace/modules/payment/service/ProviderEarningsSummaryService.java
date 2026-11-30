@@ -1,6 +1,7 @@
 
 package com.gamagerecruiters.marketplace.modules.payment.service;
 
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Objects;
 
@@ -28,14 +29,17 @@ public class ProviderEarningsSummaryService {
 
     private final EarningsLedgerService earningsLedgerService;
     private final EarningsBalanceCalculator balanceCalculator;
+    private final ProviderItemizedEarningsService itemizedEarningsService;
 
     public ProviderEarningsSummaryService(
             EarningsLedgerService earningsLedgerService,
-            EarningsBalanceCalculator balanceCalculator) {
+            EarningsBalanceCalculator balanceCalculator,
+            ProviderItemizedEarningsService itemizedEarningsService) {
 
         this.earningsLedgerService = Objects.requireNonNull(earningsLedgerService);
 
         this.balanceCalculator = Objects.requireNonNull(balanceCalculator);
+        this.itemizedEarningsService = Objects.requireNonNull(itemizedEarningsService);
     }
 
     /**
@@ -76,6 +80,11 @@ public class ProviderEarningsSummaryService {
 
         EarningsBalanceCalculator.EarningsBalance balance = balanceCalculator.calculate(currencyEntries);
 
-        return EarningsSummaryResponse.from(currency, balance);
+        BigDecimal totalCommissionDeducted =
+                itemizedEarningsService.calculateTotalCommissionDeducted(
+                        providerId, currencyEntries);
+
+        return EarningsSummaryResponse.from(
+                currency, balance, totalCommissionDeducted);
     }
 }
