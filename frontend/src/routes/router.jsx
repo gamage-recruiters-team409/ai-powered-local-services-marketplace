@@ -4,6 +4,7 @@ import { disputeRoutes } from '../features/disputes/routes/disputeRoutes'
 import { adminRoutes } from '../features/disputes-admin/routes/adminRoutes'
 import { authRoutes } from '../features/auth'
 import PublicLandingPage from '../features/listings/landing/pages/PublicLandingPage'
+import { listingRoutes } from '../features/listings/routes/listingRoutes'
 import { providerRoutes } from '../features/provider-onboarding/routes/providerRoutes'
 import { paymentsEarningsRoutes } from '../features/payments-earnings/routes/paymentsEarningsRoutes'
 import ProviderProfilePage from '../features/search-discovery/pages/ProviderProfilePage'
@@ -21,6 +22,8 @@ export const router = createBrowserRouter([
   adminRoutes,
   authRoutes,
   providerRoutes,
+  // WP03 – Provider service listings management & 4-step wizard
+  ...listingRoutes,
   // WP04 – Search & Discovery routes
   { path: '/search', element: <SearchResultsPage /> },
   { path: '/providers/:providerId', element: <ProviderProfilePage /> },

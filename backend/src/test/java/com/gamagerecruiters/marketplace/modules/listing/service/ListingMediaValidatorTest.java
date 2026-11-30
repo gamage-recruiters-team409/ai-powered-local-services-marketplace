@@ -97,4 +97,32 @@ class ListingMediaValidatorTest {
                 .isInstanceOf(ApiException.class)
                 .satisfies(ex -> assertThat(((ApiException) ex).getErrorCode()).isEqualTo("INVALID_COVER_IMAGE"));
     }
+
+    @Test
+    @DisplayName("SR-06: rejects plaintext http://, localhost/private hosts, embedded userinfo, and oversized URLs")
+    void rejectsPlaintextHttpInternalHostsUserInfoAndOversizedUrls() {
+        List<String> unsafeUrls = List.of(
+                "http://cdn.example.com/photo.jpg",
+                "https://localhost/photo.jpg",
+                "https://127.0.0.1/photo.png",
+                "https://192.168.1.10/photo.webp",
+                "https://169.254.169.254/latest/meta.jpg",
+                "https://10.0.0.5/internal.jpg",
+                "https://[::1]/loopback.png",
+                "https://mongo/internal.jpg",
+                "https://user:pass@cdn.example.com/photo.jpg",
+                "https://cdn.example.com/" + "a".repeat(2050) + ".jpg"
+        );
+
+        for (String unsafe : unsafeUrls) {
+            assertThatThrownBy(() -> validator.validate(List.of(unsafe), null, true))
+                    .isInstanceOf(ApiException.class)
+                    .satisfies(ex -> {
+                        ApiException apiEx = (ApiException) ex;
+                        assertThat(apiEx.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+                        assertThat(apiEx.getErrorCode()).isEqualTo("INVALID_MEDIA_URL");
+                        assertThat(apiEx.getMessage()).doesNotContain("user:pass");
+                    });
+        }
+    }
 }
