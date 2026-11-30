@@ -298,6 +298,139 @@ class VerificationDocumentServiceImplTest {
         assertEquals(VerificationDocumentType.BUSINESS, response.get(0).getDocumentType());
     }
 
+    @Test
+    void uploadCertificateRejectsMissingDatesBeforeReserving() {
+        stubCurrentProvider();
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> service.uploadMyDocument(
+                        VerificationDocumentType.CERTIFICATE, null, null, testFile()));
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
+        verify(verificationAtomicUpdates, never())
+                .reserveDocumentUpload(any(), any());
+    }
+
+    @Test
+    void uploadCertificateRejectsExpiredDatesBeforeReserving() {
+        stubCurrentProvider();
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> service.uploadMyDocument(
+                        VerificationDocumentType.CERTIFICATE,
+                        LocalDate.now().minusYears(2),
+                        LocalDate.now().minusDays(1), testFile()));
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
+        verify(verificationAtomicUpdates, never())
+                .reserveDocumentUpload(any(), any());
+    }
+
+    @Test
+    void identityDocumentDoesNotRequireAnyDates() {
+        stubCurrentProvider();
+        stubReservationAndRenewal();
+        MockMultipartFile file = testFile();
+        when(verificationFileStorageService.upload(PROVIDER_ID, file))
+                .thenReturn(storedFile());
+        when(verificationDocumentRepository.save(any(VerificationDocument.class)))
+                .thenAnswer(invocation -> {
+                    VerificationDocument document = invocation.getArgument(0);
+                    document.setId("document-id");
+                    return document;
+                });
+        VerificationDocumentResponse result = service.uploadMyDocument(
+                VerificationDocumentType.ID, null, null, file);
+        assertEquals("document-id", result.getId());
+        assertEquals(null, result.getExpiryDate());
+    }
+
+    @Test
+    void certificateCustomNameIsPersisted() {
+        stubCurrentProvider();
+        stubReservationAndRenewal();
+        MockMultipartFile file = testFile();
+        when(verificationFileStorageService.upload(PROVIDER_ID, file))
+                .thenReturn(storedFile());
+        when(verificationDocumentRepository.save(any(VerificationDocument.class)))
+                .thenAnswer(invocation -> {
+                    VerificationDocument document = invocation.getArgument(0);
+                    document.setId("certificate-1");
+                    return document;
+                });
+        VerificationDocumentResponse result = service.uploadMyDocument(
+                VerificationDocumentType.CERTIFICATE,
+                LocalDate.now().minusDays(2),
+                LocalDate.now().plusYears(2),
+                "Electrical Safety Certificate", file);
+        assertEquals("Electrical Safety Certificate", result.getDocumentName());
+    }
+
+    @Test
+    void providerCanAccessOnlyOwnedDocument() {
+        stubCurrentProvider();
+        VerificationDocument document = new VerificationDocument();
+        document.setId("document-1");
+        document.setProviderId(PROVIDER_ID);
+        document.setStorageKey("private-public-id-1");
+        document.setFormat("pdf");
+        document.setResourceType("image");
+        document.setDeliveryType("authenticated");
+        when(verificationDocumentRepository.findByIdAndProviderId(
+                "document-1", PROVIDER_ID)).thenReturn(Optional.of(document));
+        when(verificationFileStorageService.generateTemporaryAccessUrl(
+                eq("private-public-id-1"), eq("pdf"), eq("image"),
+                eq("authenticated"), any(Instant.class)))
+                .thenReturn("https://example.test/signed-document");
+        var access = service.getMyDocumentAccess("document-1");
+        assertEquals("document-1", access.documentId());
+        assertEquals("https://example.test/signed-document", access.accessUrl());
+        verify(verificationDocumentRepository).findByIdAndProviderId(
+                "document-1", PROVIDER_ID);
+    }
+
+    @Test
+    void removeDocumentRejectsPreviouslySubmittedSnapshot() {
+        stubCurrentProvider();
+        stubReservationOnly();
+        VerificationDocument document = new VerificationDocument();
+        document.setId("document-1");
+        document.setProviderId(PROVIDER_ID);
+        document.setUploadedAt(Instant.now());
+        when(verificationDocumentRepository.findByIdAndProviderId(
+                "document-1", PROVIDER_ID)).thenReturn(Optional.of(document));
+        when(verificationAtomicUpdates.canRemoveUnsubmittedDocument(
+                eq(PROVIDER_ID), eq("document-1"), any(Instant.class)))
+                .thenReturn(false);
+        ResponseStatusException failure = assertThrows(
+                ResponseStatusException.class,
+                () -> service.removeMyDocument("document-1"));
+        assertEquals(HttpStatus.CONFLICT, failure.getStatusCode());
+        verify(verificationFileStorageService, never()).delete(any());
+        verify(verificationAtomicUpdates).releaseDocumentUpload(
+                PROVIDER_ID, RESERVATION_ID);
+    }
+
+    @Test
+    void removeDocumentDeletesDraftUnderReservation() {
+        stubCurrentProvider();
+        stubReservationAndRenewal();
+        VerificationDocument document = new VerificationDocument();
+        document.setId("document-1");
+        document.setProviderId(PROVIDER_ID);
+        document.setStorageKey("private-public-id-1");
+        document.setUploadedAt(Instant.now());
+        when(verificationDocumentRepository.findByIdAndProviderId(
+                "document-1", PROVIDER_ID)).thenReturn(Optional.of(document));
+        when(verificationAtomicUpdates.canRemoveUnsubmittedDocument(
+                eq(PROVIDER_ID), eq("document-1"), any(Instant.class)))
+                .thenReturn(true);
+        when(verificationDocumentRepository.deleteByIdAndProviderId(
+                "document-1", PROVIDER_ID)).thenReturn(1L);
+        service.removeMyDocument("document-1");
+        verify(verificationFileStorageService).delete("private-public-id-1");
+        verify(verificationDocumentRepository).deleteByIdAndProviderId(
+                "document-1", PROVIDER_ID);
+        verify(verificationAtomicUpdates).releaseDocumentUpload(
+                PROVIDER_ID, RESERVATION_ID);
+    }
+
     private void stubReservationAndRenewal() {
         stubReservationOnly();
 

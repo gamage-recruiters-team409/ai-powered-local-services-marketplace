@@ -2,7 +2,7 @@
 import { Button } from '../../../shared/components/forms'
 import ProviderFeatureIcon from './ProviderFeatureIcon'
 import {
-  DOCUMENT_LABELS,
+  documentDisplayTitle,
   displayDocuments,
   formatDocumentDate,
   isDocumentExpired,
@@ -111,7 +111,7 @@ function DocumentRow({ document, asOfDate, showExpiry = false }) {
 
       <div className={styles.documentInfo}>
         <strong>
-          {DOCUMENT_LABELS[document.documentType] ?? 'Verification document'}
+          {documentDisplayTitle(document)}
         </strong>
         <small>{document.originalFileName || 'Filename unavailable'}</small>
         <small>Uploaded {formatDocumentDate(document.uploadedAt)}</small>
@@ -132,7 +132,9 @@ function DocumentRow({ document, asOfDate, showExpiry = false }) {
               ? 'EXPIRED'
               : document.expiryDate
                 ? 'VALID BY DATE'
-                : 'DATE NOT RECORDED'}
+                : document.documentType === 'ID'
+                  ? 'DATE NOT REQUIRED'
+                  : 'DATE NOT RECORDED'}
           </span>
 
           <small>
