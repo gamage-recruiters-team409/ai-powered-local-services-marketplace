@@ -53,7 +53,8 @@ class SemanticSearchServiceTest {
                 searchService,
                 new IntentPromptBuilder(),
                 new IntentExtractionParser(new ObjectMapper()),
-                categoryProvider);
+                categoryProvider,
+                new ProviderRankingService(aiGateway, new ObjectMapper(), false));
     }
 
     @Test
@@ -88,8 +89,9 @@ class SemanticSearchServiceTest {
         assertThat(response.interpretation().assumptions()).contains("Location was taken from the search form.");
         assertThat(response.interpretation().unsupported()).contains("distance/radius", "availability date");
         assertThat(response.results()).extracting(ProviderSearchResult::listingId).containsExactly("listing-1");
-        assertThat(response.ranking().mode()).isEqualTo("search_default");
-        assertThat(response.ranking().reasonsById()).isEmpty();
+        assertThat(response.ranking().mode()).isEqualTo("rule");
+        assertThat(response.ranking().reasonsById()).containsKey("listing-1");
+        assertThat(response.ranking().reasonsById().get("listing-1")).contains("availability not provided");
 
         ArgumentCaptor<SearchRequest> captor = ArgumentCaptor.forClass(SearchRequest.class);
         verify(searchService).search(captor.capture());

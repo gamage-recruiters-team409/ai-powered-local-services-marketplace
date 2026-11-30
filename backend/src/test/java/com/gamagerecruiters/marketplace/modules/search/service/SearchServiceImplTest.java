@@ -40,6 +40,8 @@ import com.gamagerecruiters.marketplace.modules.review.service.ReviewService;
 import com.gamagerecruiters.marketplace.modules.search.dto.ProviderSearchResult;
 import com.gamagerecruiters.marketplace.modules.search.dto.SearchRequest;
 import com.gamagerecruiters.marketplace.modules.search.dto.SearchResponse;
+import com.gamagerecruiters.marketplace.modules.search.dto.SemanticRanking;
+import com.gamagerecruiters.marketplace.modules.search.semantic.ProviderRankingService;
 import com.gamagerecruiters.marketplace.modules.verification.domain.ProviderVerification;
 import com.gamagerecruiters.marketplace.modules.verification.domain.ProviderVerificationStatus;
 import com.gamagerecruiters.marketplace.modules.verification.repository.ProviderVerificationRepository;
@@ -50,6 +52,7 @@ class SearchServiceImplTest {
     private ProviderProfileRepository providerProfileRepository;
     private ReviewService reviewService;
     private ProviderVerificationRepository verificationRepository;
+    private ProviderRankingService rankingService;
     private SearchServiceImpl service;
 
     @BeforeEach
@@ -58,8 +61,9 @@ class SearchServiceImplTest {
         providerProfileRepository = mock(ProviderProfileRepository.class);
         reviewService = mock(ReviewService.class);
         verificationRepository = mock(ProviderVerificationRepository.class);
+        rankingService = mock(ProviderRankingService.class);
         service = new SearchServiceImpl(
-                listingService, providerProfileRepository, reviewService, verificationRepository);
+                listingService, providerProfileRepository, reviewService, verificationRepository, rankingService);
     }
 
     @Test
@@ -206,6 +210,39 @@ class SearchServiceImplTest {
         assertThat(verificationIdsCaptor.getValue()).containsExactly("profile-1", "profile-2");
         verify(reviewService).getRatingSummaries(any());
         verify(providerProfileRepository, never()).findByUserId(any());
+    }
+
+    @Test
+    @DisplayName("sort=best_match reorders the returned page without changing pagination or supported filters")
+    void bestMatchSortReordersReturnedPage() {
+        ListingResponse first = listing("listing-1", "user-1", new BigDecimal("3000.00"),
+                "Wiring Repair", "Licensed Home Electrical Repair", null, 15);
+        ListingResponse second = listing("listing-2", "user-2", new BigDecimal("4000.00"),
+                "Painting", "Interior Painting", null, 10);
+        when(listingService.searchPublicListings(any(), any(), any(), any(), any(), any()))
+                .thenReturn(new PageImpl<>(List.of(first, second), PageRequest.of(0, 2), 2L));
+        when(providerProfileRepository.findAllByUserIdIn(any()))
+                .thenReturn(List.of(
+                        profile("profile-1", "user-1", "Ada Electrical", null),
+                        profile("profile-2", "user-2", "Ben Painting", null)));
+        when(reviewService.getRatingSummaries(any()))
+                .thenReturn(Map.of("user-1", summary("user-1", 4.5, 2)));
+        when(rankingService.rank(any(), any(), any(), any())).thenAnswer(invocation -> {
+            @SuppressWarnings("unchecked")
+            List<ProviderSearchResult> input = invocation.getArgument(0);
+            return new ProviderRankingService.RankedResults(
+                    List.of(input.get(1), input.get(0)), new SemanticRanking("rule", Map.of()));
+        });
+
+        SearchResponse response = service.search(request("best_match", 0, 2).withQ("plumber").toSearchRequest());
+
+        assertThat(response.results()).extracting(ProviderSearchResult::listingId)
+                .containsExactly("listing-2", "listing-1");
+        assertThat(response.page()).isZero();
+        assertThat(response.size()).isEqualTo(2);
+        assertThat(response.totalCount()).isEqualTo(2L);
+        assertThat(response.unsupportedFilters()).isEmpty();
+        verify(rankingService).rank(any(), any(), any(), any());
     }
 
     @Test

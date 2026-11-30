@@ -27,6 +27,7 @@ import com.gamagerecruiters.marketplace.modules.listing.service.ListingService;
 import com.gamagerecruiters.marketplace.modules.provider.repository.ProviderProfileRepository;
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewService;
 import com.gamagerecruiters.marketplace.modules.search.dto.SearchRequest;
+import com.gamagerecruiters.marketplace.modules.search.semantic.ProviderRankingService;
 import com.gamagerecruiters.marketplace.modules.search.service.SearchServiceImpl;
 import com.gamagerecruiters.marketplace.modules.verification.repository.ProviderVerificationRepository;
 
@@ -41,6 +42,7 @@ class SearchControllerTest {
         ProviderProfileRepository profileRepository = mock(ProviderProfileRepository.class);
         ReviewService reviewService = mock(ReviewService.class);
         ProviderVerificationRepository verificationRepository = mock(ProviderVerificationRepository.class);
+        ProviderRankingService rankingService = mock(ProviderRankingService.class);
 
         when(listingService.searchPublicListings(any(), any(), any(), any(), any(), any()))
                 .thenAnswer(invocation -> {
@@ -50,7 +52,7 @@ class SearchControllerTest {
         when(reviewService.getRatingSummaries(any())).thenReturn(Map.of());
 
         searchService = spy(new SearchServiceImpl(
-                listingService, profileRepository, reviewService, verificationRepository));
+                listingService, profileRepository, reviewService, verificationRepository, rankingService));
         mockMvc = MockMvcBuilders.standaloneSetup(new SearchController(searchService))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();

@@ -28,6 +28,7 @@ import com.gamagerecruiters.marketplace.modules.search.dto.ProviderSearchResult;
 import com.gamagerecruiters.marketplace.modules.search.dto.SearchRequest;
 import com.gamagerecruiters.marketplace.modules.search.dto.SearchResponse;
 import com.gamagerecruiters.marketplace.modules.search.dto.SearchSupportedFlags;
+import com.gamagerecruiters.marketplace.modules.search.semantic.ProviderRankingService;
 import com.gamagerecruiters.marketplace.modules.verification.domain.ProviderVerification;
 import com.gamagerecruiters.marketplace.modules.verification.domain.ProviderVerificationStatus;
 import com.gamagerecruiters.marketplace.modules.verification.repository.ProviderVerificationRepository;
@@ -41,7 +42,8 @@ public class SearchServiceImpl implements SearchService {
     private static final int DEFAULT_SIZE = 12;
     private static final int MAX_SIZE = 24;
     private static final String DEFAULT_SORT = "recommended";
-    private static final Set<String> SUPPORTED_SORTS = Set.of("recommended", "price_asc", "price_desc");
+    private static final Set<String> SUPPORTED_SORTS = Set.of(
+            "recommended", "price_asc", "price_desc", "best_match");
     private static final Set<String> SUPPORTED_PARAMS = Set.of(
             "q", "location", "category", "maxPrice", "verified", "sort", "page", "size");
 
@@ -49,17 +51,20 @@ public class SearchServiceImpl implements SearchService {
     private final ProviderProfileRepository providerProfileRepository;
     private final ReviewService reviewService;
     private final ProviderVerificationRepository verificationRepository;
+    private final ProviderRankingService rankingService;
 
     public SearchServiceImpl(
             ListingService listingService,
             ProviderProfileRepository providerProfileRepository,
             ReviewService reviewService,
-            ProviderVerificationRepository verificationRepository
+            ProviderVerificationRepository verificationRepository,
+            ProviderRankingService rankingService
     ) {
         this.listingService = listingService;
         this.providerProfileRepository = providerProfileRepository;
         this.reviewService = reviewService;
         this.verificationRepository = verificationRepository;
+        this.rankingService = rankingService;
     }
 
     @Override
@@ -120,6 +125,10 @@ public class SearchServiceImpl implements SearchService {
                     listing.coverageRadiusKm(),
                     SearchSupportedFlags.NONE
             ));
+        }
+        if ("best_match".equals(sort)) {
+            results = new ArrayList<>(rankingService.rank(
+                    results, request.q(), request.maxPrice(), request.location()).results());
         }
 
         return new SearchResponse(

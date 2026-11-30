@@ -5,7 +5,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -28,7 +27,6 @@ import com.gamagerecruiters.marketplace.modules.search.dto.SearchRequest;
 import com.gamagerecruiters.marketplace.modules.search.dto.SearchResponse;
 import com.gamagerecruiters.marketplace.modules.search.dto.SemanticFilters;
 import com.gamagerecruiters.marketplace.modules.search.dto.SemanticInterpretation;
-import com.gamagerecruiters.marketplace.modules.search.dto.SemanticRanking;
 import com.gamagerecruiters.marketplace.modules.search.dto.SemanticSearchRequest;
 import com.gamagerecruiters.marketplace.modules.search.dto.SemanticSearchResponse;
 import com.gamagerecruiters.marketplace.modules.search.semantic.IntentExtractionParser.ExtractedIntent;
@@ -55,19 +53,22 @@ public class SemanticSearchService {
     private final IntentPromptBuilder promptBuilder;
     private final IntentExtractionParser parser;
     private final ObjectProvider<CategoryLookupPort> categoryLookupPortProvider;
+    private final ProviderRankingService rankingService;
 
     public SemanticSearchService(
             AiGateway aiGateway,
             SearchService searchService,
             IntentPromptBuilder promptBuilder,
             IntentExtractionParser parser,
-            ObjectProvider<CategoryLookupPort> categoryLookupPortProvider
+            ObjectProvider<CategoryLookupPort> categoryLookupPortProvider,
+            ProviderRankingService rankingService
     ) {
         this.aiGateway = aiGateway;
         this.searchService = searchService;
         this.promptBuilder = promptBuilder;
         this.parser = parser;
         this.categoryLookupPortProvider = categoryLookupPortProvider;
+        this.rankingService = rankingService;
     }
 
     public SemanticSearchResponse search(SemanticSearchRequest request) {
@@ -115,8 +116,10 @@ public class SemanticSearchService {
                 parsedFilters.minRating(),
                 parsedFilters.date()
         );
+        ProviderRankingService.RankedResults ranked = rankingService.rank(
+                page.results(), normalizedQuery, parsedFilters.maxPrice(), location);
         return new SemanticSearchResponse(
-                page.results(),
+                ranked.results(),
                 page.page(),
                 page.size(),
                 page.totalCount(),
@@ -127,7 +130,7 @@ public class SemanticSearchService {
                         dedupe(assumptions),
                         dedupe(unsupported)
                 ),
-                new SemanticRanking("search_default", Map.of())
+                ranked.ranking()
         );
     }
 
@@ -148,8 +151,10 @@ public class SemanticSearchService {
                 assumptions
         );
         SemanticFilters filters = new SemanticFilters(null, location, null, true, null, null);
+        ProviderRankingService.RankedResults ranked = rankingService.rank(
+                page.results(), query, null, location);
         return new SemanticSearchResponse(
-                page.results(),
+                ranked.results(),
                 page.page(),
                 page.size(),
                 page.totalCount(),
@@ -160,7 +165,7 @@ public class SemanticSearchService {
                         dedupe(assumptions),
                         dedupe(UNSUPPORTED)
                 ),
-                new SemanticRanking("search_default", Map.of())
+                ranked.ranking()
         );
     }
 
