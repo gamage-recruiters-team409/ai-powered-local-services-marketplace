@@ -1,5 +1,7 @@
 
-import { Button } from '../../../shared/components/forms'
+import { Button, Modal } from '../../../shared/components/forms'
+import { InlineMessage } from '../../../shared/components/feedback'
+import useProviderDocumentPreview from '../hooks/useProviderDocumentPreview'
 import ProviderFeatureIcon from './ProviderFeatureIcon'
 import {
   documentDisplayTitle,
@@ -8,6 +10,7 @@ import {
   isDocumentExpired,
 } from '../services/providerVerificationUiUtils'
 import styles from '../providerVerificationStatus.module.css'
+import previewStyles from '../providerVerificationDocuments.module.css'
 
 const STATUS_META = {
   SUBMITTED: {
@@ -97,7 +100,7 @@ function ResubmissionRefreshIcon() {
   )
 }
 
-function DocumentRow({ document, asOfDate, showExpiry = false }) {
+function DocumentRow({ document, asOfDate, showExpiry = false, onView }) {
   const expired = isDocumentExpired(document, asOfDate)
 
   return (
@@ -116,6 +119,16 @@ function DocumentRow({ document, asOfDate, showExpiry = false }) {
         <small>{document.originalFileName || 'Filename unavailable'}</small>
         <small>Uploaded {formatDocumentDate(document.uploadedAt)}</small>
       </div>
+
+      {document.id && (
+        <Button
+          variant="outline"
+          onClick={() => onView(document)}
+          aria-label={`View ${documentDisplayTitle(document)}`}
+        >
+          View
+        </Button>
+      )}
 
       {showExpiry && (
         <div className={styles.expiryInfo}>
@@ -161,6 +174,14 @@ export default function ProviderVerificationStatusPanel({
 }) {
   const status = verification?.status || 'NOT_SUBMITTED'
   const meta = STATUS_META[status]
+  const {
+    previewDocument,
+    previewAccess,
+    previewError,
+    previewLoading,
+    viewDocument,
+    closePreview,
+  } = useProviderDocumentPreview()
 
   if (!meta) return null
 
@@ -341,6 +362,7 @@ export default function ProviderVerificationStatusPanel({
                     document={doc}
                     asOfDate={asOfDate}
                     showExpiry
+                    onView={viewDocument}
                   />
                 ))
               ) : (
@@ -368,6 +390,7 @@ export default function ProviderVerificationStatusPanel({
                     document={doc}
                     asOfDate={asOfDate}
                     showExpiry
+                    onView={viewDocument}
                   />
                 ))}
               </div>
@@ -386,8 +409,8 @@ export default function ProviderVerificationStatusPanel({
         <section className={styles.documents}>
           <h2>Submitted documents</h2>
           <p>
-            Documents recorded for your provider account.
-            Only documents actually uploaded appear here.
+            View your previously uploaded verification documents here.
+            Submitted documents cannot be edited or removed.
           </p>
 
           <div className={styles.documentList}>
@@ -397,6 +420,7 @@ export default function ProviderVerificationStatusPanel({
                   key={doc.id || `uploaded-${index}`}
                   document={doc}
                   asOfDate={asOfDate}
+                  onView={viewDocument}
                 />
               ))
             ) : (
@@ -406,11 +430,6 @@ export default function ProviderVerificationStatusPanel({
             )}
           </div>
 
-          <small className={styles.privateNote}>
-            Document filenames and dates are shown here.
-            Secure file previews are not available through the current
-            provider API.
-          </small>
         </section>
       )}
 
@@ -432,6 +451,48 @@ export default function ProviderVerificationStatusPanel({
           </Button>
         )}
       </div>
+      <Modal
+        isOpen={Boolean(previewDocument)}
+        onClose={closePreview}
+        title={previewDocument ? documentDisplayTitle(previewDocument) : 'Verification document'}
+        className={previewStyles.previewModal}
+      >
+        <div className={previewStyles.previewContent}>
+          <p>{previewDocument?.originalFileName || 'Your verification document'}</p>
+          {previewLoading && <p>Loading secure document preview…</p>}
+          {previewError && <InlineMessage variant="error">{previewError}</InlineMessage>}
+          {previewAccess?.accessUrl && (() => {
+            let secureUrl = ''
+            try {
+              const url = new URL(previewAccess.accessUrl)
+              if (url.protocol === 'https:') secureUrl = url.href
+            } catch {
+              // Ignore malformed or non-HTTPS document links.
+            }
+            if (!secureUrl) return (
+              <InlineMessage variant="error">The secure preview link is unavailable.</InlineMessage>
+            )
+            const isPdf = previewDocument?.format?.toLowerCase() === 'pdf'
+              || /\.pdf$/i.test(previewDocument?.originalFileName || '')
+            return isPdf ? (
+              <iframe
+                src={secureUrl}
+                title={`Secure preview: ${previewDocument?.originalFileName || 'Verification document'}`}
+                referrerPolicy="no-referrer"
+              />
+            ) : (
+              <img
+                src={secureUrl}
+                alt={`Secure preview of ${previewDocument?.originalFileName || 'verification document'}`}
+                referrerPolicy="no-referrer"
+              />
+            )
+          })()}
+          <div className={previewStyles.modalActions}>
+            <Button variant="outline" onClick={closePreview}>Close</Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   )
 }

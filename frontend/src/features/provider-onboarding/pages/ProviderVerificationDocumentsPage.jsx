@@ -368,6 +368,11 @@ export default function ProviderVerificationDocumentsPage() {
   const nonExpiredDocuments = shownDocuments.filter((document) => !isDocumentExpired(document, today))
   const certificates = shownDocuments.filter((document) => document.documentType === 'CERTIFICATE')
   const previousDocumentsCutoff = verificationUploadCutoff(verification)
+  // Only evidence uploaded after the previous review is new re-verification evidence.
+  // Prior submitted certificates remain protected and are not shown as removable here.
+  const newCategoryCertificates = certificates.filter((document) =>
+    documentsUploadedAfter([document], previousDocumentsCutoff),
+  )
 
   function canRemoveDocument(document) {
     if (!canEdit || !document?.id) return false
@@ -613,13 +618,47 @@ export default function ProviderVerificationDocumentsPage() {
               )}
               <section className={`${styles.section} ${styles.boxedSection}`}>
                 <h2>{categoryReverification ? 'Documents for your updated services' : 'Upload updated documents'}</h2>
-                <p>Upload a replacement or additional evidence before submitting re-verification.</p>
+                <p>{categoryReverification
+                  ? 'Add supporting certificates for your updated service categories. Your previously submitted identity and business documents remain on record.'
+                  : 'Upload a replacement or additional evidence before submitting re-verification.'}</p>
                 <div className={styles.quickUploads}>
-                  <Button variant="outline" disabled={uploading || submitting} onClick={() => openUploader('ID')}>Upload identity document</Button>
-                  {profile.providerType === 'BUSINESS' && <Button variant="outline" disabled={uploading || submitting} onClick={() => openUploader('BUSINESS')}>Upload business registration</Button>}
-                  <Button variant="outline" disabled={uploading || submitting || removing} onClick={() => openUploader('CERTIFICATE')}>Upload certificate</Button>
+                  {!categoryReverification && (
+                    <>
+                      <Button variant="outline" disabled={uploading || submitting || removing} onClick={() => openUploader('ID')}>Upload identity document</Button>
+                      {profile.providerType === 'BUSINESS' && <Button variant="outline" disabled={uploading || submitting || removing} onClick={() => openUploader('BUSINESS')}>Upload business registration</Button>}
+                      <Button variant="outline" disabled={uploading || submitting || removing} onClick={() => openUploader('CERTIFICATE')}>Upload certificate</Button>
+                    </>
+                  )}
                   <Button variant="outline" disabled={uploading || submitting || removing} onClick={() => openUploader('CERTIFICATE', true)}>+ Add another certificate</Button>
                 </div>
+                {categoryReverification && newCategoryCertificates.length > 0 && (
+                  <div className={styles.docList} style={{ marginTop: 16 }} aria-label="Newly uploaded certificates">
+                    {newCategoryCertificates.map((document) => (
+                      <div className={styles.savedDocument} key={document.id}>
+                        <span aria-hidden="true"><ProviderFeatureIcon name="document" size={21} /></span>
+                        <div>
+                          <strong>{documentDisplayTitle(document)}</strong>
+                          <small>{document.originalFileName || 'Uploaded certificate'}</small>
+                          <small>
+                            Uploaded {formatDocumentDate(document.uploadedAt)}
+                            {document.expiryDate ? ` · Expires ${formatDocumentDate(document.expiryDate)}` : ''}
+                          </small>
+                        </div>
+                        <Button variant="outline" onClick={() => viewDocument(document)}>View</Button>
+                        {canRemoveDocument(document) && (
+                          <Button
+                            variant="outline"
+                            className={styles.removeButton}
+                            disabled={uploading || submitting || removing}
+                            onClick={() => setRemoveCandidate(document)}
+                          >
+                            Remove
+                          </Button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </section>
             </>
           ) : (
