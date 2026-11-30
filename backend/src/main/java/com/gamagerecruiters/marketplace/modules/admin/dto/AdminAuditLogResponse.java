@@ -15,6 +15,8 @@ public record AdminAuditLogResponse(
         AdminAuditAction action,
         String targetUserId,
         Role targetRole,
+        Role fromRole,
+        Role toRole,
         UserStatus fromStatus,
         UserStatus toStatus,
         String reason,
@@ -24,13 +26,13 @@ public record AdminAuditLogResponse(
         Instant completedAt,
         String correlationId,
         String relatedAuditLogId,
-        AuditOutcome listingVisibilitySync
-) {
+        AuditOutcome listingVisibilitySync) {
 
     public static AdminAuditLogResponse from(AdminAuditLog log) {
         return new AdminAuditLogResponse(
                 log.getId(), log.getActorId(), log.getActorRole(), log.getAction(),
-                log.getTargetUserId(), log.getTargetRole(), log.getFromStatus(), log.getToStatus(),
+                log.getTargetUserId(), log.getTargetRole(), log.getFromRole(), log.getToRole(),
+                log.getFromStatus(), log.getToStatus(),
                 log.getReason(), log.getOutcome(), log.getFailureCode(), log.getCreatedAt(), log.getCompletedAt(),
                 log.getCorrelationId(), log.getRelatedAuditLogId(),
                 log.getListingVisibilitySync());

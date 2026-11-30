@@ -30,11 +30,11 @@ const MODERATION_GROUP = Object.freeze({ id: 'moderation', label: 'Moderation', 
 
 export const ADMIN_NAV_ENTRIES = Object.freeze([
   // ---------- Super Admin ----------
-  { id: 'super-admin.dashboard', area: SUPER_ADMIN, section: null, label: 'Dashboard', path: '', icon: 'dashboard', description: 'Overview of the platform' },
-  { id: 'super-admin.reports', area: SUPER_ADMIN, section: 'Insights', label: 'Reports', path: 'reports', icon: 'reports', description: 'Platform-wide reports' },
-  { id: 'super-admin.platform-settings', area: SUPER_ADMIN, section: 'System', label: 'Platform settings', path: 'platform-settings', icon: 'settings', description: 'Commission, time windows and platform rules' },
-  { id: 'super-admin.admin-accounts', area: SUPER_ADMIN, section: 'System', label: 'Admin accounts', path: 'admin-accounts', icon: 'userPlus', description: 'Create and manage admin accounts' },
-  { id: 'super-admin.audit-log', area: SUPER_ADMIN, section: 'System', label: 'Audit log', path: 'audit-log', icon: 'fileText', description: 'Record of administrative actions' },
+  { id: 'super-admin.dashboard', area: SUPER_ADMIN, section: null, label: 'Dashboard', path: '', icon: 'dashboard', description: 'Overview of the platform', page: lazy(() => import('../../super-admin/pages/SuperAdminDashboardPage')) },
+  { id: 'super-admin.reports', area: SUPER_ADMIN, section: 'Insights', label: 'Reports', path: 'reports', icon: 'reports', description: 'Platform-wide reports', page: lazy(() => import('../../super-admin/pages/ReportsExportPage')) },
+  { id: 'super-admin.platform-settings', area: SUPER_ADMIN, section: 'System', label: 'Platform settings', path: 'platform-settings', icon: 'settings', description: 'Commission, time windows and platform rules', page: lazy(() => import('../../super-admin/pages/PlatformSettingsPage')) },
+  { id: 'super-admin.admin-accounts', area: SUPER_ADMIN, section: 'System', label: 'Admin accounts', path: 'admin-accounts', icon: 'userPlus', description: 'Create and manage admin accounts', page: lazy(() => import('../../super-admin/pages/AdminAccountsPage')) },
+  { id: 'super-admin.audit-log', area: SUPER_ADMIN, section: 'System', label: 'Audit log', path: 'audit-log', icon: 'fileText', description: 'Record of administrative actions', page: lazy(() => import('../../super-admin/pages/AuditLogPage')) },
 
   // ---------- Admin ----------
   { id: 'admin.dashboard', area: ADMIN, section: null, label: 'Dashboard', path: '', icon: 'dashboard', description: 'Overview of admin operations' },
@@ -64,9 +64,9 @@ export const ADMIN_NAV_ENTRIES = Object.freeze([
   { id: 'moderator.moderation.reviews', area: MODERATOR, section: 'Operations', group: MODERATION_GROUP, label: 'Review moderation', path: 'moderation/reviews', description: 'Reported reviews' },
 
   // ---------- Finance Admin ----------
-  { id: 'finance.dashboard', area: FINANCE_ADMIN, section: null, label: 'Dashboard', path: '', icon: 'dashboard', description: 'Overview of platform finances' },
+  { id: 'finance.dashboard', area: FINANCE_ADMIN, section: null, label: 'Dashboard', path: '', icon: 'dashboard', description: 'Overview of platform finances', page: lazy(() => import('../../finance-admin/pages/FinancialDashboardPage')) },
   { id: 'finance.transactions', area: FINANCE_ADMIN, section: 'Finance', label: 'Transactions', path: 'transactions', icon: 'creditCard', description: 'Payment transactions' },
   { id: 'finance.payout-queue', area: FINANCE_ADMIN, section: 'Finance', label: 'Payout queue', path: 'payout-queue', icon: 'clock', description: 'Monitor and manage provider payouts', page: lazy(() => import('../../payments-earnings/pages/AdminPayoutQueuePage')) },
   { id: 'finance.refunds', area: FINANCE_ADMIN, section: 'Finance', label: 'Refunds', path: 'refunds', icon: 'refund', description: 'Refund requests and history' },
-  { id: 'finance.reports', area: FINANCE_ADMIN, section: 'Insights', label: 'Reports', path: 'reports', icon: 'reports', description: 'Finance reports and reconciliation export' },
+  { id: 'finance.reports', area: FINANCE_ADMIN, section: 'Insights', label: 'Reports', path: 'reports', icon: 'reports', description: 'Finance reports and reconciliation export', page: lazy(() => import('../../finance-admin/pages/FinanceReportsPage')) },
 ])
