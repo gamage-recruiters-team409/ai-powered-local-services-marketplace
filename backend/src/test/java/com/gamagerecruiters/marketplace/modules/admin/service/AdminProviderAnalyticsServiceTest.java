@@ -19,6 +19,7 @@ import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Query;
 
 import com.gamagerecruiters.marketplace.modules.admin.dto.AdminProviderAnalyticsResponse;
+import com.gamagerecruiters.marketplace.modules.booking.service.BookingStatsFacade;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.Dispute;
 import com.gamagerecruiters.marketplace.modules.dispute.port.UserDirectoryPort;
 import com.gamagerecruiters.marketplace.modules.provider.domain.ProviderProfile;
@@ -31,6 +32,7 @@ class AdminProviderAnalyticsServiceTest {
     private MongoTemplate mongoTemplate;
     private ProviderVerificationFacade verificationFacade;
     private ReviewRatingFacade ratingFacade;
+    private BookingStatsFacade bookingStatsFacade;
     private UserDirectoryPort userDirectory;
     private Clock fixedClock;
     private AdminProviderAnalyticsService service;
@@ -43,6 +45,7 @@ class AdminProviderAnalyticsServiceTest {
         mongoTemplate = mock(MongoTemplate.class);
         verificationFacade = mock(ProviderVerificationFacade.class);
         ratingFacade = mock(ReviewRatingFacade.class);
+        bookingStatsFacade = mock(BookingStatsFacade.class);
         userDirectory = mock(UserDirectoryPort.class);
         fixedClock = Clock.fixed(NOW, COLOMBO_ZONE);
 
@@ -50,6 +53,7 @@ class AdminProviderAnalyticsServiceTest {
                 mongoTemplate,
                 Optional.of(verificationFacade),
                 Optional.of(ratingFacade),
+                Optional.of(bookingStatsFacade),
                 Optional.of(userDirectory),
                 fixedClock
         );

@@ -32,6 +32,9 @@ import com.gamagerecruiters.marketplace.modules.admin.dto.AdminProviderAnalytics
 import com.gamagerecruiters.marketplace.modules.admin.dto.AdminProviderAnalyticsResponse.TopProvidersSection;
 import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
 import com.gamagerecruiters.marketplace.modules.auth.domain.User;
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
+import com.gamagerecruiters.marketplace.modules.booking.dto.stats.BookingUserStats;
+import com.gamagerecruiters.marketplace.modules.booking.service.BookingStatsFacade;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.BookingSyncState;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.Dispute;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.DisputeStatus;
@@ -57,6 +60,7 @@ public class AdminProviderAnalyticsService {
     private final MongoTemplate mongoTemplate;
     private final Optional<ProviderVerificationFacade> verificationFacade;
     private final Optional<ReviewRatingFacade> ratingFacade;
+    private final Optional<BookingStatsFacade> bookingStatsFacade;
     private final Optional<UserDirectoryPort> userDirectory;
     private final Clock clock;
 
@@ -66,18 +70,21 @@ public class AdminProviderAnalyticsService {
     public AdminProviderAnalyticsService(MongoTemplate mongoTemplate,
                                          Optional<ProviderVerificationFacade> verificationFacade,
                                          Optional<ReviewRatingFacade> ratingFacade,
+                                         Optional<BookingStatsFacade> bookingStatsFacade,
                                          Optional<UserDirectoryPort> userDirectory) {
-        this(mongoTemplate, verificationFacade, ratingFacade, userDirectory, Clock.system(COLOMBO_ZONE));
+        this(mongoTemplate, verificationFacade, ratingFacade, bookingStatsFacade, userDirectory, Clock.system(COLOMBO_ZONE));
     }
 
     public AdminProviderAnalyticsService(MongoTemplate mongoTemplate,
                                          Optional<ProviderVerificationFacade> verificationFacade,
                                          Optional<ReviewRatingFacade> ratingFacade,
+                                         Optional<BookingStatsFacade> bookingStatsFacade,
                                          Optional<UserDirectoryPort> userDirectory,
                                          Clock clock) {
         this.mongoTemplate = mongoTemplate;
         this.verificationFacade = verificationFacade;
         this.ratingFacade = ratingFacade;
+        this.bookingStatsFacade = bookingStatsFacade;
         this.userDirectory = userDirectory;
         this.clock = clock;
     }
@@ -143,16 +150,18 @@ public class AdminProviderAnalyticsService {
             String joinedStr = row.joinedDate() != null ? DATE_FORMATTER.format(row.joinedDate()) : "";
             String ratingStr = row.rating().available() ? String.format("%.1f", row.rating().average()) : "Unavailable";
             String reviewsStr = row.rating().available() ? String.valueOf(row.rating().reviewCount()) : "0";
+            String bookingsStr = row.bookings().available() ? String.valueOf(row.bookings().value()) : "Unavailable";
+            String cancelStr = row.cancellationRate().available() ? String.valueOf(row.cancellationRate().value()) : "Unavailable";
 
             sb.append(cell(row.providerId())).append(',')
               .append(cell(row.name())).append(',')
               .append(cell(row.category())).append(',')
               .append(cell(joinedStr)).append(',')
               .append(cell(row.verified() ? "VERIFIED" : "UNVERIFIED")).append(',')
-              .append(cell("Unavailable")).append(',')
+              .append(cell(bookingsStr)).append(',')
               .append(cell(ratingStr)).append(',')
               .append(cell(reviewsStr)).append(',')
-              .append(cell("Unavailable")).append(',')
+              .append(cell(cancelStr)).append(',')
               .append(cell(String.valueOf(row.disputes().total()))).append(',')
               .append(cell(String.valueOf(row.disputes().underReview()))).append(',')
               .append(cell(String.valueOf(row.disputes().resolved()))).append("\r\n");
@@ -256,6 +265,27 @@ public class AdminProviderAnalyticsService {
             ratingCol = new RatingColumn(null, 0, false, "WP08 Reviews");
         }
 
+        // Bookings & Cancellation rate from WP05 BookingStatsFacade if present
+        MetricColumn bookingsCol;
+        MetricColumn cancellationCol;
+        if (bookingStatsFacade.isPresent()) {
+            try {
+                BookingUserStats stats = bookingStatsFacade.get().getUserStats(providerId);
+                bookingsCol = MetricColumn.available(stats.total(), "BookingStatsFacade");
+                double cancelRate = stats.total() > 0
+                        ? Math.round(((double) stats.cancelled() / stats.total() * 100.0) * 10.0) / 10.0
+                        : 0.0;
+                cancellationCol = MetricColumn.available(cancelRate, "BookingStatsFacade");
+            } catch (Exception e) {
+                log.debug("event=BOOKING_STATS_FETCH_FAILED providerId={}", providerId);
+                bookingsCol = MetricColumn.unavailable("WP05 Booking System");
+                cancellationCol = MetricColumn.unavailable("WP05 Booking System");
+            }
+        } else {
+            bookingsCol = MetricColumn.unavailable("WP05 Booking System");
+            cancellationCol = MetricColumn.unavailable("WP05 Booking System");
+        }
+
         // Real dispute counts from DisputeRepository
         DisputesColumn disputesCol = fetchDisputesForProvider(providerId);
 
@@ -265,9 +295,9 @@ public class AdminProviderAnalyticsService {
                 category,
                 joinedDate,
                 verified,
-                MetricColumn.unavailable("WP05 Booking System"),
+                bookingsCol,
                 ratingCol,
-                MetricColumn.unavailable("WP05 Booking System"),
+                cancellationCol,
                 disputesCol
         );
     }

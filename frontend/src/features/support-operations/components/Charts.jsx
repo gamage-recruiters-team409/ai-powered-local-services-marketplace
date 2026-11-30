@@ -110,6 +110,7 @@ export function HBars({ rows, summary }) {
       {rows.map((r, index) => {
         const fillTone = r.tone === 'danger' ? styles.hbarFill_danger : r.tone === 'dark' ? styles.hbarFill_dark : ''
         const pctTone = r.tone === 'danger' ? styles.hbarPct_danger : ''
+        const barWidth = (r.value || 0) > 0 ? Math.max(2, ((r.value || 0) / max) * 100) : 0
         return (
           <div key={r.label + index} className={styles.hbarRow}>
             <div className={styles.hbarTop}>
@@ -125,7 +126,7 @@ export function HBars({ rows, summary }) {
             <div className={styles.hbarTrack}>
               <div
                 className={`${styles.hbarFill} ${fillTone}`}
-                style={{ width: `${Math.max(2, ((r.value || 0) / max) * 100)}%` }}
+                style={{ width: `${barWidth}%` }}
               />
             </div>
           </div>
