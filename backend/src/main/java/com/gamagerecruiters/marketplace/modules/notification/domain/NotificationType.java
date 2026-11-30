@@ -1,8 +1,8 @@
 package com.gamagerecruiters.marketplace.modules.notification.domain;
 
 /**
- * This enum has 44 values. The first 37 values are the Team Lead-approved v1 list. The final
- * seven are additive WP08 events whose names are to be confirmed with the WP08 owner. Values may
+ * This enum has 45 values. The first 37 values are the Team Lead-approved v1 list. The final
+ * eight are additive: six WP08 events, ACCOUNT_WARNING, and CANCELLATION_WARNING. Values may
  * only be added, never renamed or removed once other modules use them.
  */
 public enum NotificationType {
@@ -20,5 +20,6 @@ public enum NotificationType {
     NEW_MESSAGE,
     SERVICE_COMPLETED_AWAITING_CONFIRMATION, COMPLETION_CONFIRMED, ISSUE_RAISED,
     NO_SHOW_REPORTED, REVIEW_RECEIVED, REVIEW_REPLY_POSTED,
-    ACCOUNT_WARNING
+    ACCOUNT_WARNING,
+    CANCELLATION_WARNING
 }

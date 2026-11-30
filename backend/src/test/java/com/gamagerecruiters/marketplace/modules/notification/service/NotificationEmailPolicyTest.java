@@ -26,12 +26,18 @@ class NotificationEmailPolicyTest {
                 NotificationType.DISPUTE_OUTCOME, NotificationType.VERIFICATION_APPROVED,
                 NotificationType.VERIFICATION_REJECTED,
                 NotificationType.VERIFICATION_RESUBMISSION_REQUESTED,
-                NotificationType.VERIFICATION_EXPIRED, NotificationType.ACCOUNT_WARNING);
+                NotificationType.VERIFICATION_EXPIRED, NotificationType.ACCOUNT_WARNING,
+                NotificationType.CANCELLATION_WARNING);
 
-        assertThat(expected).hasSize(24);
+        assertThat(expected).hasSize(25);
 
         for (NotificationType type : NotificationType.values()) {
             assertThat(NotificationEmailPolicy.allows(type)).isEqualTo(expected.contains(type));
         }
+    }
+
+    @Test
+    void warn2Email() {
+        assertThat(NotificationEmailPolicy.allows(NotificationType.CANCELLATION_WARNING)).isTrue();
     }
 }

@@ -31,6 +31,7 @@ public class NotificationTextBuilder {
             case ISSUE_RAISED -> "Issue raised"; case NO_SHOW_REPORTED -> "No-show reported";
             case REVIEW_RECEIVED -> "Review received"; case REVIEW_REPLY_POSTED -> "Review reply posted";
             case ACCOUNT_WARNING -> "Account warning";
+            case CANCELLATION_WARNING -> "Cancellation warning";
         };
         String message = switch (type) {
             case BOOKING_REQUEST_RECEIVED -> "You received a new booking request."; case BOOKING_WITHDRAWN -> "A booking request was withdrawn.";
@@ -55,6 +56,7 @@ public class NotificationTextBuilder {
             case ISSUE_RAISED -> "An issue was raised for your booking."; case NO_SHOW_REPORTED -> "A no-show was reported for your booking.";
             case REVIEW_RECEIVED -> "You received a new review."; case REVIEW_REPLY_POSTED -> "A reply to your review was posted.";
             case ACCOUNT_WARNING -> "A warning was recorded on your account.";
+            case CANCELLATION_WARNING -> "You have cancelled several bookings recently. Repeated cancellations can lead to penalties or limits on your account.";
         };
         return new NotificationText(title, message + details(data));
     }
