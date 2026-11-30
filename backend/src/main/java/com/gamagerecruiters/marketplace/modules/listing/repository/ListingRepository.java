@@ -8,6 +8,7 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.geo.Distance;
 import org.springframework.data.geo.Point;
 import org.springframework.data.mongodb.repository.MongoRepository;
+import org.springframework.data.mongodb.repository.Query;
 
 import com.gamagerecruiters.marketplace.modules.listing.domain.ListingStatus;
 import com.gamagerecruiters.marketplace.modules.listing.domain.ServiceListing;
@@ -53,4 +54,7 @@ public interface ListingRepository extends MongoRepository<ServiceListing, Strin
             Point location,
             Distance distance
     );
+
+    @Query("{ 'providerId': { $ne: ?0 }, $or: [ { 'images': { $regex: ?1, $options: 'i' } }, { 'coverImageUrl': { $regex: ?1, $options: 'i' } } ] }")
+    List<ServiceListing> findOtherProviderListingsWithMediaMatching(String providerId, String mediaUrlRegex);
 }

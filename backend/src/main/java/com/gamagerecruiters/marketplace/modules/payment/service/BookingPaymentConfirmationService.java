@@ -10,6 +10,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingParticipants;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingPaymentSnapshot;
 import com.gamagerecruiters.marketplace.modules.booking.service.BookingFacade;
@@ -121,6 +122,80 @@ public class BookingPaymentConfirmationService {
         } finally {
             // Restore the original request context even when booking
             // validation or confirmation fails.
+            SecurityContextHolder.setContext(previousContext);
+        }
+    }
+
+    /**
+     * Revalidates whether a verified payment belongs to an expired booking.
+     * This check must participate in the refund reservation transaction.
+     */
+    void requireExpiredBookingForRefund(Payment payment) {
+        requireExpiredBooking(
+                payment,
+                "Booking is not eligible for expired payment refund");
+    }
+
+    /**
+     * Verifies authoritative booking expiry before Checkout expiration
+     * or local payment failure finalization.
+     */
+    void requireExpiredBookingForCheckout(Payment payment) {
+        requireExpiredBooking(
+                payment,
+                "Booking is not eligible for checkout expiration");
+    }
+
+    /**
+     * Validates expired booking eligibility within a trusted transaction.
+     */
+    private void requireExpiredBooking(
+            Payment payment,
+            String ineligibleBookingMessage) {
+
+        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException(
+                    "Expired booking validation requires an active transaction");
+        }
+
+        Objects.requireNonNull(payment, "Payment is required");
+
+        String bookingId = requireText(payment.getBookingId(), "Booking ID");
+        String customerId = requireText(payment.getCustomerId(), "Customer ID");
+
+        SecurityContext previousContext = SecurityContextHolder.getContext();
+        Authentication authentication = previousContext.getAuthentication();
+
+        if (authentication != null
+                && !(authentication instanceof AnonymousAuthenticationToken)) {
+            throw new IllegalStateException(
+                    "Expired payment recovery requires a trusted system context");
+        }
+
+        try {
+            if (authentication instanceof AnonymousAuthenticationToken) {
+                SecurityContextHolder.setContext(
+                        SecurityContextHolder.createEmptyContext());
+            }
+
+            TrustedBookingSystemCall.run(
+                    TrustedBookingSystemCall.Purpose.PAYMENT_PROCESSING,
+                    () -> {
+                        BookingPaymentSnapshot snapshot =
+                                bookingFacade.getPaymentSnapshot(bookingId);
+
+                        validateFinancialSnapshot(
+                                payment, snapshot, bookingId, customerId);
+
+                        if (snapshot.status() != BookingStatus.EXPIRED) {
+                            throw new IllegalStateException(
+                                    ineligibleBookingMessage);
+                        }
+
+                        return Boolean.TRUE;
+                    });
+
+        } finally {
             SecurityContextHolder.setContext(previousContext);
         }
     }

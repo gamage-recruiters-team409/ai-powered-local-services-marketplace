@@ -6,6 +6,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -38,6 +39,7 @@ import com.gamagerecruiters.marketplace.modules.auth.service.UserInternalService
 import com.gamagerecruiters.marketplace.modules.verification.domain.VerificationDocumentStatus;
 import com.gamagerecruiters.marketplace.modules.verification.domain.VerificationDocumentType;
 import com.gamagerecruiters.marketplace.modules.verification.dto.VerificationDocumentResponse;
+import com.gamagerecruiters.marketplace.modules.verification.dto.VerificationDocumentAccessResponse;
 import com.gamagerecruiters.marketplace.modules.verification.service.VerificationDocumentService;
 
 @WebMvcTest(VerificationDocumentController.class)
@@ -326,6 +328,40 @@ class VerificationDocumentControllerTest {
                 any(),
                 any()
         );
+    }
+
+    @Test
+    @DisplayName("PROVIDER may remove only own document through authenticated API")
+    void providerCanRemoveOwnedDocument() throws Exception {
+        mockUser(PROVIDER_TOKEN, "provider-1", Role.PROVIDER);
+        mockMvc.perform(delete(BASE + "/document-1")
+                .header("Authorization", "Bearer " + PROVIDER_TOKEN))
+                .andExpect(status().isNoContent());
+        verify(verificationDocumentService).removeMyDocument("document-1");
+    }
+
+    @Test
+    @DisplayName("CUSTOMER cannot remove provider verification documents")
+    void customerCannotRemoveDocument() throws Exception {
+        mockUser(CUSTOMER_TOKEN, "customer-1", Role.CUSTOMER);
+        mockMvc.perform(delete(BASE + "/document-1")
+                .header("Authorization", "Bearer " + CUSTOMER_TOKEN))
+                .andExpect(status().isForbidden());
+        verify(verificationDocumentService, never()).removeMyDocument(any());
+    }
+
+    @Test
+    @DisplayName("PROVIDER may request short-lived access to own document")
+    void providerCanGetDocumentAccess() throws Exception {
+        mockUser(PROVIDER_TOKEN, "provider-1", Role.PROVIDER);
+        when(verificationDocumentService.getMyDocumentAccess("document-1"))
+                .thenReturn(new VerificationDocumentAccessResponse(
+                        "document-1", "identity.pdf", "pdf",
+                        "https://example.test/signed", Instant.now().plusSeconds(300)));
+        mockMvc.perform(get(BASE + "/document-1/access")
+                .header("Authorization", "Bearer " + PROVIDER_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.documentId").value("document-1"));
     }
 
     @Test

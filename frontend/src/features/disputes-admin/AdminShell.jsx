@@ -1,7 +1,8 @@
-import { Suspense, useCallback, useMemo, useState } from 'react'
+import { Suspense, useCallback, useContext, useMemo, useState } from 'react'
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom'
 
 import { AdminLayout } from '../../shared/layouts/admin'
+import { AuthContext } from '../auth/context/authContextValue'
 import { ACCESS_ERROR, hasAnyArea, resolveNavArea } from './access/accessRules'
 import { ACCESS_STATUS } from './access/accessContexts'
 import { useAdminAccess } from './access/useAdminAccess'
@@ -23,11 +24,20 @@ export function AdminShell() {
   const { pathname } = useLocation()
   const navigate = useNavigate()
   const [switchOpen, setSwitchOpen] = useState(false)
+  const authContext = useContext(AuthContext)
 
-  const logout = useCallback(() => {
-    endSession()
-    navigate(LOGIN_PATH, { replace: true })
-  }, [navigate])
+  const logout = useCallback(async () => {
+    try {
+      if (authContext?.logout) {
+        await authContext.logout()
+      }
+    } catch {
+      // Ignore logout errors and proceed to clear session
+    } finally {
+      endSession()
+      navigate(LOGIN_PATH, { replace: true })
+    }
+  }, [authContext, navigate])
 
   const navArea = resolveNavArea(access, pathname)
   const navSections = useMemo(() => (navArea ? buildNavSections(navArea) : []), [navArea])
