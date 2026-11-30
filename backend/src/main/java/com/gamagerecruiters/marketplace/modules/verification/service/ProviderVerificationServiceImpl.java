@@ -97,6 +97,11 @@ public class ProviderVerificationServiceImpl
         List<VerificationDocument> submissionDocuments =
                 resolveSubmissionDocuments(current, documents);
 
+        // Only a genuine ID (and business registration for BUSINESS providers)
+        // completes onboarding. This validates the final snapshot, including
+        // documents carried forward during expiry re-verification.
+        validateRequiredDocumentTypes(providerProfile, submissionDocuments);
+
         List<String> submittedDocumentIds = submissionDocuments.stream()
                 .map(VerificationDocument::getId)
                 .filter(id -> id != null && !id.isBlank())
@@ -154,6 +159,26 @@ public class ProviderVerificationServiceImpl
                         null,
                         null
                 ));
+    }
+
+    private void validateRequiredDocumentTypes(
+            ProviderProfile profile,
+            List<VerificationDocument> documents
+    ) {
+        boolean hasId = documents.stream().anyMatch(document ->
+                document.getDocumentType() == VerificationDocumentType.ID);
+        if (!hasId) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Upload an identity document before submitting verification");
+        }
+        if (profile.getProviderType() == com.gamagerecruiters.marketplace.modules.provider.domain.ProviderType.BUSINESS) {
+            boolean hasBusiness = documents.stream().anyMatch(document ->
+                    document.getDocumentType() == VerificationDocumentType.BUSINESS);
+            if (!hasBusiness) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "Upload business registration before submitting verification");
+            }
+        }
     }
 
     private void validateSubmission(
