@@ -86,6 +86,7 @@ public class BookingRequestServiceImpl implements BookingRequestService {
     private final BookingNotifier notifier;
     private final CancellationTracker cancellationTracker;
     private final CancellationPolicy cancellationPolicy;
+    private final CustomerBookingGuard customerBookingGuard;
 
     @Autowired
     public BookingRequestServiceImpl(BookingRepository bookingRepository, ListingService listingService,
@@ -94,12 +95,13 @@ public class BookingRequestServiceImpl implements BookingRequestService {
                                      BookingReferenceGenerator referenceGenerator,
                                      ObjectProvider<MongoTransactionManager> transactionManager,
                                      BookingNotifier notifier, CancellationTracker cancellationTracker,
-                                     CancellationPolicy cancellationPolicy,
+                                     CancellationPolicy cancellationPolicy, CustomerBookingGuard customerBookingGuard,
                                      @Value("${booking.creation.enabled:true}") boolean creationEnabled) {
         this(bookingRepository, listingService, providerVerification, slotService, providerBookingGuard,
                 referenceGenerator,
                 transactionTemplate(transactionManager.getIfAvailable()), notifier, cancellationTracker,
-                cancellationPolicy, creationEnabled, Clock.systemUTC(), DEFAULT_RETRY_DELAY_MILLIS);
+                cancellationPolicy, customerBookingGuard, creationEnabled, Clock.systemUTC(),
+                DEFAULT_RETRY_DELAY_MILLIS);
     }
 
     BookingRequestServiceImpl(BookingRepository bookingRepository, ListingService listingService,
@@ -107,7 +109,9 @@ public class BookingRequestServiceImpl implements BookingRequestService {
                               ProviderBookingGuard providerBookingGuard, BookingReferenceGenerator referenceGenerator,
                               TransactionOperations transactions, BookingNotifier notifier,
                               CancellationTracker cancellationTracker, CancellationPolicy cancellationPolicy,
-                              boolean creationEnabled, Clock clock, long retryDelayMillis) {
+                              CustomerBookingGuard customerBookingGuard, boolean creationEnabled, Clock clock,
+                              long retryDelayMillis) {
+        this.customerBookingGuard = customerBookingGuard;
         this.notifier = notifier;
         this.cancellationTracker = cancellationTracker;
         this.cancellationPolicy = cancellationPolicy;
@@ -121,6 +125,21 @@ public class BookingRequestServiceImpl implements BookingRequestService {
         this.creationEnabled = creationEnabled;
         this.clock = clock;
         this.retryDelayMillis = retryDelayMillis;
+    }
+
+    /** Before the creation transaction: the customer's guard document must exist (see {@link CustomerBookingGuard}). */
+    void ensureCustomerGuard(String customerId, Instant now) {
+        customerBookingGuard.ensureExists(customerId, now);
+    }
+
+    /**
+     * Inside the creation transaction (PR #73 review F1): claim the customer's guard, then check the cancellation
+     * limit on the transaction's snapshot. Concurrent requests of the same customer – also to different
+     * providers or a series – are serialised, so the pending-request limit cannot be exceeded.
+     */
+    void claimCustomerAndCheckLimit(String customerId, int newRequests, Instant now) {
+        customerBookingGuard.claim(customerId, now);
+        assertNotLimitedByCancellations(customerId, newRequests);
     }
 
     /**
@@ -158,6 +177,8 @@ public class BookingRequestServiceImpl implements BookingRequestService {
             throw new ApiException(HttpStatus.BAD_REQUEST, "SELF_BOOKING_NOT_ALLOWED",
                     "You cannot book your own service");
         }
+        // Early, friendly check; the authoritative one runs again inside the creation transaction
+        // (claimCustomerAndCheckLimit), serialised per customer.
         assertNotLimitedByCancellations(customerId, newRequests);
 
         // WP03: 404 when missing, 409 LISTING_NOT_BOOKABLE when not ACTIVE / hidden / inactive category.
@@ -211,6 +232,7 @@ public class BookingRequestServiceImpl implements BookingRequestService {
                                                  PriceSnapshotResponse listing) {
         int referenceCollisions = 0;
         providerBookingGuard.ensureExists(request.providerId(), Instant.now(clock));
+        ensureCustomerGuard(customerId, Instant.now(clock));
         for (int attempt = 1; attempt <= MAX_TRANSACTION_ATTEMPTS; attempt++) {
             Instant now = Instant.now(clock);
             Booking booking = newBooking(customerId, request, listing, now);
@@ -218,6 +240,7 @@ public class BookingRequestServiceImpl implements BookingRequestService {
             try {
                 return transactions.execute(status -> {
                     providerBookingGuard.claim(request.providerId(), now);
+                    claimCustomerAndCheckLimit(customerId, 1, now);
                     if (!slotService.isSlotAvailable(request.providerId(), request.slotStart(),
                             BookingDurationPolicy.toScheduledMinutes(listing.totalDurationMin()))) {
                         throw slotUnavailable();

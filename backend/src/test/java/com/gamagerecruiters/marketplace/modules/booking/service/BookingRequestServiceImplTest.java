@@ -3,6 +3,7 @@ package com.gamagerecruiters.marketplace.modules.booking.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
@@ -86,6 +87,9 @@ class BookingRequestServiceImplTest {
     @Mock
     private CancellationTracker cancellationTracker;
 
+    @Mock
+    private CustomerBookingGuard customerBookingGuard;
+
     private BookingRequestServiceImpl enabledService;
 
     @BeforeEach
@@ -96,7 +100,8 @@ class BookingRequestServiceImplTest {
     private BookingRequestServiceImpl service(boolean enabled, TransactionOperations transactions) {
         return new BookingRequestServiceImpl(bookingRepository, listingService, providerVerification, slotService,
                 providerBookingGuard, referenceGenerator, transactions, notifier, cancellationTracker,
-                new CancellationPolicy(30, 3, 5, 7, 1), enabled, Clock.fixed(NOW, ZoneOffset.UTC), 0);
+                new CancellationPolicy(30, 3, 5, 7, 1), customerBookingGuard, enabled, Clock.fixed(NOW, ZoneOffset.UTC),
+                0);
     }
 
     @AfterEach
@@ -266,6 +271,31 @@ class BookingRequestServiceImplTest {
     }
 
     @Test
+    @DisplayName("F1: the limit is checked again INSIDE the transaction after claiming the customer guard; "
+            + "a limit reached meanwhile → 409, nothing inserted")
+    void limitCheckedInsideTransaction() {
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        givenBookableListing();
+        when(referenceGenerator.next(NOW)).thenReturn("BK-1");
+        // Early check: not restricted yet; inside the transaction another cancellation/request has committed.
+        when(cancellationTracker.customerRestrictedUntil(CUSTOMER, NOW)).thenReturn(Optional.empty(),
+                Optional.of(Instant.parse("2026-11-25T04:30:00Z")));
+        when(bookingRepository.countByCustomerIdAndStatus(CUSTOMER, BookingStatus.PENDING_PROVIDER)).thenReturn(1L);
+
+        assertThatThrownBy(() -> enabledService.createBookingRequest(request(PROVIDER)))
+                .satisfies(e -> assertThat(((ApiException) e).getErrorCode()).isEqualTo("BOOKING_LIMIT_REACHED"));
+
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(customerBookingGuard, providerBookingGuard,
+                cancellationTracker);
+        order.verify(customerBookingGuard).ensureExists(CUSTOMER, NOW);
+        order.verify(providerBookingGuard).claim(PROVIDER, NOW);
+        order.verify(customerBookingGuard).claim(CUSTOMER, NOW);
+        order.verify(cancellationTracker).customerRestrictedUntil(CUSTOMER, NOW);
+        verify(bookingRepository, never()).insert(any(Booking.class));
+        verify(slotService, never()).isSlotAvailable(any(), any(), anyInt());
+    }
+
+    @Test
     @DisplayName("Not restricted → the pending count is not even read")
     void notRestricted() {
         loginAs(CUSTOMER, Role.CUSTOMER);
@@ -276,7 +306,8 @@ class BookingRequestServiceImplTest {
 
         enabledService.createBookingRequest(request(PROVIDER));
 
-        verify(cancellationTracker).customerRestrictedUntil(CUSTOMER, NOW);
+        // Checked twice: the early check and the authoritative one inside the transaction (PR #73 review F1).
+        verify(cancellationTracker, times(2)).customerRestrictedUntil(CUSTOMER, NOW);
         verify(bookingRepository, never()).countByCustomerIdAndStatus(any(), any());
     }
 

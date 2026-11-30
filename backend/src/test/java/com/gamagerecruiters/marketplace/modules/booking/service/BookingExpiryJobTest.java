@@ -40,8 +40,11 @@ class BookingExpiryJobTest {
     @Mock
     private BookingNotifier notifier;
 
+    @Mock
+    private SeriesNotificationLedger seriesLedger;
+
     private BookingExpiryJob job(boolean enabled) {
-        return new BookingExpiryJob(bookingRepository, new BookingPaymentPolicy(15, 15), notifier,
+        return new BookingExpiryJob(bookingRepository, new BookingPaymentPolicy(15, 15), notifier, seriesLedger,
                 Clock.fixed(NOW, ZoneOffset.UTC), enabled);
     }
 
@@ -87,6 +90,9 @@ class BookingExpiryJobTest {
         when(bookingRepository.findTop100ByStatusAndResponseDeadlineBeforeOrderByResponseDeadlineAsc(
                 BookingStatus.PENDING_PROVIDER, NOW)).thenReturn(List.of(first, second, single));
         when(bookingRepository.save(any(Booking.class))).thenAnswer(inv -> inv.getArgument(0));
+        // The stable series mark: only the first visit's call changes it.
+        when(seriesLedger.markOnce("series-1", SeriesNotificationLedger.Event.REQUEST_EXPIRED, NOW))
+                .thenReturn(true, false);
 
         BookingExpiryJob.Result result = job(true).run();
 
@@ -95,6 +101,22 @@ class BookingExpiryJobTest {
         verify(notifier).requestExpired(first);
         verify(notifier, never()).requestExpired(second);
         verify(notifier).requestExpired(single);
+        verify(seriesLedger, never()).markOnce(eq("b-3"), any(), any());
+    }
+
+    @Test
+    @DisplayName("F2: series already notified in an EARLIER run → its later visit expires without a second notification")
+    void seriesNotifiedInEarlierRun() {
+        Booking late = booking("b-9", BookingStatus.AWAITING_PAYMENT);
+        late.setSeriesId("series-2");
+        when(bookingRepository.findTop100ByStatusAndPaymentDueAtBeforeOrderByPaymentDueAtAsc(
+                BookingStatus.AWAITING_PAYMENT, NOW.minusSeconds(15 * 60))).thenReturn(List.of(late));
+        when(bookingRepository.save(any(Booking.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(seriesLedger.markOnce("series-2", SeriesNotificationLedger.Event.PAYMENT_EXPIRED, NOW)).thenReturn(false);
+
+        assertThat(job(true).run().paymentsExpired()).isEqualTo(1);
+        assertThat(late.getStatus()).isEqualTo(BookingStatus.EXPIRED);
+        verifyNoInteractions(notifier);
     }
 
     @Test

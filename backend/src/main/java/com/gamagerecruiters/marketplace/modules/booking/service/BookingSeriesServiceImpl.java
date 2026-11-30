@@ -212,11 +212,14 @@ public class BookingSeriesServiceImpl implements BookingSeriesService {
         int duration = BookingDurationPolicy.toScheduledMinutes(listing.totalDurationMin());
         int referenceCollisions = 0;
         providerBookingGuard.ensureExists(request.providerId(), now());
+        requestService.ensureCustomerGuard(customerId, now());
         for (int attempt = 1; attempt <= BookingRequestServiceImpl.MAX_TRANSACTION_ATTEMPTS; attempt++) {
             Instant now = now();
             try {
                 return requestService.transactions().execute(status -> {
                     providerBookingGuard.claim(request.providerId(), now);
+                    // Customer-level limit inside the same transaction, counting every visit (PR #73 review F1).
+                    requestService.claimCustomerAndCheckLimit(customerId, starts.size(), now);
                     for (int i = 0; i < starts.size(); i++) {
                         if (!slotService.isSlotAvailable(request.providerId(), starts.get(i), duration)) {
                             throw new ResourceConflictException("SERIES_SLOT_UNAVAILABLE", "Visit " + (i + 1)

@@ -95,6 +95,9 @@ class BookingSeriesServiceImplTest {
     @Mock
     private MongoTemplate mongoTemplate;
 
+    @Mock
+    private CustomerBookingGuard customerBookingGuard;
+
     private BookingSeriesServiceImpl service;
 
     @BeforeEach
@@ -103,7 +106,7 @@ class BookingSeriesServiceImplTest {
         BookingRequestServiceImpl requestService = new BookingRequestServiceImpl(bookingRepository, listingService,
                 providerVerification, slotService, providerBookingGuard, referenceGenerator,
                 TransactionOperations.withoutTransaction(), notifier, cancellationTracker,
-                new CancellationPolicy(30, 3, 5, 7, 1), true, clock, 0);
+                new CancellationPolicy(30, 3, 5, 7, 1), customerBookingGuard, true, clock, 0);
         service = new BookingSeriesServiceImpl(requestService, bookingRepository, mongoTemplate, slotService,
                 providerBookingGuard, referenceGenerator, providerVerification, new BookingPaymentPolicy(1440, 15),
                 new SeriesPolicy(8, 3), notifier, cancellationTracker, new CancellationPolicy(30, 3, 5, 7, 1), clock);
@@ -274,6 +277,25 @@ class BookingSeriesServiceImplTest {
 
         assertThat(response.firstSlotStart()).isEqualTo(FIRST);
         assertThat(response.visits()).extracting(v -> v.slotStart()).containsExactlyElementsOf(weekly(3));
+    }
+
+    @Test
+    @DisplayName("F1: series limit re-checked INSIDE the transaction after the customer guard; reached meanwhile → 409, nothing saved")
+    void seriesLimitCheckedInsideTransaction() {
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        givenBookableListing();
+        when(cancellationTracker.customerRestrictedUntil(CUSTOMER, NOW)).thenReturn(java.util.Optional.empty(),
+                java.util.Optional.of(NOW.plus(Duration.ofDays(3))));
+        when(bookingRepository.countByCustomerIdAndStatus(CUSTOMER, BookingStatus.PENDING_PROVIDER)).thenReturn(0L);
+
+        assertThatThrownBy(() -> service.create(create(weekly(2))))
+                .satisfies(e -> assertCode(e, "BOOKING_LIMIT_REACHED"));
+        InOrder order = inOrder(customerBookingGuard, providerBookingGuard);
+        order.verify(customerBookingGuard).ensureExists(CUSTOMER, NOW);
+        order.verify(providerBookingGuard).claim(PROVIDER, NOW);
+        order.verify(customerBookingGuard).claim(CUSTOMER, NOW);
+        verifyNoInteractions(mongoTemplate);
+        verify(bookingRepository, never()).insert(any(Booking.class));
     }
 
     @Test

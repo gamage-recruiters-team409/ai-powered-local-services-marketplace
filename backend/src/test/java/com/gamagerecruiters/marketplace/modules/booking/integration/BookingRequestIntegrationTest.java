@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.when;
 
@@ -617,6 +618,140 @@ class BookingRequestIntegrationTest {
         loginAs("customer-after");
         assertThat(bookingRequestService.createBookingRequest(request(starts.get(1))).status())
                 .isEqualTo(BookingStatus.PENDING_PROVIDER);
+    }
+
+    // ---------- PR #73 review F1: customer limit under concurrent creation ----------
+
+    private static final String PROVIDER_2 = "provider-r2";
+
+    private void insertCancellations(String customer, int count) {
+        Instant now = Instant.now();
+        for (int i = 0; i < count; i++) {
+            Booking cancelled = new Booking();
+            cancelled.setRef("BK-F1-" + customer + "-" + i);
+            cancelled.setCustomerId(customer);
+            cancelled.setProviderId("other-provider");
+            cancelled.setListingId("listing-x");
+            cancelled.setSlotStart(now.plus(Duration.ofDays(3)));
+            cancelled.setSlotEnd(now.plus(Duration.ofDays(3)).plus(Duration.ofHours(1)));
+            cancelled.setDurationMinutes(60);
+            cancelled.setStatus(BookingStatus.CANCELLED_BY_CUSTOMER);
+            cancelled.setCreatedAt(now.minus(Duration.ofDays(3)));
+            cancelled.setTimeline(new ArrayList<>(List.of(new BookingStatusChange(BookingStatus.PENDING_PROVIDER,
+                    BookingStatus.CANCELLED_BY_CUSTOMER, now.minus(Duration.ofHours(10 - i)), customer, "test"))));
+            mongoTemplate.insert(cancelled);
+        }
+    }
+
+    @Test
+    @DisplayName("Real MongoDB (F1): a restricted customer sends 8 simultaneous requests to 2 providers → exactly 1 "
+            + "pending request stored, the rest refused, no partial writes")
+    void restrictedCustomerConcurrentRequests() throws Exception {
+        String customer = "customer-restricted";
+        insertCancellations(customer, 5);
+        // A second provider with its own listing, so the provider guard does NOT serialise the requests.
+        List<WeeklyHoursRequest> week = new ArrayList<>();
+        for (DayOfWeek day : DayOfWeek.values()) {
+            week.add(new WeeklyHoursRequest(day, true, "08:00", "20:00"));
+        }
+        availabilityService.updateAvailability(PROVIDER_2, new UpdateAvailabilityRequest(week, 30));
+        when(listingService.getListingPriceSnapshot(eq("listing-2"), anyList())).thenReturn(new PriceSnapshotResponse(
+                "listing-2", PROVIDER_2, "cat-1", "Garden Care", PricingModel.FIXED, new BigDecimal("4000.00"), 60,
+                new BigDecimal("0.10"), List.of(), new BigDecimal("4000.00"), 60, Instant.now()));
+        when(providerVerification.isApprovedProvider(PROVIDER_2)).thenReturn(true);
+
+        int parallel = 8;
+        ExecutorService executor = Executors.newFixedThreadPool(parallel);
+        CountDownLatch ready = new CountDownLatch(parallel);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<String>> results = new ArrayList<>();
+        try {
+            for (int i = 0; i < parallel; i++) {
+                boolean second = i % 2 == 1;
+                // Different providers and different, non-overlapping times.
+                Instant slot = daysAheadAt(30 + i, "10:00");
+                CreateBookingRequest body = second
+                        ? new CreateBookingRequest(PROVIDER_2, "listing-2", slot, List.of(),
+                                new BookingAddressRequest("12 Temple Road", null, "Nugegoda", "Colombo", "10250"), null)
+                        : request(slot);
+                results.add(executor.submit(() -> {
+                    loginAs(customer);
+                    ready.countDown();
+                    start.await();
+                    try {
+                        bookingRequestService.createBookingRequest(body);
+                        return "CREATED";
+                    } catch (ApiException e) {
+                        return e.getErrorCode();
+                    } finally {
+                        SecurityContextHolder.clearContext();
+                    }
+                }));
+            }
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+
+            List<String> outcomes = new ArrayList<>();
+            for (Future<String> result : results) {
+                outcomes.add(result.get(60, TimeUnit.SECONDS));
+            }
+            long pending = mongoTemplate.count(Query.query(Criteria.where("customerId").is(customer)
+                    .and("status").is(BookingStatus.PENDING_PROVIDER)), Booking.class);
+            log.info("Restricted customer, simultaneous requests: outcomes={}, pending stored={}", outcomes, pending);
+
+            assertThat(pending).isEqualTo(1);
+            assertThat(outcomes).filteredOn("CREATED"::equals).hasSize(1);
+            assertThat(outcomes).filteredOn(o -> !"CREATED".equals(o))
+                    .allMatch(o -> o.equals("BOOKING_LIMIT_REACHED") || o.equals("BOOKING_BUSY"));
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("Real MongoDB (F1): a restricted customer's series and single request at the same moment → never more "
+            + "than the 1 allowed pending request")
+    void restrictedCustomerSeriesAndSingleAtOnce() throws Exception {
+        String customer = "customer-restricted-2";
+        insertCancellations(customer, 5);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            Future<String> series = executor.submit(() -> {
+                loginAs(customer);
+                ready.countDown();
+                start.await();
+                try {
+                    seriesService.create(seriesRequest(List.of(daysAheadAt(40, "10:00"), daysAheadAt(47, "10:00"))));
+                    return "CREATED";
+                } catch (ApiException e) {
+                    return e.getErrorCode();
+                } finally {
+                    SecurityContextHolder.clearContext();
+                }
+            });
+            Future<String> single = executor.submit(() -> {
+                ready.countDown();
+                start.await();
+                return attempt(customer, daysAheadAt(41, "10:00"));
+            });
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+
+            String seriesOutcome = series.get(60, TimeUnit.SECONDS);
+            String singleOutcome = single.get(60, TimeUnit.SECONDS);
+            long pending = mongoTemplate.count(Query.query(Criteria.where("customerId").is(customer)
+                    .and("status").is(BookingStatus.PENDING_PROVIDER)), Booking.class);
+
+            // A 2-visit series never fits the limit of 1; the single request may.
+            assertThat(seriesOutcome).isEqualTo("BOOKING_LIMIT_REACHED");
+            assertThat(pending).isLessThanOrEqualTo(1);
+            assertThat(mongoTemplate.count(new Query(), BookingSeries.class)).isZero();
+            assertThat(singleOutcome).isIn("CREATED", "BOOKING_LIMIT_REACHED", "BOOKING_BUSY");
+        } finally {
+            executor.shutdownNow();
+        }
     }
 
     private String attempt(String customer, Instant slot) {
