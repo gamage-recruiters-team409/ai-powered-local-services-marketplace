@@ -323,6 +323,42 @@ class ProviderVerificationServiceImplTest {
                 .submitIfUnchanged(any(), anyLong(), any(), any());
     }
 
+    @Test
+    void submitMyVerificationRequiresIdentityDocument() {
+        stubCurrentProvider();
+        when(verificationAtomicUpdates.ensureVerificationRecord(
+                eq(PROVIDER_ID), any(Instant.class)))
+                .thenReturn(verification(ProviderVerificationStatus.NOT_SUBMITTED, null, 1L));
+        VerificationDocument certificate = document("cert-only", Instant.now());
+        certificate.setDocumentType(com.gamagerecruiters.marketplace.modules.verification.domain.VerificationDocumentType.CERTIFICATE);
+        when(verificationDocumentRepository.findAllByProviderIdOrderByUploadedAtDesc(PROVIDER_ID))
+                .thenReturn(List.of(certificate));
+        ResponseStatusException exception = assertThrows(ResponseStatusException.class,
+                () -> service.submitMyVerification());
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatusCode());
+        verify(verificationAtomicUpdates, never())
+                .submitIfUnchanged(any(), anyLong(), any(), any());
+    }
+
+    @Test
+    void businessVerificationAlsoRequiresBusinessRegistration() {
+        ProviderProfile profile = new ProviderProfile();
+        profile.setId(PROVIDER_ID);
+        profile.setUserId(USER_ID);
+        profile.setProviderType(com.gamagerecruiters.marketplace.modules.provider.domain.ProviderType.BUSINESS);
+        when(providerProfileRepository.findByUserId(USER_ID)).thenReturn(Optional.of(profile));
+        when(verificationAtomicUpdates.ensureVerificationRecord(
+                eq(PROVIDER_ID), any(Instant.class)))
+                .thenReturn(verification(ProviderVerificationStatus.NOT_SUBMITTED, null, 1L));
+        when(verificationDocumentRepository.findAllByProviderIdOrderByUploadedAtDesc(PROVIDER_ID))
+                .thenReturn(List.of(document("id-only", Instant.now())));
+        ResponseStatusException exception = assertThrows(ResponseStatusException.class,
+                () -> service.submitMyVerification());
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatusCode());
+        verify(verificationAtomicUpdates, never())
+                .submitIfUnchanged(any(), anyLong(), any(), any());
+    }
+
     private void stubCurrentProvider() {
         ProviderProfile profile = new ProviderProfile();
         profile.setId(PROVIDER_ID);
@@ -354,6 +390,7 @@ class ProviderVerificationServiceImplTest {
         VerificationDocument document = new VerificationDocument();
         document.setId(id);
         document.setProviderId(PROVIDER_ID);
+        document.setDocumentType(com.gamagerecruiters.marketplace.modules.verification.domain.VerificationDocumentType.ID);
         document.setUploadedAt(uploadedAt);
         return document;
     }
