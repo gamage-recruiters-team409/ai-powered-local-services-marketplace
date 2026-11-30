@@ -77,8 +77,7 @@ public class VerificationReviewQueueService {
                 : findProviderEmail(profile.getUserId());
 
         long documentCount = verificationDocumentRepository
-                .findAllByProviderIdOrderByUploadedAtDesc(providerId)
-                .size();
+                .countByProviderId(providerId);
 
         return new AdminVerificationReviewQueueItemResponse(
                 providerId,

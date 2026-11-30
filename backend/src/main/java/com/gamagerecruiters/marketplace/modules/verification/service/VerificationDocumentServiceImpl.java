@@ -306,13 +306,32 @@ public class VerificationDocumentServiceImpl
                         "Document removal reservation expired. Please retry"
                 );
             }
-            verificationFileStorageService.delete(document.getStorageKey());
+            // F1: Delete the provider-scoped MongoDB record BEFORE the private
+            // Cloudinary asset. If MongoDB fails, the stored document remains
+            // intact, so the provider never sees a valid record pointing to
+            // a file that was already destroyed.
             long deleted = verificationDocumentRepository.deleteByIdAndProviderId(
                     documentId, providerId
             );
             if (deleted != 1L) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT,
                         "Document changed during removal. Refresh and retry"
+                );
+            }
+
+            // MongoDB removal is complete. A Cloudinary outage can leave an
+            // orphaned PRIVATE asset (requiring cleanup), but cannot leave a
+            // broken record in verification evidence or future submissions.
+            try {
+                verificationFileStorageService.delete(document.getStorageKey());
+            } catch (RuntimeException cleanupFailure) {
+                LOGGER.error(
+                        "Private verification file cleanup failed after database deletion. "
+                                + "Manual cleanup required for storage key {} (provider {}, document {})",
+                        document.getStorageKey(),
+                        providerId,
+                        documentId,
+                        cleanupFailure
                 );
             }
         } catch (RuntimeException exception) {

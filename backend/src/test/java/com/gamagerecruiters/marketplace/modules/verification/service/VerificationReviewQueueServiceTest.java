@@ -28,7 +28,6 @@ import com.gamagerecruiters.marketplace.modules.provider.domain.ProviderType;
 import com.gamagerecruiters.marketplace.modules.provider.repository.ProviderProfileRepository;
 import com.gamagerecruiters.marketplace.modules.verification.domain.ProviderVerification;
 import com.gamagerecruiters.marketplace.modules.verification.domain.ProviderVerificationStatus;
-import com.gamagerecruiters.marketplace.modules.verification.domain.VerificationDocument;
 import com.gamagerecruiters.marketplace.modules.verification.dto.AdminVerificationReviewQueueItemResponse;
 import com.gamagerecruiters.marketplace.modules.verification.repository.ProviderVerificationRepository;
 import com.gamagerecruiters.marketplace.modules.verification.repository.VerificationDocumentRepository;
@@ -99,10 +98,6 @@ class VerificationReviewQueueServiceTest {
                     );
                 });
 
-        when(verificationDocumentRepository
-                .findAllByProviderIdOrderByUploadedAtDesc(anyString()))
-                .thenReturn(List.of());
-
         List<AdminVerificationReviewQueueItemResponse> result =
                 service.getReviewQueue();
 
@@ -157,12 +152,8 @@ class VerificationReviewQueueServiceTest {
                         UserStatus.ACTIVE
                 ));
 
-        when(verificationDocumentRepository
-                .findAllByProviderIdOrderByUploadedAtDesc("provider-1"))
-                .thenReturn(List.of(
-                        new VerificationDocument(),
-                        new VerificationDocument()
-                ));
+        when(verificationDocumentRepository.countByProviderId("provider-1"))
+                .thenReturn(2L);
 
         AdminVerificationReviewQueueItemResponse result =
                 service.getReviewQueue().get(0);
@@ -176,6 +167,7 @@ class VerificationReviewQueueServiceTest {
                 result.categoryIds()
         );
         assertEquals(2, result.documentCount());
+        verify(verificationDocumentRepository).countByProviderId("provider-1");
     }
 
     @Test
@@ -191,10 +183,6 @@ class VerificationReviewQueueServiceTest {
 
         when(providerProfileRepository.findById("provider-1"))
                 .thenReturn(Optional.empty());
-
-        when(verificationDocumentRepository
-                .findAllByProviderIdOrderByUploadedAtDesc("provider-1"))
-                .thenReturn(List.of());
 
         AdminVerificationReviewQueueItemResponse result =
                 service.getReviewQueue().get(0);

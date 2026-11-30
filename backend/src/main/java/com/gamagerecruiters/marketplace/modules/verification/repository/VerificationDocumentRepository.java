@@ -16,6 +16,9 @@ public interface VerificationDocumentRepository
             String providerId
     );
 
+    /** Efficient count for the read-only Admin verification queue. */
+    long countByProviderId(String providerId);
+
     Optional<VerificationDocument> findByIdAndProviderId(
             String id,
             String providerId

@@ -7,7 +7,6 @@ import {
   getMyProviderProfile,
   getMyProviderVerificationStatus,
   getMyVerificationDocuments,
-  getMyVerificationDocumentAccess,
   removeMyVerificationDocument,
   submitMyProviderVerification,
   uploadMyVerificationDocument,
@@ -29,6 +28,7 @@ import {
   sortUploadedDocuments,
   verificationUploadCutoff,
 } from '../services/providerVerificationUiUtils'
+import useProviderDocumentPreview from '../hooks/useProviderDocumentPreview'
 import ProviderVerificationStatusPanel from '../components/ProviderVerificationStatusPanel'
 import ProviderFeatureIcon from '../components/ProviderFeatureIcon'
 import styles from '../providerVerificationDocuments.module.css'
@@ -298,10 +298,14 @@ export default function ProviderVerificationDocumentsPage() {
   const [additionalCertificate, setAdditionalCertificate] = useState(false)
   const [removeCandidate, setRemoveCandidate] = useState(null)
   const [removing, setRemoving] = useState(false)
-  const [previewDocument, setPreviewDocument] = useState(null)
-  const [previewAccess, setPreviewAccess] = useState(null)
-  const [previewError, setPreviewError] = useState('')
-  const [previewLoading, setPreviewLoading] = useState(false)
+  const {
+    previewDocument,
+    previewAccess,
+    previewError,
+    previewLoading,
+    viewDocument,
+    closePreview,
+  } = useProviderDocumentPreview()
   const [issueDate, setIssueDate] = useState('')
   const [expiryDate, setExpiryDate] = useState('')
   const [uploadError, setUploadError] = useState('')
@@ -372,22 +376,6 @@ export default function ProviderVerificationDocumentsPage() {
     const uploaded = Date.parse(document.uploadedAt || '')
     const cutoff = Date.parse(previousDocumentsCutoff)
     return Number.isFinite(uploaded) && Number.isFinite(cutoff) && uploaded > cutoff
-  }
-
-  async function viewDocument(document) {
-    if (!document?.id) return
-    setPreviewDocument(document)
-    setPreviewAccess(null)
-    setPreviewError('')
-    setPreviewLoading(true)
-    try {
-      const access = await getMyVerificationDocumentAccess(document.id)
-      setPreviewAccess(access)
-    } catch (failure) {
-      setPreviewError(failure.message || 'Unable to open this verification document.')
-    } finally {
-      setPreviewLoading(false)
-    }
   }
 
   async function removeDocument() {
@@ -742,11 +730,7 @@ export default function ProviderVerificationDocumentsPage() {
         previewAccess={previewAccess}
         loading={previewLoading}
         error={previewError}
-        onClose={() => {
-          setPreviewDocument(null)
-          setPreviewAccess(null)
-          setPreviewError('')
-        }}
+        onClose={closePreview}
       />
       <Modal
         isOpen={Boolean(removeCandidate)}
