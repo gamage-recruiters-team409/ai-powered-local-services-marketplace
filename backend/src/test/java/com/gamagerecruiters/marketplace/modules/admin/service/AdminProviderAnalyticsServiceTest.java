@@ -146,4 +146,39 @@ class AdminProviderAnalyticsServiceTest {
         // Formula injection in category is escaped with single quote
         assertThat(csv).contains("'@Dangerous");
     }
+
+    @Test
+    @DisplayName("F6: Category filter with no matches returns empty directory, not unrelated providers from User fallback")
+    void categoryFilterWithNoMatchesReturnsEmpty() {
+        // No ProviderProfiles match the category filter
+        when(mongoTemplate.count(any(Query.class), eq(ProviderProfile.class))).thenReturn(0L);
+        when(mongoTemplate.find(any(Query.class), eq(ProviderProfile.class))).thenReturn(List.of());
+
+        // The User collection has providers but the fallback should NOT be triggered with category filter
+        AdminProviderAnalyticsResponse response = service.getAnalytics("30d", "Plumbing", null, 0, 20);
+
+        assertThat(response.providerDirectory().rows()).isEmpty();
+        assertThat(response.providerDirectory().totalElements()).isEqualTo(0L);
+    }
+
+    @Test
+    @DisplayName("F6: Provider with no categoryIds gets null category, not fake 'General Services'")
+    void providerWithNoCategoryIdsGetsNull() {
+        ProviderProfile profile = new ProviderProfile();
+        profile.setUserId("prov-no-cat");
+        profile.setDisplayName("No Category Provider");
+        profile.setCategoryIds(List.of()); // empty
+
+        when(mongoTemplate.count(any(Query.class), eq(ProviderProfile.class))).thenReturn(1L);
+        when(mongoTemplate.find(any(Query.class), eq(ProviderProfile.class))).thenReturn(List.of(profile));
+        when(verificationFacade.isApprovedProvider(any())).thenReturn(false);
+        when(ratingFacade.getProviderRating(any())).thenReturn(new RatingAggregate("prov-no-cat", 0.0, 0L));
+        when(mongoTemplate.count(any(Query.class), eq(Dispute.class))).thenReturn(0L);
+
+        AdminProviderAnalyticsResponse response = service.getAnalytics("30d", null, null, 0, 20);
+
+        assertThat(response.providerDirectory().rows()).hasSize(1);
+        // Category should be null, NOT "General Services"
+        assertThat(response.providerDirectory().rows().get(0).category()).isNull();
+    }
 }

@@ -56,17 +56,12 @@ public class AdminAuditLogController {
                     .contentType(CSV_MEDIA_TYPE)
                     .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + export.filename() + "\"")
                     .header("X-Export-Rows", String.valueOf(export.rows()))
+                    .header("X-Export-Truncated", String.valueOf(export.rows() >= 5000))
                     .body(export.bytes());
         }
 
-        AdminPageResponse<AdminAuditLogResponse> response;
-        if (callerRole == Role.ADMIN || search != null) {
-            response = auditLogService.search(
-                    callerRole, actorId, targetUserId, action, search, from, to, page, size);
-        } else {
-            response = auditLogService.search(
-                    actorId, targetUserId, action, from, to, page, size);
-        }
+        AdminPageResponse<AdminAuditLogResponse> response = auditLogService.search(
+                callerRole, actorId, targetUserId, action, search, from, to, page, size);
         return ResponseEntity.ok(response);
     }
 
@@ -87,6 +82,7 @@ public class AdminAuditLogController {
                 .contentType(CSV_MEDIA_TYPE)
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + export.filename() + "\"")
                 .header("X-Export-Rows", String.valueOf(export.rows()))
+                .header("X-Export-Truncated", String.valueOf(export.rows() >= 5000))
                 .body(export.bytes());
     }
 }

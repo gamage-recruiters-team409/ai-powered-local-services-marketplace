@@ -199,16 +199,12 @@ public class AdminProviderAnalyticsService {
 
         List<ProviderProfile> profiles = mongoTemplate.find(query, ProviderProfile.class);
 
-        // Fallback: if no ProviderProfiles found in collection, fallback to querying Users with Role.PROVIDER
-        if (profiles.isEmpty() && totalElements == 0) {
+        // F6 fix: Only fall back to User collection when NO filters (category/search) are applied.
+        // When filters are active, an empty result means no providers match — don't bypass the filter.
+        boolean hasFilters = (category != null && !category.isBlank() && !"all".equalsIgnoreCase(category.strip()))
+                || (search != null && !search.isBlank());
+        if (profiles.isEmpty() && totalElements == 0 && !hasFilters) {
             Query userQuery = Query.query(Criteria.where("role").is(Role.PROVIDER));
-            if (search != null && !search.isBlank()) {
-                String sanitized = Pattern.quote(search.strip());
-                userQuery.addCriteria(new Criteria().orOperator(
-                        Criteria.where("fullName").regex(sanitized, "i"),
-                        Criteria.where("_id").regex(sanitized, "i")
-                ));
-            }
             totalElements = mongoTemplate.count(userQuery, User.class);
             userQuery.with(Sort.by(Sort.Direction.DESC, "createdAt", "_id"))
                     .skip((long) page * size)
@@ -216,7 +212,7 @@ public class AdminProviderAnalyticsService {
             List<User> providerUsers = mongoTemplate.find(userQuery, User.class);
 
             List<ProviderRow> rows = providerUsers.stream()
-                    .map(u -> buildRow(u.getId(), u.getName(), "General Services", u.getCreatedAt()))
+                    .map(u -> buildRow(u.getId(), u.getName(), null, u.getCreatedAt()))
                     .toList();
             int totalPages = Math.max(1, (int) Math.ceil((double) totalElements / size));
             return new ProviderDirectorySection(rows, page, size, totalElements, totalPages);
@@ -231,7 +227,7 @@ public class AdminProviderAnalyticsService {
             }
             String categoryStr = (profile.getCategoryIds() != null && !profile.getCategoryIds().isEmpty())
                     ? profile.getCategoryIds().get(0)
-                    : "General Services";
+                    : null;
             Instant joinedDate = extractInstant(profile.getCreatedAt());
 
             rows.add(buildRow(providerId, name, categoryStr, joinedDate));

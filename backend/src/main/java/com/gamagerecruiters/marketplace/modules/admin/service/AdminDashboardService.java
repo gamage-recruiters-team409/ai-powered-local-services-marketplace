@@ -59,15 +59,15 @@ public class AdminDashboardService {
 
     @Autowired
     public AdminDashboardService(MongoTemplate mongoTemplate,
-                                 Optional<OperationsDashboardService> operationsDashboardService,
-                                 Optional<UserDirectoryPort> userDirectory) {
+            Optional<OperationsDashboardService> operationsDashboardService,
+            Optional<UserDirectoryPort> userDirectory) {
         this(mongoTemplate, operationsDashboardService, userDirectory, Clock.system(COLOMBO_ZONE));
     }
 
     public AdminDashboardService(MongoTemplate mongoTemplate,
-                                 Optional<OperationsDashboardService> operationsDashboardService,
-                                 Optional<UserDirectoryPort> userDirectory,
-                                 Clock clock) {
+            Optional<OperationsDashboardService> operationsDashboardService,
+            Optional<UserDirectoryPort> userDirectory,
+            Clock clock) {
         this.mongoTemplate = mongoTemplate;
         this.operationsDashboardService = operationsDashboardService;
         this.userDirectory = userDirectory;
@@ -84,20 +84,17 @@ public class AdminDashboardService {
         List<Dispute> openDisputesList = mongoTemplate.find(
                 Query.query(new Criteria().andOperator(
                         Criteria.where("bookingSyncState").ne(BookingSyncState.PENDING),
-                        Criteria.where("status").in(DisputeStatus.UNDER_REVIEW, DisputeStatus.AWAITING_RESPONSE, DisputeStatus.APPEALED)
-                )),
-                Dispute.class
-        );
+                        Criteria.where("status").in(DisputeStatus.UNDER_REVIEW, DisputeStatus.AWAITING_RESPONSE,
+                                DisputeStatus.APPEALED))),
+                Dispute.class);
 
         long openCount = openDisputesList.size();
         long highPriorityCount = openDisputesList.stream().filter(d -> isHighPriority(d, now)).count();
         long deltaToday = mongoTemplate.count(
                 Query.query(new Criteria().andOperator(
                         Criteria.where("bookingSyncState").ne(BookingSyncState.PENDING),
-                        Criteria.where("createdAt").gte(startOfToday)
-                )),
-                Dispute.class
-        );
+                        Criteria.where("createdAt").gte(startOfToday))),
+                Dispute.class);
 
         Map<String, Object> openDisputeMeta = new LinkedHashMap<>();
         openDisputeMeta.put("highPriorityCount", highPriorityCount);
@@ -109,10 +106,14 @@ public class AdminDashboardService {
         Optional<Dispute> oldestAppeal = openDisputesList.stream()
                 .filter(d -> d.getStatus() == DisputeStatus.APPEALED)
                 .min(Comparator.comparing(d -> d.getAppeal() != null && d.getAppeal().getFiledAt() != null
-                        ? d.getAppeal().getFiledAt() : d.getCreatedAt()));
+                        ? d.getAppeal().getFiledAt()
+                        : d.getCreatedAt()));
 
-        String oldestAppealAge = oldestAppeal.map(d -> formatAge(d.getAppeal() != null && d.getAppeal().getFiledAt() != null
-                ? d.getAppeal().getFiledAt() : d.getCreatedAt(), now)).orElse("None");
+        String oldestAppealAge = oldestAppeal
+                .map(d -> formatAge(d.getAppeal() != null && d.getAppeal().getFiledAt() != null
+                        ? d.getAppeal().getFiledAt()
+                        : d.getCreatedAt(), now))
+                .orElse("None");
 
         Map<String, Object> appealsMeta = new LinkedHashMap<>();
         appealsMeta.put("urgent", appealsCount > 0);
@@ -122,27 +123,30 @@ public class AdminDashboardService {
         // 3. Reported content (WP06/WP08 flag facade not exposed -> available: false)
         MetricItem reportedContentMetric = MetricItem.unavailable(
                 "WP06 Messaging / WP08 Reviews",
-                "Flagged content aggregates connect once WP06/WP08 moderation facades are available"
-        );
+                "Flagged content aggregates connect once WP06/WP08 moderation facades are available");
 
         // 4. Overdue bookings (from operations dashboard)
         long overdueCount = 0;
         long lateCount = 0;
         long repeatCount = 0;
-        boolean opsAvailable = false;
+        boolean overdueAvailable = false;
+        boolean lateAvailable = false;
+        boolean repeatAvailable = false;
 
         if (operationsDashboardService.isPresent()) {
             try {
                 OperationsDashboard.Response ops = operationsDashboardService.get().dashboard();
                 if (ops.overdueCount().available()) {
                     overdueCount = ops.overdueCount().data();
-                    opsAvailable = true;
+                    overdueAvailable = true;
                 }
                 if (ops.lateCount().available()) {
                     lateCount = ops.lateCount().data();
+                    lateAvailable = true;
                 }
                 if (ops.flaggedUsersCount().available()) {
                     repeatCount = ops.flaggedUsersCount().data();
+                    repeatAvailable = true;
                 }
             } catch (Exception e) {
                 log.warn("event=OPS_DASHBOARD_FETCH_FAILED cause={}", e.getMessage());
@@ -151,9 +155,10 @@ public class AdminDashboardService {
 
         Map<String, Object> overdueMeta = new LinkedHashMap<>();
         overdueMeta.put("requiresAction", overdueCount > 0);
-        MetricItem overdueBookingsMetric = opsAvailable
+        MetricItem overdueBookingsMetric = overdueAvailable
                 ? MetricItem.available(overdueCount, "OperationsDashboardService", overdueMeta)
-                : MetricItem.unavailable("OperationsDashboardService", "Overdue bookings connect once Operations service is active");
+                : MetricItem.unavailable("OperationsDashboardService",
+                        "Overdue bookings connect once Operations service is active");
 
         // 5. Velocity: Trailing 30-day velocity metric
         VelocityData velocityData = computeVelocity(rangeStart, now);
@@ -164,33 +169,32 @@ public class AdminDashboardService {
         // 7. Recent disputes list (up to 5)
         List<RecentDisputeItem> recentDisputes = fetchRecentDisputes(now);
 
-        // 8. Needs attention queue
+        // 8. Needs attention queue - aligned with registered admin operational routes (F8)
         QueueItem qAppeals = new QueueItem(
                 appealsCount,
                 true,
                 appealsCount > 0 ? "Oldest: " + oldestAppealAge : "No pending appeals",
-                "/admin/disputes?status=APPEALED"
-        );
+                "/admin/disputes?status=APPEALED");
         QueueItem qOverdue = new QueueItem(
                 overdueCount,
-                opsAvailable,
+                overdueAvailable,
                 overdueCount > 0 ? "Action required within 4h" : "No overdue bookings",
-                "/admin/operations/overdue"
-        );
+                "/admin/overdue-bookings");
         QueueItem qLate = new QueueItem(
                 lateCount,
-                opsAvailable,
+                lateAvailable,
                 lateCount > 0 ? "Breaching response SLA" : "No late starts",
-                "/admin/operations/late"
-        );
+                "/admin/late-cases");
         QueueItem qRepeat = new QueueItem(
                 repeatCount,
-                opsAvailable,
+                repeatAvailable,
                 repeatCount > 0 ? "Provider review triggered" : "No repeat cancellations",
-                "/admin/operations/repeat-cancellations"
-        );
-        DispatchStatus dispatchStatus = new DispatchStatus("ONLINE", "All regional gateways active", true);
-        NeedsAttentionQueue needsAttention = new NeedsAttentionQueue(qAppeals, qOverdue, qLate, qRepeat, dispatchStatus);
+                "/admin/repeat-cancellations");
+        // F5 fix: Dispatch health source is not connected — return explicit unknown
+        // state
+        DispatchStatus dispatchStatus = new DispatchStatus("UNKNOWN", "Dispatch health source not connected", false);
+        NeedsAttentionQueue needsAttention = new NeedsAttentionQueue(qAppeals, qOverdue, qLate, qRepeat,
+                dispatchStatus);
 
         return new AdminDashboardResponse(
                 openDisputesMetric,
@@ -200,37 +204,54 @@ public class AdminDashboardService {
                 velocityData,
                 disputesByReason,
                 recentDisputes,
-                needsAttention
-        );
+                needsAttention);
     }
 
     private VelocityData computeVelocity(Instant rangeStart, Instant now) {
-        Criteria dateCrit = Criteria.where("createdAt").gte(rangeStart);
-        List<Dispute> inRange = mongoTemplate.find(
+        // F4 fix: Separate queries for raised vs resolved disputes.
+        // Raised = disputes created within the range.
+        List<Dispute> raisedInRange = mongoTemplate.find(
                 Query.query(new Criteria().andOperator(
                         Criteria.where("bookingSyncState").ne(BookingSyncState.PENDING),
-                        dateCrit
-                )),
-                Dispute.class
-        );
+                        Criteria.where("createdAt").gte(rangeStart))),
+                Dispute.class);
+
+        // Resolved = disputes resolved within the range, regardless of when they were
+        // created.
+        // We query all non-PENDING disputes that have a finalizedAt,
+        // finalDecision.decidedAt,
+        // or decision.decidedAt within the range, plus disputes created before that
+        // were resolved during.
+        List<Dispute> resolvedCandidates = mongoTemplate.find(
+                Query.query(new Criteria().andOperator(
+                        Criteria.where("bookingSyncState").ne(BookingSyncState.PENDING),
+                        new Criteria().orOperator(
+                                Criteria.where("finalizedAt").gte(rangeStart).lte(now),
+                                Criteria.where("finalDecision.decidedAt").gte(rangeStart).lte(now),
+                                Criteria.where("decision.decidedAt").gte(rangeStart).lte(now)))),
+                Dispute.class);
 
         DateTimeFormatter dtf = DateTimeFormatter.ofPattern("MMM dd");
         Map<LocalDate, Long> raisedByDate = new HashMap<>();
         Map<LocalDate, Long> resolvedByDate = new HashMap<>();
 
-        long totalRaised = inRange.size();
-        long totalResolved = 0;
-        double sumResolutionHours = 0;
-        long resolvedWithHoursCount = 0;
+        long totalRaised = raisedInRange.size();
 
-        for (Dispute d : inRange) {
+        for (Dispute d : raisedInRange) {
             if (d.getCreatedAt() != null) {
                 LocalDate dt = LocalDate.ofInstant(d.getCreatedAt(), COLOMBO_ZONE);
                 raisedByDate.put(dt, raisedByDate.getOrDefault(dt, 0L) + 1);
             }
+        }
 
+        // Process resolved disputes separately
+        long totalResolved = 0;
+        double sumResolutionHours = 0;
+        long resolvedWithHoursCount = 0;
+
+        for (Dispute d : resolvedCandidates) {
             Instant resolvedTime = extractResolvedTime(d);
-            if (resolvedTime != null && !resolvedTime.isBefore(rangeStart)) {
+            if (resolvedTime != null && !resolvedTime.isBefore(rangeStart) && !resolvedTime.isAfter(now)) {
                 totalResolved++;
                 LocalDate dt = LocalDate.ofInstant(resolvedTime, COLOMBO_ZONE);
                 resolvedByDate.put(dt, resolvedByDate.getOrDefault(dt, 0L) + 1);
@@ -252,8 +273,7 @@ public class AdminDashboardService {
             series.add(new VelocityPoint(
                     label,
                     raisedByDate.getOrDefault(cur, 0L),
-                    resolvedByDate.getOrDefault(cur, 0L)
-            ));
+                    resolvedByDate.getOrDefault(cur, 0L)));
             cur = cur.plusDays(1);
         }
 
@@ -272,10 +292,8 @@ public class AdminDashboardService {
         List<Dispute> disputes = mongoTemplate.find(
                 Query.query(new Criteria().andOperator(
                         Criteria.where("bookingSyncState").ne(BookingSyncState.PENDING),
-                        Criteria.where("createdAt").gte(rangeStart)
-                )),
-                Dispute.class
-        );
+                        Criteria.where("createdAt").gte(rangeStart))),
+                Dispute.class);
 
         long totalCases = disputes.size();
         long noShow = 0;
@@ -301,8 +319,7 @@ public class AdminDashboardService {
                 new ReasonBreakdown("NO_SHOW", "No-show", noShow, pct(noShow, totalCases)),
                 new ReasonBreakdown("POOR_QUALITY", "Poor quality", poorQuality, pct(poorQuality, totalCases)),
                 new ReasonBreakdown("PAYMENT_ISSUE", "Payment issue", paymentIssue, pct(paymentIssue, totalCases)),
-                new ReasonBreakdown("OTHER", "Other", other, pct(other, totalCases))
-        );
+                new ReasonBreakdown("OTHER", "Other", other, pct(other, totalCases)));
 
         ReasonBreakdown highest = breakdown.stream()
                 .max(Comparator.comparingLong(ReasonBreakdown::count))
@@ -324,38 +341,63 @@ public class AdminDashboardService {
             String customerName = userDirectory.flatMap(u -> u.findDisplayName(d.getCustomerId())).orElse("Customer");
             String providerName = userDirectory.flatMap(u -> u.findDisplayName(d.getProviderId())).orElse("Provider");
             String reasonLabel = formatReasonLabel(d.getCategory());
-            String caseId = "#DSP-" + (d.getId() != null ? (d.getId().length() > 6 ? d.getId().substring(d.getId().length() - 4) : d.getId()) : "0000");
+            String disputeId = d.getId();
+            String caseId = "DSP-" + (d.getId() != null
+                    ? (d.getId().length() > 6 ? d.getId().substring(d.getId().length() - 4) : d.getId())
+                    : "0000");
 
             items.add(new RecentDisputeItem(
+                    disputeId,
                     caseId,
                     customerName,
                     providerName,
                     reasonLabel,
                     d.getStatus() != null ? d.getStatus().name() : "UNDER_REVIEW",
                     d.getCreatedAt(),
-                    isHighPriority(d, now)
-            ));
+                    isHighPriority(d, now)));
         }
 
         return items;
     }
 
     private static boolean isHighPriority(Dispute d, Instant now) {
-        if (d.getStatus() == DisputeStatus.APPEALED) return true;
-        if (d.getStatus() == DisputeStatus.AWAITING_RESPONSE && d.getResponseDueAt() != null && !now.isBefore(d.getResponseDueAt())) return true;
-        if (d.getSettlement() != null && (d.getSettlement().getState() == SettlementState.MANUAL_REVIEW || d.getSettlement().getState() == SettlementState.REJECTED)) return true;
+        if (d.getStatus() == DisputeStatus.APPEALED)
+            return true;
+        if (d.getStatus() == DisputeStatus.AWAITING_RESPONSE && d.getResponseDueAt() != null
+                && !now.isBefore(d.getResponseDueAt()))
+            return true;
+        if (d.getSettlement() != null && (d.getSettlement().getState() == SettlementState.MANUAL_REVIEW
+                || d.getSettlement().getState() == SettlementState.REJECTED))
+            return true;
         return false;
     }
 
+    /**
+     * F4 fix: Only treat a dispute as resolved if it has truly been finalized.
+     * A dispute under appeal (status == APPEALED) is NOT resolved — the initial
+     * decision timestamp must not count as a resolution.
+     */
     private static Instant extractResolvedTime(Dispute d) {
-        if (d.getFinalizedAt() != null) return d.getFinalizedAt();
-        if (d.getFinalDecision() != null && d.getFinalDecision().getDecidedAt() != null) return d.getFinalDecision().getDecidedAt();
-        if (d.getDecision() != null && d.getDecision().getDecidedAt() != null) return d.getDecision().getDecidedAt();
+        // If the dispute is still under appeal, it is not resolved yet
+        if (d.getStatus() == DisputeStatus.APPEALED)
+            return null;
+
+        if (d.getFinalizedAt() != null)
+            return d.getFinalizedAt();
+        if (d.getFinalDecision() != null && d.getFinalDecision().getDecidedAt() != null)
+            return d.getFinalDecision().getDecidedAt();
+        // Only fall back to initial decision if the dispute reached a terminal state
+        if (d.getStatus() == DisputeStatus.RESOLVED || d.getStatus() == DisputeStatus.RESOLVED_FINAL
+                || d.getStatus() == DisputeStatus.CLOSED) {
+            if (d.getDecision() != null && d.getDecision().getDecidedAt() != null)
+                return d.getDecision().getDecidedAt();
+        }
         return null;
     }
 
     private static String formatAge(Instant instant, Instant now) {
-        if (instant == null) return "Unknown";
+        if (instant == null)
+            return "Unknown";
         Duration d = Duration.between(instant, now);
         long hours = d.toHours();
         if (hours < 1) {
@@ -369,7 +411,8 @@ public class AdminDashboardService {
     }
 
     private static String formatReasonLabel(DisputeCategory cat) {
-        if (cat == null) return "General inquiry";
+        if (cat == null)
+            return "General inquiry";
         return switch (cat) {
             case NO_SHOW -> "No-show";
             case POOR_QUALITY -> "Poor quality";
@@ -383,14 +426,17 @@ public class AdminDashboardService {
     }
 
     private static double pct(long count, long total) {
-        if (total == 0) return 0.0;
+        if (total == 0)
+            return 0.0;
         return Math.round(((double) count / total * 100.0) * 10.0) / 10.0;
     }
 
     private static int parseRangeDays(String range) {
-        if (range == null || range.isBlank()) return 30;
+        if (range == null || range.isBlank())
+            return 30;
         String clean = range.strip().toLowerCase();
-        if (clean.endsWith("d")) clean = clean.substring(0, clean.length() - 1);
+        if (clean.endsWith("d"))
+            clean = clean.substring(0, clean.length() - 1);
         try {
             return Math.max(1, Math.min(365, Integer.parseInt(clean)));
         } catch (NumberFormatException e) {

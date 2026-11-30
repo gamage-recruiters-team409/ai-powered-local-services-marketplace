@@ -49,16 +49,27 @@ describe('AdminDashboardPage', () => {
     expect(screen.getAllByText('Poor quality').length).toBeGreaterThanOrEqual(1)
   })
 
-  it('renders recent disputes table and needs attention queue links', async () => {
+  it('renders recent disputes table and needs attention queue links with registered routes', async () => {
     renderAdminConsolePage(AdminDashboardPage)
 
-    // Recent disputes table
-    expect(await screen.findByText('#DSP-1042')).toBeTruthy()
+    // Recent disputes table - F8: navigates to registered detail route
+    const disputeLink = await screen.findByText('#DSP-1042')
+    expect(disputeLink).toBeTruthy()
+    expect(disputeLink.closest('a')?.getAttribute('href')).toBe('/admin/disputes/dsp-1042')
     expect(screen.getByText('Sarah Jenkins')).toBeTruthy()
     expect(screen.getByText('CleanPro Ltd')).toBeTruthy()
 
-    // Needs attention queue
+    // Needs attention queue - F8: routes aligned with registered operational routes
     expect(screen.getByText('Needs attention')).toBeTruthy()
+    const overdueLink = screen.getByRole('link', { name: /Overdue bookings/ })
+    expect(overdueLink.getAttribute('href')).toBe('/admin/overdue-bookings')
+
+    const lateLink = screen.getByRole('link', { name: /Late cases/ })
+    expect(lateLink.getAttribute('href')).toBe('/admin/late-cases')
+
+    const repeatLink = screen.getByRole('link', { name: /Repeat cancellations/ })
+    expect(repeatLink.getAttribute('href')).toBe('/admin/repeat-cancellations')
+
     expect(screen.getByText('Automated Dispatch')).toBeTruthy()
   })
 

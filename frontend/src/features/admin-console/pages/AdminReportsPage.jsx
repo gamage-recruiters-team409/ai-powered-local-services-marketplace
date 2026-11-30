@@ -139,33 +139,25 @@ export default function AdminReportsPage() {
     }
   }
 
-  const handleExportPdf = async () => {
-    setPdfNotice(null)
-    try {
-      await getAdminReport(type, { from, to, region, aggregation, format: 'pdf' })
-    } catch (err) {
-      if (err?.response?.status === 501) {
-        setPdfNotice('PDF export is not implemented on the backend. Please use browser print view (Ctrl+P / Cmd+P) for PDF export.')
-      } else {
-        setPdfNotice(err?.response?.data?.message || 'PDF export unavailable.')
-      }
-    }
+  const handlePrintOrPdf = () => {
+    setPdfNotice('Opening browser print dialog. You can print or choose "Save as PDF" to export the current report view.')
+    setTimeout(() => {
+      window.print()
+    }, 150)
   }
 
   const report = result.data
   const isAvailable = report?.available
   const rows = report?.rows || []
   const summary = report?.summary || {}
+  const totalElements = report?.totalElements ?? 0
+  const totalPages = report?.totalPages ?? 1
 
   return (
     <AdminPage
       title={
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           <span>Reports</span>
-          <span className={styles.liveBadge}>
-            <span className={styles.liveDot} />
-            Analytics Engine Online
-          </span>
         </div>
       }
       subtitle="Generate and export business intelligence, dispute trends, and marketplace operational reports."
@@ -269,6 +261,8 @@ export default function AdminReportsPage() {
               value={region}
               onChange={(e) => updateParams({ region: e.target.value, page: 0 })}
               aria-label="Service Region"
+              disabled
+              title="Region filtering — coming soon"
             >
               <option value="">All Regions (National)</option>
               <option value="Western">Western Province</option>
@@ -281,6 +275,8 @@ export default function AdminReportsPage() {
               value={aggregation}
               onChange={(e) => updateParams({ aggregation: e.target.value, page: 0 })}
               aria-label="Aggregation"
+              disabled
+              title="Aggregation grouping — coming soon"
             >
               <option value="daily">Daily breakdown</option>
               <option value="weekly">Weekly summary</option>
@@ -303,32 +299,33 @@ export default function AdminReportsPage() {
             <div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <span className={styles.statCardBadge}>ACTIVE SNAPSHOT</span>
-                <span style={{ fontSize: '0.75rem', color: '#64748b' }}>Live Cache Hit</span>
               </div>
               <h2 className={styles.panelTitle} style={{ marginTop: 8 }}>
                 Report Preview: {DOSSIERS.find((d) => d.type === type)?.title || type}
               </h2>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <button
-                type="button"
-                className={`${styles.btn} ${styles.btnOutline}`}
-                onClick={handleExportCsv}
-                disabled={exportingCsv}
-              >
-                <Icon name="fileText" size={16} />
-                {exportingCsv ? 'Exporting...' : 'Export CSV'}
-              </button>
+            {isAvailable && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <button
+                  type="button"
+                  className={`${styles.btn} ${styles.btnOutline}`}
+                  onClick={handleExportCsv}
+                  disabled={exportingCsv}
+                >
+                  <Icon name="fileText" size={16} />
+                  {exportingCsv ? 'Exporting...' : 'Export CSV'}
+                </button>
 
-              <button
-                type="button"
-                className={`${styles.btn} ${styles.btnSuccess}`}
-                onClick={handleExportPdf}
-              >
-                <Icon name="reports" size={16} /> Export PDF
-              </button>
-            </div>
+                <button
+                  type="button"
+                  className={`${styles.btn} ${styles.btnSuccess}`}
+                  onClick={handlePrintOrPdf}
+                >
+                  <Icon name="reports" size={16} /> Print / Save PDF
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Conditional Rendering Based on available flag */}
@@ -381,6 +378,45 @@ export default function AdminReportsPage() {
                   </tbody>
                 </table>
               </div>
+
+              {/* F9: Pagination Controls */}
+              {totalPages > 1 && (
+                <div className={styles.paginationBar} style={{ marginTop: 16 }}>
+                  <span className={styles.paginationInfo}>
+                    Showing {rows.length > 0 ? page * size + 1 : 0} to{' '}
+                    {Math.min((page + 1) * size, totalElements)} of {totalElements} records
+                  </span>
+
+                  <div className={styles.paginationControls}>
+                    <button
+                      type="button"
+                      className={styles.pageBtn}
+                      disabled={page === 0}
+                      onClick={() => updateParams({ page: page - 1 })}
+                    >
+                      &larr; Previous
+                    </button>
+                    {Array.from({ length: Math.min(totalPages, 5) }).map((_, i) => (
+                      <button
+                        key={i}
+                        type="button"
+                        className={`${styles.pageBtn} ${page === i ? styles.pageBtnActive : ''}`}
+                        onClick={() => updateParams({ page: i })}
+                      >
+                        {i + 1}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className={styles.pageBtn}
+                      disabled={page >= totalPages - 1}
+                      onClick={() => updateParams({ page: page + 1 })}
+                    >
+                      Next &rarr;
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             <div style={{ padding: '40px 0', textAlign: 'center' }}>

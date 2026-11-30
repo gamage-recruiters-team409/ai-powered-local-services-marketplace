@@ -47,6 +47,7 @@ public class AdminProviderAnalyticsController {
                     .contentType(CSV_MEDIA_TYPE)
                     .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + export.filename() + "\"")
                     .header("X-Export-Rows", String.valueOf(export.rows()))
+                    .header("X-Export-Truncated", String.valueOf(export.rows() >= 5000))
                     .body(export.bytes());
         }
 
@@ -65,6 +66,7 @@ public class AdminProviderAnalyticsController {
                 .contentType(CSV_MEDIA_TYPE)
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + export.filename() + "\"")
                 .header("X-Export-Rows", String.valueOf(export.rows()))
+                .header("X-Export-Truncated", String.valueOf(export.rows() >= 5000))
                 .body(export.bytes());
     }
 }

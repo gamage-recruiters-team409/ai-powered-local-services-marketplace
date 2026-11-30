@@ -70,14 +70,14 @@ describe('AdminReportsPage', () => {
     expect(screen.getByText('DSP-1001')).toBeTruthy()
   })
 
-  it('shows unavailable placeholder when selecting an external WP dossier', async () => {
-    getAdminReport.mockResolvedValueOnce(mockUnavailableReport)
-    renderAdminConsolePage(AdminReportsPage)
-
-    const categoryCard = await screen.findByText('Category performance')
-    fireEvent.click(categoryCard)
+  it('shows unavailable placeholder and hides export actions when selecting an external WP dossier', async () => {
+    getAdminReport.mockResolvedValue(mockUnavailableReport)
+    renderAdminConsolePage(AdminReportsPage, { path: '/?type=category-performance' })
 
     expect(await screen.findByText(/is not available yet/)).toBeTruthy()
+    // F9: Unavailable reports do not present misleading export actions
+    expect(screen.queryByRole('button', { name: /Export CSV/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Print \/ Save PDF/ })).toBeNull()
   })
 
   it('triggers CSV export and handles 503 error for unavailable sources cleanly', async () => {
@@ -93,16 +93,37 @@ describe('AdminReportsPage', () => {
     expect(await screen.findByText(/Report source is not available yet/)).toBeTruthy()
   })
 
-  it('notifies user about browser print view when Export PDF receives 501', async () => {
-    getAdminReport
-      .mockResolvedValueOnce(mockDisputeReport)
-      .mockRejectedValueOnce({ response: { status: 501, data: { message: 'PDF_REPORT_PRINT_VIEW_ONLY' } } })
+  it('F9: opens print dialog when clicking Print / Save PDF', async () => {
+    const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {})
+    renderAdminConsolePage(AdminReportsPage)
+
+    const printBtn = await screen.findByRole('button', { name: /Print \/ Save PDF/ })
+    fireEvent.click(printBtn)
+
+    expect(await screen.findByText(/Opening browser print dialog/)).toBeTruthy()
+    printSpy.mockRestore()
+  })
+
+  it('F9: renders pagination controls and navigates pages when report exceeds page size', async () => {
+    const multiPageReport = {
+      ...mockDisputeReport,
+      totalElements: 45,
+      totalPages: 3,
+      page: 0,
+    }
+    getAdminReport.mockResolvedValue(multiPageReport)
 
     renderAdminConsolePage(AdminReportsPage)
 
-    const pdfBtn = await screen.findByRole('button', { name: /Export PDF/ })
-    fireEvent.click(pdfBtn)
+    expect(await screen.findByText(/Showing 1 to 20 of 45 records/)).toBeTruthy()
+    const nextBtn = screen.getByRole('button', { name: /Next/ })
+    expect(nextBtn).toBeTruthy()
+    fireEvent.click(nextBtn)
 
-    expect(await screen.findByText(/Please use browser print view/)).toBeTruthy()
+    expect(getAdminReport).toHaveBeenCalledWith(
+      'dispute',
+      expect.objectContaining({ page: 1 }),
+      expect.any(AbortSignal),
+    )
   })
 })

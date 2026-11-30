@@ -110,6 +110,7 @@ export function mockAdminDashboardData(overrides = {}) {
     },
     recentDisputes: [
       {
+        disputeId: 'dsp-1042',
         caseId: 'DSP-1042',
         customerName: 'Sarah Jenkins',
         providerName: 'CleanPro Ltd',
@@ -119,6 +120,7 @@ export function mockAdminDashboardData(overrides = {}) {
         highPriority: true,
       },
       {
+        disputeId: 'dsp-1039',
         caseId: 'DSP-1039',
         customerName: 'David Silva',
         providerName: 'FixMaster Plumbing',

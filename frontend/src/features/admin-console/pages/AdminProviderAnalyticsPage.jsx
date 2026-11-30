@@ -241,7 +241,7 @@ export default function AdminProviderAnalyticsPage() {
           <div className={styles.panelHeader}>
             <div>
               <h2 className={styles.panelTitle}>Provider Performance Directory</h2>
-              <p className={styles.panelSubtitle}>Active supplier registry with dispute logs, quality feedback, and breach checks</p>
+              <p className={styles.panelSubtitle}>Active supplier registry with dispute logs, quality feedback, and breach checks · <strong>Lifetime metrics</strong> (date range does not apply to directory)</p>
             </div>
           </div>
 
@@ -312,7 +312,7 @@ export default function AdminProviderAnalyticsPage() {
                           </div>
                         </div>
                       </td>
-                      <td style={{ color: '#475569' }}>{row.category || 'General'}</td>
+                      <td style={{ color: '#475569' }}>{row.category || 'Uncategorized'}</td>
                       <td>
                         {row.bookings?.available ? (
                           <span style={{ fontWeight: 600 }}>{row.bookings.value}</span>

@@ -295,10 +295,13 @@ export default function AdminDashboardPage() {
                   </thead>
                   <tbody>
                     {d.recentDisputes.map((item) => (
-                      <tr key={item.caseId}>
+                      <tr key={item.disputeId || item.caseId}>
                         <td style={{ fontWeight: 600, color: '#0f766e' }}>
-                          <Link to={`/admin/disputes?search=${item.caseId}`} style={{ color: '#0f766e', textDecoration: 'none' }}>
-                            #{item.caseId}
+                          <Link
+                            to={item.disputeId ? `/admin/disputes/${encodeURIComponent(item.disputeId)}` : `/admin/disputes?q=${encodeURIComponent(item.caseId || '')}`}
+                            style={{ color: '#0f766e', textDecoration: 'none' }}
+                          >
+                            #{item.caseId ? item.caseId.replace(/^#+/, '') : '0000'}
                           </Link>
                         </td>
                         <td>

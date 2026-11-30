@@ -69,6 +69,7 @@ public record AdminDashboardResponse(
     ) {}
 
     public record RecentDisputeItem(
+            String disputeId,
             String caseId,
             String customerName,
             String providerName,

@@ -627,3 +627,26 @@
   background: #f3e8ff;
   color: #7e22ce;
 }
+
+@media print {
+  /* Print layout: hide non-content navigation, selectors, buttons */
+  .filterBar,
+  .dossierGrid,
+  .paginationBar,
+  button,
+  nav,
+  aside {
+    display: none !important;
+  }
+  .panelCard {
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+  }
+  .tableContainer {
+    overflow: visible !important;
+  }
+  .table {
+    font-size: 9pt !important;
+  }
+}

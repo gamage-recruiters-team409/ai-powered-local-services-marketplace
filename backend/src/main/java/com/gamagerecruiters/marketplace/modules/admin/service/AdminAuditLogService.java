@@ -32,6 +32,7 @@ import com.gamagerecruiters.marketplace.modules.admin.dto.AdminPageResponse;
 import com.gamagerecruiters.marketplace.modules.admin.repository.AdminAuditLogRepository;
 import com.gamagerecruiters.marketplace.modules.admin.security.SuperAdminAccess;
 import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
+import com.gamagerecruiters.marketplace.modules.auth.security.CurrentUser;
 import com.gamagerecruiters.marketplace.modules.auth.security.Roles;
 
 /**
@@ -167,6 +168,9 @@ public class AdminAuditLogService {
     public static final String ADMIN_AREA_VIEW =
             "@" + AdminAccessPolicyService.BEAN_NAME + ".canViewArea(authentication, '" + Roles.ADMIN + "')";
 
+    public static final java.util.Set<Role> ADMIN_PERMITTED_TARGET_ROLES = java.util.Set.of(Role.CUSTOMER, Role.PROVIDER);
+    public static final java.util.Set<AdminAuditAction> ADMIN_PERMITTED_ACTIONS = java.util.Set.of(AdminAuditAction.ADMIN_STATUS_CHANGED);
+
     public record CsvExport(byte[] bytes, String filename, int rows) {}
 
     private static final String BOM = "\uFEFF";
@@ -174,13 +178,21 @@ public class AdminAuditLogService {
     private static final ZoneId COLOMBO_ZONE = ZoneId.of("Asia/Colombo");
     private static final DateTimeFormatter COLOMBO_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(COLOMBO_ZONE);
 
+    private Role resolveEffectiveCallerRole(Role suppliedRole) {
+        Role authRole = CurrentUser.getRole();
+        if (authRole != null) {
+            return authRole;
+        }
+        return suppliedRole != null ? suppliedRole : Role.ADMIN;
+    }
+
     /**
      * Backward compatible full search for SUPER_ADMIN.
      */
     @PreAuthorize(SuperAdminAccess.SUPER_ADMIN_AREA_EDIT)
     public AdminPageResponse<AdminAuditLogResponse> search(String actorId, String targetUserId, String action,
                                                            String from, String to, int page, int size) {
-        return search(null, actorId, targetUserId, action, null, from, to, page, size);
+        return search(Role.SUPER_ADMIN, actorId, targetUserId, action, null, from, to, page, size);
     }
 
     /**
@@ -195,13 +207,16 @@ public class AdminAuditLogService {
                     "page must be 0 or more and size must be between 1 and " + MAX_PAGE_SIZE);
         }
 
-        Query query = buildSearchQuery(callerRole, actorId, targetUserId, action, search, from, to);
+        Criteria criteria = buildSearchCriteria(callerRole, actorId, targetUserId, action, search, from, to);
         Pageable pageable = PageRequest.of(page, size,
                 Sort.by(Sort.Direction.DESC, AdminAuditLog.FIELD_CREATED_AT, AdminAuditLog.FIELD_ID));
 
-        List<AdminAuditLog> content = mongoTemplate.find(query.with(pageable), AdminAuditLog.class);
+        Query contentQuery = new Query(criteria).with(pageable);
+        Query countQuery = new Query(criteria);
+
+        List<AdminAuditLog> content = mongoTemplate.find(contentQuery, AdminAuditLog.class);
         Page<AdminAuditLog> result = PageableExecutionUtils.getPage(content, pageable,
-                () -> mongoTemplate.count(query, AdminAuditLog.class));
+                () -> mongoTemplate.count(countQuery, AdminAuditLog.class));
         return AdminPageResponse.from(result.map(AdminAuditLogResponse::from));
     }
 
@@ -211,7 +226,8 @@ public class AdminAuditLogService {
     @PreAuthorize(ADMIN_AREA_VIEW)
     public CsvExport exportCsv(Role callerRole, String actorId, String targetUserId, String action,
                                String search, String from, String to) {
-        Query query = buildSearchQuery(callerRole, actorId, targetUserId, action, search, from, to)
+        Criteria criteria = buildSearchCriteria(callerRole, actorId, targetUserId, action, search, from, to);
+        Query query = new Query(criteria)
                 .with(Sort.by(Sort.Direction.DESC, AdminAuditLog.FIELD_CREATED_AT, AdminAuditLog.FIELD_ID))
                 .limit(5000);
 
@@ -240,39 +256,37 @@ public class AdminAuditLogService {
         return new CsvExport(bytes, filename, logs.size());
     }
 
-    private Query buildSearchQuery(Role callerRole, String actorId, String targetUserId, String action,
-                                   String search, String from, String to) {
+    private Criteria buildSearchCriteria(Role callerRole, String actorId, String targetUserId, String action,
+                                         String search, String from, String to) {
+        Role effectiveRole = resolveEffectiveCallerRole(callerRole);
         Criteria criteria = new Criteria();
-        List<Criteria> filters = new ArrayList<>();
 
-        // Scoped view for ADMIN: only customer/provider records or non-super operations
-        if (callerRole == Role.ADMIN) {
-            filters.add(new Criteria().orOperator(
-                    Criteria.where(FIELD_TARGET_ROLE).in(Role.CUSTOMER, Role.PROVIDER),
-                    Criteria.where(AdminAuditLog.FIELD_ACTION).in(
-                            AdminAuditAction.ADMIN_STATUS_CHANGED,
-                            AdminAuditAction.AUDIT_RECONCILIATION_REQUIRED
-                    )
-            ));
+        // Scoped view for ordinary ADMIN: strictly limited to customer/provider operational records
+        if (effectiveRole != Role.SUPER_ADMIN) {
+            criteria.and(FIELD_TARGET_ROLE).in(ADMIN_PERMITTED_TARGET_ROLES);
+            if (hasText(action)) {
+                AdminAuditAction parsedAction = parseAction(action);
+                if (ADMIN_PERMITTED_ACTIONS.contains(parsedAction)) {
+                    criteria.and(AdminAuditLog.FIELD_ACTION).is(parsedAction);
+                } else {
+                    // Action requested is outside ADMIN's permitted operational scope -> force no-match
+                    criteria.and(AdminAuditLog.FIELD_ACTION).is(parsedAction)
+                            .and(AdminAuditLog.FIELD_ID).is("__RESTRICTED_SCOPE__");
+                }
+            } else {
+                criteria.and(AdminAuditLog.FIELD_ACTION).in(ADMIN_PERMITTED_ACTIONS);
+            }
+        } else {
+            if (hasText(action)) {
+                criteria.and(AdminAuditLog.FIELD_ACTION).is(parseAction(action));
+            }
         }
 
         if (hasText(actorId)) {
-            filters.add(Criteria.where(AdminAuditLog.FIELD_ACTOR_ID).is(checkIdFilter("actorId", actorId)));
+            criteria.and(AdminAuditLog.FIELD_ACTOR_ID).is(checkIdFilter("actorId", actorId));
         }
         if (hasText(targetUserId)) {
-            filters.add(Criteria.where(AdminAuditLog.FIELD_TARGET_USER_ID).is(checkIdFilter("targetUserId", targetUserId)));
-        }
-        if (hasText(action)) {
-            filters.add(Criteria.where(AdminAuditLog.FIELD_ACTION).is(parseAction(action)));
-        }
-        if (hasText(search)) {
-            String sanitized = java.util.regex.Pattern.quote(search.strip());
-            filters.add(new Criteria().orOperator(
-                    Criteria.where(AdminAuditLog.FIELD_TARGET_USER_ID).regex(sanitized, "i"),
-                    Criteria.where(AdminAuditLog.FIELD_ACTOR_ID).regex(sanitized, "i"),
-                    Criteria.where("reason").regex(sanitized, "i"),
-                    Criteria.where(AdminAuditLog.FIELD_ID).regex(sanitized, "i")
-            ));
+            criteria.and(AdminAuditLog.FIELD_TARGET_USER_ID).is(checkIdFilter("targetUserId", targetUserId));
         }
 
         Instant fromInstant = hasText(from) ? parseInstant("from", from, true) : null;
@@ -281,21 +295,27 @@ public class AdminAuditLogService {
             throw AdminErrors.badRequest(AdminErrors.INVALID_FILTER, "from must not be after to");
         }
         if (fromInstant != null || toInstant != null) {
-            Criteria createdAt = Criteria.where(AdminAuditLog.FIELD_CREATED_AT);
+            Criteria createdAt = criteria.and(AdminAuditLog.FIELD_CREATED_AT);
             if (fromInstant != null) {
                 createdAt.gte(fromInstant);
             }
             if (toInstant != null) {
                 createdAt.lte(toInstant);
             }
-            filters.add(createdAt);
         }
 
-        if (!filters.isEmpty()) {
-            criteria = new Criteria().andOperator(filters.toArray(new Criteria[0]));
+        if (hasText(search)) {
+            String sanitized = java.util.regex.Pattern.quote(search.strip());
+            Criteria searchOr = new Criteria().orOperator(
+                    Criteria.where(AdminAuditLog.FIELD_TARGET_USER_ID).regex(sanitized, "i"),
+                    Criteria.where(AdminAuditLog.FIELD_ACTOR_ID).regex(sanitized, "i"),
+                    Criteria.where("reason").regex(sanitized, "i"),
+                    Criteria.where(AdminAuditLog.FIELD_ID).regex(sanitized, "i")
+            );
+            return new Criteria().andOperator(criteria, searchOr);
         }
 
-        return new Query(criteria);
+        return criteria;
     }
 
     private static String cell(String value) {
