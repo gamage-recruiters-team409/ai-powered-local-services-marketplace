@@ -131,6 +131,81 @@ class AdminReportsServiceTest {
     }
 
     @Test
+    @DisplayName("bookings summary report database query error throws 503 DATABASE_ERROR rather than returning empty report")
+    void bookingsReportDatabaseErrorThrows503() {
+        when(mongoTemplate.find(any(), eq(org.bson.Document.class), eq("bookings")))
+                .thenThrow(new org.springframework.dao.DataAccessResourceFailureException("Mongo connection failed"));
+
+        ApiException ex = catchThrowableOfType(
+                () -> service.generateReport("bookings-summary", LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 27), 0, 20),
+                ApiException.class
+        );
+
+        assertThat(ex.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(ex.getErrorCode()).isEqualTo("DATABASE_ERROR");
+    }
+
+    @Test
+    @DisplayName("cancelled and unpaid bookings do not contribute to commission or settled booking value")
+    void cancelledAndUnpaidBookingsDoNotEarnCommission() {
+        org.bson.Document priceDoc = new org.bson.Document()
+                .append("totalPrice", new BigDecimal("5000"))
+                .append("commissionRate", new BigDecimal("10"));
+
+        org.bson.Document cancelledDoc = new org.bson.Document()
+                .append("createdAt", Date.from(Instant.parse("2026-11-20T08:00:00Z")))
+                .append("status", "CANCELLED_BY_CUSTOMER")
+                .append("priceSnapshot", priceDoc);
+
+        org.bson.Document pendingDoc = new org.bson.Document()
+                .append("createdAt", Date.from(Instant.parse("2026-11-20T08:00:00Z")))
+                .append("status", "PENDING")
+                .append("priceSnapshot", priceDoc);
+
+        org.bson.Document completedDoc = new org.bson.Document()
+                .append("createdAt", Date.from(Instant.parse("2026-11-20T08:00:00Z")))
+                .append("status", "COMPLETED")
+                .append("priceSnapshot", priceDoc);
+
+        when(mongoTemplate.find(any(), eq(org.bson.Document.class), eq("bookings")))
+                .thenReturn(List.of(cancelledDoc, pendingDoc, completedDoc));
+
+        AdminReportResponse report = service.generateReport("bookings-summary",
+                LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 27), 0, 20);
+
+        assertThat(report.rows()).hasSize(1);
+        assertThat(report.rows().get(0)).containsEntry("bookings", 3L);
+        assertThat(report.rows().get(0)).containsEntry("completed", 1L);
+        assertThat(report.rows().get(0)).containsEntry("cancelled", 1L);
+        // Only the 1 COMPLETED booking contributes to settled booking value (5000) and commission (500)
+        assertThat(report.rows().get(0)).containsEntry("bookingValue", new BigDecimal("5000"));
+        assertThat(report.rows().get(0)).containsEntry("commission", new BigDecimal("500.00"));
+    }
+
+    @Test
+    @DisplayName("missing commission information does not assume 15% rate and reports commission as unavailable")
+    void missingCommissionRateDoesNotFabricate15Percent() {
+        org.bson.Document priceWithoutRate = new org.bson.Document()
+                .append("totalPrice", new BigDecimal("6000")); // No commissionRate field
+
+        org.bson.Document completedDoc = new org.bson.Document()
+                .append("createdAt", Date.from(Instant.parse("2026-11-20T08:00:00Z")))
+                .append("status", "COMPLETED")
+                .append("priceSnapshot", priceWithoutRate);
+
+        when(mongoTemplate.find(any(), eq(org.bson.Document.class), eq("bookings")))
+                .thenReturn(List.of(completedDoc));
+
+        AdminReportResponse report = service.generateReport("bookings-summary",
+                LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 27), 0, 20);
+
+        assertThat(report.rows().get(0).get("commission")).isNull();
+        assertThat(report.rows().get(0)).containsEntry("commissionAvailable", false);
+        assertThat(report.totals().get("totalCommission")).isNull();
+        assertThat(report.totals()).containsEntry("commissionAvailable", false);
+    }
+
+    @Test
     @DisplayName("unavailable reports return available=false with dependent source named")
     void unavailableReportsNamed() {
         AdminReportResponse payouts = service.generateReport("payouts", null, null, 0, 20);

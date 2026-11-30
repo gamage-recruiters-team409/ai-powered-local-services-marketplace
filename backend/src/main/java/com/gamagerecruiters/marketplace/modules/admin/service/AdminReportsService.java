@@ -106,8 +106,9 @@ public class AdminReportsService {
         try {
             docs = mongoTemplate.find(Query.query(dateCrit), Document.class, "bookings");
         } catch (Exception e) {
-            log.warn("event=BOOKINGS_QUERY_FAILED cause={}", e.getMessage());
-            docs = List.of();
+            log.error("event=BOOKINGS_QUERY_FAILED cause={}", e.getMessage());
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "DATABASE_ERROR",
+                    "Failed to retrieve booking report data: " + e.getMessage());
         }
 
         Map<String, BookingDayAggregator> byDate = new TreeMap<>(Comparator.reverseOrder());
@@ -125,6 +126,7 @@ public class AdminReportsService {
         long totalCancelled = 0;
         BigDecimal totalBookingValue = BigDecimal.ZERO;
         BigDecimal totalCommission = BigDecimal.ZERO;
+        boolean allCommissionAvailable = true;
 
         for (BookingDayAggregator agg : byDate.values()) {
             allRows.add(agg.toMap());
@@ -132,7 +134,11 @@ public class AdminReportsService {
             totalCompleted += agg.completed;
             totalCancelled += agg.cancelled;
             totalBookingValue = totalBookingValue.add(agg.bookingValue);
-            totalCommission = totalCommission.add(agg.commission);
+            if (agg.commissionAvailable) {
+                totalCommission = totalCommission.add(agg.commission);
+            } else {
+                allCommissionAvailable = false;
+            }
         }
 
         Map<String, Object> totals = new LinkedHashMap<>();
@@ -140,7 +146,8 @@ public class AdminReportsService {
         totals.put("totalCompleted", totalCompleted);
         totals.put("totalCancelled", totalCancelled);
         totals.put("totalBookingValue", totalBookingValue);
-        totals.put("totalCommission", totalCommission);
+        totals.put("totalCommission", allCommissionAvailable ? totalCommission : null);
+        totals.put("commissionAvailable", allCommissionAvailable);
 
         int validPage = Math.max(0, page);
         int validSize = size > 0 ? size : 20;
@@ -197,12 +204,14 @@ public class AdminReportsService {
         sb.append("Date,Bookings,Completed,Cancelled,Booking Value,Commission\r\n");
 
         for (Map<String, Object> row : report.rows()) {
+            Object commVal = row.get("commission");
+            String commStr = commVal != null ? String.valueOf(commVal) : "Unavailable";
             sb.append(cell(String.valueOf(row.get("date")))).append(',')
               .append(cell(String.valueOf(row.get("bookings")))).append(',')
               .append(cell(String.valueOf(row.get("completed")))).append(',')
               .append(cell(String.valueOf(row.get("cancelled")))).append(',')
               .append(cell(String.valueOf(row.get("bookingValue")))).append(',')
-              .append(cell(String.valueOf(row.get("commission")))).append("\r\n");
+              .append(cell(commStr)).append("\r\n");
         }
 
         byte[] bytes = sb.toString().getBytes(StandardCharsets.UTF_8);
@@ -437,6 +446,7 @@ public class AdminReportsService {
         long cancelled = 0;
         BigDecimal bookingValue = BigDecimal.ZERO;
         BigDecimal commission = BigDecimal.ZERO;
+        boolean commissionAvailable = true;
 
         BookingDayAggregator(String date) {
             this.date = date;
@@ -448,21 +458,25 @@ public class AdminReportsService {
             String status = doc.getString("status");
             if ("COMPLETED".equals(status)) {
                 completed++;
+                // Legitimate booking value is only earned and settled on completed bookings
+                Object priceSnapshotObj = doc.get("priceSnapshot");
+                if (priceSnapshotObj instanceof Document ps) {
+                    BigDecimal price = extractBigDecimal(ps.get("totalPrice"));
+                    if (price != null) {
+                        bookingValue = bookingValue.add(price);
+                        BigDecimal rate = extractBigDecimal(ps.get("commissionRate"));
+                        if (rate != null) {
+                            BigDecimal comm = price.multiply(rate).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
+                            commission = commission.add(comm);
+                        } else {
+                            // Missing authoritative commission rate from WP07 -> do not assume 15%
+                            commissionAvailable = false;
+                        }
+                    }
+                }
             } else if ("CANCELLED_BY_CUSTOMER".equals(status) || "CANCELLED_BY_PROVIDER".equals(status)) {
                 cancelled++;
-            }
-
-            // Extract price from nested priceSnapshot document defensively
-            Object priceSnapshotObj = doc.get("priceSnapshot");
-            if (priceSnapshotObj instanceof Document ps) {
-                BigDecimal price = extractBigDecimal(ps.get("totalPrice"));
-                if (price != null) {
-                    bookingValue = bookingValue.add(price);
-                    BigDecimal rate = extractBigDecimal(ps.get("commissionRate"));
-                    if (rate == null) rate = BigDecimal.valueOf(15);
-                    BigDecimal comm = price.multiply(rate).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
-                    commission = commission.add(comm);
-                }
+                // Unpaid / cancelled bookings do not earn platform commission
             }
         }
 
@@ -473,7 +487,8 @@ public class AdminReportsService {
             map.put("completed", completed);
             map.put("cancelled", cancelled);
             map.put("bookingValue", bookingValue);
-            map.put("commission", commission);
+            map.put("commission", commissionAvailable ? commission : null);
+            map.put("commissionAvailable", commissionAvailable);
             return map;
         }
     }

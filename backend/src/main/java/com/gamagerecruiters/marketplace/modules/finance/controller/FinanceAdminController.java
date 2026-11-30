@@ -76,6 +76,9 @@ public class FinanceAdminController {
             HttpHeaders headers = new HttpHeaders();
             headers.setContentType(CSV);
             headers.setContentDisposition(ContentDisposition.attachment().filename(export.filename()).build());
+            headers.add("X-Total-Count", String.valueOf(export.totalMatching()));
+            headers.add("X-Export-Truncated", String.valueOf(export.truncated()));
+            headers.add("X-Export-Limit", String.valueOf(FinanceCsvExporter.EXPORT_MAX_ROWS));
             return new ResponseEntity<>(export.content(), headers, HttpStatus.OK);
         }
 

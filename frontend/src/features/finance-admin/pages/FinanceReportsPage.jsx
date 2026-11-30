@@ -102,9 +102,10 @@ export default function FinanceReportsPage() {
     const ctrl = new AbortController()
     const fromIso = fromDate ? new Date(fromDate).toISOString() : undefined
     const toIso = toDate ? new Date(toDate + 'T23:59:59Z').toISOString() : undefined
+    const effectiveCategory = currentType === 'payout' ? '' : categoryFilter
     getFinanceReport(
       currentType,
-      { from: fromIso, to: toIso, category: categoryFilter, format: 'json' },
+      { from: fromIso, to: toIso, category: effectiveCategory, format: 'json' },
       ctrl.signal,
     )
       .then((data) => setResult({ key: currentKey, data, error: null }))
@@ -125,10 +126,11 @@ export default function FinanceReportsPage() {
     try {
       const fromIso = fromDate ? new Date(fromDate).toISOString() : undefined
       const toIso = toDate ? new Date(toDate + 'T23:59:59Z').toISOString() : undefined
+      const effectiveCategory = currentType === 'payout' ? '' : categoryFilter
       const res = await getFinanceReport(currentType, {
         from: fromIso,
         to: toIso,
-        category: categoryFilter,
+        category: effectiveCategory,
         format: 'csv',
       })
       downloadBlob(res.data, `finance-${currentType}-report.csv`)
@@ -229,13 +231,17 @@ export default function FinanceReportsPage() {
           </div>
 
           <div className={styles.filterGroup}>
-            <label className={styles.filterLabel}>Service Category</label>
+            <label className={styles.filterLabel}>
+              Service Category {currentType === 'payout' && <span style={{ fontSize: '11px', color: 'var(--adm-color-subtle, #64748b)' }}>(Not applicable for payouts)</span>}
+            </label>
             <select
               className={styles.filterInput}
-              value={categoryFilter}
+              value={currentType === 'payout' ? '' : categoryFilter}
               onChange={(e) => updateParam('category', e.target.value)}
+              disabled={currentType === 'payout'}
+              title={currentType === 'payout' ? 'Category filtering is not supported for payout reports' : 'Filter by service category'}
             >
-              <option value="">All Categories</option>
+              <option value="">{currentType === 'payout' ? 'N/A — All Providers' : 'All Categories'}</option>
               <option value="cleaning">Cleaning</option>
               <option value="electrical">Electrical</option>
               <option value="plumbing">Plumbing</option>

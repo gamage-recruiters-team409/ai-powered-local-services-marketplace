@@ -146,6 +146,7 @@ public class AdminAnalyticsService {
         BigDecimal totalBookingValue = BigDecimal.ZERO;
         BigDecimal totalCommission = BigDecimal.ZERO;
         BigDecimal totalRefunds = BigDecimal.ZERO;
+        boolean paymentsAvailable = true;
 
         try {
             Criteria payCrit = Criteria.where("status").in(
@@ -179,11 +180,18 @@ public class AdminAnalyticsService {
             }
         } catch (Exception e) {
             log.warn("event=PAYMENT_AGGREGATION_FAILED cause={}", e.getMessage());
+            paymentsAvailable = false;
         }
 
-        MetricItem bookingValue = MetricItem.available(totalBookingValue, "PaymentRepository");
-        MetricItem commission = MetricItem.available(totalCommission, "PaymentRepository");
-        MetricItem refunds = MetricItem.available(totalRefunds, "PaymentRepository");
+        MetricItem bookingValue = paymentsAvailable
+                ? MetricItem.available(totalBookingValue, "PaymentRepository")
+                : MetricItem.unavailable("PaymentRepository");
+        MetricItem commission = paymentsAvailable
+                ? MetricItem.available(totalCommission, "PaymentRepository")
+                : MetricItem.unavailable("PaymentRepository");
+        MetricItem refunds = paymentsAvailable
+                ? MetricItem.available(totalRefunds, "PaymentRepository")
+                : MetricItem.unavailable("PaymentRepository");
 
         return new AdminAnalyticsSummaryResponse(
                 users,

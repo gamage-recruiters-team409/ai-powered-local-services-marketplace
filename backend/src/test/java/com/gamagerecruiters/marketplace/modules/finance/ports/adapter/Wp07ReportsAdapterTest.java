@@ -78,6 +78,20 @@ class Wp07ReportsAdapterTest {
     }
 
     @Test
+    @DisplayName("payout report with category filter throws 400 UNSUPPORTED_FILTER")
+    void payoutReportRejectsCategoryFilter() {
+        com.gamagerecruiters.marketplace.common.exception.ApiException ex =
+                org.assertj.core.api.Assertions.catchThrowableOfType(
+                        () -> adapter.getReport("payout", null, null, "cleaning"),
+                        com.gamagerecruiters.marketplace.common.exception.ApiException.class
+                );
+
+        assertThat(ex).isNotNull();
+        assertThat(ex.getStatus()).isEqualTo(org.springframework.http.HttpStatus.BAD_REQUEST);
+        assertThat(ex.getErrorCode()).isEqualTo("UNSUPPORTED_FILTER");
+    }
+
+    @Test
     @DisplayName("unknown report type returns unavailable")
     void unknownReportTypeUnavailable() {
         FinanceReportResponse report = adapter.getReport("xyz", null, null, null);

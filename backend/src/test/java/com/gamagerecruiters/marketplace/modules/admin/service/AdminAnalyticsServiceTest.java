@@ -119,4 +119,31 @@ class AdminAnalyticsServiceTest {
         assertThat(summary.refunds().available()).isTrue();
         assertThat(summary.refunds().value()).isEqualTo(new BigDecimal("141000"));
     }
+
+    @Test
+    @DisplayName("payment aggregation failure returns available: false for monetary metrics")
+    void paymentAggregationFailureReturnsUnavailable() {
+        when(mongoTemplate.count(any(), eq(Dispute.class))).thenReturn(0L);
+        when(mongoTemplate.count(any(), eq(User.class))).thenReturn(100L);
+        when(mongoTemplate.count(any(), eq(ProviderProfile.class))).thenReturn(20L);
+        when(mongoTemplate.count(any(), eq(Booking.class))).thenReturn(50L);
+
+        when(mongoTemplate.aggregate(any(Aggregation.class), eq("payments"), eq(Document.class)))
+                .thenThrow(new org.springframework.dao.DataAccessResourceFailureException("Payment DB timeout"));
+
+        AdminAnalyticsSummaryResponse summary = service.getSummary();
+
+        // Non-monetary counts remain available
+        assertThat(summary.users().available()).isTrue();
+        assertThat(summary.providers().available()).isTrue();
+        assertThat(summary.bookings().available()).isTrue();
+
+        // Financial metrics must be explicitly unavailable rather than reporting false zeros
+        assertThat(summary.bookingValue().available()).isFalse();
+        assertThat(summary.bookingValue().source()).isEqualTo("PaymentRepository");
+        assertThat(summary.commission().available()).isFalse();
+        assertThat(summary.commission().source()).isEqualTo("PaymentRepository");
+        assertThat(summary.refunds().available()).isFalse();
+        assertThat(summary.refunds().source()).isEqualTo("PaymentRepository");
+    }
 }

@@ -127,4 +127,27 @@ class FinanceCsvExporterTest {
         assertThat(export.truncated()).isTrue();
         assertThat(export.totalMatching()).isEqualTo(5100);
     }
+
+    @Test
+    @DisplayName("truncation is detected using authoritative total count when rows are already capped at 5000")
+    void truncationDetectedFromAuthoritativeTotalCount() {
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (int i = 0; i < 5000; i++) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("id", "pay-" + i);
+            row.put("providerId", "prov-" + i);
+            row.put("amount", "1000.00");
+            rows.add(row);
+        }
+        // Exactly 5000 rows returned by adapter, but totalMatching in database was 7500
+        FinanceReportResponse report = new FinanceReportResponse("payout", true, "test", Map.of(), rows, 7500);
+        FinanceCsvExporter.Export export = exporter.exportReport(report);
+
+        assertThat(export.rows()).isEqualTo(5000);
+        assertThat(export.truncated()).isTrue();
+        assertThat(export.totalMatching()).isEqualTo(7500);
+
+        String csv = new String(export.content(), StandardCharsets.UTF_8);
+        assertThat(csv).contains("# NOTICE: Export capped at limit of 5000 records. Total matching records: 7500");
+    }
 }

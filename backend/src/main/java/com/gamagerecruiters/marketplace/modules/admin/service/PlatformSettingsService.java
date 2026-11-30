@@ -225,6 +225,17 @@ public class PlatformSettingsService {
             throw new ApiException(HttpStatus.BAD_REQUEST, "SETTINGS_EMPTY_VALUES", "No settings values provided");
         }
 
+        // Reject unknown setting keys rather than silently ignoring unsupported updates
+        Set<String> validGroupKeys = currentSettings.stream()
+                .map(PlatformSetting::getKey)
+                .collect(java.util.stream.Collectors.toSet());
+        for (String key : newValues.keySet()) {
+            if (!validGroupKeys.contains(key)) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "UNKNOWN_SETTING_KEY",
+                        "Unknown setting key: '" + key + "' is not part of group '" + normalized + "'");
+            }
+        }
+
         validateGroupValues(normalized, currentSettings, newValues);
 
         // Snapshot previous values to guarantee atomicity and avoid partially applied configuration
@@ -241,12 +252,13 @@ public class PlatformSettingsService {
         List<PlatformSetting> toSave = new ArrayList<>();
         for (PlatformSetting setting : currentSettings) {
             if (newValues.containsKey(setting.getKey())) {
-                Object newVal = newValues.get(setting.getKey());
+                Object rawNewVal = newValues.get(setting.getKey());
+                Object normalizedNewVal = normalizeValue(setting.getKey(), setting.getValueType(), rawNewVal);
                 Object currentVal = setting.getValue();
-                if (!valuesEqual(currentVal, newVal)) {
+                if (!valuesEqual(currentVal, normalizedNewVal)) {
                     if (hasChanges) diff.append("; ");
-                    diff.append(setting.getKey()).append(": ").append(currentVal).append(" -> ").append(newVal);
-                    setting.setValue(newVal);
+                    diff.append(setting.getKey()).append(": ").append(currentVal).append(" -> ").append(normalizedNewVal);
+                    setting.setValue(normalizedNewVal);
                     setting.setUpdatedBy(actorId);
                     setting.setUpdatedAt(now);
                     setting.setVersion(nextVersion);
@@ -453,17 +465,60 @@ public class PlatformSettingsService {
                 .orElse(defaultVal);
     }
 
+    private static Object normalizeValue(String key, String valueType, Object rawValue) {
+        if ("INTEGER".equalsIgnoreCase(valueType) || "PERCENTAGE".equalsIgnoreCase(valueType)) {
+            return requireInt(key, rawValue);
+        } else if ("DECIMAL".equalsIgnoreCase(valueType)) {
+            return requireDouble(key, rawValue);
+        }
+        return rawValue;
+    }
+
     private static int requireInt(String key, Object obj) {
         if (obj == null) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_SETTING_VALUE", key + " cannot be null");
         }
-        if (obj instanceof Number n) {
-            return n.intValue();
-        }
+        java.math.BigDecimal bd;
         try {
-            return Integer.parseInt(String.valueOf(obj).trim());
-        } catch (NumberFormatException e) {
+            if (obj instanceof java.math.BigDecimal b) {
+                bd = b;
+            } else if (obj instanceof Double d) {
+                if (!Double.isFinite(d)) {
+                    throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_SETTING_VALUE", key + " must be a finite number");
+                }
+                bd = java.math.BigDecimal.valueOf(d);
+            } else if (obj instanceof Float f) {
+                if (!Float.isFinite(f)) {
+                    throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_SETTING_VALUE", key + " must be a finite number");
+                }
+                bd = java.math.BigDecimal.valueOf(f.doubleValue());
+            } else if (obj instanceof Number n) {
+                bd = new java.math.BigDecimal(n.toString());
+            } else {
+                String s = String.valueOf(obj).trim();
+                if ("NaN".equalsIgnoreCase(s) || "Infinity".equalsIgnoreCase(s) || "-Infinity".equalsIgnoreCase(s)) {
+                    throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_SETTING_VALUE", key + " must be a finite number");
+                }
+                bd = new java.math.BigDecimal(s);
+            }
+        } catch (ApiException ae) {
+            throw ae;
+        } catch (Exception e) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_SETTING_VALUE", key + " must be a valid integer");
+        }
+
+        // Reject fractional values without silent truncation
+        if (bd.stripTrailingZeros().scale() > 0) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_SETTING_VALUE",
+                    key + " must be an exact integer, fractional values are not permitted");
+        }
+
+        // Reject out-of-range integer values
+        try {
+            return bd.intValueExact();
+        } catch (ArithmeticException e) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_SETTING_VALUE",
+                    key + " value is out of range for a 32-bit integer");
         }
     }
 
@@ -471,14 +526,24 @@ public class PlatformSettingsService {
         if (obj == null) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_SETTING_VALUE", key + " cannot be null");
         }
+        double val;
         if (obj instanceof Number n) {
-            return n.doubleValue();
+            val = n.doubleValue();
+        } else {
+            String s = String.valueOf(obj).trim();
+            if ("NaN".equalsIgnoreCase(s) || "Infinity".equalsIgnoreCase(s) || "-Infinity".equalsIgnoreCase(s)) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_SETTING_VALUE", key + " must be a finite decimal value");
+            }
+            try {
+                val = Double.parseDouble(s);
+            } catch (NumberFormatException e) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_SETTING_VALUE", key + " must be a valid number");
+            }
         }
-        try {
-            return Double.parseDouble(String.valueOf(obj).trim());
-        } catch (NumberFormatException e) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_SETTING_VALUE", key + " must be a valid number");
+        if (!Double.isFinite(val)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_SETTING_VALUE", key + " must be a finite decimal value");
         }
+        return val;
     }
 
     private static boolean valuesEqual(Object a, Object b) {

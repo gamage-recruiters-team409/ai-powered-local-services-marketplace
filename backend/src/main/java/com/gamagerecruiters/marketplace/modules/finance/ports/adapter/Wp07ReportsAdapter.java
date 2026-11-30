@@ -38,6 +38,13 @@ public class Wp07ReportsAdapter implements FinanceReportsPort {
     @Override
     public FinanceReportResponse getReport(String type, Instant from, Instant to, String category) {
         if ("payout".equalsIgnoreCase(type)) {
+            if (category != null && !category.isBlank() && !"all".equalsIgnoreCase(category.trim())) {
+                throw new com.gamagerecruiters.marketplace.common.exception.ApiException(
+                        org.springframework.http.HttpStatus.BAD_REQUEST,
+                        "UNSUPPORTED_FILTER",
+                        "Category filtering is not supported for payout reports"
+                );
+            }
             return buildPayoutReport(from, to);
         } else if ("transaction".equalsIgnoreCase(type)) {
             return FinanceReportResponse.unavailable("transaction", "WP07 Payment Gateway Reporting");

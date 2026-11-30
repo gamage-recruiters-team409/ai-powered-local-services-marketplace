@@ -50,11 +50,16 @@ public class FinanceCsvExporter {
         }
 
         List<Map<String, Object>> rows = report.rows() != null ? report.rows() : List.of();
-        boolean truncated = rows.size() > EXPORT_MAX_ROWS;
-        List<Map<String, Object>> exportRows = truncated ? rows.subList(0, EXPORT_MAX_ROWS) : rows;
+        long totalMatching = report.totalRows() > 0 ? report.totalRows() : rows.size();
+        boolean truncated = totalMatching > EXPORT_MAX_ROWS || rows.size() > EXPORT_MAX_ROWS;
+        List<Map<String, Object>> exportRows = rows.size() > EXPORT_MAX_ROWS ? rows.subList(0, EXPORT_MAX_ROWS) : rows;
 
         StringBuilder sb = new StringBuilder();
         sb.append(BOM);
+        if (truncated) {
+            sb.append("# NOTICE: Export capped at limit of ").append(EXPORT_MAX_ROWS)
+              .append(" records. Total matching records: ").append(totalMatching).append("\r\n");
+        }
 
         if ("payout".equalsIgnoreCase(report.reportType())) {
             sb.append("id,providerId,amount,currency,status,processedBy,transferReference,createdAt\r\n");
@@ -89,7 +94,7 @@ public class FinanceCsvExporter {
         String today = DateTimeFormatter.ISO_LOCAL_DATE.format(LocalDate.now(clock.withZone(ZoneOffset.UTC)));
         String filename = "finance-" + report.reportType() + "-report-" + today + ".csv";
 
-        return new Export(bytes, filename, exportRows.size(), report.totalRows(), truncated);
+        return new Export(bytes, filename, exportRows.size(), totalMatching, truncated);
     }
 
     private String escape(Object raw) {

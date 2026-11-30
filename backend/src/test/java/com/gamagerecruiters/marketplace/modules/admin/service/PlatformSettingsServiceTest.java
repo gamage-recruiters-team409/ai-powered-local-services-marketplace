@@ -131,6 +131,111 @@ class PlatformSettingsServiceTest {
     }
 
     @Test
+    @DisplayName("rejectsUnknownSettingKey: update with keys not belonging to group throws 400 UNKNOWN_SETTING_KEY")
+    void rejectsUnknownSettingKey() {
+        List<PlatformSetting> settings = List.of(
+                new PlatformSetting("min_booking_notice_hours", 3, "INTEGER", "booking", "sys", NOW, 1L)
+        );
+        when(repository.findByGroupOrderByKeyAsc("booking")).thenReturn(settings);
+
+        UpdatePlatformSettingsRequest request = new UpdatePlatformSettingsRequest(1L, Map.of(
+                "min_booking_notice_hours", 4,
+                "unsupported_key", 10
+        ));
+
+        ApiException ex = catchThrowableOfType(
+                () -> service.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "booking", request),
+                ApiException.class
+        );
+
+        assertThat(ex.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(ex.getErrorCode()).isEqualTo("UNKNOWN_SETTING_KEY");
+    }
+
+    @Test
+    @DisplayName("rejectsFractionalInteger: fractional input for integer/percentage setting throws 400")
+    void rejectsFractionalInteger() {
+        List<PlatformSetting> settings = List.of(
+                new PlatformSetting("min_booking_notice_hours", 3, "INTEGER", "booking", "sys", NOW, 1L)
+        );
+        when(repository.findByGroupOrderByKeyAsc("booking")).thenReturn(settings);
+
+        UpdatePlatformSettingsRequest request = new UpdatePlatformSettingsRequest(1L, Map.of("min_booking_notice_hours", 3.5));
+
+        ApiException ex = catchThrowableOfType(
+                () -> service.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "booking", request),
+                ApiException.class
+        );
+
+        assertThat(ex.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(ex.getErrorCode()).isEqualTo("INVALID_SETTING_VALUE");
+    }
+
+    @Test
+    @DisplayName("rejectsOutOfRangeInteger: numeric input exceeding 32-bit integer range throws 400")
+    void rejectsOutOfRangeInteger() {
+        List<PlatformSetting> settings = List.of(
+                new PlatformSetting("min_booking_notice_hours", 3, "INTEGER", "booking", "sys", NOW, 1L)
+        );
+        when(repository.findByGroupOrderByKeyAsc("booking")).thenReturn(settings);
+
+        UpdatePlatformSettingsRequest request = new UpdatePlatformSettingsRequest(1L, Map.of("min_booking_notice_hours", 3000000000L));
+
+        ApiException ex = catchThrowableOfType(
+                () -> service.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "booking", request),
+                ApiException.class
+        );
+
+        assertThat(ex.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(ex.getErrorCode()).isEqualTo("INVALID_SETTING_VALUE");
+    }
+
+    @Test
+    @DisplayName("rejectsNonFiniteDecimal: NaN or Infinity decimal inputs throw 400")
+    void rejectsNonFiniteDecimal() {
+        List<PlatformSetting> settings = List.of(
+                new PlatformSetting("ai_flag_threshold", 0.60, "DECIMAL", "ai_thresholds", "sys", NOW, 1L),
+                new PlatformSetting("ai_high_risk_threshold", 0.85, "DECIMAL", "ai_thresholds", "sys", NOW, 1L)
+        );
+        when(repository.findByGroupOrderByKeyAsc("ai_thresholds")).thenReturn(settings);
+
+        UpdatePlatformSettingsRequest nanRequest = new UpdatePlatformSettingsRequest(1L, Map.of("ai_flag_threshold", "NaN"));
+        ApiException nanEx = catchThrowableOfType(
+                () -> service.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "ai_thresholds", nanRequest),
+                ApiException.class
+        );
+        assertThat(nanEx.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(nanEx.getErrorCode()).isEqualTo("INVALID_SETTING_VALUE");
+
+        UpdatePlatformSettingsRequest infRequest = new UpdatePlatformSettingsRequest(1L, Map.of("ai_flag_threshold", Double.POSITIVE_INFINITY));
+        ApiException infEx = catchThrowableOfType(
+                () -> service.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "ai_thresholds", infRequest),
+                ApiException.class
+        );
+        assertThat(infEx.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(infEx.getErrorCode()).isEqualTo("INVALID_SETTING_VALUE");
+    }
+
+    @Test
+    @DisplayName("locked provider cancellation percentage rejects fractional value 100.9")
+    void lockedProviderCancellationPctRejectsFractional() {
+        List<PlatformSetting> settings = List.of(
+                new PlatformSetting("provider_cancellation_refund_pct", 100, "PERCENTAGE", "cancellation", "sys", NOW, 1L)
+        );
+        when(repository.findByGroupOrderByKeyAsc("cancellation")).thenReturn(settings);
+
+        UpdatePlatformSettingsRequest request = new UpdatePlatformSettingsRequest(1L, Map.of("provider_cancellation_refund_pct", 100.9));
+
+        ApiException ex = catchThrowableOfType(
+                () -> service.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "cancellation", request),
+                ApiException.class
+        );
+
+        assertThat(ex.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(ex.getErrorCode()).isEqualTo("INVALID_SETTING_VALUE");
+    }
+
+    @Test
     @DisplayName("validateAiThresholds: flag threshold >= high risk threshold is rejected with 400")
     void aiThresholdFlagMustBeLessThanHighRisk() {
         List<PlatformSetting> settings = List.of(
