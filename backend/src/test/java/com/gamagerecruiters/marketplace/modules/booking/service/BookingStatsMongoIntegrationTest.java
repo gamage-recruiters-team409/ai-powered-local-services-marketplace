@@ -281,6 +281,25 @@ class BookingStatsMongoIntegrationTest {
     }
 
     @Test
+    @DisplayName("A recurring booking cancelled in one action counts ONCE (WP09 stats and the cancellation limits)")
+    void seriesCancellationCountsOnce() {
+        for (int i = 0; i < 3; i++) {
+            Booking visit = save("cust-S", "prov-1", BookingStatus.CANCELLED_BY_CUSTOMER, daysAgo(-7 * (i + 1)),
+                    daysAgo(5), change(BookingStatus.PENDING_PROVIDER, BookingStatus.CANCELLED_BY_CUSTOMER, daysAgo(2)));
+            visit.setSeriesId("series-S");
+            mongoTemplate.save(visit);
+        }
+        save("cust-S", "prov-2", BookingStatus.CANCELLED_BY_CUSTOMER, daysAgo(-3), daysAgo(5),
+                change(BookingStatus.AWAITING_PAYMENT, BookingStatus.CANCELLED_BY_CUSTOMER, daysAgo(1)));
+        CancellationTracker tracker = new CancellationTracker(mongoTemplate, new CancellationPolicy(30, 3, 5, 7, 1));
+
+        assertThat(tracker.count("cust-S", BookingParty.CUSTOMER, NOW)).isEqualTo(2);
+        List<RepeatCancellation> result = stats.findRepeatCancellations(2, 30);
+        assertThat(result).hasSize(1);
+        assertThat(result.get(0).count()).isEqualTo(2);
+    }
+
+    @Test
     @DisplayName("CancellationTracker (real MongoDB): counts by the same rule, inside the window, per party")
     void trackerCounts() {
         CancellationTracker tracker = new CancellationTracker(mongoTemplate, new CancellationPolicy(30, 3, 5, 7, 1));

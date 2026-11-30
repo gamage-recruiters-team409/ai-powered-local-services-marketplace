@@ -90,19 +90,7 @@ public class BookingCancellationServiceImpl implements BookingCancellationServic
         Booking booking = loadForParticipant(bookingId, userId);
         BookingParty party = partyOf(booking, userId);
 
-        if (!request.reason().allowedFor(party)) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_CANCEL_REASON",
-                    "This reason is not available for a " + party.name().toLowerCase() + " cancellation");
-        }
-        String note = request.note() == null || request.note().isBlank() ? null : request.note().trim();
-        if (request.reason() == BookingCancelReason.OTHER && note == null) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "CANCEL_NOTE_REQUIRED",
-                    "Please describe the reason when you choose Other");
-        }
-        if (request.reason() != BookingCancelReason.OTHER && note != null) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "CANCEL_NOTE_NOT_ALLOWED",
-                    "A note is only allowed when the reason is Other");
-        }
+        String note = validatedNote(request, party);
         ApiException refusal = refusal(booking, party);
         if (refusal != null) {
             throw refusal;
@@ -136,6 +124,27 @@ public class BookingCancellationServiceImpl implements BookingCancellationServic
         }
         return new CancelBookingResponse(saved.getId(), saved.getRef(), saved.getStatus(), now, counts, count,
                 policy.windowDays());
+    }
+
+    /**
+     * C-09 reason rules: the reason must belong to this party; a note is required for OTHER and not allowed
+     * otherwise. Returns the trimmed note (null for a dropdown reason).
+     */
+    static String validatedNote(CancelBookingRequest request, BookingParty party) {
+        if (!request.reason().allowedFor(party)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_CANCEL_REASON",
+                    "This reason is not available for a " + party.name().toLowerCase() + " cancellation");
+        }
+        String note = request.note() == null || request.note().isBlank() ? null : request.note().trim();
+        if (request.reason() == BookingCancelReason.OTHER && note == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "CANCEL_NOTE_REQUIRED",
+                    "Please describe the reason when you choose Other");
+        }
+        if (request.reason() != BookingCancelReason.OTHER && note != null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "CANCEL_NOTE_NOT_ALLOWED",
+                    "A note is only allowed when the reason is Other");
+        }
+        return note;
     }
 
     /** Why this party cannot cancel the booking now, or null when it can. */

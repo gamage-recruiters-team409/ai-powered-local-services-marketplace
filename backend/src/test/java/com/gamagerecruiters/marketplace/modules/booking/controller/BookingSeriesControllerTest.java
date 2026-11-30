@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -35,7 +36,9 @@ import com.gamagerecruiters.marketplace.modules.auth.service.TokenService;
 import com.gamagerecruiters.marketplace.modules.auth.service.UserInternalService;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
 import com.gamagerecruiters.marketplace.modules.booking.domain.SeriesFrequency;
+import com.gamagerecruiters.marketplace.modules.booking.dto.CancelSeriesResponse;
 import com.gamagerecruiters.marketplace.modules.booking.dto.SeriesDecisionResponse;
+import com.gamagerecruiters.marketplace.modules.booking.dto.SeriesDetailsResponse;
 import com.gamagerecruiters.marketplace.modules.booking.dto.SeriesPreviewResponse;
 import com.gamagerecruiters.marketplace.modules.booking.dto.SeriesResponse;
 import com.gamagerecruiters.marketplace.modules.booking.service.BookingSeriesService;
@@ -143,5 +146,27 @@ class BookingSeriesControllerTest {
         mockMvc.perform(post("/api/v1/bookings/series/series-1/accept").header("Authorization", "Bearer cust-token"))
                 .andExpect(status().isForbidden());
         verify(seriesService, never()).decline(any(), any());
+    }
+    @Test
+    @DisplayName("Details → 200 for customer or provider; cancel all → 200 for the customer, 403 for the provider")
+    void detailsAndCancel() throws Exception {
+        mockUser("prov-token", "prov-1", Role.PROVIDER);
+        when(seriesService.details("series-1")).thenReturn(new SeriesDetailsResponse("series-1", "SR-1", "ACTIVE",
+                SeriesFrequency.WEEKLY, "cust-1", "prov-1", "listing-1", "Home Cleaning", 3, 1, 2, 0, false, List.of()));
+        mockMvc.perform(get("/api/v1/bookings/series/series-1").header("Authorization", "Bearer prov-token"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ACTIVE"))
+                .andExpect(jsonPath("$.upcoming").value(2));
+        mockMvc.perform(post("/api/v1/bookings/series/series-1/cancel").header("Authorization", "Bearer prov-token")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"EMERGENCY\"}"))
+                .andExpect(status().isForbidden());
+
+        mockUser("cust-token", "cust-1", Role.CUSTOMER);
+        when(seriesService.cancelFutureVisits(eq("series-1"), any())).thenReturn(new CancelSeriesResponse("series-1",
+                "SR-1", List.of("b-2", "b-3"), Instant.parse("2026-11-30T06:00:00Z"), 1, 30));
+        mockMvc.perform(post("/api/v1/bookings/series/series-1/cancel").header("Authorization", "Bearer cust-token")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"CHANGE_OF_PLANS\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.cancelledBookingIds.length()").value(2));
     }
 }

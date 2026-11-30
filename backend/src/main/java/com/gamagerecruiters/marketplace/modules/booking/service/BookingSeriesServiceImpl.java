@@ -8,6 +8,7 @@ import java.time.temporal.ChronoUnit;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -23,6 +24,7 @@ import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
@@ -32,14 +34,18 @@ import com.gamagerecruiters.marketplace.modules.auth.security.CurrentUser;
 import com.gamagerecruiters.marketplace.modules.auth.security.OwnershipChecker;
 import com.gamagerecruiters.marketplace.modules.booking.domain.Booking;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingDeclineReason;
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingParty;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingPriceSnapshot;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingSeries;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingResponse;
+import com.gamagerecruiters.marketplace.modules.booking.dto.CancelBookingRequest;
+import com.gamagerecruiters.marketplace.modules.booking.dto.CancelSeriesResponse;
 import com.gamagerecruiters.marketplace.modules.booking.dto.CreateBookingRequest;
 import com.gamagerecruiters.marketplace.modules.booking.dto.CreateSeriesRequest;
 import com.gamagerecruiters.marketplace.modules.booking.dto.DeclineBookingRequest;
 import com.gamagerecruiters.marketplace.modules.booking.dto.SeriesDecisionResponse;
+import com.gamagerecruiters.marketplace.modules.booking.dto.SeriesDetailsResponse;
 import com.gamagerecruiters.marketplace.modules.booking.dto.SeriesPreviewRequest;
 import com.gamagerecruiters.marketplace.modules.booking.dto.SeriesPreviewResponse;
 import com.gamagerecruiters.marketplace.modules.booking.dto.SeriesResponse;
@@ -77,6 +83,8 @@ public class BookingSeriesServiceImpl implements BookingSeriesService {
     private final BookingPaymentPolicy paymentPolicy;
     private final SeriesPolicy seriesPolicy;
     private final BookingNotifier notifier;
+    private final CancellationTracker cancellationTracker;
+    private final CancellationPolicy cancellationPolicy;
     private final Clock clock;
 
     @Autowired
@@ -86,16 +94,20 @@ public class BookingSeriesServiceImpl implements BookingSeriesService {
                                     BookingReferenceGenerator referenceGenerator,
                                     ProviderVerificationFacade providerVerification,
                                     BookingPaymentPolicy paymentPolicy, SeriesPolicy seriesPolicy,
-                                    BookingNotifier notifier) {
+                                    BookingNotifier notifier, CancellationTracker cancellationTracker,
+                                    CancellationPolicy cancellationPolicy) {
         this(requestService, bookingRepository, mongoTemplate, slotService, providerBookingGuard, referenceGenerator,
-                providerVerification, paymentPolicy, seriesPolicy, notifier, Clock.systemUTC());
+                providerVerification, paymentPolicy, seriesPolicy, notifier, cancellationTracker, cancellationPolicy,
+                Clock.systemUTC());
     }
 
     BookingSeriesServiceImpl(BookingRequestServiceImpl requestService, BookingRepository bookingRepository,
                              MongoTemplate mongoTemplate, SlotService slotService,
                              ProviderBookingGuard providerBookingGuard, BookingReferenceGenerator referenceGenerator,
                              ProviderVerificationFacade providerVerification, BookingPaymentPolicy paymentPolicy,
-                             SeriesPolicy seriesPolicy, BookingNotifier notifier, Clock clock) {
+                             SeriesPolicy seriesPolicy, BookingNotifier notifier,
+                             CancellationTracker cancellationTracker, CancellationPolicy cancellationPolicy,
+                             Clock clock) {
         this.requestService = requestService;
         this.bookingRepository = bookingRepository;
         this.mongoTemplate = mongoTemplate;
@@ -106,6 +118,8 @@ public class BookingSeriesServiceImpl implements BookingSeriesService {
         this.paymentPolicy = paymentPolicy;
         this.seriesPolicy = seriesPolicy;
         this.notifier = notifier;
+        this.cancellationTracker = cancellationTracker;
+        this.cancellationPolicy = cancellationPolicy;
         this.clock = clock;
     }
 
@@ -304,6 +318,122 @@ public class BookingSeriesServiceImpl implements BookingSeriesService {
         notifier.declined(saved.get(0), request.reason());
         return new SeriesDecisionResponse(series.getId(), series.getRef(), BookingStatus.DECLINED,
                 saved.stream().map(Booking::getId).toList(), null, null);
+    }
+
+    // ---------- details (S10) ----------
+
+    private static final Set<BookingStatus> UNPAID_FUTURE = EnumSet.of(
+            BookingStatus.PENDING_PROVIDER, BookingStatus.AWAITING_PAYMENT);
+    private static final Set<BookingStatus> PAID_FUTURE = EnumSet.of(
+            BookingStatus.CONFIRMED, BookingStatus.IN_PROGRESS);
+    private static final Set<BookingStatus> FINISHED_OK = EnumSet.of(
+            BookingStatus.COMPLETED, BookingStatus.REFUNDED, BookingStatus.PARTIALLY_REFUNDED);
+    private static final Set<BookingStatus> CANCELLED = EnumSet.of(
+            BookingStatus.CANCELLED_BY_CUSTOMER, BookingStatus.CANCELLED_BY_PROVIDER);
+
+    @Override
+    public SeriesDetailsResponse details(String seriesId) {
+        String userId = currentUserId();
+        BookingSeries series = loadForParticipant(seriesId, userId);
+        List<Booking> visits = bookingRepository.findBySeriesIdOrderBySlotStartAsc(series.getId());
+        BookingParty party = userId.equals(series.getCustomerId()) ? BookingParty.CUSTOMER : BookingParty.PROVIDER;
+        Instant now = now();
+
+        List<SeriesDetailsResponse.Visit> rows = new ArrayList<>();
+        int index = 0;
+        for (Booking b : visits) {
+            ZonedDateTime local = b.getSlotStart().atZone(SlotServiceImpl.BUSINESS_ZONE);
+            rows.add(new SeriesDetailsResponse.Visit(++index, b.getId(), b.getRef(), b.getSlotStart(), b.getSlotEnd(),
+                    LOCAL_DATE.format(local), LOCAL_TIME.format(local), b.getStatus(),
+                    BookingCancellationServiceImpl.refusal(b, party) == null));
+        }
+        List<Booking> future = futureOpenVisits(visits, now);
+        boolean canCancelFuture = party == BookingParty.CUSTOMER && !future.isEmpty()
+                && future.stream().noneMatch(b -> PAID_FUTURE.contains(b.getStatus()));
+        String title = visits.isEmpty() || visits.get(0).getPriceSnapshot() == null ? null
+                : visits.get(0).getPriceSnapshot().serviceTitle();
+        return new SeriesDetailsResponse(series.getId(), series.getRef(), seriesStatus(visits),
+                series.getFrequency(), series.getCustomerId(), series.getProviderId(), series.getListingId(), title,
+                visits.size(),
+                (int) visits.stream().filter(b -> FINISHED_OK.contains(b.getStatus())).count(),
+                (int) visits.stream().filter(b -> b.getStatus().isOpen()).count(),
+                (int) visits.stream().filter(b -> CANCELLED.contains(b.getStatus())).count(),
+                canCancelFuture, rows);
+    }
+
+    /** Worked out from the visits (agreed decision D), never stored. */
+    static String seriesStatus(List<Booking> visits) {
+        if (visits.stream().anyMatch(b -> b.getStatus().isOpen())) {
+            return "ACTIVE";
+        }
+        if (visits.stream().anyMatch(b -> FINISHED_OK.contains(b.getStatus()))) {
+            return "COMPLETED";
+        }
+        if (visits.stream().anyMatch(b -> CANCELLED.contains(b.getStatus()))) {
+            return "CANCELLED";
+        }
+        return "DECLINED";
+    }
+
+    private static List<Booking> futureOpenVisits(List<Booking> visits, Instant now) {
+        return visits.stream().filter(b -> b.getSlotStart().isAfter(now)
+                && (UNPAID_FUTURE.contains(b.getStatus()) || PAID_FUTURE.contains(b.getStatus()))).toList();
+    }
+
+    // ---------- cancel all future visits (UC-13 A3) ----------
+
+    @Override
+    public CancelSeriesResponse cancelFutureVisits(String seriesId, CancelBookingRequest request) {
+        String customerId = currentUserId();
+        BookingSeries series = loadForParticipant(seriesId, customerId);
+        if (!customerId.equals(series.getCustomerId())) {
+            throw new AccessDeniedException(
+                    "Only the customer can cancel all future visits");
+        }
+        String note = BookingCancellationServiceImpl.validatedNote(request, BookingParty.CUSTOMER);
+        Instant now = now();
+        List<Booking> future = futureOpenVisits(bookingRepository.findBySeriesIdOrderBySlotStartAsc(series.getId()),
+                now);
+        if (future.isEmpty()) {
+            throw new ResourceConflictException("NOTHING_TO_CANCEL", "This recurring booking has no future visits");
+        }
+        if (future.stream().anyMatch(b -> PAID_FUTURE.contains(b.getStatus()))) {
+            throw new ResourceConflictException("PAID_CANCELLATION_UNAVAILABLE",
+                    "Some future visits are already paid. Cancelling paid visits is not available yet.");
+        }
+        boolean withdrawal = future.stream().allMatch(b -> b.getStatus() == BookingStatus.PENDING_PROVIDER);
+        String label = note == null ? request.reason().getLabel() : "Other - " + note;
+
+        // One time for all visits: the whole action counts as ONE cancellation (agreed decision A).
+        List<Booking> saved = saveAllInTransaction(future, booking -> booking.changeStatus(
+                BookingStatus.CANCELLED_BY_CUSTOMER, customerId,
+                (booking.getStatus() == BookingStatus.PENDING_PROVIDER ? "Withdrawn by customer (all future visits): "
+                        : "Cancelled by customer (all future visits): ") + label, now));
+        log.info("event=SERIES_CANCELLED ref={} visits={} reason={}", series.getRef(), saved.size(), request.reason());
+        if (withdrawal) {
+            notifier.withdrawn(saved.get(0));
+        } else {
+            notifier.cancelled(saved.get(0), BookingParty.CUSTOMER);
+        }
+        long count = cancellationTracker.count(customerId, BookingParty.CUSTOMER, now);
+        if (count == cancellationPolicy.warningThreshold()) {
+            log.info("event=CANCELLATION_WARNING_DUE party=CUSTOMER count={} windowDays={}", count,
+                    cancellationPolicy.windowDays());
+        }
+        return new CancelSeriesResponse(series.getId(), series.getRef(), saved.stream().map(Booking::getId).toList(),
+                now, count, cancellationPolicy.windowDays());
+    }
+
+    private BookingSeries loadForParticipant(String seriesId, String userId) {
+        BookingSeries series = mongoTemplate.findById(seriesId, BookingSeries.class);
+        if (series == null) {
+            throw new ResourceNotFoundException("SERIES_NOT_FOUND", "Recurring booking not found");
+        }
+        if (!userId.equals(series.getCustomerId()) && !userId.equals(series.getProviderId())) {
+            throw new AccessDeniedException(
+                    "Access denied: you are not part of this recurring booking");
+        }
+        return series;
     }
 
     /** The series' visits still waiting for the provider, earliest first; 409 when none or the deadline passed. */

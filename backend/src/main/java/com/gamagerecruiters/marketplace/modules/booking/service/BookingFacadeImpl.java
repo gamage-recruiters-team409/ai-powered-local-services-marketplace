@@ -24,7 +24,9 @@ import com.gamagerecruiters.marketplace.modules.auth.security.CurrentUser;
 import com.gamagerecruiters.marketplace.modules.auth.security.OwnershipChecker;
 import com.gamagerecruiters.marketplace.modules.booking.domain.Booking;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingParty;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatusChange;
+import com.gamagerecruiters.marketplace.modules.booking.dto.BookingCancellationInfo;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingPriceSnapshot;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingParticipants;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingPaymentSnapshot;
@@ -219,6 +221,60 @@ public class BookingFacadeImpl implements BookingFacade {
         if (!trusted && !PAYMENT_READ_ROLES.contains(CurrentUser.getRole())) {
             OwnershipChecker.assertOwner(CurrentUser.getUserId(), booking.getCustomerId());
         }
+        return toPaymentSnapshot(booking);
+    }
+
+    @Override
+    public List<BookingPaymentSnapshot> getSeriesPaymentSnapshots(String seriesId) {
+        boolean trusted = assertPaymentReader();
+        List<Booking> visits = seriesId == null || seriesId.isBlank() ? List.of()
+                : bookingRepository.findBySeriesIdOrderBySlotStartAsc(seriesId);
+        if (visits.isEmpty()) {
+            throw new ResourceNotFoundException("SERIES_NOT_FOUND", "Recurring booking not found");
+        }
+        if (!trusted && !PAYMENT_READ_ROLES.contains(CurrentUser.getRole())) {
+            OwnershipChecker.assertOwner(CurrentUser.getUserId(), visits.get(0).getCustomerId());
+        }
+        return visits.stream().filter(b -> b.getStatus() == BookingStatus.AWAITING_PAYMENT)
+                .map(this::toPaymentSnapshot).toList();
+    }
+
+    @Override
+    public BookingCancellationInfo getCancellationInfo(String bookingId) {
+        boolean trusted = assertPaymentReader();
+        Booking booking = findBooking(bookingId);
+        if (!trusted && !PAYMENT_READ_ROLES.contains(CurrentUser.getRole())) {
+            OwnershipChecker.assertOwner(CurrentUser.getUserId(), booking.getCustomerId());
+        }
+        boolean everConfirmed = booking.getTimeline().stream()
+                .anyMatch(c -> c.getToStatus() == BookingStatus.CONFIRMED);
+        BookingStatusChange cancellation = null;
+        for (BookingStatusChange change : booking.getTimeline()) {
+            if (change.getToStatus() == BookingStatus.CANCELLED_BY_CUSTOMER
+                    || change.getToStatus() == BookingStatus.CANCELLED_BY_PROVIDER) {
+                cancellation = change;
+            }
+        }
+        boolean cancelled = booking.getStatus() == BookingStatus.CANCELLED_BY_CUSTOMER
+                || booking.getStatus() == BookingStatus.CANCELLED_BY_PROVIDER;
+        BookingParty by = !cancelled ? null : booking.getStatus() == BookingStatus.CANCELLED_BY_CUSTOMER
+                ? BookingParty.CUSTOMER : BookingParty.PROVIDER;
+        return new BookingCancellationInfo(booking.getId(), booking.getStatus(), cancelled, by,
+                cancelled && cancellation != null ? cancellation.getFromStatus() : null,
+                cancelled && cancellation != null ? cancellation.getChangedAt() : null,
+                everConfirmed, cancelled && !everConfirmed);
+    }
+
+    /** Same caller rule as getPaymentSnapshot; returns whether this is a trusted WP07 call. */
+    private static boolean assertPaymentReader() {
+        boolean trusted = TrustedBookingSystemCall.isActive(TrustedBookingSystemCall.Purpose.PAYMENT_PROCESSING);
+        if (!trusted && !CurrentUser.isAuthenticated()) {
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Authentication is required");
+        }
+        return trusted;
+    }
+
+    private BookingPaymentSnapshot toPaymentSnapshot(Booking booking) {
         BookingPriceSnapshot price = booking.getPriceSnapshot();
         if (price == null) {
             throw new ResourceConflictException("PRICE_SNAPSHOT_MISSING",

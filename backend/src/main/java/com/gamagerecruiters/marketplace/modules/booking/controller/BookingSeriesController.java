@@ -3,6 +3,7 @@ package com.gamagerecruiters.marketplace.modules.booking.controller;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -10,9 +11,12 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.gamagerecruiters.marketplace.common.util.ApiPaths;
+import com.gamagerecruiters.marketplace.modules.booking.dto.CancelBookingRequest;
+import com.gamagerecruiters.marketplace.modules.booking.dto.CancelSeriesResponse;
 import com.gamagerecruiters.marketplace.modules.booking.dto.CreateSeriesRequest;
 import com.gamagerecruiters.marketplace.modules.booking.dto.DeclineBookingRequest;
 import com.gamagerecruiters.marketplace.modules.booking.dto.SeriesDecisionResponse;
+import com.gamagerecruiters.marketplace.modules.booking.dto.SeriesDetailsResponse;
 import com.gamagerecruiters.marketplace.modules.booking.dto.SeriesPreviewRequest;
 import com.gamagerecruiters.marketplace.modules.booking.dto.SeriesPreviewResponse;
 import com.gamagerecruiters.marketplace.modules.booking.dto.SeriesResponse;
@@ -50,6 +54,21 @@ public class BookingSeriesController {
     @PreAuthorize("hasRole('PROVIDER')")
     public ResponseEntity<SeriesDecisionResponse> accept(@PathVariable String seriesId) {
         return ResponseEntity.ok(seriesService.accept(seriesId));
+    }
+
+    /** Series details (S10): totals, status worked out from the visits, and each visit. Customer or provider. */
+    @GetMapping("/{seriesId}")
+    @PreAuthorize("hasAnyRole('CUSTOMER', 'PROVIDER')")
+    public ResponseEntity<SeriesDetailsResponse> details(@PathVariable String seriesId) {
+        return ResponseEntity.ok(seriesService.details(seriesId));
+    }
+
+    /** Customer cancels all future visits with one reason (UC-13 A3); counts as one cancellation. */
+    @PostMapping("/{seriesId}/cancel")
+    @PreAuthorize("hasRole('CUSTOMER')")
+    public ResponseEntity<CancelSeriesResponse> cancelFutureVisits(@PathVariable String seriesId,
+                                                                   @Valid @RequestBody CancelBookingRequest request) {
+        return ResponseEntity.ok(seriesService.cancelFutureVisits(seriesId, request));
     }
 
     /** Provider declines every pending visit at once, with a dropdown reason (C-09). */

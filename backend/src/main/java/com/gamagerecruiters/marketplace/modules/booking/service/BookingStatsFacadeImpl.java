@@ -12,6 +12,7 @@ import java.util.Date;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -216,9 +217,10 @@ public class BookingStatsFacadeImpl implements BookingStatsFacade {
         Instant since = clock.instant().minus(Duration.ofDays(days));
         Query query = new Query(Criteria.where("status").in(CANCELLED)
                 .and("timeline").elemMatch(Criteria.where("toStatus").in(CANCELLED).and("changedAt").gte(since)));
-        query.fields().include("customerId", "providerId", "status", "timeline");
+        query.fields().include("customerId", "providerId", "status", "timeline", "seriesId");
 
         Map<String, long[]> counts = new HashMap<>();
+        Set<String> actions = new HashSet<>();
         Map<String, Instant> last = new HashMap<>();
         for (Booking b : mongoTemplate.find(query, Booking.class)) {
             for (BookingStatusChange c : b.getTimeline()) {
@@ -230,6 +232,10 @@ public class BookingStatsFacadeImpl implements BookingStatsFacade {
                 }
                 boolean byCustomer = c.getToStatus() == BookingStatus.CANCELLED_BY_CUSTOMER;
                 String key = (byCustomer ? "CUSTOMER|" + b.getCustomerId() : "PROVIDER|" + b.getProviderId());
+                // A recurring booking cancelled in one action counts once (same rule as the cancellation limits).
+                if (!actions.add(key + "|" + CancellationTracker.actionKey(b, c))) {
+                    continue;
+                }
                 counts.computeIfAbsent(key, k -> new long[1])[0]++;
                 last.merge(key, c.getChangedAt(), (a, x) -> a.isAfter(x) ? a : x);
             }

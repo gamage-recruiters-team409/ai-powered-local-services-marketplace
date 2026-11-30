@@ -78,6 +78,10 @@ import com.gamagerecruiters.marketplace.modules.booking.dto.SeriesPreviewRespons
 import com.gamagerecruiters.marketplace.modules.booking.dto.SeriesResponse;
 import com.gamagerecruiters.marketplace.modules.booking.service.BookingRequestService;
 import com.gamagerecruiters.marketplace.modules.booking.service.BookingSeriesService;
+import com.gamagerecruiters.marketplace.modules.booking.service.CancellationTracker;
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingParty;
+import com.gamagerecruiters.marketplace.modules.booking.dto.CancelSeriesResponse;
+import com.gamagerecruiters.marketplace.modules.booking.dto.SeriesDetailsResponse;
 import com.gamagerecruiters.marketplace.modules.listing.domain.PricingModel;
 import com.gamagerecruiters.marketplace.modules.listing.dto.PriceSnapshotResponse;
 import com.gamagerecruiters.marketplace.modules.listing.service.ListingService;
@@ -588,6 +592,31 @@ class BookingRequestIntegrationTest {
         } finally {
             executor.shutdownNow();
         }
+    }
+
+    @Autowired
+    private CancellationTracker cancellationTracker;
+
+    @Test
+    @DisplayName("Real MongoDB: cancel all future visits → all cancelled in one action, counted ONCE, slots free again")
+    void seriesCancelAllFutureVisits() {
+        List<Instant> starts = List.of(daysAheadAt(10, "15:00"), daysAheadAt(17, "15:00"), daysAheadAt(24, "15:00"));
+        loginAs("customer-s3");
+        SeriesResponse created = seriesService.create(seriesRequest(starts));
+
+        CancelSeriesResponse cancelled = seriesService.cancelFutureVisits(created.seriesId(),
+                new CancelBookingRequest(BookingCancelReason.FOUND_ANOTHER_PROVIDER, null));
+
+        assertThat(cancelled.cancelledBookingIds()).hasSize(3);
+        assertThat(cancelled.cancellationsInWindow()).isEqualTo(1);
+        assertThat(cancellationTracker.count("customer-s3", BookingParty.CUSTOMER, Instant.now())).isEqualTo(1);
+        SeriesDetailsResponse details = seriesService.details(created.seriesId());
+        assertThat(details.status()).isEqualTo("CANCELLED");
+        assertThat(details.cancelled()).isEqualTo(3);
+
+        loginAs("customer-after");
+        assertThat(bookingRequestService.createBookingRequest(request(starts.get(1))).status())
+                .isEqualTo(BookingStatus.PENDING_PROVIDER);
     }
 
     private String attempt(String customer, Instant slot) {

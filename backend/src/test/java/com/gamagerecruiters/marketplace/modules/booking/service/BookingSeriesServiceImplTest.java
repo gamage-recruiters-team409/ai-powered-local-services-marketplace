@@ -106,7 +106,7 @@ class BookingSeriesServiceImplTest {
                 new CancellationPolicy(30, 3, 5, 7, 1), true, clock, 0);
         service = new BookingSeriesServiceImpl(requestService, bookingRepository, mongoTemplate, slotService,
                 providerBookingGuard, referenceGenerator, providerVerification, new BookingPaymentPolicy(1440, 15),
-                new SeriesPolicy(8, 3), notifier, clock);
+                new SeriesPolicy(8, 3), notifier, cancellationTracker, new CancellationPolicy(30, 3, 5, 7, 1), clock);
     }
 
     @AfterEach
@@ -385,6 +385,128 @@ class BookingSeriesServiceImplTest {
                 .thenThrow(new OptimisticLockingFailureException("version"));
 
         assertThatThrownBy(() -> service.accept("series-1")).satisfies(e -> assertCode(e, "BOOKING_UPDATE_CONFLICT"));
+        verifyNoInteractions(notifier);
+    }
+
+    // ---------- details and cancel all future visits ----------
+
+    private List<Booking> visitsOfSeries(BookingStatus... statuses) {
+        List<Booking> visits = new ArrayList<>();
+        // Visit 1 is in the past; the others are in the future, one week apart.
+        for (int i = 0; i < statuses.length; i++) {
+            Booking b = new Booking();
+            b.setId("v-" + (i + 1));
+            b.setRef("BK-V" + (i + 1));
+            b.setSeriesId("series-1");
+            b.setCustomerId(CUSTOMER);
+            b.setProviderId(PROVIDER);
+            b.setStatus(statuses[i]);
+            b.setSlotStart(NOW.minus(Duration.ofDays(6)).plus(Duration.ofDays(7L * i)));
+            b.setSlotEnd(b.getSlotStart().plus(Duration.ofHours(1)));
+            visits.add(b);
+        }
+        when(bookingRepository.findBySeriesIdOrderBySlotStartAsc("series-1")).thenReturn(visits);
+        return visits;
+    }
+
+    @Test
+    @DisplayName("Details (customer): totals, ACTIVE, per-visit cancel flags; cancel-all offered while no future visit is paid")
+    void details() {
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        storedSeries();
+        visitsOfSeries(BookingStatus.COMPLETED, BookingStatus.CANCELLED_BY_CUSTOMER, BookingStatus.AWAITING_PAYMENT,
+                BookingStatus.AWAITING_PAYMENT);
+
+        var details = service.details("series-1");
+
+        assertThat(details.status()).isEqualTo("ACTIVE");
+        assertThat(details.totalVisits()).isEqualTo(4);
+        assertThat(details.completed()).isEqualTo(1);
+        assertThat(details.cancelled()).isEqualTo(1);
+        assertThat(details.upcoming()).isEqualTo(2);
+        assertThat(details.canCancelFutureVisits()).isTrue();
+        assertThat(details.visits()).extracting(v -> v.canCancel()).containsExactly(false, false, true, true);
+        assertThat(details.visits()).extracting(v -> v.index()).containsExactly(1, 2, 3, 4);
+    }
+
+    @Test
+    @DisplayName("Details: a paid future visit → cancel-all not offered (Part 5); not part of the series → 403")
+    void detailsWithPaidVisit() {
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        storedSeries();
+        visitsOfSeries(BookingStatus.COMPLETED, BookingStatus.AWAITING_PAYMENT, BookingStatus.CONFIRMED);
+
+        assertThat(service.details("series-1").canCancelFutureVisits()).isFalse();
+        loginAs("stranger", Role.CUSTOMER);
+        assertThatThrownBy(() -> service.details("series-1")).isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    @DisplayName("Series status is worked out from the visits")
+    void seriesStatus() {
+        assertThat(BookingSeriesServiceImpl.seriesStatus(statusList(BookingStatus.CONFIRMED, BookingStatus.COMPLETED)))
+                .isEqualTo("ACTIVE");
+        assertThat(BookingSeriesServiceImpl.seriesStatus(statusList(BookingStatus.COMPLETED,
+                BookingStatus.CANCELLED_BY_CUSTOMER))).isEqualTo("COMPLETED");
+        assertThat(BookingSeriesServiceImpl.seriesStatus(statusList(BookingStatus.CANCELLED_BY_CUSTOMER,
+                BookingStatus.EXPIRED))).isEqualTo("CANCELLED");
+        assertThat(BookingSeriesServiceImpl.seriesStatus(statusList(BookingStatus.DECLINED, BookingStatus.DECLINED)))
+                .isEqualTo("DECLINED");
+    }
+
+    private static List<Booking> statusList(BookingStatus... statuses) {
+        List<Booking> list = new ArrayList<>();
+        for (BookingStatus s : statuses) {
+            Booking b = new Booking();
+            b.setStatus(s);
+            list.add(b);
+        }
+        return list;
+    }
+
+    @Test
+    @DisplayName("Cancel all future visits: only future unpaid visits, ONE time for all, one notification, counted once")
+    void cancelFutureVisits() {
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        storedSeries();
+        List<Booking> visits = visitsOfSeries(BookingStatus.COMPLETED, BookingStatus.PENDING_PROVIDER,
+                BookingStatus.PENDING_PROVIDER);
+        when(bookingRepository.save(any(Booking.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(cancellationTracker.count(CUSTOMER, com.gamagerecruiters.marketplace.modules.booking.domain.BookingParty.CUSTOMER,
+                NOW)).thenReturn(1L);
+
+        var response = service.cancelFutureVisits("series-1", new com.gamagerecruiters.marketplace.modules.booking.dto
+                .CancelBookingRequest(com.gamagerecruiters.marketplace.modules.booking.domain.BookingCancelReason
+                .CHANGE_OF_PLANS, null));
+
+        assertThat(response.cancelledBookingIds()).containsExactly("v-2", "v-3");
+        assertThat(response.cancellationsInWindow()).isEqualTo(1);
+        assertThat(visits.get(0).getStatus()).isEqualTo(BookingStatus.COMPLETED);
+        assertThat(visits.subList(1, 3)).allSatisfy(b -> {
+            assertThat(b.getStatus()).isEqualTo(BookingStatus.CANCELLED_BY_CUSTOMER);
+            assertThat(b.getTimeline().get(0).getChangedAt()).isEqualTo(NOW);
+            assertThat(b.getTimeline().get(0).getReason())
+                    .isEqualTo("Withdrawn by customer (all future visits): Change of plans");
+        });
+        verify(notifier, times(1)).withdrawn(any(Booking.class));
+    }
+
+    @Test
+    @DisplayName("Cancel all: a future visit already paid → 409 PAID_CANCELLATION_UNAVAILABLE, nothing changed; provider → 403")
+    void cancelFutureRefused() {
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        storedSeries();
+        visitsOfSeries(BookingStatus.COMPLETED, BookingStatus.AWAITING_PAYMENT, BookingStatus.CONFIRMED);
+        var request = new com.gamagerecruiters.marketplace.modules.booking.dto.CancelBookingRequest(
+                com.gamagerecruiters.marketplace.modules.booking.domain.BookingCancelReason.CHANGE_OF_PLANS, null);
+
+        assertThatThrownBy(() -> service.cancelFutureVisits("series-1", request))
+                .satisfies(e -> assertCode(e, "PAID_CANCELLATION_UNAVAILABLE"));
+        verify(bookingRepository, never()).save(any(Booking.class));
+
+        loginAs(PROVIDER, Role.PROVIDER);
+        assertThatThrownBy(() -> service.cancelFutureVisits("series-1", request))
+                .isInstanceOf(AccessDeniedException.class);
         verifyNoInteractions(notifier);
     }
 

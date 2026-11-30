@@ -3,6 +3,7 @@ package com.gamagerecruiters.marketplace.modules.booking.service;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -36,6 +37,15 @@ public class CancellationTracker {
     public CancellationTracker(MongoTemplate mongoTemplate, CancellationPolicy policy) {
         this.mongoTemplate = mongoTemplate;
         this.policy = policy;
+    }
+
+    /**
+     * One cancellation action = one count: the visits of a recurring booking cancelled together share the same
+     * series and time, so they count once (agreed decision A). Every single booking is its own key.
+     */
+    public static String actionKey(Booking booking, BookingStatusChange change) {
+        String owner = booking.getSeriesId() != null ? "series:" + booking.getSeriesId() : "booking:" + booking.getId();
+        return owner + "@" + change.getChangedAt();
     }
 
     /** True when this status change counts against the party who cancelled. */
@@ -91,13 +101,15 @@ public class CancellationTracker {
         // A cancelled booking is final, so its status is the cancelled status (index-backed by userField first).
         Query query = new Query(Criteria.where(userField).is(userId).and("status").is(cancelled)
                 .and("timeline").elemMatch(Criteria.where("toStatus").is(cancelled).and("changedAt").gte(since)));
-        query.fields().include("timeline");
+        query.fields().include("timeline").include("seriesId");
 
         List<Instant> times = new ArrayList<>();
+        Set<String> actions = new HashSet<>();
         for (Booking booking : mongoTemplate.find(query, Booking.class)) {
             for (BookingStatusChange change : booking.getTimeline()) {
                 if (change.getToStatus() == cancelled && change.getChangedAt() != null
-                        && !change.getChangedAt().isBefore(since) && counts(change)) {
+                        && !change.getChangedAt().isBefore(since) && counts(change)
+                        && actions.add(actionKey(booking, change))) {
                     times.add(change.getChangedAt());
                 }
             }
