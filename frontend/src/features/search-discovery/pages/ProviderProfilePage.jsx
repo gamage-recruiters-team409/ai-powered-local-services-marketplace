@@ -521,6 +521,7 @@ function ReviewsPanel({
   provider,
   reviewState,
   onRetryReviews,
+  previousReviewPageHref,
   nextReviewPageHref,
   firstReviewPageHref,
 }) {
@@ -579,10 +580,10 @@ function ReviewsPanel({
           </ul>
 
           <div className="provider-profile-review-pagination">
-            {reviewState.page > 0 && firstReviewPageHref && (
+            {reviewState.page > 0 && previousReviewPageHref && (
               <Link
                 className="provider-profile-secondary-btn"
-                to={firstReviewPageHref}
+                to={previousReviewPageHref}
                 data-testid="review-prev-page"
               >
                 Previous page
@@ -614,6 +615,28 @@ function ReviewsPanel({
                 Retry reviews
               </button>
             </p>
+          )}
+          {reviewState.status !== 'unavailable' && reviewState.page > 0 && (
+            <div className="provider-profile-review-pagination">
+              {previousReviewPageHref && (
+                <Link
+                  className="provider-profile-secondary-btn"
+                  to={previousReviewPageHref}
+                  data-testid="review-prev-page"
+                >
+                  Previous page
+                </Link>
+              )}
+              {firstReviewPageHref && (
+                <Link
+                  className="provider-profile-text-link"
+                  to={firstReviewPageHref}
+                  data-testid="review-first-page"
+                >
+                  Back to first page
+                </Link>
+              )}
+            </div>
           )}
         </>
       )}
@@ -967,6 +990,7 @@ export function ProviderProfilePage() {
                       provider={provider}
                       reviewState={reviewState}
                       onRetryReviews={handleRetry}
+                      previousReviewPageHref={buildReviewPageHref(reviewState.page - 1)}
                       nextReviewPageHref={buildReviewPageHref(reviewState.page + 1)}
                       firstReviewPageHref={buildReviewPageHref(0)}
                     />

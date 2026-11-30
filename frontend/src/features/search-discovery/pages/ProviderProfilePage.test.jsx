@@ -561,17 +561,56 @@ describe('ProviderProfilePage review pagination navigation', () => {
 
     await user.click(nextLink);
 
-    // Page 1: Both Previous and Next page shown (3 total pages)
-    expect(
-      await screen.findByRole('link', { name: 'Previous page' }),
-    ).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Next page' })).toBeTruthy();
+    // Page 1: Both Previous page (→ page 0) and Next page (→ page 2) shown
+    const prevLink = await screen.findByRole('link', { name: 'Previous page' });
+    expect(prevLink.getAttribute('href')).not.toContain('reviewPage');
+    expect(screen.getByRole('link', { name: 'Next page' }).getAttribute('href')).toContain('reviewPage=2');
     expect(screen.getByText('Page one review')).toBeTruthy();
     expect(fetchProviderProfile).toHaveBeenNthCalledWith(1, 'paged-prov', 0);
     expect(fetchProviderProfile).toHaveBeenNthCalledWith(2, 'paged-prov', 1);
   });
 
-  it('shows no Next page on the final page and Previous page navigates back', async () => {
+  it('Previous page navigates to page - 1, not always page 0 (three-page backwards walk)', async () => {
+    fetchProviderProfile
+      .mockResolvedValueOnce(makeReviewPage(2, 3, 'Page two review'))
+      .mockResolvedValueOnce(makeReviewPage(1, 3, 'Page one review'))
+      .mockResolvedValueOnce(makeReviewPage(0, 3, 'Page zero review'));
+
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={['/providers/paged-prov?tab=reviews&reviewPage=2']}>
+        <Routes>
+          <Route path="/providers/:providerId" element={<ProviderProfilePage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    // Page 2 (final of 3): Previous page → page 1, no Next
+    let prevLink = await screen.findByRole('link', { name: 'Previous page' });
+    expect(prevLink.getAttribute('href')).toContain('reviewPage=1');
+    expect(screen.queryByRole('link', { name: 'Next page' })).toBeNull();
+
+    await user.click(prevLink);
+
+    // Page 1: Previous page → page 0, Next page → page 2
+    prevLink = await screen.findByRole('link', { name: 'Previous page' });
+    expect(prevLink.getAttribute('href')).not.toContain('reviewPage');
+    expect(screen.getByRole('link', { name: 'Next page' }).getAttribute('href')).toContain('reviewPage=2');
+    expect(screen.getByText('Page one review')).toBeTruthy();
+
+    await user.click(prevLink);
+
+    // Page 0: only Next shown
+    await screen.findByRole('link', { name: 'Next page' });
+    expect(screen.queryByRole('link', { name: 'Previous page' })).toBeNull();
+    expect(screen.getByText('Page zero review')).toBeTruthy();
+
+    expect(fetchProviderProfile).toHaveBeenNthCalledWith(1, 'paged-prov', 2);
+    expect(fetchProviderProfile).toHaveBeenNthCalledWith(2, 'paged-prov', 1);
+    expect(fetchProviderProfile).toHaveBeenNthCalledWith(3, 'paged-prov', 0);
+  });
+
+  it('shows no Next page on the final page and Previous page navigates to page - 1', async () => {
     fetchProviderProfile
       .mockResolvedValueOnce(makeReviewPage(1, 2, 'Last page review'))
       .mockResolvedValueOnce(makeReviewPage(0, 2, 'First page review'));
@@ -585,7 +624,7 @@ describe('ProviderProfilePage review pagination navigation', () => {
       </MemoryRouter>,
     );
 
-    // Page 1 (final of 2): Previous shown, Next hidden
+    // Page 1 (final of 2): Previous shown pointing to page 0, Next hidden
     const prevLink = await screen.findByRole('link', { name: 'Previous page' });
     expect(prevLink.getAttribute('href')).not.toContain('reviewPage');
     expect(screen.queryByRole('link', { name: 'Next page' })).toBeNull();
@@ -602,9 +641,12 @@ describe('ProviderProfilePage review pagination navigation', () => {
     expect(fetchProviderProfile).toHaveBeenNthCalledWith(2, 'paged-prov', 0);
   });
 
-  it('renders a later page directly from a URL without showing next on the last page', async () => {
-    fetchProviderProfile.mockResolvedValueOnce(makeReviewPage(2, 3, 'Third page review'));
+  it('renders a later page directly from a URL and Previous page points to page - 1', async () => {
+    fetchProviderProfile
+      .mockResolvedValueOnce(makeReviewPage(2, 3, 'Third page review'))
+      .mockResolvedValueOnce(makeReviewPage(1, 3, 'Second page review'));
 
+    const user = userEvent.setup();
     render(
       <MemoryRouter initialEntries={['/providers/paged-prov?tab=reviews&reviewPage=2']}>
         <Routes>
@@ -613,13 +655,63 @@ describe('ProviderProfilePage review pagination navigation', () => {
       </MemoryRouter>,
     );
 
-    // Page 2 (final of 3): Previous shown, no Next
-    expect(
-      await screen.findByRole('link', { name: 'Previous page' }),
-    ).toBeTruthy();
+    // Page 2 (final of 3): Previous page href points to page 1 (not page 0)
+    const prevLink = await screen.findByRole('link', { name: 'Previous page' });
+    expect(prevLink.getAttribute('href')).toContain('reviewPage=1');
     expect(screen.queryByRole('link', { name: 'Next page' })).toBeNull();
     expect(screen.getByText('Third page review')).toBeTruthy();
-    expect(fetchProviderProfile).toHaveBeenCalledWith('paged-prov', 2);
+
+    await user.click(prevLink);
+
+    expect(await screen.findByText('Second page review')).toBeTruthy();
+    expect(fetchProviderProfile).toHaveBeenNthCalledWith(1, 'paged-prov', 2);
+    expect(fetchProviderProfile).toHaveBeenNthCalledWith(2, 'paged-prov', 1);
+  });
+
+  it('shows Previous page and Back to first page recovery when an empty later page is loaded', async () => {
+    // Page 3 is out-of-range (only 2 pages exist) — backend returns empty reviews
+    const emptyLaterPage = liveResponse({
+      ...maya,
+      providerId: 'paged-prov',
+      name: 'Paged Provider',
+      reviewCount: 10,
+      reviews: [],
+      reviewContentStatus: 'AVAILABLE',
+      reviewPage: 3,
+      reviewPageSize: 5,
+      reviewTotalElements: 10,
+      reviewTotalPages: 2,
+    });
+    fetchProviderProfile
+      .mockResolvedValueOnce(emptyLaterPage)
+      .mockResolvedValueOnce(makeReviewPage(0, 2, 'First page review'));
+
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={['/providers/paged-prov?tab=reviews&reviewPage=3']}>
+        <Routes>
+          <Route path="/providers/:providerId" element={<ProviderProfilePage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    // Empty page — message shown, Previous page and Back to first page visible
+    expect(
+      await screen.findByRole('heading', { name: 'What customers are saying' }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('link', { name: 'Previous page' }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('link', { name: 'Back to first page' }),
+    ).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry reviews' })).toBeNull();
+
+    // Navigate back to first page
+    await user.click(screen.getByRole('link', { name: 'Back to first page' }));
+
+    expect(await screen.findByText('First page review')).toBeTruthy();
+    expect(fetchProviderProfile).toHaveBeenNthCalledWith(2, 'paged-prov', 0);
   });
 
   it('clamps a malformed reviewPage URL parameter to 0', async () => {
@@ -637,6 +729,24 @@ describe('ProviderProfilePage review pagination navigation', () => {
       await screen.findByText('Clamped page review'),
     ).toBeTruthy();
     expect(fetchProviderProfile).toHaveBeenCalledWith('paged-prov', 0);
+  });
+
+  it('clamps an oversized integer reviewPage URL parameter to MAX_REVIEW_PAGE (2147483647)', async () => {
+    fetchProviderProfile.mockResolvedValueOnce(makeReviewPage(0, 2, 'Oversized clamped review'));
+
+    render(
+      <MemoryRouter initialEntries={['/providers/paged-prov?tab=reviews&reviewPage=99999999999999']}>
+        <Routes>
+          <Route path="/providers/:providerId" element={<ProviderProfilePage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(
+      await screen.findByText('Oversized clamped review'),
+    ).toBeTruthy();
+    // Value exceeds MAX_REVIEW_PAGE so is clamped to 2147483647
+    expect(fetchProviderProfile).toHaveBeenCalledWith('paged-prov', 2147483647);
   });
 });
 
