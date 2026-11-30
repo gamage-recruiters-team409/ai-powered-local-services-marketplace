@@ -1,0 +1,241 @@
+import { useEffect, useRef, useState } from 'react';
+import { getRefunds } from '../services/paymentsApi';
+import { getRefundStatusInfo } from '../config/refundStatus';
+import { StatusBadge } from './StatusBadge';
+import { Pagination } from './Pagination';
+import baseStyles from '../customerAccount.module.css';
+import styles from './PaymentModals.module.css';
+
+function formatDate(isoString) {
+  if (!isoString) return '—';
+  try {
+    const d = new Date(isoString);
+    return d.toLocaleDateString('en-GB', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    });
+  } catch {
+    return '—';
+  }
+}
+
+function formatAmount(amount) {
+  if (amount == null) return '0';
+  const num = Number(amount);
+  if (isNaN(num)) return String(amount);
+  return num.toLocaleString('en-US');
+}
+
+function RefundDetailsModalContent({ paymentId, onClose }) {
+  const [page, setPage] = useState(0);
+  const pageSize = 5;
+  const [result, setResult] = useState({
+    page: null,
+    data: null,
+    error: null,
+  });
+
+  const dialogRef = useRef(null);
+  const openerRef = useRef(null);
+  const activeRequestIdRef = useRef(0);
+
+  // Focus trap and accessibility
+  useEffect(() => {
+    openerRef.current = document.activeElement;
+
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      if (e.key === 'Tab' && dialogRef.current) {
+        const focusable = dialogRef.current.querySelectorAll(
+          'button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+        );
+        if (focusable.length === 0) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+
+    const timer = setTimeout(() => {
+      const focusable = dialogRef.current?.querySelector('button:not([disabled])');
+      if (focusable) focusable.focus();
+    }, 50);
+
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      clearTimeout(timer);
+      activeRequestIdRef.current += 1;
+      if (openerRef.current && typeof openerRef.current.focus === 'function') {
+        openerRef.current.focus();
+      }
+    };
+  }, [onClose]);
+
+  // Load refunds per page
+  useEffect(() => {
+    if (!paymentId) return;
+
+    let cancelled = false;
+    const requestId = ++activeRequestIdRef.current;
+
+    getRefunds(paymentId, { page, size: pageSize })
+      .then((data) => {
+        if (!cancelled && requestId === activeRequestIdRef.current) {
+          setResult({ page, data, error: null });
+        }
+      })
+      .catch((err) => {
+        if (!cancelled && requestId === activeRequestIdRef.current) {
+          const serverMsg = err.response?.data?.error || err.response?.data?.message || err.message;
+          setResult({ page, data: null, error: serverMsg || 'Failed to load refund details.' });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [paymentId, page]);
+
+  const loading = result.page !== page;
+  const refundData = result.data;
+  const error = result.error;
+
+  const refunds = refundData?.content || [];
+  const totalPages = refundData?.totalPages ?? 0;
+  const totalElements = refundData?.totalElements ?? 0;
+  const start = totalElements === 0 ? 0 : page * pageSize + 1;
+  const end = Math.min(page * pageSize + refunds.length, totalElements);
+
+  return (
+    <div
+      className={baseStyles.modalBackdrop}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      data-testid="refund-modal-backdrop"
+    >
+      <div
+        className={baseStyles.modalContent}
+        style={{ maxWidth: '600px' }}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="refund-modal-title"
+        ref={dialogRef}
+      >
+        <div className={baseStyles.modalHeader}>
+          <h2 id="refund-modal-title" className={baseStyles.modalTitle}>
+            Refund Details
+          </h2>
+          <button
+            type="button"
+            className={baseStyles.modalCloseBtn}
+            onClick={onClose}
+            aria-label="Close refund dialog"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+
+        {loading && (
+          <div className={styles.modalLoading}>
+            <p>Loading refunds...</p>
+          </div>
+        )}
+
+        {error && (
+          <div className={styles.modalError} role="alert">
+            {error}
+          </div>
+        )}
+
+        {!loading && !error && refunds.length === 0 && (
+          <div className={styles.modalEmpty}>
+            <p>No refunds for this payment.</p>
+          </div>
+        )}
+
+        {!loading && !error && refunds.length > 0 && (
+          <div>
+            <table className={styles.refundsTable}>
+              <thead>
+                <tr>
+                  <th>Amount</th>
+                  <th>Status</th>
+                  <th>Created date</th>
+                  <th>Completed date</th>
+                </tr>
+              </thead>
+              <tbody>
+                {refunds.map((ref) => {
+                  const statusInfo = getRefundStatusInfo(ref.status);
+                  return (
+                    <tr key={ref.refundId || ref.id}>
+                      <td style={{ fontWeight: 600 }}>
+                        {formatAmount(ref.amount)} <span style={{ fontSize: '11px', color: '#64748b', fontWeight: 400 }}>{ref.currency || 'LKR'}</span>
+                      </td>
+                      <td>
+                        {statusInfo ? (
+                          <StatusBadge variant={statusInfo.variant}>{statusInfo.label}</StatusBadge>
+                        ) : (
+                          <span>{ref.status || '—'}</span>
+                        )}
+                      </td>
+                      <td style={{ color: '#475569' }}>{formatDate(ref.createdAt)}</td>
+                      <td style={{ color: '#475569' }}>{formatDate(ref.completedAt)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+
+            {totalPages > 1 && (
+              <Pagination
+                currentPage={page}
+                totalPages={totalPages}
+                totalElements={totalElements}
+                pageSize={pageSize}
+                start={start}
+                end={end}
+                itemLabel="refunds"
+                onPageChange={(newPage) => setPage(newPage)}
+              />
+            )}
+          </div>
+        )}
+
+        <div className={styles.modalFooterActions}>
+          <button type="button" className={baseStyles.btnSecondary} onClick={onClose}>
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * RefundDetailsModal component for viewing refund transactions and status history.
+ */
+export function RefundDetailsModal({ isOpen, paymentId, onClose }) {
+  if (!isOpen) return null;
+  return <RefundDetailsModalContent paymentId={paymentId} onClose={onClose} />;
+}
+
+export default RefundDetailsModal;
