@@ -740,6 +740,138 @@ class AdminAccountServiceTest {
 
     // =====================================================================================
     @Nested
+    @DisplayName("changeRole")
+    class ChangeRole {
+
+        @Test
+        @DisplayName("Successful audited role reassignment records audit, calls WP01 UserInternalService, marks success")
+        void successfulAuditedRoleChange() {
+            auditInsertReturnsId();
+            User currentTarget = user(TARGET_ID, Role.ADMIN, UserStatus.ACTIVE);
+            User updatedTarget = user(TARGET_ID, Role.SUPPORT_ADMIN, UserStatus.ACTIVE);
+
+            when(userInternalService.getById(TARGET_ID)).thenReturn(currentTarget);
+            when(userInternalService.changeRole(ACTOR_ID, TARGET_ID, Role.ADMIN, Role.SUPPORT_ADMIN)).thenReturn(updatedTarget);
+
+            AdminAccountResponse response = service.changeRole(
+                    ACTOR_ID, Role.SUPER_ADMIN, TARGET_ID, Role.SUPPORT_ADMIN, "Role elevation for support triage");
+
+            assertThat(response.id()).isEqualTo(TARGET_ID);
+            assertThat(response.role()).isEqualTo(Role.SUPPORT_ADMIN);
+
+            ArgumentCaptor<AdminAuditLog> captor = ArgumentCaptor.forClass(AdminAuditLog.class);
+            verify(auditLogService).recordPending(captor.capture());
+            AdminAuditLog captured = captor.getValue();
+            assertThat(captured.getAction()).isEqualTo(AdminAuditAction.ADMIN_ROLE_CHANGED);
+            assertThat(captured.getActorId()).isEqualTo(ACTOR_ID);
+            assertThat(captured.getTargetUserId()).isEqualTo(TARGET_ID);
+            assertThat(captured.getFromRole()).isEqualTo(Role.ADMIN);
+            assertThat(captured.getToRole()).isEqualTo(Role.SUPPORT_ADMIN);
+            assertThat(captured.getReason()).isEqualTo("Role elevation for support triage");
+
+            verify(userInternalService).changeRole(ACTOR_ID, TARGET_ID, Role.ADMIN, Role.SUPPORT_ADMIN);
+            verify(auditLogService).markSuccess(AUDIT_ID);
+        }
+
+        @Test
+        @DisplayName("Cannot modify own role -> 403 CANNOT_MODIFY_SELF")
+        void cannotModifySelf() {
+            User self = user(ACTOR_ID, Role.ADMIN, UserStatus.ACTIVE);
+            when(userInternalService.getById(ACTOR_ID)).thenReturn(self);
+
+            assertApiError(
+                    catchThrowable(() -> service.changeRole(ACTOR_ID, Role.SUPER_ADMIN, ACTOR_ID, Role.SUPPORT_ADMIN, REASON)),
+                    HttpStatus.FORBIDDEN, "CANNOT_MODIFY_SELF"
+            );
+            verify(auditLogService, never()).recordPending(any());
+            verify(userInternalService, never()).changeRole(any(), any(), any(), any());
+        }
+
+        @Test
+        @DisplayName("Cannot modify SUPER_ADMIN role -> 403 CANNOT_MODIFY_SUPER_ADMIN")
+        void cannotModifySuperAdmin() {
+            User superAdmin = user("super-2", Role.SUPER_ADMIN, UserStatus.ACTIVE);
+            when(userInternalService.getById("super-2")).thenReturn(superAdmin);
+
+            assertApiError(
+                    catchThrowable(() -> service.changeRole(ACTOR_ID, Role.SUPER_ADMIN, "super-2", Role.ADMIN, REASON)),
+                    HttpStatus.FORBIDDEN, "CANNOT_MODIFY_SUPER_ADMIN"
+            );
+            verify(auditLogService, never()).recordPending(any());
+            verify(userInternalService, never()).changeRole(any(), any(), any(), any());
+        }
+
+        @Test
+        @DisplayName("Target is not an admin account (CUSTOMER / PROVIDER) -> 404 ADMIN_ACCOUNT_NOT_FOUND")
+        void targetNotAdmin() {
+            User customer = user("cust-1", Role.CUSTOMER, UserStatus.ACTIVE);
+            when(userInternalService.getById("cust-1")).thenReturn(customer);
+
+            assertApiError(
+                    catchThrowable(() -> service.changeRole(ACTOR_ID, Role.SUPER_ADMIN, "cust-1", Role.ADMIN, REASON)),
+                    HttpStatus.NOT_FOUND, AdminErrors.ADMIN_ACCOUNT_NOT_FOUND
+            );
+            verify(auditLogService, never()).recordPending(any());
+        }
+
+        @Test
+        @DisplayName("Destination role not allowed (CUSTOMER, PROVIDER, SUPER_ADMIN) -> 400 ROLE_NOT_ALLOWED")
+        void destinationRoleNotAllowed() {
+            assertApiError(
+                    catchThrowable(() -> service.changeRole(ACTOR_ID, Role.SUPER_ADMIN, TARGET_ID, Role.CUSTOMER, REASON)),
+                    HttpStatus.BAD_REQUEST, AdminErrors.ROLE_NOT_ALLOWED
+            );
+            assertApiError(
+                    catchThrowable(() -> service.changeRole(ACTOR_ID, Role.SUPER_ADMIN, TARGET_ID, Role.SUPER_ADMIN, REASON)),
+                    HttpStatus.BAD_REQUEST, AdminErrors.ROLE_NOT_ALLOWED
+            );
+            verify(auditLogService, never()).recordPending(any());
+        }
+
+        @Test
+        @DisplayName("Target already has requested role -> 400 STATUS_UNCHANGED")
+        void roleUnchanged() {
+            User admin = user(TARGET_ID, Role.ADMIN, UserStatus.ACTIVE);
+            when(userInternalService.getById(TARGET_ID)).thenReturn(admin);
+
+            assertApiError(
+                    catchThrowable(() -> service.changeRole(ACTOR_ID, Role.SUPER_ADMIN, TARGET_ID, Role.ADMIN, REASON)),
+                    HttpStatus.BAD_REQUEST, AdminErrors.STATUS_UNCHANGED
+            );
+            verify(auditLogService, never()).recordPending(any());
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"short", "   too short   ", ""})
+        @DisplayName("Reason length < 10 characters -> 400 VALIDATION_FAILED")
+        void reasonTooShort(String invalidReason) {
+            assertApiError(
+                    catchThrowable(() -> service.changeRole(ACTOR_ID, Role.SUPER_ADMIN, TARGET_ID, Role.SUPPORT_ADMIN, invalidReason)),
+                    HttpStatus.BAD_REQUEST, AdminErrors.VALIDATION_FAILED
+            );
+            verify(auditLogService, never()).recordPending(any());
+        }
+
+        @Test
+        @DisplayName("Failed role mutation in WP01 records audit as FAILED quietly and rethrows exception")
+        void failedMutationRecordsAuditFailed() {
+            auditInsertReturnsId();
+            User currentTarget = user(TARGET_ID, Role.ADMIN, UserStatus.ACTIVE);
+            when(userInternalService.getById(TARGET_ID)).thenReturn(currentTarget);
+
+            ResourceConflictException conflict = new ResourceConflictException("CONCURRENT_MODIFICATION", "Role changed concurrently");
+            when(userInternalService.changeRole(ACTOR_ID, TARGET_ID, Role.ADMIN, Role.SUPPORT_ADMIN)).thenThrow(conflict);
+
+            Throwable thrown = catchThrowable(() -> service.changeRole(ACTOR_ID, Role.SUPER_ADMIN, TARGET_ID, Role.SUPPORT_ADMIN, REASON));
+
+            assertThat(thrown).isSameAs(conflict);
+            verify(auditLogService).markFailed(AUDIT_ID, "CONCURRENT_MODIFICATION");
+            verify(auditLogService, never()).markSuccess(any());
+        }
+    }
+
+    // =====================================================================================
+    @Nested
     @DisplayName("summary")
     class Summary {
 

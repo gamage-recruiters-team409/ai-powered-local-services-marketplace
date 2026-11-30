@@ -52,6 +52,21 @@ public interface UserInternalService {
      */
     User changeStatus(String actorId, String userId, UserStatus expectedStatus, UserStatus newStatus);
 
+    /**
+     * Atomically changes an administrative user's role with optimistic concurrency control.
+     * Enforces that the actor is an active SUPER_ADMIN, prevents self-modification,
+     * protects SUPER_ADMIN accounts, and conditionally applies the new role.
+     * Revokes active tokens for the target user so previously issued credentials cannot retain
+     * permissions that have been removed or altered by a role change.
+     *
+     * @param actorId      the ID of the authenticated admin performing the action
+     * @param userId       the ID of the target user
+     * @param expectedRole the role the caller expects the target to currently have
+     * @param newRole      the desired new role
+     * @return the updated User document
+     */
+    User changeRole(String actorId, String userId, Role expectedRole, Role newRole);
+
     User createAdminAccount(String name, String email, String password, Role role);
 
     User updateContactDetails(String userId, String fullName, String phone);
