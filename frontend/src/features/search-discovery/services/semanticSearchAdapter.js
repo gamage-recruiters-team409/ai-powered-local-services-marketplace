@@ -125,10 +125,6 @@ async function fetchFixtureSemanticResults({ query, location, page, size }) {
   };
 }
 
-/**
- * Public AI-assisted search adapter. It never sends credentials and never
- * persists the natural-language query; callers keep it in component state.
- */
 export async function fetchSemanticSearchResults({
   query = '',
   location = '',

@@ -1,8 +1,5 @@
-/**
- * Search Bar, Breadcrumbs, Title Header, and Active Filter Chips
- * matching the approved LocalServe design.
- * Fully synchronized with parent filter state and dynamic singular/plural count.
- */
+import { Link } from 'react-router-dom';
+
 const SERVICE_CHIPS = [
   ['standardClean', 'Standard clean'],
   ['deepClean', 'Deep cleaning'],
@@ -34,6 +31,8 @@ export function SearchInputHeader({
   filters = {},
   onToggleFilter,
   onClearAll,
+  onOpenOverlay,
+  onOpenFilters,
 }) {
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -91,6 +90,18 @@ export function SearchInputHeader({
         </button>
       </form>
 
+      <div className="search-header-actions">
+        <button type="button" className="search-action-btn" onClick={onOpenOverlay}>
+          Quick search
+        </button>
+        <Link className="search-action-link" to="/categories">
+          Browse categories
+        </Link>
+        <button type="button" className="mobile-filter-btn" onClick={onOpenFilters}>
+          Filters
+        </button>
+      </div>
+
       {/* Breadcrumbs */}
       <nav className="search-breadcrumbs" aria-label="Breadcrumbs">
         <a href="/">Home</a>
@@ -120,7 +131,7 @@ export function SearchInputHeader({
             onChange={(e) => onSortChange?.(e.target.value)}
           >
             <option value="recommended">Recommended ⌄</option>
-            <option value="rating">Highest Rated</option>
+            <option value="best_match">Best match</option>
             <option value="price_asc">Price: Low to High</option>
             <option value="price_desc">Price: High to Low</option>
           </select>

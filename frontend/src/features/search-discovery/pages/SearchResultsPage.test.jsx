@@ -141,7 +141,7 @@ describe('SearchResultsPage search lifecycle', () => {
 
     await screen.findByText("Maya's Home Care");
 
-    await user.click(screen.getByLabelText(/verified providers/i));
+    await user.click(screen.getAllByLabelText(/verified providers/i)[0]);
 
     await waitFor(() => expect(fetchSearchResults).toHaveBeenCalledTimes(2));
     const lastCall = fetchSearchResults.mock.calls.at(-1)[0];
@@ -219,15 +219,15 @@ describe('SearchResultsPage live defaults', () => {
     );
   });
 
-  it('disables the unsupported budget filter in live mode', async () => {
+  it('keeps the budget filter enabled in live mode', async () => {
     vi.stubEnv('VITE_SEARCH_FIXTURE_MODE', 'false');
     fetchSearchResults.mockResolvedValue(pagedResponse());
 
     renderSearchPage();
 
     await screen.findByText('Provider 1');
-    expect(screen.getByLabelText(/hourly budget upper limit/i).disabled).toBe(true);
-    expect(screen.getByText(/unavailable in live search/i)).toBeTruthy();
+    expect(screen.getAllByLabelText(/hourly budget upper limit/i)[0].disabled).toBe(false);
+    expect(screen.queryByText(/unavailable in live search/i)).toBeNull();
   });
 
   it('resets live query and location to empty values', async () => {
@@ -750,7 +750,7 @@ describe('SearchResultsPage pagination', () => {
     await user.click(screen.getByRole('button', { name: 'Next page' }));
     await screen.findByText('Provider 13');
 
-    await user.click(screen.getByLabelText(/verified providers/i));
+    await user.click(screen.getAllByLabelText(/verified providers/i)[0]);
 
     await waitFor(() =>
       expect(fetchSearchResults).toHaveBeenLastCalledWith(
@@ -877,7 +877,8 @@ describe('SearchResultsPage pagination', () => {
     renderSearchPage();
 
     const note = await screen.findByText(/does not enforce availability/i);
-    expect(note.textContent).toMatch(/service type, rating, or budget filters/i);
+    expect(note.textContent).toMatch(/service type, or minimum-rating filters/i);
+    expect(note.textContent).not.toMatch(/budget/i);
     expect(note.textContent).toMatch(/may not reflect these preferences/i);
     expect(screen.queryByText(/demo mode/i)).toBeNull();
   });

@@ -12,10 +12,9 @@ export const UNSUPPORTED_LIVE_FILTERS = [
   'maxDistanceMiles',
   'backgroundChecked',
   'minRating',
-  'budgetMax',
 ];
 
-const SUPPORTED_LIVE_SORTS = ['recommended', 'price_asc', 'price_desc'];
+const SUPPORTED_LIVE_SORTS = ['recommended', 'best_match', 'price_asc', 'price_desc'];
 
 export const DEFAULT_SEARCH_PAGE = 0;
 export const DEFAULT_SEARCH_SIZE = 12;
@@ -86,13 +85,6 @@ export function getRequestedUnsupportedLiveFilters(filters = {}) {
     requested.push('minRating');
   }
 
-  if (
-    typeof filters.budgetMax === 'number' &&
-    Number.isFinite(filters.budgetMax)
-  ) {
-    requested.push('budgetMax');
-  }
-
   return requested;
 }
 
@@ -160,6 +152,7 @@ export function mapProviderSearchResult(result) {
 function buildLiveParams({
   trimmedQuery,
   trimmedLocation,
+  category,
   filters,
   sortBy,
   page,
@@ -173,6 +166,14 @@ function buildLiveParams({
 
   if (trimmedLocation) {
     params.location = trimmedLocation;
+  }
+
+  if (typeof category === 'string' && category.trim()) {
+    params.category = category.trim();
+  }
+
+  if (typeof filters.budgetMax === 'number' && Number.isFinite(filters.budgetMax)) {
+    params.maxPrice = filters.budgetMax;
   }
 
   if (filters.verifiedOnly === true) {
@@ -274,8 +275,8 @@ export function filterFixtureResults({
   }
 
   // 10. Sorting
-  if (sortBy === 'rating') {
-    results.sort((a, b) => b.rating - a.rating);
+  if (sortBy === 'best_match' || sortBy === 'rating') {
+    results.sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
   } else if (sortBy === 'price_asc') {
     results.sort((a, b) => a.pricing.hourlyRate - b.pricing.hourlyRate);
   } else if (sortBy === 'price_desc') {
@@ -298,6 +299,7 @@ export function filterFixtureResults({
 export async function fetchSearchResults({
   query = '',
   location = '',
+  category = '',
   filters = {},
   sortBy = 'recommended',
   page = DEFAULT_SEARCH_PAGE,
@@ -305,6 +307,7 @@ export async function fetchSearchResults({
 } = {}) {
   const trimmedQuery = query.trim();
   const trimmedLocation = location.trim();
+  const trimmedCategory = typeof category === 'string' ? category.trim() : '';
   const normalizedPage = toNonNegativeInteger(page, DEFAULT_SEARCH_PAGE);
   const normalizedSize = toPositiveInteger(size, DEFAULT_SEARCH_SIZE);
 
@@ -330,6 +333,7 @@ export async function fetchSearchResults({
     params: buildLiveParams({
       trimmedQuery,
       trimmedLocation,
+      category: trimmedCategory,
       filters,
       sortBy,
       page: normalizedPage,

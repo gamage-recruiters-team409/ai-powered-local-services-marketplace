@@ -221,7 +221,7 @@ describe('fetchSearchResults live mode', () => {
     );
   });
 
-  it('sends only supported live params and reports requested unsupported filters', async () => {
+  it('sends supported live params and reports only truly unsupported filters', async () => {
     axios.get.mockResolvedValueOnce({
       data: {
         results: [],
@@ -236,7 +236,8 @@ describe('fetchSearchResults live mode', () => {
     const data = await fetchSearchResults({
       query: ' Home cleaning ',
       location: ' Austin ',
-      sortBy: 'rating',
+      category: ' cat-1 ',
+      sortBy: 'best_match',
       page: 0,
       size: 12,
       filters: {
@@ -256,24 +257,24 @@ describe('fetchSearchResults live mode', () => {
     expect(config.params).toEqual({
       q: 'Home cleaning',
       location: 'Austin',
+      category: 'cat-1',
+      maxPrice: 60,
       verified: true,
-      sort: 'recommended',
+      sort: 'best_match',
       page: 0,
       size: 12,
     });
-    expect(config.params.maxPrice).toBeUndefined();
     expect(UNSUPPORTED_LIVE_FILTERS).toEqual([
       'serviceTypes',
       'availability',
       'maxDistanceMiles',
       'backgroundChecked',
       'minRating',
-      'budgetMax',
     ]);
     expect(data.unsupportedFilters).toEqual(UNSUPPORTED_LIVE_FILTERS);
   });
 
-  it('does not apply the budget threshold across FIXED or HOURLY live listings', async () => {
+  it('passes maxPrice through without adding an unsupported budget notice', async () => {
     for (const model of ['FIXED', 'HOURLY']) {
       axios.get.mockResolvedValueOnce({
         data: {
@@ -291,11 +292,26 @@ describe('fetchSearchResults live mode', () => {
       });
 
       const [, config] = axios.get.mock.calls.at(-1);
-      expect(config.params.maxPrice).toBeUndefined();
-      expect(config.params).not.toHaveProperty('maxHourlyRate');
+      expect(config.params.maxPrice).toBe(55);
       expect(data.results[0].pricing.model).toBe(model);
-      expect(data.unsupportedFilters).toContain('budgetMax');
+      expect(data.unsupportedFilters).not.toContain('budgetMax');
     }
+  });
+
+  it('falls back to recommended for unsupported live sort values', async () => {
+    axios.get.mockResolvedValueOnce({
+      data: {
+        results: [],
+        totalCount: 0,
+        page: 0,
+        size: 12,
+        pageCount: 0,
+        unsupportedFilters: [],
+      },
+    });
+
+    await fetchSearchResults({ sortBy: 'rating' });
+    expect(axios.get.mock.calls[0][1].params.sort).toBe('recommended');
   });
 
   it('maps live results into UI items with null-safe pricing', async () => {

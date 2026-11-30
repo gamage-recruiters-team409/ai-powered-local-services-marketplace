@@ -1,5 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { fetchSearchResults, isFixtureModeEnabled } from '../services/searchAdapter';
+import { resolveCategoryId } from '../services/categoryCatalogApi.js';
 import LocalServeNavbar from '../components/LocalServeNavbar';
 import SearchInputHeader from '../components/SearchInputHeader';
 import SearchFiltersSidebar from '../components/SearchFiltersSidebar';
@@ -8,6 +10,8 @@ import SearchComparisonBanner from '../components/SearchComparisonBanner';
 import LocalServeFooter from '../components/LocalServeFooter';
 import FeaturePendingModal from '../components/FeaturePendingModal';
 import ProviderComparisonModal from '../components/ProviderComparisonModal';
+import SearchQueryOverlay from '../components/SearchQueryOverlay';
+import FilterDrawer from '../components/FilterDrawer';
 import {
   SearchResultSkeleton,
   SearchEmptyState,
@@ -90,16 +94,31 @@ function getPaginationItems(currentPage, totalPages, siblingCount = 1) {
  * Features full-width responsive header/footer, sidebar filters,
  * provider cards with authentic images, comparison tray, and pagination.
  */
+function parsePage(value) {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : 0;
+}
+
 export function SearchResultsPage() {
+  const [searchParams] = useSearchParams();
   const [defaultSearchValues] = useState(getDefaultSearchValues);
-  const [query, setQuery] = useState(defaultSearchValues.query);
-  const [location, setLocation] = useState(defaultSearchValues.location);
-  const [activeQuery, setActiveQuery] = useState(defaultSearchValues.query);
-  const [activeLocation, setActiveLocation] = useState(defaultSearchValues.location);
-  const [sortBy, setSortBy] = useState('recommended');
+  const initialQuery = searchParams.get('q') ?? defaultSearchValues.query;
+  const initialLocation = searchParams.get('location') ?? defaultSearchValues.location;
+  const initialCategory = searchParams.get('category') ?? '';
+  const initialSort = searchParams.get('sort') ?? 'recommended';
+  const initialPage = parsePage(searchParams.get('page'));
+
+  const [query, setQuery] = useState(initialQuery);
+  const [location, setLocation] = useState(initialLocation);
+  const [activeQuery, setActiveQuery] = useState(initialQuery);
+  const [activeLocation, setActiveLocation] = useState(initialLocation);
+  const [activeCategory, setActiveCategory] = useState(initialCategory);
+  const [sortBy, setSortBy] = useState(initialSort);
   const [filters, setFilters] = useState(DEFAULT_FILTERS);
-  const [page, setPage] = useState(0);
+  const [page, setPage] = useState(initialPage);
   const [pageSize, setPageSize] = useState(PAGE_SIZE);
+  const [isOverlayOpen, setIsOverlayOpen] = useState(false);
+  const [isFilterDrawerOpen, setIsFilterDrawerOpen] = useState(false);
 
   const [results, setResults] = useState([]);
   const [totalCount, setTotalCount] = useState(3);
@@ -151,9 +170,14 @@ export function SearchResultsPage() {
       setIsLoading(true);
       setError(null);
       try {
+        const resolvedCategory = activeCategory
+          ? await resolveCategoryId(activeCategory)
+          : '';
+        if (isCancelled) return;
         const data = await fetchSearchResults({
           query: activeQuery,
           location: activeLocation,
+          category: resolvedCategory,
           filters,
           sortBy,
           page,
@@ -206,14 +230,21 @@ export function SearchResultsPage() {
     return () => {
       isCancelled = true;
     };
-  }, [activeQuery, activeLocation, filters, sortBy, page, pageSize, searchNonce]);
+  }, [activeQuery, activeLocation, activeCategory, filters, sortBy, page, pageSize, searchNonce]);
 
-  const handleSearchSubmit = ({ query: newQuery, location: newLocation }) => {
+  const handleSearchSubmit = ({ query: newQuery, location: newLocation, category }) => {
     setIsLoading(true);
     setPage(0);
     setActiveQuery(newQuery);
     setActiveLocation(newLocation);
+    setActiveCategory(category ?? activeCategory);
     setSearchNonce((n) => n + 1);
+  };
+
+  const handleOverlaySearch = ({ query: newQuery, location: newLocation }) => {
+    setQuery(newQuery);
+    setLocation(newLocation);
+    handleSearchSubmit({ query: newQuery, location: newLocation, category: '' });
   };
 
   const handleFilterChange = (key, value) => {
@@ -246,6 +277,7 @@ export function SearchResultsPage() {
     setPage(0);
     setActiveQuery(defaults.query);
     setActiveLocation(defaults.location);
+    setActiveCategory('');
     setSortBy('recommended');
     setFilters(DEFAULT_FILTERS);
     setSearchNonce((n) => n + 1);
@@ -322,7 +354,6 @@ export function SearchResultsPage() {
   const hasActiveUnsupportedFilters =
     filters.highRating ||
     filters.backgroundChecked ||
-    typeof filters.budgetMax === 'number' ||
     (filters.distance != null && String(filters.distance).trim() !== '') ||
     Boolean(filters.availability && filters.availability !== 'any') ||
     Boolean(
@@ -333,7 +364,7 @@ export function SearchResultsPage() {
     );
   const showUnsupportedNotice =
     isLive &&
-    (unsupportedFilters.length > 0 || hasActiveUnsupportedFilters || sortBy === 'rating');
+    (unsupportedFilters.length > 0 || hasActiveUnsupportedFilters);
 
   return (
     <div className="localserve-page-wrapper">
@@ -356,6 +387,8 @@ export function SearchResultsPage() {
             filters={filters}
             onToggleFilter={handleFilterChange}
             onClearAll={handleClearAllChips}
+            onOpenOverlay={() => setIsOverlayOpen(true)}
+            onOpenFilters={() => setIsFilterDrawerOpen(true)}
           />
 
           {/* Two-Column Search Layout */}
@@ -365,7 +398,7 @@ export function SearchResultsPage() {
               filters={filters}
               onFilterChange={handleFilterChange}
               onReset={handleResetAll}
-              isBudgetFilterDisabled={isLive}
+              isBudgetFilterDisabled={false}
             />
 
             {/* Right Column: Cards, States, Comparison & Pagination */}
@@ -384,9 +417,8 @@ export function SearchResultsPage() {
               {showUnsupportedNotice && (
                 <p className="search-unsupported-notice" role="status">
                   Live search does not enforce availability, distance, background check,
-                  service type, rating, or budget filters. Results may not reflect these
+                  service type, or minimum-rating filters. Results may not reflect these
                   preferences.
-                  {sortBy === 'rating' && ' Highest-rated sorting is also not supported.'}
                 </p>
               )}
 
@@ -503,6 +535,19 @@ export function SearchResultsPage() {
         badgeText={modalState.badgeText}
         triggerRef={modalTriggerRef}
         onClose={() => setModalState({ isOpen: false, title: '', message: '', badgeText: '' })}
+      />
+      <SearchQueryOverlay
+        isOpen={isOverlayOpen}
+        onClose={() => setIsOverlayOpen(false)}
+        onSearch={handleOverlaySearch}
+      />
+      <FilterDrawer
+        isOpen={isFilterDrawerOpen}
+        onClose={() => setIsFilterDrawerOpen(false)}
+        filters={filters}
+        onFilterChange={handleFilterChange}
+        onReset={handleResetAll}
+        resultCount={totalCount}
       />
     </div>
   );

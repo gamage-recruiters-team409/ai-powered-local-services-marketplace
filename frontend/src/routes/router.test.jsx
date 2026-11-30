@@ -54,6 +54,10 @@ describe('shared application router definitions', () => {
     expect(paths).toContain('/search/ai');
   });
 
+  it('mounts category browsing at /categories', () => {
+    expect(paths).toContain('/categories');
+  });
+
   it('mounts public provider profiles at /providers/:providerId', () => {
     expect(paths).toContain('/providers/:providerId');
   });
