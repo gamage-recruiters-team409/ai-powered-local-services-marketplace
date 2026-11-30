@@ -11,7 +11,30 @@ public record ProviderListingDashboardSummaryResponse(
         long archivedCount,
         long flaggedCount,
         long rejectedCount,
-        long categoryInactiveCount
+        long categoryInactiveCount,
+        long bookableCount
 ) {
+    public ProviderListingDashboardSummaryResponse(
+            long totalListings,
+            long activeCount,
+            long pausedCount,
+            long draftCount,
+            long archivedCount,
+            long flaggedCount,
+            long rejectedCount,
+            long categoryInactiveCount
+    ) {
+        this(
+                totalListings,
+                activeCount,
+                pausedCount,
+                draftCount,
+                archivedCount,
+                flaggedCount,
+                rejectedCount,
+                categoryInactiveCount,
+                activeCount
+        );
+    }
 }
 

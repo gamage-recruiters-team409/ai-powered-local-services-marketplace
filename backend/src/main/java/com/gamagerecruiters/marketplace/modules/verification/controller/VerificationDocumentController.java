@@ -8,7 +8,9 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -19,6 +21,7 @@ import org.springframework.web.server.ResponseStatusException;
 import com.gamagerecruiters.marketplace.common.util.ApiPaths;
 import com.gamagerecruiters.marketplace.modules.verification.domain.VerificationDocumentType;
 import com.gamagerecruiters.marketplace.modules.verification.dto.VerificationDocumentResponse;
+import com.gamagerecruiters.marketplace.modules.verification.dto.VerificationDocumentAccessResponse;
 import com.gamagerecruiters.marketplace.modules.verification.service.VerificationDocumentService;
 
 @RestController
@@ -57,6 +60,9 @@ public class VerificationDocumentController {
             )
             String expiryDate,
 
+            @RequestParam(value = "documentName", required = false)
+            String documentName,
+
             @RequestParam("file")
             MultipartFile file
     ) {
@@ -73,14 +79,18 @@ public class VerificationDocumentController {
                         "expiryDate"
                 );
 
-        VerificationDocumentResponse response =
-                verificationDocumentService
-                        .uploadMyDocument(
-                                documentType,
-                                parsedIssueDate,
-                                parsedExpiryDate,
-                                file
-                        );
+        VerificationDocumentResponse response;
+        if (documentName == null || documentName.isBlank()) {
+            // Preserve the existing upload contract for ordinary documents.
+            response = verificationDocumentService.uploadMyDocument(
+                    documentType, parsedIssueDate, parsedExpiryDate, file
+            );
+        } else {
+            response = verificationDocumentService.uploadMyDocument(
+                    documentType, parsedIssueDate, parsedExpiryDate,
+                    documentName, file
+            );
+        }
 
         return ResponseEntity
                 .status(HttpStatus.CREATED)
@@ -96,6 +106,21 @@ public class VerificationDocumentController {
                 verificationDocumentService
                         .getMyDocuments()
         );
+    }
+
+    @GetMapping("/{documentId}/access")
+    public ResponseEntity<VerificationDocumentAccessResponse> getDocumentAccess(
+            @PathVariable String documentId
+    ) {
+        return ResponseEntity.ok(
+                verificationDocumentService.getMyDocumentAccess(documentId)
+        );
+    }
+
+    @DeleteMapping("/{documentId}")
+    public ResponseEntity<Void> removeDocument(@PathVariable String documentId) {
+        verificationDocumentService.removeMyDocument(documentId);
+        return ResponseEntity.noContent().build();
     }
 
     private LocalDate parseOptionalDate(

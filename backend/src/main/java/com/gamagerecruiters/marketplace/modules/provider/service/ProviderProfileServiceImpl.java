@@ -112,12 +112,34 @@ public class ProviderProfileServiceImpl implements ProviderProfileService {
 
         ProviderProfile profile = new ProviderProfile();
 
+        // Defend mandatory identity fields even if this service is called
+        // directly instead of through the @Valid HTTP controller.
+        if (request.getProviderType() == null) {
+            throw new ResourceConflictException(
+                    "PROVIDER_TYPE_REQUIRED", "Select a provider type"
+            );
+        }
+        if (request.getDisplayName() == null
+                || request.getDisplayName().isBlank()) {
+            throw new ResourceConflictException(
+                    "PROVIDER_DISPLAY_NAME_REQUIRED", "Enter your display name"
+            );
+        }
+
         profile.setUserId(userId);
         profile.setProviderType(request.getProviderType());
         profile.setDisplayName(request.getDisplayName().trim());
         profile.setBio(trimToNull(request.getBio()));
-        profile.setDistrict(validateDistrict(request.getDistrict()));
-        profile.setCity(request.getCity().trim());
+
+        // Older clients may still supply a primary district and city. They
+        // remain optional for new profiles and do not block onboarding.
+        String legacyDistrict = trimToNull(request.getDistrict());
+        profile.setDistrict(legacyDistrict == null
+                ? null : validateDistrict(legacyDistrict));
+        profile.setCity(trimToNull(request.getCity()));
+
+        // Service areas are now the required location selection. Legacy
+        // clients that send only a district retain their previous fallback.
         profile.setServiceAreaDistricts(
                 resolveServiceAreaDistricts(
                         request.getServiceAreaDistricts(),
@@ -448,6 +470,12 @@ public class ProviderProfileServiceImpl implements ProviderProfileService {
             String fallbackDistrict
     ) {
         if (requestedDistricts == null) {
+            if (fallbackDistrict == null || fallbackDistrict.isBlank()) {
+                throw new ResourceConflictException(
+                        "PROVIDER_SERVICE_AREA_REQUIRED",
+                        "Select at least one service-area district"
+                );
+            }
             return List.of(validateDistrict(fallbackDistrict));
         }
 

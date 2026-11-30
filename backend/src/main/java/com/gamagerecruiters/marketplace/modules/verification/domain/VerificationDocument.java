@@ -30,6 +30,9 @@ public class VerificationDocument {
 
     private String originalFileName;
 
+    /** Optional provider-entered title for an additional qualification. */
+    private String documentName;
+
     private LocalDate issueDate;
 
     private LocalDate expiryDate;
@@ -121,6 +124,14 @@ public class VerificationDocument {
 
     public void setOriginalFileName(String originalFileName) {
         this.originalFileName = originalFileName;
+    }
+
+    public String getDocumentName() {
+        return documentName;
+    }
+
+    public void setDocumentName(String documentName) {
+        this.documentName = documentName;
     }
 
     public LocalDate getIssueDate() {

@@ -48,6 +48,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
 import com.gamagerecruiters.marketplace.common.exception.ResourceConflictException;
 import com.gamagerecruiters.marketplace.common.exception.ResourceNotFoundException;
+import com.gamagerecruiters.marketplace.common.util.ValidationUtils;
 import com.mongodb.MongoException;
 import com.mongodb.client.result.UpdateResult;
 import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
@@ -174,7 +175,7 @@ public class UserInternalServiceImpl implements UserInternalService {
         }
 
         User admin = new User();
-        admin.setName(name.trim());
+        admin.setName(ValidationUtils.normalizeFullName(name));
         admin.setEmail(normalizedEmail);
         admin.setPasswordHash(passwordEncoder.encode(password));
         admin.setRole(role);
@@ -192,14 +193,16 @@ public class UserInternalServiceImpl implements UserInternalService {
         User user = getById(userId);
 
         String normalizedPhone = SriLankanPhoneUtil.normalize(phone);
+        Set<String> phoneForms = SriLankanPhoneUtil.equivalentForms(normalizedPhone);
 
-        userRepository.findByPhone(normalizedPhone).ifPresent(existing -> {
+        List<User> existingUsers = userRepository.findByPhoneIn(phoneForms);
+        for (User existing : existingUsers) {
             if (!existing.getId().equals(userId)) {
                 throw new ResourceConflictException("PHONE_ALREADY_EXISTS", "Phone number is already in use");
             }
-        });
+        }
 
-        user.setName(fullName.trim());
+        user.setName(ValidationUtils.normalizeFullName(fullName));
         user.setPhone(normalizedPhone);
         return userRepository.save(user);
     }
@@ -208,15 +211,27 @@ public class UserInternalServiceImpl implements UserInternalService {
     public void changePassword(String userId, String currentPassword, String newPassword) {
         User user = getById(userId);
 
-        if (!passwordEncoder.matches(currentPassword, user.getPasswordHash())) {
+        boolean currentMatches = false;
+        try {
+            currentMatches = currentPassword != null && passwordEncoder.matches(currentPassword, user.getPasswordHash());
+        } catch (IllegalArgumentException ex) {
+            currentMatches = false;
+        }
+        if (!currentMatches) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_CURRENT_PASSWORD", "Current password is incorrect");
         }
 
-        if (passwordEncoder.matches(newPassword, user.getPasswordHash())) {
+        boolean samePassword = false;
+        try {
+            samePassword = newPassword != null && passwordEncoder.matches(newPassword, user.getPasswordHash());
+        } catch (IllegalArgumentException ex) {
+            samePassword = false;
+        }
+        if (samePassword) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "SAME_PASSWORD", "New password cannot be the same as the current password");
         }
 
-        if (newPassword == null || !PASSWORD_POLICY.matcher(newPassword).matches()) {
+        if (newPassword == null || !PASSWORD_POLICY.matcher(newPassword).matches() || !ValidationUtils.isValidPasswordLength(newPassword)) {
             throw new ApiException(
                     HttpStatus.BAD_REQUEST,
                     "WEAK_PASSWORD",
@@ -233,7 +248,15 @@ public class UserInternalServiceImpl implements UserInternalService {
     @Override
     public void verifyPassword(String userId, String rawPassword) {
         User user = getById(userId);
-        if (rawPassword == null || !passwordEncoder.matches(rawPassword, user.getPasswordHash())) {
+        boolean matches = false;
+        if (rawPassword != null) {
+            try {
+                matches = passwordEncoder.matches(rawPassword, user.getPasswordHash());
+            } catch (IllegalArgumentException ex) {
+                matches = false;
+            }
+        }
+        if (!matches) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_PASSWORD", "Password confirmation is incorrect");
         }
     }
@@ -612,6 +635,65 @@ public class UserInternalServiceImpl implements UserInternalService {
                 releaseSuperAdminGuard(guard);
             }
         }
+    }
+
+    @Override
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    public User changeRole(String actorId, String userId, Role expectedRole, Role newRole) {
+        User actor = validateAuthenticatedActor(actorId, "Actor account must be active to modify user role");
+        if (actor.getRole() != Role.SUPER_ADMIN) {
+            throw new AccessDeniedException("Only SUPER_ADMIN may change admin roles");
+        }
+        if (userId == null || userId.isBlank()) {
+            throw new ResourceNotFoundException("USER_NOT_FOUND", "User not found with id: " + userId);
+        }
+        if (actor.getId() != null && actor.getId().equals(userId)) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "CANNOT_MODIFY_SELF", "You cannot modify your own role");
+        }
+
+        User target = userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("USER_NOT_FOUND", "User not found with id: " + userId));
+
+        if (target.getRole() == Role.SUPER_ADMIN) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "CANNOT_MODIFY_SUPER_ADMIN", "Super Admin role cannot be modified");
+        }
+
+        if (target.getRole() != expectedRole) {
+            throw new ResourceConflictException("CONCURRENT_MODIFICATION",
+                    "User role was modified concurrently. Expected '" + expectedRole
+                            + "' but current role is '" + target.getRole() + "'. Please retry.");
+        }
+
+        Query query = new Query(Criteria.where("_id").is(userId).and("role").is(expectedRole));
+        Update update = new Update().set("role", newRole);
+
+        UpdateResult result;
+        try {
+            result = mongoTemplate.updateFirst(query, update, User.class);
+        } catch (Exception ex) {
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "ROLE_CHANGE_FAILED",
+                    "The role change could not be confirmed. Please reload the user and retry.");
+        }
+
+        if (result.getMatchedCount() == 0) {
+            boolean exists = userRepository.existsById(userId);
+            if (exists) {
+                throw new ResourceConflictException("CONCURRENT_MODIFICATION",
+                        "User role was modified concurrently. Expected '" + expectedRole
+                                + "' but it has changed. Please retry.");
+            } else {
+                throw new ResourceNotFoundException("USER_NOT_FOUND", "User not found with id: " + userId);
+            }
+        }
+
+        try {
+            authTokenRepository.revokeAllActiveTokensByUserId(userId);
+        } catch (Exception ex) {
+            log.warn("Failed token revocation after role change for user {}: {}", userId, ex.getClass().getSimpleName());
+        }
+
+        return userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("USER_NOT_FOUND", "User not found after update"));
     }
 
     public SuperAdminGuard acquireSuperAdminGuard() {

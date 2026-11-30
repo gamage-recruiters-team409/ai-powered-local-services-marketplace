@@ -1,6 +1,8 @@
+import { useContext } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 
 import { AdminPage, cx, Icon } from '../../../shared/layouts/admin'
+import { AuthContext } from '../../auth/context/authContextValue'
 import styles from '../adminFeature.module.css'
 import { ADMIN_ROLES, areaPath, roleLabel } from '../config/adminAreas'
 import { getAdminHomePath } from '../access/accessRules'
@@ -11,11 +13,20 @@ import { endSession, LOGIN_PATH } from '../services/authBridge'
 export function AccessDeniedPage({ area }) {
   const { access } = useAdminAccess()
   const navigate = useNavigate()
+  const authContext = useContext(AuthContext)
   const isSuperAdminArea = area === ADMIN_ROLES.SUPER_ADMIN
 
-  const signInAsSuperAdmin = () => {
-    endSession()
-    navigate(LOGIN_PATH, { replace: true, state: { from: areaPath(ADMIN_ROLES.SUPER_ADMIN) } })
+  const signInAsSuperAdmin = async () => {
+    try {
+      if (authContext?.logout) {
+        await authContext.logout()
+      }
+    } catch {
+      // ignore
+    } finally {
+      endSession()
+      navigate(LOGIN_PATH, { replace: true, state: { from: areaPath(ADMIN_ROLES.SUPER_ADMIN) } })
+    }
   }
 
   return (

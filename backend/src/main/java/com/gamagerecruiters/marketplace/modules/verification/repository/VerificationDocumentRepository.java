@@ -16,10 +16,16 @@ public interface VerificationDocumentRepository
             String providerId
     );
 
+    /** Efficient count for the read-only Admin verification queue. */
+    long countByProviderId(String providerId);
+
     Optional<VerificationDocument> findByIdAndProviderId(
             String id,
             String providerId
     );
+
+    /** Conditional provider-scoped deletion protects against cross-account writes. */
+    long deleteByIdAndProviderId(String id, String providerId);
 
     /**
      * Retrieves only the documents included in a specific

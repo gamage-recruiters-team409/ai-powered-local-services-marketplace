@@ -23,11 +23,11 @@ public class CreateProviderProfileRequest {
     @Size(max = 1000, message = "Bio must not exceed 1000 characters")
     private String bio;
 
-    @NotBlank(message = "District is required")
+    // Optional legacy field. New onboarding uses serviceAreaDistricts instead.
     @Size(max = 100, message = "District must not exceed 100 characters")
     private String district;
 
-    @NotBlank(message = "City is required")
+    // Optional legacy field. New onboarding uses serviceAreaDistricts instead.
     @Size(max = 100, message = "City must not exceed 100 characters")
     private String city;
 
