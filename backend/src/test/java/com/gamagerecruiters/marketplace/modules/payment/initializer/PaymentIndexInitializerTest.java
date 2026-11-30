@@ -614,4 +614,141 @@ class PaymentIndexInitializerTest {
                                                                 "gatewayPaymentIntentId",
                                                                 new Document("$type", "string")));
         }
+
+        @Test
+        void shouldAcceptExistingCheckoutExpiryIndex() {
+                mockIndexes(checkoutExpiryIndex());
+
+                initializer.ensureCheckoutExpiryIndex();
+
+                verify(collection, never())
+                                .createIndex(any(Bson.class), any(IndexOptions.class));
+        }
+
+        @Test
+        void shouldCreateMissingCheckoutExpiryIndex() {
+                mockIndexCreation(checkoutExpiryIndex());
+
+                initializer.ensureCheckoutExpiryIndex();
+
+                ArgumentCaptor<Bson> keyCaptor =
+                                ArgumentCaptor.forClass(Bson.class);
+
+                ArgumentCaptor<IndexOptions> optionsCaptor =
+                                ArgumentCaptor.forClass(IndexOptions.class);
+
+                verify(collection, times(1))
+                                .createIndex(
+                                                keyCaptor.capture(),
+                                                optionsCaptor.capture());
+
+                var registry = com.mongodb.MongoClientSettings
+                                .getDefaultCodecRegistry();
+
+                var actualKey = keyCaptor.getValue()
+                                .toBsonDocument(Document.class, registry);
+
+                var expectedKey = checkoutExpiryKey()
+                                .toBsonDocument(Document.class, registry);
+
+                assertEquals(expectedKey, actualKey);
+
+                assertEquals(
+                                List.of("status", "_id"),
+                                new java.util.ArrayList<>(actualKey.keySet()));
+
+                assertEquals(
+                                PaymentIndexInitializer.CHECKOUT_EXPIRY_INDEX,
+                                optionsCaptor.getValue().getName());
+
+                assertFalse(Boolean.TRUE.equals(
+                                optionsCaptor.getValue().isUnique()));
+        }
+
+        @Test
+        void shouldRejectCheckoutExpiryIndexWithWrongFieldOrder() {
+                assertIncompatibleCheckoutExpiryIndex(
+                                checkoutExpiryIndex().append(
+                                                "key",
+                                                new Document("_id", 1)
+                                                                .append("status", 1)));
+        }
+
+        @Test
+        void shouldRejectCheckoutExpiryIndexWithWrongDirection() {
+                assertIncompatibleCheckoutExpiryIndex(
+                                checkoutExpiryIndex().append(
+                                                "key",
+                                                new Document("status", 1)
+                                                                .append("_id", -1)));
+        }
+
+        @Test
+        void shouldRejectUniqueCheckoutExpiryIndex() {
+                assertIncompatibleCheckoutExpiryIndex(
+                                checkoutExpiryIndex().append("unique", true));
+        }
+
+        @Test
+        void shouldRejectPartialCheckoutExpiryIndex() {
+                assertIncompatibleCheckoutExpiryIndex(
+                                checkoutExpiryIndex().append(
+                                                "partialFilterExpression",
+                                                new Document("status", "INITIATED")));
+        }
+
+        @Test
+        void shouldRejectSparseCheckoutExpiryIndex() {
+                assertIncompatibleCheckoutExpiryIndex(
+                                checkoutExpiryIndex().append("sparse", true));
+        }
+
+        @Test
+        void shouldRejectCheckoutExpiryIndexWithTtl() {
+                assertIncompatibleCheckoutExpiryIndex(
+                                checkoutExpiryIndex().append(
+                                                "expireAfterSeconds", 3600));
+        }
+
+        @Test
+        void shouldRejectHiddenCheckoutExpiryIndex() {
+                assertIncompatibleCheckoutExpiryIndex(
+                                checkoutExpiryIndex().append("hidden", true));
+        }
+
+        @Test
+        void shouldRejectConflictingCheckoutExpiryIndexName() {
+                assertIncompatibleCheckoutExpiryIndex(
+                                checkoutExpiryIndex().append(
+                                                "name", "conflicting_expiry_index"));
+        }
+
+        /**
+         * Verifies that incompatible indexes are rejected without
+         * automatically deleting or replacing financial indexes.
+         */
+        private void assertIncompatibleCheckoutExpiryIndex(Document index) {
+                mockIndexes(index);
+
+                assertThrows(
+                                IllegalStateException.class,
+                                initializer::ensureCheckoutExpiryIndex);
+
+                verify(collection, never()).dropIndex(anyString());
+
+                verify(collection, never())
+                                .createIndex(any(Bson.class), any(IndexOptions.class));
+        }
+
+        private Document checkoutExpiryKey() {
+                return new Document("status", 1)
+                                .append("_id", 1);
+        }
+
+        private Document checkoutExpiryIndex() {
+                return new Document(
+                                "name",
+                                PaymentIndexInitializer.CHECKOUT_EXPIRY_INDEX)
+                                .append("key", checkoutExpiryKey());
+        }
 }
