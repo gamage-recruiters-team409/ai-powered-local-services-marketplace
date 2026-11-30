@@ -10,6 +10,10 @@ import java.util.Objects;
 
 import com.gamagerecruiters.marketplace.modules.payment.config.StripeGatewayProperties;
 import com.stripe.StripeClient;
+import com.stripe.model.Charge;
+import com.stripe.model.Refund;
+import com.stripe.param.RefundListParams;
+import com.stripe.model.PaymentIntent;
 import com.stripe.model.StripeCollection;
 import com.stripe.param.checkout.SessionListParams;
 import com.stripe.exception.StripeException;
@@ -35,6 +39,10 @@ public final class StripeCheckoutGateway implements PaymentCheckoutGateway {
     private final StripeSessionCreator sessionCreator;
     private final StripeSessionLister sessionLister;
     private final StripeSessionRetriever sessionRetriever;
+    private final StripePaymentIntentRetriever paymentIntentRetriever;
+    private final StripeChargeRetriever chargeRetriever;
+    private final StripeRefundLister refundLister;
+    private final StripeSessionExpirer sessionExpirer;
 
     /**
      * Currencies supported by the current two-decimal Checkout adapter.
@@ -79,10 +87,79 @@ public final class StripeCheckoutGateway implements PaymentCheckoutGateway {
             StripeSessionLister sessionLister,
             StripeSessionRetriever sessionRetriever) {
 
+        this(properties, sessionCreator, sessionLister, sessionRetriever,
+                (secretKey, intentId) ->
+                        new StripeClient(secretKey)
+                                .paymentIntents().retrieve(intentId));
+    }
+
+    // Injectable PaymentIntent retrieval for isolated verification tests.
+    StripeCheckoutGateway(
+            StripeGatewayProperties properties,
+            StripeSessionCreator sessionCreator,
+            StripeSessionLister sessionLister,
+            StripeSessionRetriever sessionRetriever,
+            StripePaymentIntentRetriever paymentIntentRetriever) {
+
+        this(properties, sessionCreator, sessionLister,
+                sessionRetriever, paymentIntentRetriever,
+                (secretKey, chargeId) ->
+                        new StripeClient(secretKey).charges().retrieve(chargeId));
+    }
+
+    // Injectable Charge retrieval boundary for reconciliation tests.
+    StripeCheckoutGateway(
+            StripeGatewayProperties properties,
+            StripeSessionCreator sessionCreator,
+            StripeSessionLister sessionLister,
+            StripeSessionRetriever sessionRetriever,
+            StripePaymentIntentRetriever paymentIntentRetriever,
+            StripeChargeRetriever chargeRetriever) {
+
+        this(properties, sessionCreator, sessionLister,
+                sessionRetriever, paymentIntentRetriever, chargeRetriever,
+                (secretKey, params) ->
+                        new StripeClient(secretKey).refunds().list(params));
+    }
+
+    // Injectable refund listing boundary for isolated verification tests.
+    StripeCheckoutGateway(
+            StripeGatewayProperties properties,
+            StripeSessionCreator sessionCreator,
+            StripeSessionLister sessionLister,
+            StripeSessionRetriever sessionRetriever,
+            StripePaymentIntentRetriever paymentIntentRetriever,
+            StripeChargeRetriever chargeRetriever,
+            StripeRefundLister refundLister) {
+
+        this(properties, sessionCreator, sessionLister,
+                sessionRetriever, paymentIntentRetriever,
+                chargeRetriever, refundLister,
+                (secretKey, sessionId) ->
+                        new StripeClient(secretKey)
+                                .checkout().sessions().expire(sessionId));
+    }
+
+    // Injectable expiry boundary for isolated session lifecycle tests.
+    StripeCheckoutGateway(
+            StripeGatewayProperties properties,
+            StripeSessionCreator sessionCreator,
+            StripeSessionLister sessionLister,
+            StripeSessionRetriever sessionRetriever,
+            StripePaymentIntentRetriever paymentIntentRetriever,
+            StripeChargeRetriever chargeRetriever,
+            StripeRefundLister refundLister,
+            StripeSessionExpirer sessionExpirer) {
+
         this.properties = Objects.requireNonNull(properties);
         this.sessionCreator = Objects.requireNonNull(sessionCreator);
         this.sessionLister = Objects.requireNonNull(sessionLister);
         this.sessionRetriever = Objects.requireNonNull(sessionRetriever);
+        this.paymentIntentRetriever =
+                Objects.requireNonNull(paymentIntentRetriever);
+        this.chargeRetriever = Objects.requireNonNull(chargeRetriever);
+        this.refundLister = Objects.requireNonNull(refundLister);
+        this.sessionExpirer = Objects.requireNonNull(sessionExpirer);
     }
 
     @FunctionalInterface
@@ -510,9 +587,419 @@ public final class StripeCheckoutGateway implements PaymentCheckoutGateway {
                 "Recovered checkout session requires manual reconciliation.");
     }
 
+    /**
+     * Expires an eligible unpaid Checkout Session after verifying its
+     * financial identity. Concurrent completion is handled through
+     * fresh gateway retrieval rather than assumed payment failure.
+     */
+    @Override
+    public RecoveredCheckoutSession expireCheckoutSession(
+            String sessionId,
+            String paymentId,
+            BigDecimal amount,
+            String currency) {
+
+        if (!properties.isEnabled()) {
+            throw new IllegalStateException(
+                    "Stripe checkout expiration is disabled.");
+        }
+
+        requireText(sessionId, "Checkout Session ID");
+        requireText(paymentId, "Payment ID");
+        requireText(currency, "Currency");
+
+        if (!sessionId.startsWith("cs_")
+                || amount == null
+                || amount.signum() <= 0
+                || !supportsCurrency(currency)) {
+
+            throw new IllegalArgumentException(
+                    "Invalid checkout expiration details.");
+        }
+
+        String normalizedCurrency =
+                currency.trim().toUpperCase(Locale.ROOT);
+
+        final long expectedMinorUnits;
+
+        try {
+            expectedMinorUnits =
+                    amount.movePointRight(2).longValueExact();
+
+        } catch (ArithmeticException exception) {
+            throw new IllegalArgumentException(
+                    "Invalid checkout expiration amount.", exception);
+        }
+
+        try {
+            Session session = sessionRetriever.retrieve(
+                    properties.getSecretKey(), sessionId);
+
+            validateExpirySession(
+                    session, sessionId, paymentId,
+                    expectedMinorUnits, normalizedCurrency);
+
+            if ("open".equals(session.getStatus())) {
+
+                try {
+                    session = sessionExpirer.expire(
+                            properties.getSecretKey(), sessionId);
+
+                } catch (StripeException expiryException) {
+
+                    // Expiration may race with successful checkout completion.
+                    try {
+                        session = sessionRetriever.retrieve(
+                                properties.getSecretKey(), sessionId);
+
+                    } catch (StripeException retrievalException) {
+                        retrievalException.addSuppressed(expiryException);
+                        throw retrievalException;
+                    }
+                }
+
+                validateExpirySession(
+                        session, sessionId, paymentId,
+                        expectedMinorUnits, normalizedCurrency);
+
+                if ("open".equals(session.getStatus())) {
+                    throw new IllegalStateException(
+                            "Stripe checkout expiration remains unresolved.");
+                }
+            }
+
+            if ("expired".equals(session.getStatus())) {
+                validateExpiredSessionPaymentIntent(
+                        session, expectedMinorUnits, normalizedCurrency);
+            }
+
+            return new RecoveredCheckoutSession(
+                    session.getId(),
+                    null,
+                    session.getStatus(),
+                    session.getPaymentStatus());
+
+        } catch (StripeException exception) {
+            throw new IllegalStateException(
+                    "Unable to resolve Stripe checkout expiration.",
+                    exception);
+        }
+    }
+
+    /**
+     * Validates session identity and financial details before and after
+     * expiration without treating expiration as proof of payment failure.
+     */
+    private static void validateExpirySession(
+            Session session,
+            String expectedSessionId,
+            String expectedPaymentId,
+            long expectedMinorUnits,
+            String expectedCurrency) {
+
+        if (session == null
+                || !expectedSessionId.equals(session.getId())
+                || !expectedPaymentId.equals(
+                        session.getClientReferenceId())
+                || session.getAmountTotal() == null
+                || session.getAmountTotal() != expectedMinorUnits
+                || !expectedCurrency.equalsIgnoreCase(
+                        session.getCurrency())
+                || !"payment".equals(session.getMode())
+                || session.getCreated() == null
+                || session.getCreated() <= 0) {
+
+            throw new IllegalStateException(
+                    "Stripe expiry session identity mismatch.");
+        }
+
+        String status = session.getStatus();
+        String paymentStatus = session.getPaymentStatus();
+
+        if (("open".equals(status) || "expired".equals(status))
+                && "unpaid".equals(paymentStatus)) {
+            return;
+        }
+
+        if ("complete".equals(status)
+                && ("paid".equals(paymentStatus)
+                    || "unpaid".equals(paymentStatus))) {
+            return;
+        }
+
+        throw new IllegalStateException(
+                "Stripe expiry session requires manual reconciliation.");
+    }
+
+    /**
+     * Verifies that an expired Checkout Session has no associated
+     * PaymentIntent or only a canceled intent without financial exposure.
+     * Ambiguous or potentially funded intents require reconciliation.
+     */
+    private void validateExpiredSessionPaymentIntent(
+            Session session,
+            long expectedMinorUnits,
+            String expectedCurrency) throws StripeException {
+
+        String intentId = session.getPaymentIntent();
+
+        if (intentId == null) {
+            return;
+        }
+
+        if (!intentId.matches("pi_[A-Za-z0-9]+")) {
+            throw new IllegalStateException(
+                    "Invalid expired checkout PaymentIntent reference.");
+        }
+
+        PaymentIntent intent = paymentIntentRetriever.retrieve(
+                properties.getSecretKey(), intentId);
+
+        if (intent == null
+                || !intentId.equals(intent.getId())
+                || !"canceled".equals(intent.getStatus())
+                || intent.getAmount() == null
+                || intent.getAmount() != expectedMinorUnits
+                || !expectedCurrency.equalsIgnoreCase(
+                        intent.getCurrency())
+                || !Long.valueOf(0L).equals(intent.getAmountReceived())
+                || !Long.valueOf(0L).equals(intent.getAmountCapturable())
+                || intent.getLatestCharge() != null
+                || intent.getCanceledAt() == null
+                || intent.getCanceledAt() <= 0) {
+
+            throw new IllegalStateException(
+                    "Expired checkout PaymentIntent requires reconciliation.");
+        }
+    }
+
     private static void requireText(String value, String fieldName) {
         if (value == null || value.isBlank()) {
             throw new IllegalArgumentException(fieldName + " is required.");
         }
+    }
+
+    /**
+     * Independently verifies a completed and paid Checkout Session
+     * against its successful Stripe PaymentIntent.
+     *
+     * No gateway mutation or local financial persistence is performed.
+     * Unpaid sessions never authorize payment capture.
+     */
+    @Override
+    public Optional<VerifiedCheckoutPayment> retrieveVerifiedPayment(
+            String sessionId,
+            String paymentId,
+            BigDecimal amount,
+            String currency) {
+
+        if (!properties.isEnabled()) {
+            throw new IllegalStateException(
+                    "Stripe payment reconciliation is disabled.");
+        }
+
+        requireText(sessionId, "Checkout Session ID");
+        requireText(paymentId, "Payment ID");
+        requireText(currency, "Currency");
+
+        if (!sessionId.startsWith("cs_")
+                || amount == null
+                || amount.signum() <= 0
+                || !supportsCurrency(currency)) {
+
+            throw new IllegalArgumentException(
+                    "Invalid payment reconciliation details.");
+        }
+
+        String normalizedCurrency =
+                currency.trim().toUpperCase(Locale.ROOT);
+
+        final long expectedMinorUnits;
+
+        try {
+            expectedMinorUnits =
+                    amount.movePointRight(2).longValueExact();
+
+        } catch (ArithmeticException exception) {
+            throw new IllegalArgumentException(
+                    "Invalid reconciliation amount.", exception);
+        }
+
+        try {
+            Session session = sessionRetriever.retrieve(
+                    properties.getSecretKey(), sessionId);
+
+            if (session == null
+                    || !sessionId.equals(session.getId())
+                    || !paymentId.equals(session.getClientReferenceId())) {
+
+                throw new IllegalStateException(
+                        "Stripe reconciliation session identity mismatch.");
+            }
+
+            validateRecoveredSession(
+                    session,
+                    expectedMinorUnits,
+                    normalizedCurrency,
+                    0L);
+
+            if (!"complete".equals(session.getStatus())
+                    || !"paid".equals(session.getPaymentStatus())) {
+
+                return Optional.empty();
+            }
+
+            String intentId = session.getPaymentIntent();
+
+            if (intentId == null
+                    || !intentId.matches("pi_[A-Za-z0-9]+")) {
+
+                throw new IllegalStateException(
+                        "Verified Stripe PaymentIntent reference is required.");
+            }
+
+            PaymentIntent intent = paymentIntentRetriever.retrieve(
+                    properties.getSecretKey(), intentId);
+
+            if (intent == null
+                    || !intentId.equals(intent.getId())
+                    || !"succeeded".equals(intent.getStatus())
+                    || intent.getAmount() == null
+                    || intent.getAmount() != expectedMinorUnits
+                    || intent.getAmountReceived() == null
+                    || intent.getAmountReceived() != expectedMinorUnits
+                    || !normalizedCurrency.equalsIgnoreCase(
+                            intent.getCurrency())) {
+
+                throw new IllegalStateException(
+                        "Stripe PaymentIntent verification failed.");
+            }
+
+            String chargeId = intent.getLatestCharge();
+
+            if (chargeId == null
+                    || !chargeId.matches("ch_[A-Za-z0-9]+")) {
+
+                throw new IllegalStateException(
+                        "Verified Stripe Charge reference is required.");
+            }
+
+            Charge charge = chargeRetriever.retrieve(
+                    properties.getSecretKey(), chargeId);
+
+            if (charge == null
+                    || !chargeId.equals(charge.getId())
+                    || !intentId.equals(charge.getPaymentIntent())
+                    || !"succeeded".equals(charge.getStatus())
+                    || !Boolean.TRUE.equals(charge.getPaid())
+                    || !Boolean.TRUE.equals(charge.getCaptured())
+                    || charge.getAmount() == null
+                    || charge.getAmount() != expectedMinorUnits
+                    || charge.getAmountCaptured() == null
+                    || charge.getAmountCaptured() != expectedMinorUnits
+                    || !normalizedCurrency.equalsIgnoreCase(
+                            charge.getCurrency())
+                    || charge.getAmountRefunded() == null
+                    || charge.getAmountRefunded() != 0L
+                    || !Boolean.FALSE.equals(charge.getRefunded())
+                    || !Boolean.FALSE.equals(charge.getDisputed())) {
+
+                throw new IllegalStateException(
+                        "Stripe Charge is not eligible for payment reconciliation.");
+            }
+
+            // Reject payments with existing or uncertain external refund history.
+            requireNoExternalRefunds(intentId);
+
+            return Optional.of(new VerifiedCheckoutPayment(
+                    sessionId,
+                    paymentId,
+                    intentId,
+                    amount,
+                    normalizedCurrency));
+
+        } catch (StripeException exception) {
+            throw new IllegalStateException(
+                    "Unable to verify Stripe payment for reconciliation.",
+                    exception);
+        }
+    }
+
+    /**
+     * Injectable read-only PaymentIntent retrieval boundary.
+     */
+    @FunctionalInterface
+    interface StripePaymentIntentRetriever {
+
+        PaymentIntent retrieve(
+                String secretKey,
+                String intentId) throws StripeException;
+    }
+
+    /**
+     * Injectable read-only Charge retrieval boundary.
+     */
+    @FunctionalInterface
+    interface StripeChargeRetriever {
+
+        Charge retrieve(
+                String secretKey,
+                String chargeId) throws StripeException;
+    }
+
+    /**
+     * Injectable read-only refund listing boundary.
+     */
+    @FunctionalInterface
+    interface StripeRefundLister {
+
+        StripeCollection<Refund> list(
+                String secretKey,
+                RefundListParams params) throws StripeException;
+    }
+
+    /**
+     * Rejects automatic reconciliation when an external refund already
+     * exists or the absence of refunds cannot be verified.
+     *
+     * This read-only check does not prevent concurrent external refunds.
+     */
+    private void requireNoExternalRefunds(String paymentIntentId)
+            throws StripeException {
+
+        if (paymentIntentId == null
+                || !paymentIntentId.matches("pi_[A-Za-z0-9]+")) {
+
+            throw new IllegalStateException(
+                    "Valid Stripe PaymentIntent reference is required.");
+        }
+
+        RefundListParams params = RefundListParams.builder()
+                .setPaymentIntent(paymentIntentId)
+                .setLimit(1L)
+                .build();
+
+        StripeCollection<Refund> refunds = refundLister.list(
+                properties.getSecretKey(), params);
+
+        if (refunds == null
+                || refunds.getData() == null
+                || !Boolean.FALSE.equals(refunds.getHasMore())
+                || !refunds.getData().isEmpty()) {
+
+            throw new IllegalStateException(
+                    "External Stripe refund history requires manual reconciliation.");
+        }
+    }
+
+    /**
+     * Stripe session expiration boundary for isolated lifecycle tests.
+     */
+    @FunctionalInterface
+    interface StripeSessionExpirer {
+
+        Session expire(
+                String secretKey,
+                String sessionId) throws StripeException;
     }
 }

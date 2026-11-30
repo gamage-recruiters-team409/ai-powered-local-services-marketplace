@@ -79,6 +79,32 @@ class PaymentIndexMongoIntegrationTest {
                                 assertNotNull(gatewayIndex);
                                 assertNotNull(customerHistoryIndex);
 
+                                // Verify the bounded Checkout expiry scan index.
+                                Document checkoutExpiryIndex = findIndex(
+                                                indexes, "status_1__id_1");
+
+                                assertNotNull(checkoutExpiryIndex);
+
+                                Document checkoutExpiryKey =
+                                                checkoutExpiryIndex.get(
+                                                                "key", Document.class);
+
+                                assertEquals(
+                                                new Document("status", 1)
+                                                                .append("_id", 1),
+                                                checkoutExpiryKey);
+
+                                assertEquals(
+                                                List.of("status", "_id"),
+                                                new ArrayList<>(checkoutExpiryKey.keySet()));
+
+                                assertFalse(Boolean.TRUE.equals(
+                                                checkoutExpiryIndex.get("unique")));
+
+                                assertNull(checkoutExpiryIndex.get("partialFilterExpression"));
+                                assertNull(checkoutExpiryIndex.get("expireAfterSeconds"));
+
+
                                 // Verify the Stripe PaymentIntent index.
                                 Document paymentIntentIndex = findIndex(
                                                 indexes,
@@ -212,7 +238,7 @@ class PaymentIndexMongoIntegrationTest {
 
                                 // Repeated initialization must not create extra indexes.
                                 assertEquals(
-                                                5,
+                                                6,
                                                 payments.listIndexes()
                                                                 .into(new ArrayList<>())
                                                                 .size());
