@@ -7,10 +7,10 @@ const auth = vi.hoisted(() => ({ user: { id: 'me' } }));
 const unread = vi.hoisted(() => ({ refresh: vi.fn() }));
 vi.mock('../../auth', () => ({ useAuth: () => auth }));
 vi.mock('../hooks/useUnreadCounts', () => ({ useUnreadCounts: () => unread }));
-vi.mock('../services/messagingApi', () => ({ listMessages: vi.fn(), pollMessages: vi.fn(), sendMessage: vi.fn() }));
+vi.mock('../services/messagingApi', () => ({ listMessages: vi.fn(), pollMessages: vi.fn(), reportMessage: vi.fn(), sendMessage: vi.fn() }));
 vi.mock('../services/notificationsApi', () => ({ listNotifications: vi.fn(), markNotificationRead: vi.fn() }));
 import { ToastProvider } from '../../../shared/components/feedback';
-import { listMessages, pollMessages, sendMessage } from '../services/messagingApi';
+import { listMessages, pollMessages, reportMessage, sendMessage } from '../services/messagingApi';
 import { listNotifications, markNotificationRead } from '../services/notificationsApi';
 import ConversationPage from './ConversationPage';
 
@@ -40,6 +40,62 @@ describe('ConversationPage', () => {
   });
   it('shows the counter at two thousand characters', async () => { listMessages.mockResolvedValue(messagePage([])); renderPage(); const input = await screen.findByLabelText('Message'); fireEvent.change(input, { target: { value: 'x'.repeat(2000) } }); expect(screen.getByText('2000/2000')).toBeTruthy(); });
   it('shows the not-available state for a forbidden conversation', async () => { listMessages.mockRejectedValue({ status: 403 }); renderPage(); expect(await screen.findByText(/This conversation is not available/)).toBeTruthy(); });
+  it('rep1Show', async () => {
+    listMessages.mockResolvedValue(messagePage([incomingMessage('other-1', '2026-01-01T10:00:00Z')]));
+    renderPage();
+    expect(await screen.findByRole('button', { name: 'Report message' })).toBeTruthy();
+  });
+  it('rep2Mine', async () => {
+    listMessages.mockResolvedValue(messagePage([{ ...incomingMessage('mine-1', '2026-01-01T10:00:00Z'), senderId: 'me' }]));
+    renderPage();
+    await screen.findByText('mine-1');
+    expect(screen.queryByRole('button', { name: 'Report message' })).toBeNull();
+  });
+  it('rep3Hidden', async () => {
+    listMessages.mockResolvedValue(messagePage([{ ...incomingMessage('hidden-1', '2026-01-01T10:00:00Z'), status: 'HIDDEN' }]));
+    renderPage();
+    await screen.findByText('This message was removed by a moderator.');
+    expect(screen.queryByRole('button', { name: 'Report message' })).toBeNull();
+  });
+  it('rep4Ok', async () => {
+    listMessages.mockResolvedValue(messagePage([incomingMessage('other-1', '2026-01-01T10:00:00Z')]));
+    reportMessage.mockResolvedValue(undefined);
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Report message' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Report', exact: true }));
+    await waitFor(() => expect(reportMessage).toHaveBeenCalledWith('other-1'));
+    expect(await screen.findByText('Message reported. A moderator will review it.')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+  it('rep5Fail', async () => {
+    listMessages.mockResolvedValue(messagePage([incomingMessage('other-1', '2026-01-01T10:00:00Z')]));
+    reportMessage.mockRejectedValue(new Error('offline'));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Report message' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Report', exact: true }));
+    expect(await screen.findByText('Could not report this message. Please try again.')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+  it('rep6Dbl', async () => {
+    listMessages.mockResolvedValue(messagePage([incomingMessage('other-1', '2026-01-01T10:00:00Z')]));
+    let resolveReport;
+    reportMessage.mockImplementation(() => new Promise((resolve) => { resolveReport = resolve; }));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Report message' }));
+    const confirm = screen.getByRole('button', { name: 'Report', exact: true });
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    expect(reportMessage).toHaveBeenCalledTimes(1);
+    await act(async () => { resolveReport(); });
+  });
+  it('rep7Cancel', async () => {
+    listMessages.mockResolvedValue(messagePage([incomingMessage('other-1', '2026-01-01T10:00:00Z')]));
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Report message' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel', exact: true }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(reportMessage).not.toHaveBeenCalled();
+  });
   it('runs the notification-read sweep 1500 ms after the first load and refreshes', async () => {
     vi.useFakeTimers();
     listMessages.mockResolvedValue(messagePage([incomingMessage('first', '2026-01-01T10:00:00Z')]));

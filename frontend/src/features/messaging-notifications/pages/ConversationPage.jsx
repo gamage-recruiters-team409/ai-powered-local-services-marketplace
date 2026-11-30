@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 
 import { useAuth } from '../../auth';
-import { Spinner, useToast } from '../../../shared/components/feedback';
+import { ConfirmDialog, Spinner, useToast } from '../../../shared/components/feedback';
 import { CustomerPage } from '../../../shared/layouts/customer/CustomerPage';
 import { useUnreadCounts } from '../hooks/useUnreadCounts';
 import { useConversationMessages } from '../hooks/useConversationMessages';
+import { reportMessage } from '../services/messagingApi';
 import { listNotifications, markNotificationRead } from '../services/notificationsApi';
 import { formatBookingReference } from '../utils/formatBookingReference';
 import { formatRelativeTime } from '../utils/formatRelativeTime';
@@ -24,12 +25,23 @@ export function ConversationPage() {
   const conversationId = messages[0]?.conversationId;
   const latestIncomingId = [...messages].reverse().find((message) => message.senderId !== user?.id)?.id || null;
   const [body, setBody] = useState('');
+  const [reportTargetId, setReportTargetId] = useState(null);
+  const [reporting, setReporting] = useState(false);
   const listRef = useRef(null);
   const inputRef = useRef(null);
+  const mountedRef = useRef(false);
+  const reportInFlightRef = useRef(false);
   const notificationSweepFirstRunRef = useRef(false);
   const notificationSweepIncomingIdRef = useRef(null);
   const notificationSweepInFlightRef = useRef(false);
   const initialScrollRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     notificationSweepFirstRunRef.current = false;
@@ -136,6 +148,34 @@ export function ConversationPage() {
     }
   };
 
+  const confirmReport = async () => {
+    const targetId = reportTargetId;
+    if (!targetId || reportInFlightRef.current) return;
+
+    reportInFlightRef.current = true;
+    setReporting(true);
+    try {
+      await reportMessage(targetId);
+      if (mountedRef.current) {
+        toast.success('Message reported. A moderator will review it.');
+      }
+    } catch {
+      if (mountedRef.current) {
+        toast.error('Could not report this message. Please try again.');
+      }
+    } finally {
+      reportInFlightRef.current = false;
+      if (mountedRef.current) {
+        setReporting(false);
+        setReportTargetId(null);
+      }
+    }
+  };
+
+  const cancelReport = () => {
+    if (!reporting) setReportTargetId(null);
+  };
+
   const loadOlderWithoutScrollJump = async () => {
     const list = listRef.current;
     const previousHeight = list?.scrollHeight || 0;
@@ -170,9 +210,13 @@ export function ConversationPage() {
           {messages.map((message) => {
             const mine = message.senderId === user?.id;
             const hidden = message.status === 'HIDDEN';
+            const canReport = !mine && !hidden && Boolean(message.id);
             return <div key={message.id} className={`${styles.message} ${mine ? styles.mine : styles.theirs}`}>
               <div className={`${styles.bubble} ${hidden ? styles.hidden : ''}`}>{hidden ? 'This message was removed by a moderator.' : message.body}</div>
-              <time dateTime={message.createdAt} title={fullDate(message.createdAt)}>{formatRelativeTime(message.createdAt)}</time>
+              <div className={styles.messageMeta}>
+                <time dateTime={message.createdAt} title={fullDate(message.createdAt)}>{formatRelativeTime(message.createdAt)}</time>
+                {canReport && <button type="button" className={styles.report} aria-label="Report message" onClick={() => setReportTargetId(message.id)}>Report</button>}
+              </div>
             </div>;
           })}
         </div>
@@ -183,6 +227,17 @@ export function ConversationPage() {
           <div className={styles.composerFooter}><span>{body.length}/2000</span><button type="button" onClick={() => void submit()} disabled={!body.trim() || body.length > 2000 || sending}>Send</button></div>
         </div>
       </div>
+      <ConfirmDialog
+        open={reportTargetId !== null}
+        title="Report this message?"
+        message="A moderator will review this message. The other person will not be told who reported it."
+        confirmLabel="Report"
+        cancelLabel="Cancel"
+        variant="default"
+        loading={reporting}
+        onConfirm={() => void confirmReport()}
+        onCancel={cancelReport}
+      />
     </CustomerPage>
   );
 }

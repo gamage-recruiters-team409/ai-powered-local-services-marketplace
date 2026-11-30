@@ -52,3 +52,13 @@ export async function sendMessage(bookingId, body) {
   const response = await apiClient.post(`/bookings/${encodeURIComponent(bookingId)}/messages`, { body });
   return response.data;
 }
+
+/**
+ * Flags a message for moderator review.
+ *
+ * @param {string} messageId message identifier
+ * @returns {Promise<void>}
+ */
+export async function reportMessage(messageId) {
+  await apiClient.post(`/messages/${encodeURIComponent(messageId)}/report`);
+}

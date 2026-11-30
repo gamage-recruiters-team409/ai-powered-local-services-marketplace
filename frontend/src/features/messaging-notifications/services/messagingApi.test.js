@@ -12,6 +12,7 @@ import {
   listConversations,
   listMessages,
   pollMessages,
+  reportMessage,
   sendMessage,
 } from './messagingApi';
 
@@ -67,5 +68,12 @@ describe('messagingApi', () => {
 
     await expect(sendMessage('booking/a b', 'Hello')).resolves.toBe(data);
     expect(apiClient.post).toHaveBeenCalledWith('/bookings/booking%2Fa%20b/messages', { body: 'Hello' });
+  });
+
+  it('reports a URL-encoded message id without a request body', async () => {
+    apiClient.post.mockResolvedValue({});
+
+    await expect(reportMessage('message/a b')).resolves.toBeUndefined();
+    expect(apiClient.post).toHaveBeenCalledWith('/messages/message%2Fa%20b/report');
   });
 });
