@@ -9,6 +9,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Optional;
@@ -106,6 +107,68 @@ class ProviderBookingDecisionServiceImplTest {
         assertThat(booking.getTimeline()).hasSize(1);
         assertThat(booking.getTimeline().get(0).getChangedBy()).isEqualTo(PROVIDER);
         verify(notifier).accepted(booking);
+    }
+
+    @Test
+    @DisplayName("Accept with the default 24h window: due 24h after acceptance when the job is later than that")
+    void acceptDefaultWindow() {
+        service = new ProviderBookingDecisionServiceImpl(bookingRepository, providerVerification,
+                new BookingPaymentPolicy(1440, 15), notifier, Clock.fixed(NOW, ZoneOffset.UTC));
+        loginAs(PROVIDER, Role.PROVIDER);
+        Booking booking = pending();
+        booking.setSlotStart(NOW.plus(Duration.ofDays(3)));
+        when(providerVerification.isApprovedProvider(PROVIDER)).thenReturn(true);
+        givenSaveReturnsArgument();
+
+        assertThat(service.accept("b-1").paymentDueAt()).isEqualTo(NOW.plus(Duration.ofHours(24)));
+    }
+
+    @Test
+    @DisplayName("Accept 2 hours before the job: payment due 15 min before the start (capped), not 24h later")
+    void acceptCappedBeforeStart() {
+        service = new ProviderBookingDecisionServiceImpl(bookingRepository, providerVerification,
+                new BookingPaymentPolicy(1440, 15), notifier, Clock.fixed(NOW, ZoneOffset.UTC));
+        loginAs(PROVIDER, Role.PROVIDER);
+        Booking booking = pending();
+        booking.setSlotStart(NOW.plus(Duration.ofHours(2)));
+        when(providerVerification.isApprovedProvider(PROVIDER)).thenReturn(true);
+        givenSaveReturnsArgument();
+
+        BookingDecisionResponse response = service.accept("b-1");
+
+        assertThat(response.paymentDueAt()).isEqualTo(NOW.plus(Duration.ofMinutes(105)));
+        assertThat(booking.getPaymentDueAt()).isEqualTo(response.paymentDueAt());
+    }
+
+    @Test
+    @DisplayName("Accept when the job starts within the grace period → 409 TOO_LATE_TO_ACCEPT, nothing saved")
+    void acceptTooLate() {
+        loginAs(PROVIDER, Role.PROVIDER);
+        Booking booking = pending();
+        booking.setSlotStart(NOW.plus(Duration.ofMinutes(10)));
+        when(providerVerification.isApprovedProvider(PROVIDER)).thenReturn(true);
+
+        assertThatThrownBy(() -> service.accept("b-1"))
+                .isInstanceOf(ResourceConflictException.class)
+                .satisfies(e -> assertThat(((ApiException) e).getErrorCode()).isEqualTo("TOO_LATE_TO_ACCEPT"));
+        assertThat(booking.getStatus()).isEqualTo(BookingStatus.PENDING_PROVIDER);
+        verify(bookingRepository, never()).save(any(Booking.class));
+        verifyNoInteractions(notifier);
+    }
+
+    @Test
+    @DisplayName("A visit of a recurring booking cannot be accepted or declined alone → 409 USE_SERIES_DECISION")
+    void seriesVisitRefused() {
+        loginAs(PROVIDER, Role.PROVIDER);
+        Booking booking = pending();
+        booking.setSeriesId("series-1");
+
+        assertThatThrownBy(() -> service.accept("b-1"))
+                .satisfies(e -> assertThat(((ApiException) e).getErrorCode()).isEqualTo("USE_SERIES_DECISION"));
+        assertThatThrownBy(() -> service.decline("b-1", new DeclineBookingRequest(BookingDeclineReason.NOT_AVAILABLE,
+                null))).satisfies(e -> assertThat(((ApiException) e).getErrorCode()).isEqualTo("USE_SERIES_DECISION"));
+        verify(bookingRepository, never()).save(any(Booking.class));
+        verifyNoInteractions(notifier);
     }
 
     @Test

@@ -46,17 +46,19 @@ public class BookingExpiryJob {
     private final Clock clock;
     private final boolean enabled;
     private final BookingNotifier notifier;
+    private final SeriesNotificationLedger seriesLedger;
 
     @Autowired
     public BookingExpiryJob(BookingRepository bookingRepository, BookingPaymentPolicy paymentPolicy,
-                            BookingNotifier notifier,
+                            BookingNotifier notifier, SeriesNotificationLedger seriesLedger,
                             @Value("${booking.expiry.enabled:true}") boolean enabled) {
-        this(bookingRepository, paymentPolicy, notifier, Clock.systemUTC(), enabled);
+        this(bookingRepository, paymentPolicy, notifier, seriesLedger, Clock.systemUTC(), enabled);
     }
 
     BookingExpiryJob(BookingRepository bookingRepository, BookingPaymentPolicy paymentPolicy,
-                     BookingNotifier notifier, Clock clock, boolean enabled) {
+                     BookingNotifier notifier, SeriesNotificationLedger seriesLedger, Clock clock, boolean enabled) {
         this.notifier = notifier;
+        this.seriesLedger = seriesLedger;
         this.bookingRepository = bookingRepository;
         this.paymentPolicy = paymentPolicy;
         this.clock = clock;
@@ -86,14 +88,16 @@ public class BookingExpiryJob {
         List<Booking> unanswered = bookingRepository
                 .findTop100ByStatusAndResponseDeadlineBeforeOrderByResponseDeadlineAsc(
                         BookingStatus.PENDING_PROVIDER, now);
-        int requests = expireAll(unanswered, "Provider did not respond in time", now, notifier::requestExpired);
+        int requests = expireAll(unanswered, "Provider did not respond in time", now, notifier::requestExpired,
+                SeriesNotificationLedger.Event.REQUEST_EXPIRED);
 
         List<Booking> unpaid = bookingRepository
                 .findTop100ByStatusAndPaymentDueAtBeforeOrderByPaymentDueAtAsc(
                         // paymentDueAt < now - grace: the same rule as BookingPaymentPolicy.isPaymentTimedOut,
                         // which markPaymentExpired (WP07) also uses.
                         BookingStatus.AWAITING_PAYMENT, paymentPolicy.expireDueBefore(now));
-        int payments = expireAll(unpaid, "Payment not completed in time", now, notifier::paymentExpired);
+        int payments = expireAll(unpaid, "Payment not completed in time", now, notifier::paymentExpired,
+                SeriesNotificationLedger.Event.PAYMENT_EXPIRED);
 
         int reschedules = expireRescheduleRequests(now);
 
@@ -124,14 +128,19 @@ public class BookingExpiryJob {
         return expired;
     }
 
-    private int expireAll(List<Booking> bookings, String reason, Instant now, Consumer<Booking> onExpired) {
+    private int expireAll(List<Booking> bookings, String reason, Instant now, Consumer<Booking> onExpired,
+                          SeriesNotificationLedger.Event seriesEvent) {
         int expired = 0;
         for (Booking booking : bookings) {
             try {
                 booking.changeStatus(BookingStatus.EXPIRED, BookingStatusChange.SYSTEM, reason, now);
                 Booking saved = bookingRepository.save(booking);
                 expired++;
-                onExpired.accept(saved == null ? booking : saved);
+                // Visits of one recurring booking expire together: notify once per series and event, also when the
+                // visits are processed in different runs (stable mark on the series, PR #73 review F2).
+                if (booking.getSeriesId() == null || seriesLedger.markOnce(booking.getSeriesId(), seriesEvent, now)) {
+                    onExpired.accept(saved == null ? booking : saved);
+                }
             } catch (OptimisticLockingFailureException | ResourceConflictException e) {
                 log.info("event=BOOKING_EXPIRY_SKIPPED bookingId={} cause={}", booking.getId(),
                         e.getClass().getSimpleName());

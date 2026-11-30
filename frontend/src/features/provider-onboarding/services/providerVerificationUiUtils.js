@@ -106,3 +106,30 @@ export function formatDocumentDate(value) {
       timeZone: /^\d{4}-\d{2}-\d{2}$/.test(value) ? 'UTC' : 'Asia/Colombo',
     })
 }
+
+
+/** A provider-entered certificate title is displayed without replacing the file name. */
+export function documentDisplayTitle(document) {
+  return document?.documentName?.trim()
+    || DOCUMENT_LABELS[document?.documentType]
+    || 'Verification document'
+}
+
+/** Same calendar-day and required-date rules as the WP02 backend. */
+export function validateVerificationUpload({
+  documentType, issueDate, expiryDate, documentName, additionalCertificate = false,
+}, today) {
+  if (additionalCertificate && (!documentName || !documentName.trim())) {
+    return 'Enter a name for this certificate or qualification.'
+  }
+  if (documentName?.trim().length > 100) {
+    return 'Certificate name must be 100 characters or fewer.'
+  }
+  if (documentType === 'ID') return ''
+  if (!issueDate) return 'Select an issue date.'
+  if (!expiryDate) return 'Select an expiry date.'
+  if (issueDate > today) return 'Issue date cannot be in the future.'
+  if (expiryDate < issueDate) return 'Expiry date cannot be earlier than the issue date.'
+  if (expiryDate <= today) return 'Expiry date must be later than today.'
+  return ''
+}

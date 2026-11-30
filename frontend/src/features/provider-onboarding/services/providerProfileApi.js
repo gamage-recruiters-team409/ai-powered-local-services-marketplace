@@ -61,16 +61,26 @@ export async function getMyVerificationDocuments() {
   return response.data
 }
 
-export async function uploadMyVerificationDocument({ documentType, file, issueDate, expiryDate }) {
+export async function uploadMyVerificationDocument({ documentType, file, issueDate, expiryDate, documentName }) {
   const formData = new FormData()
   formData.append('documentType', documentType)
   formData.append('file', file)
   if (issueDate) formData.append('issueDate', issueDate)
   if (expiryDate) formData.append('expiryDate', expiryDate)
+  if (documentName) formData.append('documentName', documentName.trim())
   const response = await apiClient.post('/providers/me/documents', formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
   })
   return response.data
+}
+
+export async function getMyVerificationDocumentAccess(documentId, options = {}) {
+  const response = await apiClient.get(`/providers/me/documents/${encodeURIComponent(documentId)}/access`, options)
+  return response.data
+}
+
+export async function removeMyVerificationDocument(documentId) {
+  await apiClient.delete(`/providers/me/documents/${encodeURIComponent(documentId)}`)
 }
 
 export async function submitMyProviderVerification() {

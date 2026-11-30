@@ -103,6 +103,41 @@ public class VerificationAtomicUpdates {
     }
 
     /**
+     * A provider may remove only a draft upload, never a previously submitted
+     * document referenced by review/approval/expiry snapshots. Called while
+     * the caller holds an upload reservation so submission cannot race it.
+     */
+    public boolean canRemoveUnsubmittedDocument(
+            String providerId,
+            String documentId,
+            Instant uploadedAt
+    ) {
+        ProviderVerification verification = providerVerificationRepository
+                .findByProviderId(providerId).orElse(null);
+        if (verification == null || documentId == null) {
+            return false;
+        }
+        List<String> submitted = verification.getSubmittedDocumentIds();
+        if (submitted != null && submitted.contains(documentId)) {
+            return false;
+        }
+        if (verification.getStatus() == ProviderVerificationStatus.NOT_SUBMITTED) {
+            return true;
+        }
+        Instant cutoff;
+        if (verification.getStatus() == ProviderVerificationStatus.EXPIRED) {
+            cutoff = verification.getExpiredAt() != null
+                    ? verification.getExpiredAt() : verification.getUpdatedAt();
+        } else if (verification.getStatus() == ProviderVerificationStatus.REJECTED
+                || verification.getStatus() == ProviderVerificationStatus.RESUBMISSION_REQUESTED) {
+            cutoff = verification.getReviewedAt();
+        } else {
+            return false;
+        }
+        return cutoff != null && uploadedAt != null && uploadedAt.isAfter(cutoff);
+    }
+
+    /**
      * Reserves an upload before contacting Cloudinary.
      *
      * A unique reservation ID is returned to the caller. The reservation is

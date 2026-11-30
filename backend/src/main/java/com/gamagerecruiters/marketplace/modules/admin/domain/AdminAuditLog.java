@@ -43,6 +43,8 @@ public class AdminAuditLog {
     private AdminAuditAction action;
     private String targetUserId;
     private Role targetRole;
+    private Role fromRole;
+    private Role toRole;
     private UserStatus fromStatus;
     private UserStatus toStatus;
     private String reason;
@@ -71,6 +73,25 @@ public class AdminAuditLog {
         log.targetRole = targetRole;
         log.fromStatus = fromStatus;
         log.toStatus = toStatus;
+        log.reason = reason;
+        log.outcome = AuditOutcome.PENDING;
+        log.createdAt = createdAt;
+        return log;
+    }
+
+    /** A new PENDING record for an admin role change about to run. */
+    public static AdminAuditLog pendingRoleChange(String correlationId, String actorId, Role actorRole,
+                                                  String targetUserId, Role fromRole, Role toRole,
+                                                  String reason, Instant createdAt) {
+        AdminAuditLog log = new AdminAuditLog();
+        log.correlationId = correlationId;
+        log.actorId = actorId;
+        log.actorRole = actorRole;
+        log.action = AdminAuditAction.ADMIN_ROLE_CHANGED;
+        log.targetUserId = targetUserId;
+        log.targetRole = toRole;
+        log.fromRole = fromRole;
+        log.toRole = toRole;
         log.reason = reason;
         log.outcome = AuditOutcome.PENDING;
         log.createdAt = createdAt;
@@ -132,6 +153,14 @@ public class AdminAuditLog {
 
     public Role getTargetRole() {
         return targetRole;
+    }
+
+    public Role getFromRole() {
+        return fromRole;
+    }
+
+    public Role getToRole() {
+        return toRole;
     }
 
     public UserStatus getFromStatus() {

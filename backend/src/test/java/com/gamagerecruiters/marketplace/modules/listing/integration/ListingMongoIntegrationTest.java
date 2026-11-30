@@ -34,15 +34,21 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.MongoDBContainer;
 
+import com.gamagerecruiters.marketplace.common.exception.ApiException;
+import com.gamagerecruiters.marketplace.common.exception.ResourceConflictException;
 import com.gamagerecruiters.marketplace.modules.catalog.domain.Category;
 import com.gamagerecruiters.marketplace.modules.listing.domain.AddOnItem;
 import com.gamagerecruiters.marketplace.modules.listing.domain.ExecutionModel;
+import com.gamagerecruiters.marketplace.modules.listing.domain.ListingMediaAsset;
+import com.gamagerecruiters.marketplace.modules.listing.domain.ListingMediaAssetStatus;
 import com.gamagerecruiters.marketplace.modules.listing.domain.ListingStatus;
 import com.gamagerecruiters.marketplace.modules.listing.domain.PricingModel;
 import com.gamagerecruiters.marketplace.modules.listing.domain.ServiceListing;
 import com.gamagerecruiters.marketplace.modules.listing.dto.ListingResponse;
 import com.gamagerecruiters.marketplace.modules.listing.initializer.ListingIndexInitializer;
+import com.gamagerecruiters.marketplace.modules.listing.repository.ListingMediaAssetRepository;
 import com.gamagerecruiters.marketplace.modules.listing.repository.ListingRepository;
+import com.gamagerecruiters.marketplace.modules.listing.service.ListingMediaLifecycleCoordinator;
 import com.gamagerecruiters.marketplace.modules.listing.service.ListingService;
 
 /**
@@ -91,6 +97,12 @@ class ListingMongoIntegrationTest {
     private ListingRepository listingRepository;
 
     @Autowired
+    private ListingMediaAssetRepository listingMediaAssetRepository;
+
+    @Autowired
+    private ListingMediaLifecycleCoordinator mediaLifecycleCoordinator;
+
+    @Autowired
     private ListingService listingService;
 
     @Autowired
@@ -102,6 +114,7 @@ class ListingMongoIntegrationTest {
     @BeforeEach
     void cleanData() {
         mongoTemplate.remove(new Query(), ServiceListing.class);
+        mongoTemplate.remove(new Query(), ListingMediaAsset.class);
         mongoTemplate.remove(new Query(), Category.class);
         indexInitializer.initializeIndexes();
     }
@@ -243,6 +256,49 @@ class ListingMongoIntegrationTest {
         assertThat(listingService.getPublicListingsByProviderId("public-provider"))
                 .extracting(ListingResponse::id)
                 .containsExactly(active.getId());
+    }
+
+    @Test
+    @DisplayName("Real MongoDB (F2): persistent managed media deletion survives coordinator recreation without in-memory state")
+    void persistentManagedMediaLifecycleSurvivesCoordinatorRecreationInMongo() {
+        String deletedPid = "localserve/service-listings/provider-mongo/img-deleted-1";
+        String activePid = "localserve/service-listings/provider-mongo/img-active-1";
+
+        assertThat(mediaLifecycleCoordinator.isPersistentBacked()).isTrue();
+        mediaLifecycleCoordinator.recordUploaded("provider-mongo", deletedPid);
+        mediaLifecycleCoordinator.recordUploaded("provider-mongo", activePid);
+
+        assertThat(listingMediaAssetRepository.findById(deletedPid))
+                .isPresent()
+                .get()
+                .extracting(ListingMediaAsset::getStatus)
+                .isEqualTo(ListingMediaAssetStatus.ACTIVE);
+
+        // Persisting DELETING blocks attachment even from a freshly recreated coordinator instance
+        mediaLifecycleCoordinator.markDeleting("provider-mongo", deletedPid);
+        ListingMediaLifecycleCoordinator recreatedDuringDelete =
+                new ListingMediaLifecycleCoordinator(listingMediaAssetRepository);
+        assertThatThrownBy(() -> recreatedDuringDelete.assertAttachable("provider-mongo", List.of(deletedPid)))
+                .isInstanceOf(ResourceConflictException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).getErrorCode()).isEqualTo("MEDIA_DELETED"));
+
+        // Persisting DELETED permanently blocks attachment after restart / coordinator recreation
+        mediaLifecycleCoordinator.markDeleted("provider-mongo", deletedPid);
+        ListingMediaAsset persistedDeleted = listingMediaAssetRepository.findById(deletedPid).orElseThrow();
+        assertThat(persistedDeleted.getStatus()).isEqualTo(ListingMediaAssetStatus.DELETED);
+        assertThat(persistedDeleted.getDeletedAt()).isNotNull();
+
+        ListingMediaLifecycleCoordinator recreatedAfterRestart =
+                new ListingMediaLifecycleCoordinator(listingMediaAssetRepository);
+        assertThatThrownBy(() -> recreatedAfterRestart.assertAttachable("provider-mongo", List.of(deletedPid)))
+                .isInstanceOf(ResourceConflictException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).getErrorCode()).isEqualTo("MEDIA_DELETED"));
+
+        // Active own asset remains attachable, while another provider is denied (403)
+        recreatedAfterRestart.assertAttachable("provider-mongo", List.of(activePid));
+        assertThatThrownBy(() -> recreatedAfterRestart.assertAttachable("other-provider", List.of(activePid)))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).getErrorCode()).isEqualTo("MEDIA_OWNERSHIP_DENIED"));
     }
 
     private Document findIndex(String indexName) {

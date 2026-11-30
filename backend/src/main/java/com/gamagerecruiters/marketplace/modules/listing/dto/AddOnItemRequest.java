@@ -2,14 +2,19 @@ package com.gamagerecruiters.marketplace.modules.listing.dto;
 
 import java.math.BigDecimal;
 
+import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 public record AddOnItemRequest(
+        @Size(max = 64, message = "Add-on ID must not exceed 64 characters")
+        @Pattern(regexp = "^[A-Za-z0-9_-]*$", message = "Add-on ID may only contain letters, digits, hyphens, and underscores")
         String addOnId,
 
         @NotBlank(message = "Add-on title is required")
@@ -21,6 +26,8 @@ public record AddOnItemRequest(
 
         @NotNull(message = "Add-on extra price is required")
         @DecimalMin(value = "0.01", message = "Add-on extra price must be positive")
+        @DecimalMax(value = "10000000.00", message = "Add-on extra price must not exceed LKR 10,000,000.00")
+        @Digits(integer = 8, fraction = 2, message = "Add-on extra price must have at most 2 decimal places")
         BigDecimal extraPrice,
 
         @NotNull(message = "Add-on extra duration is required")
