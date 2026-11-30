@@ -39,9 +39,15 @@ import com.gamagerecruiters.marketplace.modules.customer.service.FavouriteListin
 import com.gamagerecruiters.marketplace.modules.customer.service.ProfileImageCleanupService;
 import com.gamagerecruiters.marketplace.modules.dispute.port.PayoutHoldPort;
 import com.gamagerecruiters.marketplace.modules.dispute.repository.DisputeRepository;
+import com.gamagerecruiters.marketplace.modules.listing.repository.ListingMediaAssetRepository;
 import com.gamagerecruiters.marketplace.modules.listing.repository.ListingRepository;
 import com.gamagerecruiters.marketplace.modules.listing.service.CatalogCategoryLookupAdapter;
+import com.gamagerecruiters.marketplace.modules.listing.service.CloudinaryListingMediaStorageService;
+import com.gamagerecruiters.marketplace.modules.listing.service.ListingMediaLifecycleCoordinator;
+import com.gamagerecruiters.marketplace.modules.listing.service.ListingMediaUploadService;
+import com.gamagerecruiters.marketplace.modules.listing.service.ListingRatingPort;
 import com.gamagerecruiters.marketplace.modules.listing.service.ProviderVerificationLookupAdapter;
+import com.gamagerecruiters.marketplace.modules.listing.service.ReviewListingRatingAdapter;
 import com.gamagerecruiters.marketplace.modules.messaging.repository.ConversationRepository;
 import com.gamagerecruiters.marketplace.modules.messaging.repository.MessageRepository;
 import com.gamagerecruiters.marketplace.modules.notification.repository.NotificationRepository;
@@ -56,6 +62,7 @@ import com.gamagerecruiters.marketplace.modules.payment.repository.StripeWebhook
 import com.gamagerecruiters.marketplace.modules.payment.service.DisputePayoutHoldAdapter;
 import com.gamagerecruiters.marketplace.modules.provider.repository.ProviderProfileRepository;
 import com.gamagerecruiters.marketplace.modules.review.repository.ReviewRepository;
+import com.gamagerecruiters.marketplace.modules.review.service.ReviewRatingFacade;
 import com.gamagerecruiters.marketplace.modules.verification.repository.ProviderVerificationRepository;
 import com.gamagerecruiters.marketplace.modules.verification.repository.VerificationDocumentRepository;
 import com.gamagerecruiters.marketplace.modules.verification.service.ProviderVerificationFacade;
@@ -123,6 +130,9 @@ class ApplicationContextRealStartupTest {
 
         @MockitoBean
         private ListingRepository listingRepository;
+
+        @MockitoBean
+        private ListingMediaAssetRepository listingMediaAssetRepository;
 
         @MockitoBean
         private ConversationRepository conversationRepository;
@@ -214,6 +224,28 @@ class ApplicationContextRealStartupTest {
                                 DisputePayoutHoldAdapter.class,
                                 applicationContext.getBean(PayoutHoldPort.class),
                                 "WP06 must use the real WP07 payout hold adapter");
+
+                assertNotNull(
+                                applicationContext.getBean(ReviewRatingFacade.class),
+                                "ReviewRatingFacade bean must exist");
+
+                assertInstanceOf(
+                                ReviewListingRatingAdapter.class,
+                                applicationContext.getBean(ListingRatingPort.class),
+                                "WP03 must wire the real WP08 review rating adapter");
+
+                assertInstanceOf(
+                                CloudinaryListingMediaStorageService.class,
+                                applicationContext.getBean(ListingMediaUploadService.class),
+                                "WP03 must wire the real Cloudinary listing media upload service");
+
+                ListingMediaLifecycleCoordinator mediaCoordinator =
+                                applicationContext.getBean(ListingMediaLifecycleCoordinator.class);
+                assertNotNull(mediaCoordinator, "ListingMediaLifecycleCoordinator bean must exist");
+                assertEquals(
+                                true,
+                                mediaCoordinator.isPersistentBacked(),
+                                "ListingMediaLifecycleCoordinator must be backed by persistent ListingMediaAssetRepository");
         }
 
         @Test
