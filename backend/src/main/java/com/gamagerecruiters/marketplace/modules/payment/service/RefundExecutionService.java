@@ -19,6 +19,7 @@ import com.gamagerecruiters.marketplace.modules.payment.domain.PaymentStatus;
 import com.gamagerecruiters.marketplace.modules.payment.domain.RefundOperation;
 import com.gamagerecruiters.marketplace.modules.payment.domain.RefundOperation.RefundStatus;
 import com.gamagerecruiters.marketplace.modules.payment.domain.RefundReservation;
+import com.gamagerecruiters.marketplace.modules.payment.gateway.PaymentCheckoutGateway;
 import com.gamagerecruiters.marketplace.modules.payment.gateway.PaymentRefundGateway;
 import com.gamagerecruiters.marketplace.modules.payment.gateway.PaymentRefundGateway.RefundResult;
 import com.gamagerecruiters.marketplace.modules.payment.repository.PaymentRepository;
@@ -44,6 +45,8 @@ public class RefundExecutionService {
     private final RefundTransactionService refundTransactionService;
     private final RefundFinalizationService finalizationService;
     private final PaymentRefundGateway refundGateway;
+    private final PaymentCheckoutGateway checkoutGateway;
+    private final StripePaymentReconciliationTransactionService reconciliationTransactionService;
     private final RefundOperationRepository refundRepository;
     private final PaymentRepository paymentRepository;
     private final MongoTemplate mongoTemplate;
@@ -52,6 +55,8 @@ public class RefundExecutionService {
             RefundTransactionService refundTransactionService,
             RefundFinalizationService finalizationService,
             PaymentRefundGateway refundGateway,
+            PaymentCheckoutGateway checkoutGateway,
+            StripePaymentReconciliationTransactionService reconciliationTransactionService,
             RefundOperationRepository refundRepository,
             PaymentRepository paymentRepository,
             MongoTemplate mongoTemplate) {
@@ -64,6 +69,12 @@ public class RefundExecutionService {
 
         this.refundGateway =
                 Objects.requireNonNull(refundGateway);
+
+        this.checkoutGateway =
+                Objects.requireNonNull(checkoutGateway);
+
+        this.reconciliationTransactionService =
+                Objects.requireNonNull(reconciliationTransactionService);
 
         this.refundRepository =
                 Objects.requireNonNull(refundRepository);
@@ -124,6 +135,31 @@ public class RefundExecutionService {
 
         validateExecutionReservation(existing);
 
+        // Validate expired-payment eligibility before claiming the refund.
+        String reservationKey = existing.getIdempotencyKey();
+
+        if (reservationKey != null
+                && reservationKey.startsWith("expired-payment-refund:")) {
+
+            RefundOperation eligible =
+                    reconciliationTransactionService
+                            .recoverExpiredPaymentRefund(
+                                    existing.getPaymentId());
+
+            if (eligible == null
+                    || !normalizedId.equals(eligible.getId())
+                    || !Objects.equals(existing.getPaymentId(),
+                            eligible.getPaymentId())
+                    || !reservationKey.equals(eligible.getIdempotencyKey())
+                    || eligible.getStatus() != RefundStatus.PENDING) {
+
+                throw new IllegalStateException(
+                        "Invalid expired refund eligibility");
+            }
+
+            requireNoActiveTransaction();
+        }
+
         RefundOperation claimed =
                 claimPendingOperation(existing);
 
@@ -141,6 +177,8 @@ public class RefundExecutionService {
             validateExecutionReservation(claimed);
 
             requireNoActiveTransaction();
+
+            verifyExpiredPaymentBeforeExecution(claimed);
 
             result = refundGateway.createRefund(
                     claimed.getId(),
@@ -377,5 +415,84 @@ public class RefundExecutionService {
         }
 
         return value.trim();
+    }
+
+    /**
+     * Revalidates expired-payment refunds against Stripe immediately
+     * before gateway submission.
+     *
+     * Ordinary and dispute refund operations retain their existing flow.
+     * Uncertain verification results must prevent gateway submission.
+     */
+    private void verifyExpiredPaymentBeforeExecution(
+            RefundOperation operation) {
+
+        String key = operation.getIdempotencyKey();
+
+        if (key == null || !key.startsWith("expired-payment-refund:")) {
+            return;
+        }
+
+        requireNoActiveTransaction();
+
+        Payment payment = paymentRepository
+                .findById(operation.getPaymentId())
+                .orElseThrow(() -> new IllegalStateException(
+                        "Expired refund payment not found"));
+
+        if (!("expired-payment-refund:" + payment.getId()).equals(key)
+                || !Objects.equals(payment.getId(), operation.getPaymentId())
+                || payment.getStatus() != PaymentStatus.REFUND_PENDING
+                || !Objects.equals(key, payment.getRefundReservationToken())
+                || !Objects.equals(payment.getBookingId(), operation.getBookingId())
+                || operation.getDisputeId() != null
+                || payment.getGatewayRef() == null
+                || !payment.getGatewayRef().startsWith("cs_")
+                || !Objects.equals(payment.getGatewayPaymentIntentId(),
+                        operation.getGatewayPaymentReference())
+                || payment.getAmount() == null
+                || operation.getAmount() == null
+                || payment.getAmount().compareTo(operation.getAmount()) != 0
+                || payment.getCurrency() == null
+                || !payment.getCurrency().equalsIgnoreCase(operation.getCurrency())
+                || payment.getRefundedAmount() == null
+                || payment.getRefundedAmount().signum() != 0
+                || operation.getReservation() == null
+                || !Boolean.TRUE.equals(operation.getReservation()
+                        .verifiedUnrecognizedEarnings())) {
+
+            throw new IllegalStateException(
+                    "Expired payment refund identity is invalid");
+        }
+
+        reconciliationTransactionService.validateClaimedExpiredRefund(
+                operation.getId(), operation.getPaymentId());
+
+        requireNoActiveTransaction();
+
+        var verified = checkoutGateway.retrieveVerifiedPayment(
+                payment.getGatewayRef(),
+                payment.getId(),
+                payment.getAmount(),
+                payment.getCurrency());
+
+        if (verified == null || verified.isEmpty()) {
+            throw new IllegalStateException(
+                    "Expired payment could not be verified before refund");
+        }
+
+        var result = verified.get();
+
+        if (!Objects.equals(payment.getId(), result.paymentId())
+                || !Objects.equals(payment.getGatewayRef(), result.sessionId())
+                || !Objects.equals(operation.getGatewayPaymentReference(),
+                        result.paymentIntentId())
+                || result.amount() == null
+                || operation.getAmount().compareTo(result.amount()) != 0
+                || !operation.getCurrency().equalsIgnoreCase(result.currency())) {
+
+            throw new IllegalStateException(
+                    "Stripe verification does not match expired refund");
+        }
     }
 }
