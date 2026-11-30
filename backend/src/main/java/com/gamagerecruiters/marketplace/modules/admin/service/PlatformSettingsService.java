@@ -319,9 +319,12 @@ public class PlatformSettingsService {
         // Atomic group-level version check and settings persistence:
         // When MongoDB transaction support is available, executes both group-version update
         // and setting document persistence within a single atomic ACID transaction.
-        // Otherwise, uses conditional optimistic version check followed by clean rollback.
-        try {
-            if (transactions != null) {
+        // In the event of a transaction failure, uncommitted writes are automatically aborted by MongoDB;
+        // no manual database compensation is performed to avoid corrupting concurrent updates.
+        // When transactions are unavailable (e.g. standalone test environments), a safe isolated update
+        // with failure audit marking is executed.
+        if (transactions != null) {
+            try {
                 transactions.executeWithoutResult(status -> {
                     if (mongoTemplate != null) {
                         Query versionQuery = Query.query(Criteria.where("_id").is(normalized).and("version").is(finalCurrentVersion));
@@ -338,7 +341,22 @@ public class PlatformSettingsService {
                     }
                     repository.saveAll(toSave);
                 });
-            } else {
+            } catch (ApiException ex) {
+                auditLogService.markFailed(recordedAudit.getId(), ex.getErrorCode());
+                throw ex;
+            } catch (RuntimeException ex) {
+                // Determine if failure is a concurrent write conflict
+                String errorCode = isConcurrentWriteConflict(ex) ? "SETTINGS_VERSION_CONFLICT" : ex.getClass().getSimpleName();
+                auditLogService.markFailed(recordedAudit.getId(), errorCode);
+                if (isConcurrentWriteConflict(ex)) {
+                    throw new ApiException(HttpStatus.CONFLICT, "SETTINGS_VERSION_CONFLICT",
+                            "Settings have been modified by another administrator. Please reload latest settings.");
+                }
+                throw ex;
+            }
+        } else {
+            // Non-transactional fallback (e.g. unit/integration tests without replica set)
+            try {
                 if (mongoTemplate != null) {
                     Query versionQuery = Query.query(Criteria.where("_id").is(normalized).and("version").is(finalCurrentVersion));
                     Update versionUpdate = new Update()
@@ -353,35 +371,30 @@ public class PlatformSettingsService {
                     }
                 }
                 repository.saveAll(toSave);
-            }
-            auditLogService.markSuccess(recordedAudit.getId());
-            log.info("event=PLATFORM_SETTINGS_SAVED group={} actorId={} version={}", normalized, actorId, nextVersion);
-        } catch (ApiException ex) {
-            auditLogService.markFailed(recordedAudit.getId(), ex.getErrorCode());
-            throw ex;
-        } catch (RuntimeException ex) {
-            auditLogService.markFailed(recordedAudit.getId(), ex.getClass().getSimpleName());
-            // Roll back group version only if it was modified and matches nextVersion (prevents overwriting another update)
-            if (mongoTemplate != null) {
-                mongoTemplate.updateFirst(
-                        Query.query(Criteria.where("_id").is(normalized).and("version").is(nextVersion)),
-                        new Update().set("version", finalCurrentVersion),
-                        SETTINGS_GROUPS_COLLECTION
-                );
-            }
-            for (PlatformSetting s : currentSettings) {
-                if (previousValues.containsKey(s.getKey())) {
-                    s.setValue(previousValues.get(s.getKey()));
-                    s.setVersion(finalCurrentVersion);
+            } catch (ApiException ex) {
+                auditLogService.markFailed(recordedAudit.getId(), ex.getErrorCode());
+                throw ex;
+            } catch (RuntimeException ex) {
+                auditLogService.markFailed(recordedAudit.getId(), ex.getClass().getSimpleName());
+                // In non-transactional fallback, restore in-memory entity state so caller doesn't see dirty objects
+                for (PlatformSetting s : currentSettings) {
+                    if (previousValues.containsKey(s.getKey())) {
+                        s.setValue(previousValues.get(s.getKey()));
+                        s.setVersion(finalCurrentVersion);
+                    }
                 }
+                throw ex;
             }
-            try {
-                repository.saveAll(currentSettings);
-            } catch (Exception ignored) {
-                // Best-effort rollback
-            }
-            throw ex;
         }
+
+        // Audit completion failure must never revert successfully committed database writes
+        try {
+            auditLogService.markSuccess(recordedAudit.getId());
+        } catch (Exception auditEx) {
+            log.error("event=PLATFORM_SETTINGS_AUDIT_COMPLETION_FAILED group={} auditId={} cause={}",
+                    normalized, recordedAudit.getId(), auditEx.getMessage());
+        }
+        log.info("event=PLATFORM_SETTINGS_SAVED group={} actorId={} version={}", normalized, actorId, nextVersion);
 
         return getGroup(normalized);
     }
@@ -603,6 +616,22 @@ public class PlatformSettingsService {
             return Double.compare(na.doubleValue(), nb.doubleValue()) == 0;
         }
         return String.valueOf(a).equals(String.valueOf(b));
+    }
+
+    private static boolean isConcurrentWriteConflict(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof org.springframework.dao.OptimisticLockingFailureException) {
+                return true;
+            }
+            if (cause instanceof com.mongodb.MongoException mongo
+                    && (mongo.getCode() == 112 || mongo.hasErrorLabel("TransientTransactionError"))) {
+                return true;
+            }
+            if (cause.getCause() == cause) {
+                break;
+            }
+        }
+        return false;
     }
 
     private static String normalizeGroup(String group) {

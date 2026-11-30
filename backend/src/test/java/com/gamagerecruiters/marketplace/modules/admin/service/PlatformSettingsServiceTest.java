@@ -443,6 +443,142 @@ class PlatformSettingsServiceTest {
     }
 
     @Test
+    @DisplayName("updateGroup: failed transactional update aborts cleanly and does not perform manual database compensation")
+    void failedTransactionalUpdateDoesNotPerformManualCompensation() {
+        org.springframework.transaction.support.TransactionOperations txOperations =
+                new org.springframework.transaction.support.TransactionOperations() {
+                    @Override
+                    public <T> T execute(org.springframework.transaction.support.TransactionCallback<T> action) {
+                        return action.doInTransaction(new org.springframework.transaction.support.SimpleTransactionStatus());
+                    }
+                };
+
+        PlatformSettingsService txService = new PlatformSettingsService(
+                repository, auditLogService, mongoTemplate, txOperations, CLOCK
+        );
+
+        PlatformSetting flag = new PlatformSetting("ai_flag_threshold", 0.60, "DECIMAL", "ai_thresholds", "sys", NOW, 1L);
+        PlatformSetting highRisk = new PlatformSetting("ai_high_risk_threshold", 0.85, "DECIMAL", "ai_thresholds", "sys", NOW, 1L);
+        when(repository.findByGroupOrderByKeyAsc("ai_thresholds")).thenReturn(List.of(flag, highRisk));
+
+        AdminAuditLog pendingLog = AdminAuditLog.pending("corr-tx-fail", ADMIN_ID, Role.SUPER_ADMIN,
+                AdminAuditAction.PLATFORM_SETTINGS_UPDATED, "setting:ai_thresholds", null, null, null, "diff", NOW);
+        org.springframework.test.util.ReflectionTestUtils.setField(pendingLog, "id", "audit-tx-fail");
+        when(auditLogService.recordPending(any())).thenReturn(pendingLog);
+
+        com.mongodb.client.result.UpdateResult matched = com.mongodb.client.result.UpdateResult.acknowledged(1L, 1L, null);
+        when(mongoTemplate.updateFirst(any(org.springframework.data.mongodb.core.query.Query.class),
+                any(org.springframework.data.mongodb.core.query.Update.class),
+                org.mockito.ArgumentMatchers.eq(PlatformSettingsService.SETTINGS_GROUPS_COLLECTION)))
+                .thenReturn(matched);
+
+        // Simulate failure during repository.saveAll inside transaction
+        when(repository.saveAll(any())).thenThrow(new org.springframework.dao.DataIntegrityViolationException("DB error inside tx"));
+
+        UpdatePlatformSettingsRequest request = new UpdatePlatformSettingsRequest(1L, Map.of(
+                "ai_flag_threshold", 0.70,
+                "ai_high_risk_threshold", 0.90
+        ));
+
+        Throwable thrown = catchThrowable(() -> txService.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "ai_thresholds", request));
+
+        assertThat(thrown).isInstanceOf(RuntimeException.class);
+        verify(auditLogService).markFailed("audit-tx-fail", "DataIntegrityViolationException");
+
+        // Crucial: In transactional mode, updateFirst should ONLY be called once (the initial version check),
+        // and NEVER called again for rollback compensation!
+        verify(mongoTemplate, org.mockito.Mockito.times(1)).updateFirst(any(), any(), anyString());
+    }
+
+    @Test
+    @DisplayName("updateGroup: write conflict in transaction maps to 409 SETTINGS_VERSION_CONFLICT")
+    void writeConflictInTransactionMapsTo409() {
+        org.springframework.transaction.support.TransactionOperations txOperations =
+                new org.springframework.transaction.support.TransactionOperations() {
+                    @Override
+                    public <T> T execute(org.springframework.transaction.support.TransactionCallback<T> action) {
+                        return action.doInTransaction(new org.springframework.transaction.support.SimpleTransactionStatus());
+                    }
+                };
+
+        PlatformSettingsService txService = new PlatformSettingsService(
+                repository, auditLogService, mongoTemplate, txOperations, CLOCK
+        );
+
+        PlatformSetting notice = new PlatformSetting("min_booking_notice_hours", 3, "INTEGER", "booking", "sys", NOW, 1L);
+        when(repository.findByGroupOrderByKeyAsc("booking")).thenReturn(List.of(notice));
+
+        AdminAuditLog pendingLog = AdminAuditLog.pending("corr-conflict", ADMIN_ID, Role.SUPER_ADMIN,
+                AdminAuditAction.PLATFORM_SETTINGS_UPDATED, "setting:booking", null, null, null, "diff", NOW);
+        org.springframework.test.util.ReflectionTestUtils.setField(pendingLog, "id", "audit-conflict");
+        when(auditLogService.recordPending(any())).thenReturn(pendingLog);
+
+        // Simulate Mongo write conflict (code 112)
+        com.mongodb.MongoException writeConflict = new com.mongodb.MongoCommandException(
+                org.bson.BsonDocument.parse("{ok: 0, errmsg: 'WriteConflict', code: 112}"),
+                new com.mongodb.ServerAddress()
+        );
+        when(mongoTemplate.updateFirst(any(org.springframework.data.mongodb.core.query.Query.class),
+                any(org.springframework.data.mongodb.core.query.Update.class),
+                org.mockito.ArgumentMatchers.eq(PlatformSettingsService.SETTINGS_GROUPS_COLLECTION)))
+                .thenThrow(writeConflict);
+
+        UpdatePlatformSettingsRequest request = new UpdatePlatformSettingsRequest(1L, Map.of("min_booking_notice_hours", 4));
+
+        ApiException ex = catchThrowableOfType(
+                () -> txService.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "booking", request),
+                ApiException.class
+        );
+
+        assertThat(ex.getStatus()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(ex.getErrorCode()).isEqualTo("SETTINGS_VERSION_CONFLICT");
+        verify(auditLogService).markFailed("audit-conflict", "SETTINGS_VERSION_CONFLICT");
+    }
+
+    @Test
+    @DisplayName("updateGroup: audit completion failure does not fail successfully committed settings")
+    void auditCompletionFailureDoesNotFailCommittedSettings() {
+        org.springframework.transaction.support.TransactionOperations txOperations =
+                new org.springframework.transaction.support.TransactionOperations() {
+                    @Override
+                    public <T> T execute(org.springframework.transaction.support.TransactionCallback<T> action) {
+                        return action.doInTransaction(new org.springframework.transaction.support.SimpleTransactionStatus());
+                    }
+                };
+
+        PlatformSettingsService txService = new PlatformSettingsService(
+                repository, auditLogService, mongoTemplate, txOperations, CLOCK
+        );
+
+        PlatformSetting notice = new PlatformSetting("min_booking_notice_hours", 3, "INTEGER", "booking", "sys", NOW, 1L);
+        when(repository.findByGroupOrderByKeyAsc("booking")).thenReturn(List.of(notice));
+
+        AdminAuditLog pendingLog = AdminAuditLog.pending("corr-audit-fail", ADMIN_ID, Role.SUPER_ADMIN,
+                AdminAuditAction.PLATFORM_SETTINGS_UPDATED, "setting:booking", null, null, null, "diff", NOW);
+        org.springframework.test.util.ReflectionTestUtils.setField(pendingLog, "id", "audit-fail-id");
+        when(auditLogService.recordPending(any())).thenReturn(pendingLog);
+
+        com.mongodb.client.result.UpdateResult matched = com.mongodb.client.result.UpdateResult.acknowledged(1L, 1L, null);
+        when(mongoTemplate.updateFirst(any(org.springframework.data.mongodb.core.query.Query.class),
+                any(org.springframework.data.mongodb.core.query.Update.class),
+                org.mockito.ArgumentMatchers.eq(PlatformSettingsService.SETTINGS_GROUPS_COLLECTION)))
+                .thenReturn(matched);
+
+        // Simulate auditLogService.markSuccess throwing an error
+        org.mockito.Mockito.doThrow(new RuntimeException("Audit DB transient timeout"))
+                .when(auditLogService).markSuccess("audit-fail-id");
+
+        UpdatePlatformSettingsRequest request = new UpdatePlatformSettingsRequest(1L, Map.of("min_booking_notice_hours", 4));
+
+        // Should NOT throw an exception, because persistence succeeded!
+        PlatformSettingsGroupResponse response = txService.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "booking", request);
+
+        assertThat(response).isNotNull();
+        assertThat(response.version()).isEqualTo(2L);
+        verify(repository).saveAll(any());
+    }
+
+    @Test
     @DisplayName("internal typed accessors return typed values or defaults")
     void internalAccessors() {
         when(repository.findByKey("default_buffer_minutes"))
