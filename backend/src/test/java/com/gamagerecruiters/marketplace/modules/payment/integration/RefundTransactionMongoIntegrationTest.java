@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 import java.math.BigDecimal;
+import com.gamagerecruiters.marketplace.modules.payment.gateway.PaymentCheckoutGateway;
+import com.gamagerecruiters.marketplace.modules.payment.service.StripePaymentReconciliationTransactionService;
 import com.gamagerecruiters.marketplace.modules.payment.gateway.PaymentRefundGateway;
 import com.gamagerecruiters.marketplace.modules.payment.gateway.PaymentRefundGateway.RefundResult;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -2637,6 +2639,8 @@ class RefundTransactionMongoIntegrationTest {
                                 refundService,
                                 finalizationService,
                                 gateway,
+                                mock(PaymentCheckoutGateway.class),
+                mock(StripePaymentReconciliationTransactionService.class),
                                 refundRepository,
                                 paymentRepository,
                                 template);

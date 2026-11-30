@@ -119,4 +119,61 @@ public interface PaymentCheckoutGateway {
      */
     record CheckoutSession(String sessionId, String checkoutUrl) {
     }
+
+    /**
+     * Retrieves independently verified captured payment details.
+     *
+     * This read-only operation must validate the Checkout Session,
+     * payment identity, amount, currency and successful PaymentIntent.
+     * It must not create sessions, capture funds or confirm bookings.
+     */
+    default java.util.Optional<VerifiedCheckoutPayment> retrieveVerifiedPayment(
+            String sessionId,
+            String paymentId,
+            java.math.BigDecimal amount,
+            String currency) {
+
+        throw new UnsupportedOperationException(
+                "Verified payment retrieval is not supported.");
+    }
+
+    /**
+     * Gateway-verified financial identity for internal reconciliation.
+     */
+    record VerifiedCheckoutPayment(
+            String sessionId,
+            String paymentId,
+            String paymentIntentId,
+            java.math.BigDecimal amount,
+            String currency) {
+    }
+
+    /**
+     * Closes an eligible unpaid Checkout Session without creating a new
+     * payment attempt.
+     *
+     * <p>The caller must independently establish booking expiry eligibility.
+     * Implementations must verify session identity, amount and currency
+     * before requesting expiration and validate the returned session state.
+     * Completed sessions must not be expired.</p>
+     *
+     * <p>An expired session alone does not authorize local payment failure
+     * or reservation release. Uncertain gateway outcomes must preserve
+     * existing financial reservations.</p>
+     *
+     * @param sessionId persisted gateway session identifier
+     * @param paymentId persisted internal payment identifier
+     * @param amount trusted payment amount
+     * @param currency trusted payment currency
+     * @return verified session state after expiry evaluation
+     */
+    default RecoveredCheckoutSession expireCheckoutSession(
+            String sessionId,
+            String paymentId,
+            BigDecimal amount,
+            String currency) {
+
+        throw new UnsupportedOperationException(
+                "Checkout session expiration is not supported.");
+    }
 }
