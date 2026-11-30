@@ -16,6 +16,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Optional;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -82,6 +83,9 @@ class BookingRequestServiceImplTest {
     @Mock
     private BookingNotifier notifier;
 
+    @Mock
+    private CancellationTracker cancellationTracker;
+
     private BookingRequestServiceImpl enabledService;
 
     @BeforeEach
@@ -91,8 +95,8 @@ class BookingRequestServiceImplTest {
 
     private BookingRequestServiceImpl service(boolean enabled, TransactionOperations transactions) {
         return new BookingRequestServiceImpl(bookingRepository, listingService, providerVerification, slotService,
-                providerBookingGuard, referenceGenerator, transactions, notifier, enabled, Clock.fixed(NOW, ZoneOffset.UTC),
-                0);
+                providerBookingGuard, referenceGenerator, transactions, notifier, cancellationTracker,
+                new CancellationPolicy(30, 3, 5, 7, 1), enabled, Clock.fixed(NOW, ZoneOffset.UTC), 0);
     }
 
     @AfterEach
@@ -224,6 +228,56 @@ class BookingRequestServiceImplTest {
                 .isInstanceOf(ApiException.class)
                 .satisfies(e -> assertThat(((ApiException) e).getErrorCode()).isEqualTo("SELF_BOOKING_NOT_ALLOWED"));
         verifyNoInteractions(providerBookingGuard, bookingRepository);
+    }
+
+    @Test
+    @DisplayName("Restricted after 5 cancellations and already 1 pending request → 409 BOOKING_LIMIT_REACHED (UC-05 E5)")
+    void limitedByCancellations() {
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        when(cancellationTracker.customerRestrictedUntil(CUSTOMER, NOW))
+                .thenReturn(Optional.of(Instant.parse("2026-11-25T04:30:00Z")));
+        when(bookingRepository.countByCustomerIdAndStatus(CUSTOMER, BookingStatus.PENDING_PROVIDER)).thenReturn(1L);
+
+        assertThatThrownBy(() -> enabledService.createBookingRequest(request(PROVIDER)))
+                .isInstanceOf(ResourceConflictException.class)
+                .satisfies(e -> {
+                    assertThat(((ApiException) e).getErrorCode()).isEqualTo("BOOKING_LIMIT_REACHED");
+                    // 04:30 UTC = 10:00 Colombo
+                    assertThat(e.getMessage()).contains("2026-11-25 10:00");
+                });
+        verifyNoInteractions(listingService, providerBookingGuard, slotService);
+        verify(bookingRepository, never()).insert(any(Booking.class));
+    }
+
+    @Test
+    @DisplayName("Restricted but no pending request → the one allowed request is created")
+    void restrictedButNoPending() {
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        when(cancellationTracker.customerRestrictedUntil(CUSTOMER, NOW))
+                .thenReturn(Optional.of(Instant.parse("2026-11-25T04:30:00Z")));
+        when(bookingRepository.countByCustomerIdAndStatus(CUSTOMER, BookingStatus.PENDING_PROVIDER)).thenReturn(0L);
+        givenBookableListing();
+        when(slotService.isSlotAvailable(PROVIDER, SLOT_START, 60)).thenReturn(true);
+        when(referenceGenerator.next(NOW)).thenReturn("BK-20261120-ABCDEF");
+        givenInsertAssignsId("booking-1");
+
+        assertThat(enabledService.createBookingRequest(request(PROVIDER)).status())
+                .isEqualTo(BookingStatus.PENDING_PROVIDER);
+    }
+
+    @Test
+    @DisplayName("Not restricted → the pending count is not even read")
+    void notRestricted() {
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        givenBookableListing();
+        when(slotService.isSlotAvailable(PROVIDER, SLOT_START, 60)).thenReturn(true);
+        when(referenceGenerator.next(NOW)).thenReturn("BK-20261120-ABCDEF");
+        givenInsertAssignsId("booking-1");
+
+        enabledService.createBookingRequest(request(PROVIDER));
+
+        verify(cancellationTracker).customerRestrictedUntil(CUSTOMER, NOW);
+        verify(bookingRepository, never()).countByCustomerIdAndStatus(any(), any());
     }
 
     @Test

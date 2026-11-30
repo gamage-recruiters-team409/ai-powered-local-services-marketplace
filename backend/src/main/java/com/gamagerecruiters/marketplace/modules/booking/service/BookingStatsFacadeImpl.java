@@ -222,8 +222,10 @@ public class BookingStatsFacadeImpl implements BookingStatsFacade {
         Map<String, Instant> last = new HashMap<>();
         for (Booking b : mongoTemplate.find(query, Booking.class)) {
             for (BookingStatusChange c : b.getTimeline()) {
+                // Same counting rule as the WP05 cancellation limits: a provider's free cancellation before
+                // payment (C-01) does not count.
                 if (!CANCELLED.contains(c.getToStatus()) || c.getChangedAt() == null
-                        || c.getChangedAt().isBefore(since)) {
+                        || c.getChangedAt().isBefore(since) || !CancellationTracker.counts(c)) {
                     continue;
                 }
                 boolean byCustomer = c.getToStatus() == BookingStatus.CANCELLED_BY_CUSTOMER;

@@ -5,6 +5,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Optional;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -83,6 +84,8 @@ public class BookingRequestServiceImpl implements BookingRequestService {
     private final Clock clock;
     private final long retryDelayMillis;
     private final BookingNotifier notifier;
+    private final CancellationTracker cancellationTracker;
+    private final CancellationPolicy cancellationPolicy;
 
     @Autowired
     public BookingRequestServiceImpl(BookingRepository bookingRepository, ListingService listingService,
@@ -90,20 +93,24 @@ public class BookingRequestServiceImpl implements BookingRequestService {
                                      ProviderBookingGuard providerBookingGuard,
                                      BookingReferenceGenerator referenceGenerator,
                                      ObjectProvider<MongoTransactionManager> transactionManager,
-                                     BookingNotifier notifier,
+                                     BookingNotifier notifier, CancellationTracker cancellationTracker,
+                                     CancellationPolicy cancellationPolicy,
                                      @Value("${booking.creation.enabled:true}") boolean creationEnabled) {
         this(bookingRepository, listingService, providerVerification, slotService, providerBookingGuard,
                 referenceGenerator,
-                transactionTemplate(transactionManager.getIfAvailable()), notifier, creationEnabled,
-                Clock.systemUTC(), DEFAULT_RETRY_DELAY_MILLIS);
+                transactionTemplate(transactionManager.getIfAvailable()), notifier, cancellationTracker,
+                cancellationPolicy, creationEnabled, Clock.systemUTC(), DEFAULT_RETRY_DELAY_MILLIS);
     }
 
     BookingRequestServiceImpl(BookingRepository bookingRepository, ListingService listingService,
                               ProviderVerificationFacade providerVerification, SlotService slotService,
                               ProviderBookingGuard providerBookingGuard, BookingReferenceGenerator referenceGenerator,
-                              TransactionOperations transactions, BookingNotifier notifier, boolean creationEnabled,
-                              Clock clock, long retryDelayMillis) {
+                              TransactionOperations transactions, BookingNotifier notifier,
+                              CancellationTracker cancellationTracker, CancellationPolicy cancellationPolicy,
+                              boolean creationEnabled, Clock clock, long retryDelayMillis) {
         this.notifier = notifier;
+        this.cancellationTracker = cancellationTracker;
+        this.cancellationPolicy = cancellationPolicy;
         this.bookingRepository = bookingRepository;
         this.listingService = listingService;
         this.providerVerification = providerVerification;
@@ -114,6 +121,25 @@ public class BookingRequestServiceImpl implements BookingRequestService {
         this.creationEnabled = creationEnabled;
         this.clock = clock;
         this.retryDelayMillis = retryDelayMillis;
+    }
+
+    /**
+     * UC-05 E5: a customer who reached the review threshold of cancellations in the window may have only
+     * {@code customer-max-pending-when-restricted} pending request(s) until the restriction ends.
+     */
+    private void assertNotLimitedByCancellations(String customerId) {
+        Instant now = Instant.now(clock);
+        Optional<Instant> restrictedUntil = cancellationTracker.customerRestrictedUntil(customerId, now);
+        if (restrictedUntil.isEmpty()) {
+            return;
+        }
+        long pending = bookingRepository.countByCustomerIdAndStatus(customerId, BookingStatus.PENDING_PROVIDER);
+        if (pending >= cancellationPolicy.maxPendingWhenRestricted()) {
+            String until = LOCAL_DATE.format(restrictedUntil.get()) + " " + LOCAL_TIME.format(restrictedUntil.get());
+            throw new ResourceConflictException("BOOKING_LIMIT_REACHED",
+                    "Because of recent cancellations you can have only " + cancellationPolicy.maxPendingWhenRestricted()
+                            + " pending request until " + until + ".");
+        }
     }
 
     private static TransactionOperations transactionTemplate(MongoTransactionManager manager) {
@@ -135,6 +161,7 @@ public class BookingRequestServiceImpl implements BookingRequestService {
             throw new ApiException(HttpStatus.BAD_REQUEST, "SELF_BOOKING_NOT_ALLOWED",
                     "You cannot book your own service");
         }
+        assertNotLimitedByCancellations(customerId);
 
         // WP03: 404 when missing, 409 LISTING_NOT_BOOKABLE when not ACTIVE / hidden / inactive category.
         PriceSnapshotResponse listing = listingService.getListingPriceSnapshot(request.listingId(),

@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
 import java.time.DayOfWeek;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
@@ -64,6 +65,10 @@ import com.gamagerecruiters.marketplace.modules.booking.dto.BookingResponse;
 import com.gamagerecruiters.marketplace.modules.booking.dto.CreateBookingRequest;
 import com.gamagerecruiters.marketplace.modules.availability.service.AvailabilityFacade;
 import com.gamagerecruiters.marketplace.modules.booking.service.BookingBlockDateService;
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingCancelReason;
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatusChange;
+import com.gamagerecruiters.marketplace.modules.booking.dto.CancelBookingRequest;
+import com.gamagerecruiters.marketplace.modules.booking.service.BookingCancellationService;
 import com.gamagerecruiters.marketplace.modules.booking.service.BookingRequestService;
 import com.gamagerecruiters.marketplace.modules.listing.domain.PricingModel;
 import com.gamagerecruiters.marketplace.modules.listing.dto.PriceSnapshotResponse;
@@ -397,6 +402,62 @@ class BookingRequestIntegrationTest {
         } finally {
             executor.shutdownNow();
         }
+    }
+
+    // ---------- Cancellation before payment (C-01) and the customer limit (UC-05 E5) ----------
+
+    @Autowired
+    private BookingCancellationService cancellationService;
+
+    @Test
+    @DisplayName("Real MongoDB: customer withdraws a request → CANCELLED_BY_CUSTOMER and the slot is free again")
+    void withdrawReleasesSlot() {
+        Instant slot = nextWeekAt("12:00");
+        loginAs("customer-w1");
+        BookingResponse first = bookingRequestService.createBookingRequest(request(slot));
+
+        cancellationService.cancel(first.id(), new CancelBookingRequest(BookingCancelReason.CHANGE_OF_PLANS, null));
+
+        Booking stored = mongoTemplate.findById(first.id(), Booking.class);
+        assertThat(stored.getStatus()).isEqualTo(BookingStatus.CANCELLED_BY_CUSTOMER);
+        assertThat(stored.getTimeline()).last().satisfies(c -> {
+            assertThat(c.getFromStatus()).isEqualTo(BookingStatus.PENDING_PROVIDER);
+            assertThat(c.getReason()).isEqualTo("Withdrawn by customer: Change of plans");
+        });
+
+        loginAs("customer-w2");
+        BookingResponse second = bookingRequestService.createBookingRequest(request(slot));
+        assertThat(second.status()).isEqualTo(BookingStatus.PENDING_PROVIDER);
+        assertThat(storedOpenBookings()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("Real MongoDB: 5 cancellations in 30 days + 1 pending request → new request refused (BOOKING_LIMIT_REACHED)")
+    void customerLimitAfterFiveCancellations() {
+        String customer = "customer-limit";
+        Instant now = Instant.now();
+        for (int i = 0; i < 5; i++) {
+            Booking cancelled = new Booking();
+            cancelled.setRef("BK-LIMIT-" + i);
+            cancelled.setCustomerId(customer);
+            cancelled.setProviderId("other-provider");
+            cancelled.setListingId("listing-x");
+            cancelled.setSlotStart(now.plus(Duration.ofDays(3)));
+            cancelled.setSlotEnd(now.plus(Duration.ofDays(3)).plus(Duration.ofHours(1)));
+            cancelled.setDurationMinutes(60);
+            cancelled.setStatus(BookingStatus.CANCELLED_BY_CUSTOMER);
+            cancelled.setCreatedAt(now.minus(Duration.ofDays(3)));
+            cancelled.setTimeline(new ArrayList<>(List.of(new BookingStatusChange(BookingStatus.PENDING_PROVIDER,
+                    BookingStatus.CANCELLED_BY_CUSTOMER, now.minus(Duration.ofHours(10 - i)), customer, "test"))));
+            mongoTemplate.insert(cancelled);
+        }
+        loginAs(customer);
+        bookingRequestService.createBookingRequest(request(nextWeekAt("09:00")));   // the 1 allowed pending request
+
+        assertThatThrownBy(() -> bookingRequestService.createBookingRequest(request(nextWeekAt("17:00"))))
+                .isInstanceOf(ApiException.class)
+                .satisfies(e -> assertThat(((ApiException) e).getErrorCode()).isEqualTo("BOOKING_LIMIT_REACHED"));
+        assertThat(storedOpenBookings()).isEqualTo(1);
     }
 
     private String attempt(String customer, Instant slot) {

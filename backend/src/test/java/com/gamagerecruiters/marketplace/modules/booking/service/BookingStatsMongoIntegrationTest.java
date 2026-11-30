@@ -39,6 +39,7 @@ import org.springframework.web.context.request.RequestContextHolder;
 import org.testcontainers.containers.MongoDBContainer;
 
 import com.gamagerecruiters.marketplace.modules.booking.domain.Booking;
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingParty;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingPriceSnapshot;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatusChange;
@@ -259,6 +260,63 @@ class BookingStatsMongoIntegrationTest {
         assertThat(result.get(0).count()).isEqualTo(2);
         // 2 cancelled in the window (created before it) + 2 created in the window = 4 → rate 50%.
         assertThat(result.get(0).totalBookings()).isEqualTo(4);
+    }
+
+    @Test
+    @DisplayName("Repeat cancellations: a provider's free cancellation before payment (C-01) is not counted")
+    void providerCancellationBeforePaymentNotCounted() {
+        for (int i = 0; i < 3; i++) {
+            save("cust-" + i, "prov-free", BookingStatus.CANCELLED_BY_PROVIDER, daysAgo(-5), daysAgo(10),
+                    change(BookingStatus.AWAITING_PAYMENT, BookingStatus.CANCELLED_BY_PROVIDER, daysAgo(i + 1)));
+        }
+        save("cust-9", "prov-paid", BookingStatus.CANCELLED_BY_PROVIDER, daysAgo(-5), daysAgo(10),
+                change(BookingStatus.CONFIRMED, BookingStatus.CANCELLED_BY_PROVIDER, daysAgo(2)));
+        save("cust-8", "prov-paid", BookingStatus.CANCELLED_BY_PROVIDER, daysAgo(-5), daysAgo(10),
+                change(BookingStatus.IN_PROGRESS, BookingStatus.CANCELLED_BY_PROVIDER, daysAgo(3)));
+
+        List<RepeatCancellation> result = stats.findRepeatCancellations(2, 30);
+
+        assertThat(result).extracting(RepeatCancellation::userId).containsExactly("prov-paid");
+        assertThat(result.get(0).count()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("CancellationTracker (real MongoDB): counts by the same rule, inside the window, per party")
+    void trackerCounts() {
+        CancellationTracker tracker = new CancellationTracker(mongoTemplate, new CancellationPolicy(30, 3, 5, 7, 1));
+        // Customer: a withdrawal and a cancellation before paying count; one 40 days ago does not.
+        save("cust-T", "prov-1", BookingStatus.CANCELLED_BY_CUSTOMER, daysAgo(-3), daysAgo(5),
+                change(BookingStatus.PENDING_PROVIDER, BookingStatus.CANCELLED_BY_CUSTOMER, daysAgo(4)));
+        save("cust-T", "prov-2", BookingStatus.CANCELLED_BY_CUSTOMER, daysAgo(-3), daysAgo(5),
+                change(BookingStatus.AWAITING_PAYMENT, BookingStatus.CANCELLED_BY_CUSTOMER, daysAgo(2)));
+        save("cust-T", "prov-3", BookingStatus.CANCELLED_BY_CUSTOMER, daysAgo(35), daysAgo(45),
+                change(BookingStatus.CONFIRMED, BookingStatus.CANCELLED_BY_CUSTOMER, daysAgo(40)));
+        // The customer as the other party of a provider cancellation: not the customer's cancellation.
+        save("cust-T", "prov-4", BookingStatus.CANCELLED_BY_PROVIDER, daysAgo(-3), daysAgo(5),
+                change(BookingStatus.CONFIRMED, BookingStatus.CANCELLED_BY_PROVIDER, daysAgo(1)));
+        // Provider: free cancellation before payment does not count, a paid one does.
+        save("cust-x", "prov-T", BookingStatus.CANCELLED_BY_PROVIDER, daysAgo(-3), daysAgo(5),
+                change(BookingStatus.AWAITING_PAYMENT, BookingStatus.CANCELLED_BY_PROVIDER, daysAgo(1)));
+        save("cust-y", "prov-T", BookingStatus.CANCELLED_BY_PROVIDER, daysAgo(-3), daysAgo(5),
+                change(BookingStatus.CONFIRMED, BookingStatus.CANCELLED_BY_PROVIDER, daysAgo(1)));
+
+        assertThat(tracker.count("cust-T", BookingParty.CUSTOMER, NOW)).isEqualTo(2);
+        assertThat(tracker.count("prov-T", BookingParty.PROVIDER, NOW)).isEqualTo(1);
+        assertThat(tracker.count("nobody", BookingParty.CUSTOMER, NOW)).isZero();
+    }
+
+    @Test
+    @DisplayName("CancellationTracker (real MongoDB): 5 customer cancellations in 30 days → restricted 7 days after the 5th")
+    void trackerRestriction() {
+        CancellationTracker tracker = new CancellationTracker(mongoTemplate, new CancellationPolicy(30, 3, 5, 7, 1));
+        for (int i = 0; i < 5; i++) {
+            save("cust-R", "prov-" + i, BookingStatus.CANCELLED_BY_CUSTOMER, daysAgo(-3), daysAgo(20),
+                    change(BookingStatus.PENDING_PROVIDER, BookingStatus.CANCELLED_BY_CUSTOMER, daysAgo(10 - i * 2)));
+        }
+
+        assertThat(tracker.customerRestrictedUntil("cust-R", NOW)).contains(daysAgo(2).plus(Duration.ofDays(7)));
+        assertThat(tracker.customerRestrictedUntil("cust-R", NOW.plus(Duration.ofDays(6)))).isEmpty();
+        assertThat(tracker.customerRestrictedUntil("someone-else", NOW)).isEmpty();
     }
 
     private Booking inCategory(Booking booking, String categoryId) {
