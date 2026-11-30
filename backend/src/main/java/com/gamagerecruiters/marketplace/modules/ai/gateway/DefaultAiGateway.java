@@ -20,7 +20,9 @@ public class DefaultAiGateway implements AiGateway {
 
     private static final Set<AiFeature> ALLOWED_FEATURES = Set.of(
             AiFeature.LISTING_DESCRIPTION_ASSISTANT,
-            AiFeature.DISPUTE_SUMMARY);
+            AiFeature.DISPUTE_SUMMARY,
+            AiFeature.SEMANTIC_SEARCH,
+            AiFeature.SMART_RANKING);
     private static final Pattern RATE_LIMIT_STATUS = Pattern.compile("(^|\\D)429(\\D|$)");
 
     private static final String INVALID_REQUEST_MESSAGE = "AI generation request is invalid";
