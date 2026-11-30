@@ -614,6 +614,65 @@ public class UserInternalServiceImpl implements UserInternalService {
         }
     }
 
+    @Override
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    public User changeRole(String actorId, String userId, Role expectedRole, Role newRole) {
+        User actor = validateAuthenticatedActor(actorId, "Actor account must be active to modify user role");
+        if (actor.getRole() != Role.SUPER_ADMIN) {
+            throw new AccessDeniedException("Only SUPER_ADMIN may change admin roles");
+        }
+        if (userId == null || userId.isBlank()) {
+            throw new ResourceNotFoundException("USER_NOT_FOUND", "User not found with id: " + userId);
+        }
+        if (actor.getId() != null && actor.getId().equals(userId)) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "CANNOT_MODIFY_SELF", "You cannot modify your own role");
+        }
+
+        User target = userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("USER_NOT_FOUND", "User not found with id: " + userId));
+
+        if (target.getRole() == Role.SUPER_ADMIN) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "CANNOT_MODIFY_SUPER_ADMIN", "Super Admin role cannot be modified");
+        }
+
+        if (target.getRole() != expectedRole) {
+            throw new ResourceConflictException("CONCURRENT_MODIFICATION",
+                    "User role was modified concurrently. Expected '" + expectedRole
+                            + "' but current role is '" + target.getRole() + "'. Please retry.");
+        }
+
+        Query query = new Query(Criteria.where("_id").is(userId).and("role").is(expectedRole));
+        Update update = new Update().set("role", newRole);
+
+        UpdateResult result;
+        try {
+            result = mongoTemplate.updateFirst(query, update, User.class);
+        } catch (Exception ex) {
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "ROLE_CHANGE_FAILED",
+                    "The role change could not be confirmed. Please reload the user and retry.");
+        }
+
+        if (result.getMatchedCount() == 0) {
+            boolean exists = userRepository.existsById(userId);
+            if (exists) {
+                throw new ResourceConflictException("CONCURRENT_MODIFICATION",
+                        "User role was modified concurrently. Expected '" + expectedRole
+                                + "' but it has changed. Please retry.");
+            } else {
+                throw new ResourceNotFoundException("USER_NOT_FOUND", "User not found with id: " + userId);
+            }
+        }
+
+        try {
+            authTokenRepository.revokeAllActiveTokensByUserId(userId);
+        } catch (Exception ex) {
+            log.warn("Failed token revocation after role change for user {}: {}", userId, ex.getClass().getSimpleName());
+        }
+
+        return userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("USER_NOT_FOUND", "User not found after update"));
+    }
+
     public SuperAdminGuard acquireSuperAdminGuard() {
         String owner = UUID.randomUUID().toString();
         for (int attempt = 0; attempt < LOCK_ACQUISITION_RETRIES; attempt++) {

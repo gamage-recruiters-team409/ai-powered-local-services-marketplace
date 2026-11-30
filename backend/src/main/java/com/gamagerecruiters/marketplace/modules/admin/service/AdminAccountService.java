@@ -189,10 +189,17 @@ public class AdminAccountService {
 
     /**
      * Changes an admin's role to another creatable admin role.
-     * Guards: cannot modify own role (403), cannot modify SUPER_ADMIN role (403),
+     * Follows the established critical audit workflow:
+     * Guards: reason length (10..500), cannot modify own role (403), cannot modify SUPER_ADMIN role (403),
      * role must be creatable (400), target must be admin (404), role must change (400).
+     * Coordinates the mutation through UserInternalService and verifies update success.
      */
     public AdminAccountResponse changeRole(String actorId, Role actorRole, String targetUserId, Role newRole, String reason) {
+        String cleanReason = reason == null ? "" : reason.strip();
+        if (cleanReason.length() < MIN_REASON_LENGTH || cleanReason.length() > MAX_REASON_LENGTH) {
+            throw AdminErrors.badRequest(AdminErrors.VALIDATION_FAILED,
+                    "reason must be between " + MIN_REASON_LENGTH + " and " + MAX_REASON_LENGTH + " characters");
+        }
         if (targetUserId == null || targetUserId.isBlank() || targetUserId.length() > MAX_USER_ID_LENGTH) {
             throw AdminErrors.notFound(AdminErrors.ADMIN_ACCOUNT_NOT_FOUND, "Admin account not found");
         }
@@ -214,21 +221,20 @@ public class AdminAccountService {
             throw AdminErrors.badRequest(AdminErrors.STATUS_UNCHANGED, "The account already has this role");
         }
 
-        if (mongoTemplate != null) {
-            mongoTemplate.updateFirst(
-                    Query.query(Criteria.where("id").is(targetUserId)),
-                    Update.update("role", newRole),
-                    User.class
-            );
-        } else {
-            target.setRole(newRole);
+        AdminAuditLog pending = auditLogService.recordPending(AdminAuditLog.pendingRoleChange(
+                newCorrelationId(), actorId, actorRole, target.getId(), target.getRole(), newRole,
+                cleanReason, clock.instant()));
+
+        User updated;
+        try {
+            updated = userInternalService.changeRole(actorId, target.getId(), target.getRole(), newRole);
+        } catch (RuntimeException | Error e) {
+            markFailedQuietly(pending.getId(), AdminErrors.failureCodeOf(e));
+            throw e;
         }
-        User updated = userInternalService.getById(targetUserId);
-        if (updated == null) {
-            target.setRole(newRole);
-            updated = target;
-        }
-        log.info("Admin role changed for user {} to {}", targetUserId, newRole);
+
+        completeAfterAction(pending, updated.getId(), () -> auditLogService.markSuccess(pending.getId()));
+        log.info("Admin role changed for user {} from {} to {}, audit record {}", targetUserId, target.getRole(), newRole, pending.getId());
         return AdminAccountResponse.fromCreated(updated);
     }
 

@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -165,6 +166,12 @@ class PlatformSettingsServiceTest {
         org.springframework.test.util.ReflectionTestUtils.setField(pendingLog, "id", "audit-123");
         when(auditLogService.recordPending(any())).thenReturn(pendingLog);
 
+        com.mongodb.client.result.UpdateResult matched = com.mongodb.client.result.UpdateResult.acknowledged(1L, 1L, null);
+        when(mongoTemplate.updateFirst(any(org.springframework.data.mongodb.core.query.Query.class),
+                any(org.springframework.data.mongodb.core.query.Update.class),
+                org.mockito.ArgumentMatchers.eq(PlatformSettingsService.SETTINGS_GROUPS_COLLECTION)))
+                .thenReturn(matched);
+
         UpdatePlatformSettingsRequest request = new UpdatePlatformSettingsRequest(1L, Map.of("min_booking_notice_hours", 4));
 
         PlatformSettingsGroupResponse response = service.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "booking", request);
@@ -179,6 +186,82 @@ class PlatformSettingsServiceTest {
         verify(auditLogService).markSuccess("audit-123");
         verify(repository).saveAll(any());
         assertThat(response.version()).isEqualTo(2L);
+    }
+
+    @Test
+    @DisplayName("updateGroup: competing update using same version fails atomic group check and receives SETTINGS_VERSION_CONFLICT")
+    void competingUpdateWithSameVersionThrowsConflict() {
+        PlatformSetting flag = new PlatformSetting("ai_flag_threshold", 0.60, "DECIMAL", "ai_thresholds", "sys", NOW, 1L);
+        PlatformSetting highRisk = new PlatformSetting("ai_high_risk_threshold", 0.85, "DECIMAL", "ai_thresholds", "sys", NOW, 1L);
+        when(repository.findByGroupOrderByKeyAsc("ai_thresholds")).thenReturn(List.of(flag, highRisk));
+
+        AdminAuditLog pendingLog = AdminAuditLog.pending("corr-compete", ADMIN_ID, Role.SUPER_ADMIN,
+                AdminAuditAction.PLATFORM_SETTINGS_UPDATED, "setting:ai_thresholds", null, null, null, "diff", NOW);
+        org.springframework.test.util.ReflectionTestUtils.setField(pendingLog, "id", "audit-compete");
+        when(auditLogService.recordPending(any())).thenReturn(pendingLog);
+
+        // Simulate competing update: updateFirst returns 0 matched count because version was already incremented by concurrent request
+        com.mongodb.client.result.UpdateResult zeroMatched = com.mongodb.client.result.UpdateResult.acknowledged(0L, 0L, null);
+        when(mongoTemplate.updateFirst(any(org.springframework.data.mongodb.core.query.Query.class),
+                any(org.springframework.data.mongodb.core.query.Update.class),
+                org.mockito.ArgumentMatchers.eq(PlatformSettingsService.SETTINGS_GROUPS_COLLECTION)))
+                .thenReturn(zeroMatched);
+
+        UpdatePlatformSettingsRequest request = new UpdatePlatformSettingsRequest(1L, Map.of("ai_flag_threshold", 0.80));
+
+        ApiException ex = catchThrowableOfType(
+                () -> service.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "ai_thresholds", request),
+                ApiException.class
+        );
+
+        assertThat(ex.getStatus()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(ex.getErrorCode()).isEqualTo("SETTINGS_VERSION_CONFLICT");
+
+        // Verify audit log marked as failed with conflict code
+        verify(auditLogService).markFailed("audit-compete", "SETTINGS_VERSION_CONFLICT");
+        // Verify repository.saveAll was NEVER called — no settings modified
+        verify(repository, org.mockito.Mockito.never()).saveAll(any());
+    }
+
+    @Test
+    @DisplayName("updateGroup: failed multi-setting persistence marks audit FAILED and does not leave partially applied config")
+    void failedMultiSettingPersistenceRollsBack() {
+        PlatformSetting flag = new PlatformSetting("ai_flag_threshold", 0.60, "DECIMAL", "ai_thresholds", "sys", NOW, 1L);
+        PlatformSetting highRisk = new PlatformSetting("ai_high_risk_threshold", 0.85, "DECIMAL", "ai_thresholds", "sys", NOW, 1L);
+        when(repository.findByGroupOrderByKeyAsc("ai_thresholds")).thenReturn(List.of(flag, highRisk));
+
+        AdminAuditLog pendingLog = AdminAuditLog.pending("corr-fail", ADMIN_ID, Role.SUPER_ADMIN,
+                AdminAuditAction.PLATFORM_SETTINGS_UPDATED, "setting:ai_thresholds", null, null, null, "diff", NOW);
+        org.springframework.test.util.ReflectionTestUtils.setField(pendingLog, "id", "audit-fail");
+        when(auditLogService.recordPending(any())).thenReturn(pendingLog);
+
+        com.mongodb.client.result.UpdateResult matched = com.mongodb.client.result.UpdateResult.acknowledged(1L, 1L, null);
+        when(mongoTemplate.updateFirst(any(org.springframework.data.mongodb.core.query.Query.class),
+                any(org.springframework.data.mongodb.core.query.Update.class),
+                org.mockito.ArgumentMatchers.eq(PlatformSettingsService.SETTINGS_GROUPS_COLLECTION)))
+                .thenReturn(matched);
+
+        // Simulate database failure during saveAll
+        org.springframework.dao.DataIntegrityViolationException dbError =
+                new org.springframework.dao.DataIntegrityViolationException("Database disk error during multi-save");
+        when(repository.saveAll(any())).thenThrow(dbError);
+
+        UpdatePlatformSettingsRequest request = new UpdatePlatformSettingsRequest(1L, Map.of(
+                "ai_flag_threshold", 0.70,
+                "ai_high_risk_threshold", 0.90
+        ));
+
+        Throwable thrown = catchThrowable(() -> service.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "ai_thresholds", request));
+
+        assertThat(thrown).isInstanceOf(RuntimeException.class);
+        verify(auditLogService).markFailed("audit-fail", "DataIntegrityViolationException");
+        verify(auditLogService, org.mockito.Mockito.never()).markSuccess(any());
+
+        // Verify values were reverted and not left in partially modified state
+        assertThat(flag.getValue()).isEqualTo(0.60);
+        assertThat(highRisk.getValue()).isEqualTo(0.85);
+        assertThat(flag.getVersion()).isEqualTo(1L);
+        assertThat(highRisk.getVersion()).isEqualTo(1L);
     }
 
     @Test

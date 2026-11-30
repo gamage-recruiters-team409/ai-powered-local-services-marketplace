@@ -18,6 +18,7 @@ import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
@@ -130,6 +131,15 @@ public class PlatformSettingsService {
                 seeded++;
             }
         }
+        if (mongoTemplate != null) {
+            for (String grp : ALLOWED_GROUPS) {
+                mongoTemplate.upsert(
+                        Query.query(Criteria.where("_id").is(grp)),
+                        new Update().setOnInsert("version", 1L).setOnInsert("updatedAt", now).setOnInsert("updatedBy", "system"),
+                        SETTINGS_GROUPS_COLLECTION
+                );
+            }
+        }
         if (seeded > 0) {
             log.info("event=PLATFORM_SETTINGS_SEEDED seededKeysCount={}", seeded);
         }
@@ -143,6 +153,8 @@ public class PlatformSettingsService {
         return result;
     }
 
+    public static final String SETTINGS_GROUPS_COLLECTION = "settings_groups";
+
     public PlatformSettingsGroupResponse getGroup(String group) {
         String normalized = normalizeGroup(group);
         List<PlatformSetting> settings = repository.findByGroupOrderByKeyAsc(normalized);
@@ -151,6 +163,21 @@ public class PlatformSettingsService {
         }
 
         long maxVersion = settings.stream().mapToLong(PlatformSetting::getVersion).max().orElse(1L);
+        long groupVersion = maxVersion;
+        if (mongoTemplate != null) {
+            org.bson.Document groupDoc = mongoTemplate.findById(normalized, org.bson.Document.class, SETTINGS_GROUPS_COLLECTION);
+            if (groupDoc != null && groupDoc.get("version") instanceof Number n) {
+                groupVersion = Math.max(maxVersion, n.longValue());
+            } else {
+                mongoTemplate.upsert(
+                        Query.query(Criteria.where("_id").is(normalized)),
+                        new Update().setOnInsert("version", maxVersion).setOnInsert("updatedAt", clock.instant()).setOnInsert("updatedBy", "system"),
+                        SETTINGS_GROUPS_COLLECTION
+                );
+            }
+        }
+        long effectiveVersion = groupVersion;
+
         Instant latestUpdated = settings.stream()
                 .map(PlatformSetting::getUpdatedAt)
                 .filter(t -> t != null)
@@ -169,7 +196,7 @@ public class PlatformSettingsService {
             dtos.add(PlatformSettingDto.from(s));
         }
 
-        return new PlatformSettingsGroupResponse(normalized, maxVersion, lastUpdatedBy, latestUpdated, values, dtos);
+        return new PlatformSettingsGroupResponse(normalized, effectiveVersion, lastUpdatedBy, latestUpdated, values, dtos);
     }
 
     public PlatformSettingsGroupResponse updateGroup(String actorId, Role actorRole, String group, UpdatePlatformSettingsRequest request) {
@@ -179,7 +206,15 @@ public class PlatformSettingsService {
             throw new ApiException(HttpStatus.NOT_FOUND, "SETTINGS_GROUP_NOT_FOUND", "No settings found for group " + group);
         }
 
-        long currentVersion = currentSettings.stream().mapToLong(PlatformSetting::getVersion).max().orElse(1L);
+        long settingsMaxVersion = currentSettings.stream().mapToLong(PlatformSetting::getVersion).max().orElse(1L);
+        long currentVersion = settingsMaxVersion;
+        if (mongoTemplate != null) {
+            org.bson.Document groupDoc = mongoTemplate.findById(normalized, org.bson.Document.class, SETTINGS_GROUPS_COLLECTION);
+            if (groupDoc != null && groupDoc.get("version") instanceof Number n) {
+                currentVersion = Math.max(settingsMaxVersion, n.longValue());
+            }
+        }
+
         if (request.version() == null || !request.version().equals(currentVersion)) {
             throw new ApiException(HttpStatus.CONFLICT, "SETTINGS_VERSION_CONFLICT",
                     "Settings have been modified by another administrator (version " + currentVersion + "). Please reload latest settings.");
@@ -191,6 +226,12 @@ public class PlatformSettingsService {
         }
 
         validateGroupValues(normalized, currentSettings, newValues);
+
+        // Snapshot previous values to guarantee atomicity and avoid partially applied configuration
+        Map<String, Object> previousValues = new LinkedHashMap<>();
+        for (PlatformSetting s : currentSettings) {
+            previousValues.put(s.getKey(), s.getValue());
+        }
 
         StringBuilder diff = new StringBuilder("[").append(normalized).append("] ");
         boolean hasChanges = false;
@@ -236,12 +277,47 @@ public class PlatformSettingsService {
 
         AdminAuditLog recordedAudit = auditLogService.recordPending(pending);
 
+        // Atomic group-level version check and update: ensures only one competing request succeeds for a given group version
+        if (mongoTemplate != null) {
+            Query versionQuery = Query.query(Criteria.where("_id").is(normalized).and("version").is(currentVersion));
+            Update versionUpdate = new Update()
+                    .set("version", nextVersion)
+                    .set("updatedAt", now)
+                    .set("updatedBy", actorId);
+            com.mongodb.client.result.UpdateResult versionResult =
+                    mongoTemplate.updateFirst(versionQuery, versionUpdate, SETTINGS_GROUPS_COLLECTION);
+            if (versionResult == null || versionResult.getMatchedCount() == 0) {
+                auditLogService.markFailed(recordedAudit.getId(), "SETTINGS_VERSION_CONFLICT");
+                throw new ApiException(HttpStatus.CONFLICT, "SETTINGS_VERSION_CONFLICT",
+                        "Settings have been modified by another administrator (version " + currentVersion + "). Please reload latest settings.");
+            }
+        }
+
         try {
             repository.saveAll(toSave);
             auditLogService.markSuccess(recordedAudit.getId());
             log.info("event=PLATFORM_SETTINGS_SAVED group={} actorId={} version={}", normalized, actorId, nextVersion);
         } catch (RuntimeException ex) {
             auditLogService.markFailed(recordedAudit.getId(), ex.getClass().getSimpleName());
+            // Roll back group version and revert any partially applied setting changes
+            if (mongoTemplate != null) {
+                mongoTemplate.updateFirst(
+                        Query.query(Criteria.where("_id").is(normalized).and("version").is(nextVersion)),
+                        new Update().set("version", currentVersion),
+                        SETTINGS_GROUPS_COLLECTION
+                );
+            }
+            for (PlatformSetting s : currentSettings) {
+                if (previousValues.containsKey(s.getKey())) {
+                    s.setValue(previousValues.get(s.getKey()));
+                    s.setVersion(currentVersion);
+                }
+            }
+            try {
+                repository.saveAll(currentSettings);
+            } catch (Exception ignored) {
+                // Best-effort rollback
+            }
             throw ex;
         }
 

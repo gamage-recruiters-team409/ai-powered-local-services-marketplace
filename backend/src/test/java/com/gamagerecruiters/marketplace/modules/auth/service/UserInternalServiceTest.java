@@ -2264,4 +2264,71 @@ class UserInternalServiceTest {
 
         verifyNoInteractions(mongoTemplate);
     }
+
+    @Test
+    @DisplayName("changeRole: Successfully changes role and revokes active tokens for target user")
+    void changeRoleSuccessAndRevokesTokens() {
+        authenticateAs("super-1", "super@marketplace.local", Role.SUPER_ADMIN);
+        User superAdmin = createUser("super-1", Role.SUPER_ADMIN, UserStatus.ACTIVE);
+        User target = createUser("admin-2", Role.ADMIN, UserStatus.ACTIVE);
+        User updated = createUser("admin-2", Role.SUPPORT_ADMIN, UserStatus.ACTIVE);
+
+        when(userRepository.findById("super-1")).thenReturn(Optional.of(superAdmin));
+        when(userRepository.findById("admin-2")).thenReturn(Optional.of(target)).thenReturn(Optional.of(updated));
+        when(mongoTemplate.updateFirst(any(Query.class), any(Update.class), eq(User.class)))
+                .thenReturn(com.mongodb.client.result.UpdateResult.acknowledged(1L, 1L, null));
+
+        User result = userInternalService.changeRole("super-1", "admin-2", Role.ADMIN, Role.SUPPORT_ADMIN);
+
+        assertEquals(Role.SUPPORT_ADMIN, result.getRole());
+        verify(authTokenRepository).revokeAllActiveTokensByUserId("admin-2");
+    }
+
+    @Test
+    @DisplayName("changeRole: Rejects self-modification with 403 CANNOT_MODIFY_SELF")
+    void changeRoleRejectsSelfModification() {
+        authenticateAs("super-1", "super@marketplace.local", Role.SUPER_ADMIN);
+        User superAdmin = createUser("super-1", Role.SUPER_ADMIN, UserStatus.ACTIVE);
+        when(userRepository.findById("super-1")).thenReturn(Optional.of(superAdmin));
+
+        ApiException ex = assertThrows(ApiException.class,
+                () -> userInternalService.changeRole("super-1", "super-1", Role.SUPER_ADMIN, Role.ADMIN));
+
+        assertEquals("CANNOT_MODIFY_SELF", ex.getErrorCode());
+        assertEquals(HttpStatus.FORBIDDEN, ex.getStatus());
+        verify(authTokenRepository, never()).revokeAllActiveTokensByUserId(any());
+    }
+
+    @Test
+    @DisplayName("changeRole: Rejects modifying SUPER_ADMIN role with 403 CANNOT_MODIFY_SUPER_ADMIN")
+    void changeRoleRejectsSuperAdminTarget() {
+        authenticateAs("super-1", "super@marketplace.local", Role.SUPER_ADMIN);
+        User superAdmin = createUser("super-1", Role.SUPER_ADMIN, UserStatus.ACTIVE);
+        User targetSuper = createUser("super-2", Role.SUPER_ADMIN, UserStatus.ACTIVE);
+        when(userRepository.findById("super-1")).thenReturn(Optional.of(superAdmin));
+        when(userRepository.findById("super-2")).thenReturn(Optional.of(targetSuper));
+
+        ApiException ex = assertThrows(ApiException.class,
+                () -> userInternalService.changeRole("super-1", "super-2", Role.SUPER_ADMIN, Role.ADMIN));
+
+        assertEquals("CANNOT_MODIFY_SUPER_ADMIN", ex.getErrorCode());
+        assertEquals(HttpStatus.FORBIDDEN, ex.getStatus());
+        verify(authTokenRepository, never()).revokeAllActiveTokensByUserId(any());
+    }
+
+    @Test
+    @DisplayName("changeRole: Rejects with CONCURRENT_MODIFICATION when role does not match expectedRole")
+    void changeRoleRejectsConcurrentModification() {
+        authenticateAs("super-1", "super@marketplace.local", Role.SUPER_ADMIN);
+        User superAdmin = createUser("super-1", Role.SUPER_ADMIN, UserStatus.ACTIVE);
+        User target = createUser("admin-2", Role.SUPPORT_ADMIN, UserStatus.ACTIVE);
+        when(userRepository.findById("super-1")).thenReturn(Optional.of(superAdmin));
+        when(userRepository.findById("admin-2")).thenReturn(Optional.of(target));
+
+        ResourceConflictException ex = assertThrows(ResourceConflictException.class,
+                () -> userInternalService.changeRole("super-1", "admin-2", Role.ADMIN, Role.MODERATOR));
+
+        assertEquals("CONCURRENT_MODIFICATION", ex.getErrorCode());
+        verify(authTokenRepository, never()).revokeAllActiveTokensByUserId(any());
+    }
 }
