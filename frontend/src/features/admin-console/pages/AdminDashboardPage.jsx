@@ -115,13 +115,6 @@ export default function AdminDashboardPage() {
             <option value="30d">Last 30 Days</option>
             <option value="90d">Last 90 Days</option>
           </select>
-          <button
-            type="button"
-            className={`${styles.btn} ${styles.btnPrimary}`}
-            onClick={() => setReloadKey((k) => k + 1)}
-          >
-            <Icon name="filter" size={16} /> Filter Queue
-          </button>
         </div>
       }
       plain
