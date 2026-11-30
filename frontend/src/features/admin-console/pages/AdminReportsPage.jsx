@@ -1,0 +1,398 @@
+import { useCallback, useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { PageError } from '../../../shared/components/feedback'
+import { AdminPage, Icon } from '../../../shared/layouts/admin'
+import { getAdminReport, isRequestCancelled } from '../services/adminConsoleApi'
+import { UnavailablePlaceholder } from '../components/UnavailablePlaceholder'
+import styles from '../adminConsole.module.css'
+
+const DOSSIERS = [
+  {
+    type: 'category-performance',
+    title: 'Category performance',
+    desc: 'Revenue, booking volume, and demand density across all categories.',
+    source: 'WP03 / WP07',
+    icon: 'grid',
+  },
+  {
+    type: 'provider-performance',
+    title: 'Provider performance',
+    desc: 'SLA compliance, cancellation rates, rating shifts, and completion.',
+    source: 'WP05 / WP08',
+    icon: 'users',
+  },
+  {
+    type: 'dispute',
+    title: 'Dispute',
+    desc: 'Dispute causes, resolution velocity, refund volumes, and appeals.',
+    source: 'REAL (Dispute & Ops Data)',
+    icon: 'alertCircle',
+  },
+  {
+    type: 'moderation',
+    title: 'Moderation',
+    desc: 'Reported content queues, AI filter precision, and offensive user flags.',
+    source: 'WP06 / WP08',
+    icon: 'shield',
+  },
+  {
+    type: 'search-and-ai',
+    title: 'Search and AI',
+    desc: 'Customer query intent, zero-result terms, AI match recommendations.',
+    source: 'WP04',
+    icon: 'search',
+  },
+]
+
+export default function AdminReportsPage() {
+  const [params, setParams] = useSearchParams()
+
+  const type = params.get('type') || 'dispute'
+  const from = params.get('from') || ''
+  const to = params.get('to') || ''
+  const region = params.get('region') || ''
+  const aggregation = params.get('aggregation') || 'daily'
+  const page = parseInt(params.get('page') || '0', 10)
+  const size = 20
+
+  const [result, setResult] = useState({ loading: true, data: null, error: null })
+  const [reloadKey, setReloadKey] = useState(0)
+  const [csvError, setCsvError] = useState(null)
+  const [pdfNotice, setPdfNotice] = useState(null)
+  const [exportingCsv, setExportingCsv] = useState(false)
+
+  const updateParams = useCallback(
+    (updates) => {
+      setParams((prev) => {
+        const next = new URLSearchParams(prev)
+        Object.entries(updates).forEach(([k, v]) => {
+          if (v === null || v === undefined || v === '') next.delete(k)
+          else next.set(k, String(v))
+        })
+        return next
+      })
+    },
+    [setParams],
+  )
+
+  const loadReport = useCallback(
+    (signal) => {
+      setCsvError(null)
+      setPdfNotice(null)
+      getAdminReport(type, { from, to, region, aggregation, page, size, format: 'json' }, signal)
+        .then((data) => setResult({ loading: false, data, error: null }))
+        .catch((err) => {
+          if (!isRequestCancelled(err)) {
+            const msg = err?.response?.data?.message || err?.message || 'Failed to generate report'
+            setResult({ loading: false, data: null, error: msg })
+          }
+        })
+    },
+    [type, from, to, region, aggregation, page, size],
+  )
+
+  useEffect(() => {
+    const controller = new AbortController()
+    getAdminReport(type, { from, to, region, aggregation, page, size, format: 'json' }, controller.signal)
+      .then((data) => setResult({ loading: false, data, error: null }))
+      .catch((err) => {
+        if (!isRequestCancelled(err)) {
+          const msg = err?.response?.data?.message || err?.message || 'Failed to generate report'
+          setResult({ loading: false, data: null, error: msg })
+        }
+      })
+    return () => controller.abort()
+  }, [type, from, to, region, aggregation, page, size, reloadKey])
+
+  // Window focus auto-refresh
+  useEffect(() => {
+    const onFocus = () => {
+      const controller = new AbortController()
+      loadReport(controller.signal)
+    }
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [loadReport])
+
+  const handleExportCsv = async () => {
+    setCsvError(null)
+    setExportingCsv(true)
+    try {
+      const res = await getAdminReport(type, { from, to, region, aggregation, format: 'csv' })
+      const blob = new Blob([res.data], { type: 'text/csv;charset=utf-8;' })
+      const url = window.URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.setAttribute('download', `report-${type}-${new Date().toISOString().slice(0, 10)}.csv`)
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.URL.revokeObjectURL(url)
+    } catch (err) {
+      if (err?.response?.status === 503) {
+        setCsvError('Report source is not available yet. CSV export cannot be generated without real data.')
+      } else {
+        setCsvError(err?.response?.data?.message || err?.message || 'CSV export failed.')
+      }
+    } finally {
+      setExportingCsv(false)
+    }
+  }
+
+  const handleExportPdf = async () => {
+    setPdfNotice(null)
+    try {
+      await getAdminReport(type, { from, to, region, aggregation, format: 'pdf' })
+    } catch (err) {
+      if (err?.response?.status === 501) {
+        setPdfNotice('PDF export is not implemented on the backend. Please use browser print view (Ctrl+P / Cmd+P) for PDF export.')
+      } else {
+        setPdfNotice(err?.response?.data?.message || 'PDF export unavailable.')
+      }
+    }
+  }
+
+  const report = result.data
+  const isAvailable = report?.available
+  const rows = report?.rows || []
+  const summary = report?.summary || {}
+
+  return (
+    <AdminPage
+      title={
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <span>Reports</span>
+          <span className={styles.liveBadge}>
+            <span className={styles.liveDot} />
+            Analytics Engine Online
+          </span>
+        </div>
+      }
+      subtitle="Generate and export business intelligence, dispute trends, and marketplace operational reports."
+      breadcrumbs={[{ label: 'Insights' }, { label: 'Reports' }]}
+      plain
+    >
+      <div className={styles.container}>
+        {result.error && (
+          <PageError error={result.error} onRetry={() => setReloadKey((k) => k + 1)} />
+        )}
+
+        {csvError && (
+          <div
+            style={{
+              padding: '12px 16px',
+              borderRadius: 8,
+              background: '#fee2e2',
+              color: '#b91c1c',
+              fontSize: '0.875rem',
+            }}
+          >
+            {csvError}
+          </div>
+        )}
+
+        {pdfNotice && (
+          <div
+            style={{
+              padding: '12px 16px',
+              borderRadius: 8,
+              background: '#eff6ff',
+              color: '#1d4ed8',
+              fontSize: '0.875rem',
+            }}
+          >
+            {pdfNotice}
+          </div>
+        )}
+
+        {/* Report Dossier Selector */}
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+            <h2 style={{ fontSize: '1rem', fontWeight: 700, color: '#0f172a', margin: 0 }}>
+              Select Report Dossier <span style={{ color: '#64748b', fontSize: '0.8125rem', fontWeight: 400 }}>5 Types</span>
+            </h2>
+            <span style={{ fontSize: '0.75rem', color: '#64748b' }}>
+              Instant compilation & multi-format export
+            </span>
+          </div>
+
+          <div className={styles.dossierGrid}>
+            {DOSSIERS.map((dossier) => {
+              const active = type === dossier.type
+              return (
+                <div
+                  key={dossier.type}
+                  className={`${styles.dossierCard} ${active ? styles.dossierCardActive : ''}`}
+                  onClick={() => updateParams({ type: dossier.type, page: 0 })}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => e.key === 'Enter' && updateParams({ type: dossier.type, page: 0 })}
+                >
+                  {active && <span className={styles.dossierSelectedPill}>SELECTED</span>}
+                  <div>
+                    <div style={{ color: active ? '#0f766e' : '#64748b' }}>
+                      <Icon name={dossier.icon} size={20} />
+                    </div>
+                    <div className={styles.dossierTitle}>{dossier.title}</div>
+                    <p className={styles.dossierDesc}>{dossier.desc}</p>
+                  </div>
+                  <div className={styles.dossierFooter}>
+                    <span>{dossier.source}</span>
+                    <span>&rarr;</span>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+
+        {/* Filter Controls Bar */}
+        <div className={styles.filterBar}>
+          <div className={styles.filterGroup}>
+            <input
+              type="date"
+              className={styles.filterInput}
+              value={from}
+              onChange={(e) => updateParams({ from: e.target.value, page: 0 })}
+              aria-label="From date"
+            />
+            <input
+              type="date"
+              className={styles.filterInput}
+              value={to}
+              onChange={(e) => updateParams({ to: e.target.value, page: 0 })}
+              aria-label="To date"
+            />
+
+            <select
+              className={styles.filterInput}
+              value={region}
+              onChange={(e) => updateParams({ region: e.target.value, page: 0 })}
+              aria-label="Service Region"
+            >
+              <option value="">All Regions (National)</option>
+              <option value="Western">Western Province</option>
+              <option value="Central">Central Province</option>
+              <option value="Southern">Southern Province</option>
+            </select>
+
+            <select
+              className={styles.filterInput}
+              value={aggregation}
+              onChange={(e) => updateParams({ aggregation: e.target.value, page: 0 })}
+              aria-label="Aggregation"
+            >
+              <option value="daily">Daily breakdown</option>
+              <option value="weekly">Weekly summary</option>
+              <option value="monthly">Monthly rollup</option>
+            </select>
+          </div>
+
+          <button
+            type="button"
+            className={`${styles.btn} ${styles.btnPrimary}`}
+            onClick={() => setReloadKey((k) => k + 1)}
+          >
+            <Icon name="refresh" size={16} /> Generate
+          </button>
+        </div>
+
+        {/* Report Preview Panel */}
+        <div className={styles.panelCard}>
+          <div className={styles.panelHeader}>
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span className={styles.statCardBadge}>ACTIVE SNAPSHOT</span>
+                <span style={{ fontSize: '0.75rem', color: '#64748b' }}>Live Cache Hit</span>
+              </div>
+              <h2 className={styles.panelTitle} style={{ marginTop: 8 }}>
+                Report Preview: {DOSSIERS.find((d) => d.type === type)?.title || type}
+              </h2>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <button
+                type="button"
+                className={`${styles.btn} ${styles.btnOutline}`}
+                onClick={handleExportCsv}
+                disabled={exportingCsv}
+              >
+                <Icon name="fileText" size={16} />
+                {exportingCsv ? 'Exporting...' : 'Export CSV'}
+              </button>
+
+              <button
+                type="button"
+                className={`${styles.btn} ${styles.btnSuccess}`}
+                onClick={handleExportPdf}
+              >
+                <Icon name="reports" size={16} /> Export PDF
+              </button>
+            </div>
+          </div>
+
+          {/* Conditional Rendering Based on available flag */}
+          {isAvailable ? (
+            <div>
+              {/* Header metric summary tiles */}
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+                  gap: 16,
+                  padding: '16px 0',
+                  borderBottom: '1px solid #f1f5f9',
+                  marginBottom: 20,
+                }}
+              >
+                {Object.entries(summary).map(([k, v]) => (
+                  <div key={k}>
+                    <div style={{ fontSize: '0.6875rem', fontWeight: 600, color: '#64748b', textTransform: 'uppercase' }}>
+                      {k.replace(/([A-Z])/g, ' $1')}
+                    </div>
+                    <div style={{ fontSize: '1.5rem', fontWeight: 700, color: '#0f172a', marginTop: 2 }}>
+                      {typeof v === 'number' ? v.toLocaleString() : String(v)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Data Table */}
+              <div className={styles.tableContainer}>
+                <table className={styles.table}>
+                  <thead>
+                    <tr>
+                      {rows.length > 0 &&
+                        Object.keys(rows[0]).map((col) => (
+                          <th key={col}>{col.replace(/([A-Z])/g, ' $1')}</th>
+                        ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((row, idx) => (
+                      <tr key={idx}>
+                        {Object.values(row).map((val, cellIdx) => (
+                          <td key={cellIdx}>
+                            {typeof val === 'number' ? val.toLocaleString() : String(val ?? '—')}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : (
+            <div style={{ padding: '40px 0', textAlign: 'center' }}>
+              <UnavailablePlaceholder
+                source={report?.source || DOSSIERS.find((d) => d.type === type)?.source}
+                reason={report?.reason}
+                label={`Report "${DOSSIERS.find((d) => d.type === type)?.title}" is not available yet`}
+              />
+            </div>
+          )}
+        </div>
+      </div>
+    </AdminPage>
+  )
+}
