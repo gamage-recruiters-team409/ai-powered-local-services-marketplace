@@ -4,9 +4,12 @@ package com.gamagerecruiters.marketplace.modules.payment.repository;
 import java.util.List;
 import java.util.Optional;
 
+import org.bson.Document;
+
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.mongodb.repository.MongoRepository;
+import org.springframework.data.mongodb.repository.Query;
 
 import com.gamagerecruiters.marketplace.modules.payment.domain.Payment;
 
@@ -81,5 +84,62 @@ public interface PaymentRepository extends MongoRepository<Payment, String> {
      */
     Page<Payment> findByCustomerId(
             String customerId,
+            Pageable pageable);
+
+    /**
+     * Retrieves the first bounded batch of attached Checkout payments
+     * without active financial reservations.
+     *
+     * Booking expiry and financial eligibility must be independently
+     * verified before any gateway operation.
+     */
+    @Query(
+            value = """
+                    {
+                        'status': 'INITIATED',
+                        'gatewayRef': { '$regex': '^cs_' },
+                        'gatewayPaymentIntentId': null,
+                        'paidAt': null,
+                        'checkoutReservationToken': null,
+                        'checkoutReservedAt': null,
+                        'checkoutSubmissionStarted': null,
+                        'refundReservationToken': null,
+                        'refundReservedAt': null
+                    }
+                    """,
+            fields = "{ '_id': 1 }",
+            sort = "{ '_id': 1 }")
+    List<Document> findCheckoutExpiryCandidates(Pageable pageable);
+
+    /**
+     * Continues a bounded Checkout expiry scan after the last processed
+     * payment identifier without using offset-based pagination.
+     */
+    @Query(
+            value = """
+                    {
+                        '$expr': {
+                            '$gt': [
+                                '$_id',
+                                {
+                                    '$literal': ?0
+                                }
+                            ]
+                        },
+                        'status': 'INITIATED',
+                        'gatewayRef': { '$regex': '^cs_' },
+                        'gatewayPaymentIntentId': null,
+                        'paidAt': null,
+                        'checkoutReservationToken': null,
+                        'checkoutReservedAt': null,
+                        'checkoutSubmissionStarted': null,
+                        'refundReservationToken': null,
+                        'refundReservedAt': null
+                    }
+                    """,
+            fields = "{ '_id': 1 }",
+            sort = "{ '_id': 1 }")
+    List<Document> findCheckoutExpiryCandidatesAfter(
+            Object lastPaymentId,
             Pageable pageable);
 }
