@@ -108,8 +108,9 @@ function seed(scenario) {
 }
 
 /**
- * fixedRole: 'PROVIDER' renders only the provider view (used inside the Provider Common Layout at
- * /dev/provider/completion-preview); without it the page shows the Provider/Customer switch.
+ * fixedRole: 'PROVIDER' or 'CUSTOMER' renders only that view (used inside the Provider / Customer
+ * Common Layout at /dev/provider/completion-preview and /dev/customer/completion-preview);
+ * without it the page shows the Provider/Customer switch.
  */
 export default function CompletionPreviewPage({ fixedRole }) {
   const navigate = useNavigate()
