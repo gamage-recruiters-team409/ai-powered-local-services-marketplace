@@ -1,8 +1,13 @@
 package com.gamagerecruiters.marketplace.modules.admin.service;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
@@ -158,54 +163,151 @@ public class AdminAuditLogService {
         }
     }
 
+    /** The ADMIN area (ADMIN; SUPER_ADMIN read-only), same policy as the admin users screens. */
+    public static final String ADMIN_AREA_VIEW =
+            "@" + AdminAccessPolicyService.BEAN_NAME + ".canViewArea(authentication, '" + Roles.ADMIN + "')";
+
+    public record CsvExport(byte[] bytes, String filename, int rows) {}
+
+    private static final String BOM = "\uFEFF";
+    private static final String FORMULA_START = "=+-@\t\r";
+    private static final ZoneId COLOMBO_ZONE = ZoneId.of("Asia/Colombo");
+    private static final DateTimeFormatter COLOMBO_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(COLOMBO_ZONE);
+
     /**
-     * Newest first, then by record id in the same direction, so records with the same createdAt keep a stable
-     * order across pages. Every filter is optional; dates are ISO-8601 instants, e.g. 2026-11-01T00:00:00Z.
+     * Backward compatible full search for SUPER_ADMIN.
      */
     @PreAuthorize(SuperAdminAccess.SUPER_ADMIN_AREA_EDIT)
     public AdminPageResponse<AdminAuditLogResponse> search(String actorId, String targetUserId, String action,
                                                            String from, String to, int page, int size) {
+        return search(null, actorId, targetUserId, action, null, from, to, page, size);
+    }
+
+    /**
+     * Search with role-based scoping (ADMIN gets scoped operational view; SUPER_ADMIN gets full view).
+     */
+    @PreAuthorize(ADMIN_AREA_VIEW)
+    public AdminPageResponse<AdminAuditLogResponse> search(Role callerRole, String actorId, String targetUserId,
+                                                           String action, String search, String from, String to,
+                                                           int page, int size) {
         if (page < 0 || size < 1 || size > MAX_PAGE_SIZE) {
             throw AdminErrors.badRequest(AdminErrors.INVALID_FILTER,
                     "page must be 0 or more and size must be between 1 and " + MAX_PAGE_SIZE);
         }
 
+        Query query = buildSearchQuery(callerRole, actorId, targetUserId, action, search, from, to);
+        Pageable pageable = PageRequest.of(page, size,
+                Sort.by(Sort.Direction.DESC, AdminAuditLog.FIELD_CREATED_AT, AdminAuditLog.FIELD_ID));
+
+        List<AdminAuditLog> content = mongoTemplate.find(query.with(pageable), AdminAuditLog.class);
+        Page<AdminAuditLog> result = PageableExecutionUtils.getPage(content, pageable,
+                () -> mongoTemplate.count(query, AdminAuditLog.class));
+        return AdminPageResponse.from(result.map(AdminAuditLogResponse::from));
+    }
+
+    /**
+     * Export audit log rows as CSV with injection protection (RFC 4180).
+     */
+    @PreAuthorize(ADMIN_AREA_VIEW)
+    public CsvExport exportCsv(Role callerRole, String actorId, String targetUserId, String action,
+                               String search, String from, String to) {
+        Query query = buildSearchQuery(callerRole, actorId, targetUserId, action, search, from, to)
+                .with(Sort.by(Sort.Direction.DESC, AdminAuditLog.FIELD_CREATED_AT, AdminAuditLog.FIELD_ID))
+                .limit(5000);
+
+        List<AdminAuditLog> logs = mongoTemplate.find(query, AdminAuditLog.class);
+        StringBuilder sb = new StringBuilder(BOM);
+        sb.append("Time,Admin,Role,Action,Target,Details\r\n");
+
+        for (AdminAuditLog log : logs) {
+            String timeStr = log.getCreatedAt() != null ? COLOMBO_FORMATTER.format(log.getCreatedAt()) : "";
+            String adminStr = log.getActorId() != null ? log.getActorId() : "";
+            String roleStr = log.getActorRole() != null ? log.getActorRole().name() : "";
+            String actionStr = log.getAction() != null ? log.getAction().name() : "";
+            String targetStr = log.getTargetUserId() != null ? log.getTargetUserId() : "";
+            String detailsStr = log.getReason() != null ? log.getReason() : "";
+
+            sb.append(cell(timeStr)).append(',')
+              .append(cell(adminStr)).append(',')
+              .append(cell(roleStr)).append(',')
+              .append(cell(actionStr)).append(',')
+              .append(cell(targetStr)).append(',')
+              .append(cell(detailsStr)).append("\r\n");
+        }
+
+        byte[] bytes = sb.toString().getBytes(StandardCharsets.UTF_8);
+        String filename = String.format("audit-log-%s.csv", LocalDate.now(COLOMBO_ZONE));
+        return new CsvExport(bytes, filename, logs.size());
+    }
+
+    private Query buildSearchQuery(Role callerRole, String actorId, String targetUserId, String action,
+                                   String search, String from, String to) {
         Criteria criteria = new Criteria();
+        List<Criteria> filters = new ArrayList<>();
+
+        // Scoped view for ADMIN: only customer/provider records or non-super operations
+        if (callerRole == Role.ADMIN) {
+            filters.add(new Criteria().orOperator(
+                    Criteria.where(FIELD_TARGET_ROLE).in(Role.CUSTOMER, Role.PROVIDER),
+                    Criteria.where(AdminAuditLog.FIELD_ACTION).in(
+                            AdminAuditAction.ADMIN_STATUS_CHANGED,
+                            AdminAuditAction.AUDIT_RECONCILIATION_REQUIRED
+                    )
+            ));
+        }
+
         if (hasText(actorId)) {
-            criteria.and(AdminAuditLog.FIELD_ACTOR_ID).is(checkIdFilter("actorId", actorId));
+            filters.add(Criteria.where(AdminAuditLog.FIELD_ACTOR_ID).is(checkIdFilter("actorId", actorId)));
         }
         if (hasText(targetUserId)) {
-            criteria.and(AdminAuditLog.FIELD_TARGET_USER_ID).is(checkIdFilter("targetUserId", targetUserId));
+            filters.add(Criteria.where(AdminAuditLog.FIELD_TARGET_USER_ID).is(checkIdFilter("targetUserId", targetUserId)));
         }
         if (hasText(action)) {
-            criteria.and(AdminAuditLog.FIELD_ACTION).is(parseAction(action));
+            filters.add(Criteria.where(AdminAuditLog.FIELD_ACTION).is(parseAction(action)));
         }
-        Instant fromInstant = hasText(from) ? parseInstant("from", from) : null;
-        Instant toInstant = hasText(to) ? parseInstant("to", to) : null;
+        if (hasText(search)) {
+            String sanitized = java.util.regex.Pattern.quote(search.strip());
+            filters.add(new Criteria().orOperator(
+                    Criteria.where(AdminAuditLog.FIELD_TARGET_USER_ID).regex(sanitized, "i"),
+                    Criteria.where(AdminAuditLog.FIELD_ACTOR_ID).regex(sanitized, "i"),
+                    Criteria.where("reason").regex(sanitized, "i"),
+                    Criteria.where(AdminAuditLog.FIELD_ID).regex(sanitized, "i")
+            ));
+        }
+
+        Instant fromInstant = hasText(from) ? parseInstant("from", from, true) : null;
+        Instant toInstant = hasText(to) ? parseInstant("to", to, false) : null;
         if (fromInstant != null && toInstant != null && fromInstant.isAfter(toInstant)) {
             throw AdminErrors.badRequest(AdminErrors.INVALID_FILTER, "from must not be after to");
         }
         if (fromInstant != null || toInstant != null) {
-            Criteria createdAt = criteria.and(AdminAuditLog.FIELD_CREATED_AT);
+            Criteria createdAt = Criteria.where(AdminAuditLog.FIELD_CREATED_AT);
             if (fromInstant != null) {
                 createdAt.gte(fromInstant);
             }
             if (toInstant != null) {
                 createdAt.lte(toInstant);
             }
+            filters.add(createdAt);
         }
 
-        Pageable pageable = PageRequest.of(page, size,
-                Sort.by(Sort.Direction.DESC, AdminAuditLog.FIELD_CREATED_AT, AdminAuditLog.FIELD_ID));
-        List<AdminAuditLog> content = mongoTemplate.find(new Query(criteria).with(pageable), AdminAuditLog.class);
-        Page<AdminAuditLog> result = PageableExecutionUtils.getPage(content, pageable,
-                () -> mongoTemplate.count(new Query(criteria), AdminAuditLog.class));
-        return AdminPageResponse.from(result.map(AdminAuditLogResponse::from));
+        if (!filters.isEmpty()) {
+            criteria = new Criteria().andOperator(filters.toArray(new Criteria[0]));
+        }
+
+        return new Query(criteria);
     }
 
-    /** The ADMIN area (ADMIN; SUPER_ADMIN read-only), same policy as the admin users screens. */
-    static final String ADMIN_AREA_VIEW =
-            "@" + AdminAccessPolicyService.BEAN_NAME + ".canViewArea(authentication, '" + Roles.ADMIN + "')";
+    private static String cell(String value) {
+        if (value == null || value.isEmpty()) {
+            return "";
+        }
+        String text = FORMULA_START.indexOf(value.charAt(0)) >= 0 ? "'" + value : value;
+        if (text.indexOf(',') >= 0 || text.indexOf('"') >= 0 || text.indexOf('\n') >= 0 || text.indexOf('\r') >= 0) {
+            return '"' + text.replace("\"", "\"\"") + '"';
+        }
+        return text;
+    }
 
     /**
      * Status changes (suspend / reactivate) recorded for ONE customer or provider account, newest first, for the
@@ -248,11 +350,22 @@ public class AdminAuditLogService {
     }
 
     private static Instant parseInstant(String name, String value) {
+        return parseInstant(name, value, true);
+    }
+
+    private static Instant parseInstant(String name, String value, boolean isFrom) {
+        String trimmed = value.strip();
         try {
-            return Instant.parse(value.strip());
+            if (trimmed.length() == 10 && trimmed.indexOf('-') == 4) {
+                LocalDate ld = LocalDate.parse(trimmed);
+                return isFrom
+                        ? ld.atStartOfDay(COLOMBO_ZONE).toInstant()
+                        : ld.plusDays(1).atStartOfDay(COLOMBO_ZONE).toInstant().minusMillis(1);
+            }
+            return Instant.parse(trimmed);
         } catch (DateTimeParseException e) {
             throw AdminErrors.badRequest(AdminErrors.INVALID_FILTER,
-                    name + " must be an ISO-8601 instant, e.g. 2026-11-01T00:00:00Z");
+                    name + " must be an ISO-8601 date (YYYY-MM-DD) or instant (YYYY-MM-DDTHH:mm:ssZ)");
         }
     }
 }
