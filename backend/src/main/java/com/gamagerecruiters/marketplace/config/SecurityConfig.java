@@ -78,6 +78,7 @@ public class SecurityConfig {
                 )
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(PUBLIC_ENDPOINTS).permitAll()
+                        .requestMatchers(HttpMethod.POST, ApiPaths.API_V1 + "/search/semantic").permitAll()
                         .requestMatchers(HttpMethod.GET, ApiPaths.API_V1 + "/providers/me").authenticated()
                         .requestMatchers(
                                 HttpMethod.GET,

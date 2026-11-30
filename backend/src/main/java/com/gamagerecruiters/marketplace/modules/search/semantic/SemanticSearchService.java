@@ -73,10 +73,7 @@ public class SemanticSearchService {
     public SemanticSearchResponse search(SemanticSearchRequest request) {
         validate(request);
         String query = IntentPromptBuilder.sanitizeQuery(request.query());
-        String location = trimToNull(request.location());
-        if (location != null && location.length() > MAX_QUERY_CHARS) {
-            location = location.substring(0, MAX_QUERY_CHARS);
-        }
+        String location = normalizedLocation(request.location());
 
         List<CategoryLookupPort.CategorySnapshot> categories = activeCategories();
         AiOutcome outcome = extractIntent(query, categories);
@@ -134,7 +131,40 @@ public class SemanticSearchService {
         );
     }
 
-    private void validate(SemanticSearchRequest request) {
+    public SemanticSearchResponse fallbackSearch(SemanticSearchRequest request, String status) {
+        validate(request);
+        String query = IntentPromptBuilder.sanitizeQuery(request.query());
+        String location = normalizedLocation(request.location());
+        List<String> assumptions = new ArrayList<>();
+        assumptions.add("Only verified providers are included.");
+        SearchPage page = searchPage(
+                query,
+                location,
+                null,
+                null,
+                null,
+                request.page(),
+                request.size(),
+                assumptions
+        );
+        SemanticFilters filters = new SemanticFilters(null, location, null, true, null, null);
+        return new SemanticSearchResponse(
+                page.results(),
+                page.page(),
+                page.size(),
+                page.totalCount(),
+                new SemanticInterpretation(
+                        status,
+                        query,
+                        filters,
+                        dedupe(assumptions),
+                        dedupe(UNSUPPORTED)
+                ),
+                new SemanticRanking("search_default", Map.of())
+        );
+    }
+
+    public void validate(SemanticSearchRequest request) {
         if (request == null || request.query() == null || request.query().isBlank()) {
             throw badRequest("INVALID_QUERY", "query must not be blank");
         }
@@ -301,6 +331,14 @@ public class SemanticSearchService {
 
     private List<String> dedupe(List<String> values) {
         return List.copyOf(new LinkedHashSet<>(values));
+    }
+
+    private String normalizedLocation(String value) {
+        String location = trimToNull(value);
+        if (location != null && location.length() > MAX_QUERY_CHARS) {
+            return location.substring(0, MAX_QUERY_CHARS);
+        }
+        return location;
     }
 
     private String trimToNull(String value) {

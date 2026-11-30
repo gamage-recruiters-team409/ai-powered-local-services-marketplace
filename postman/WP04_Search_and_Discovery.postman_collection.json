@@ -1046,6 +1046,99 @@
           ]
         }
       ]
+    },
+    {
+      "name": "4. AI Semantic Search (WP04 M6)",
+      "description": "Public POST /api/v1/search/semantic contract with AI-unconfigured fallback. No Authorization or provider API key header is required.",
+      "item": [
+        {
+          "name": "4.1 Semantic Search Without API Key",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"affordable electrician in Colombo\",\n  \"location\": \"Colombo\",\n  \"page\": 0,\n  \"size\": 20\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/search/semantic",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "search",
+                "semantic"
+              ]
+            },
+            "description": "Verifies the anonymous semantic endpoint returns HTTP 200 with keyword/rule fallback when AI is unconfigured or rate limited."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "pm.test('No Authorization or provider key header was sent', function () {",
+                  "    pm.expect(pm.request.headers.has('Authorization')).to.be.false;",
+                  "    pm.expect(pm.request.headers.has('x-goog-api-key')).to.be.false;",
+                  "});",
+                  "",
+                  "pm.test('Semantic envelope fields are present', function () {",
+                  "    var data = pm.response.json();",
+                  "    pm.expect(data.results).to.be.an('array');",
+                  "    pm.expect(data.page).to.equal(0);",
+                  "    pm.expect(data.size).to.equal(20);",
+                  "    pm.expect(data.totalCount).to.be.at.least(0);",
+                  "    pm.expect(data.interpretation).to.have.property('status');",
+                  "    pm.expect(data.interpretation).to.have.property('normalizedQuery');",
+                  "    pm.expect(data.interpretation.filters).to.have.property('verified');",
+                  "    pm.expect(data.interpretation.filters.verified).to.be.true;",
+                  "    pm.expect(data.interpretation.assumptions).to.be.an('array');",
+                  "    pm.expect(data.interpretation.unsupported).to.be.an('array');",
+                  "    pm.expect(data.ranking).to.have.property('mode');",
+                  "    pm.expect(data.ranking.reasonsById).to.be.an('object');",
+                  "});",
+                  "",
+                  "pm.test('Interpretation status is an approved value', function () {",
+                  "    var status = pm.response.json().interpretation.status;",
+                  "    pm.expect(['APPLIED', 'FALLBACK', 'FALLBACK_RATE_LIMITED']).to.include(status);",
+                  "});",
+                  "",
+                  "pm.test('Unsupported filters are disclosed', function () {",
+                  "    var unsupported = pm.response.json().interpretation.unsupported;",
+                  "    pm.expect(unsupported).to.include('distance/radius');",
+                  "    pm.expect(unsupported).to.include('availability date');",
+                  "});",
+                  "",
+                  "pm.test('Only verified providers are returned', function () {",
+                  "    pm.response.json().results.forEach(function (item) {",
+                  "        pm.expect(item.verified).to.be.true;",
+                  "    });",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }

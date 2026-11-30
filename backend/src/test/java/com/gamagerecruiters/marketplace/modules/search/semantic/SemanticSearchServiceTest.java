@@ -182,6 +182,24 @@ class SemanticSearchServiceTest {
         verifyNoInteractions(aiGateway, searchService);
     }
 
+    @Test
+    void rateLimitFallbackUsesKeywordSearchWithoutCallingAi() {
+        when(searchService.search(any())).thenReturn(new SearchResponse(
+                List.of(result("listing-1", null)), 0, 20, 1L, List.of()));
+
+        SemanticSearchResponse response = service.fallbackSearch(
+                new SemanticSearchRequest("plumber", "Colombo", 0, 20),
+                SemanticSearchService.STATUS_FALLBACK_RATE_LIMITED);
+
+        assertThat(response.interpretation().status())
+                .isEqualTo(SemanticSearchService.STATUS_FALLBACK_RATE_LIMITED);
+        assertThat(response.interpretation().normalizedQuery()).isEqualTo("plumber");
+        assertThat(response.interpretation().filters().location()).isEqualTo("Colombo");
+        assertThat(response.interpretation().filters().verified()).isTrue();
+        assertThat(response.results()).hasSize(1);
+        verifyNoInteractions(aiGateway);
+    }
+
     private AiGenerationResult generated(String content) {
         return new AiGenerationResult(content, AiFeature.SEMANTIC_SEARCH, "gemini", "test-model");
     }
