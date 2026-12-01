@@ -1,5 +1,6 @@
 package com.gamagerecruiters.marketplace.modules.booking.service;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
@@ -33,6 +34,14 @@ public interface BookingStatsFacade {
 
     /** Same as {@link #findOverdueBookings(int)}, only for one category when {@code categoryId} is not blank. */
     List<BookingSummary> findOverdueBookings(int limit, String categoryId);
+
+    /**
+     * Same as {@link #findOverdueBookings(int)}, only bookings whose slot ended after {@code slotEndedAfter}
+     * (exclusive) and before now, oldest first. Lets a job page through recent overdue bookings without old stuck
+     * ones hiding newer ones (WP08 "booking not started" reminder). {@code slotEndedAfter} null = no lower bound
+     * (same as {@link #findOverdueBookings(int)}); a time not before now gives an empty list. {@code limit} 1–200.
+     */
+    List<BookingSummary> findOverdueBookings(int limit, Instant slotEndedAfter);
 
     /**
      * Late starts: CONFIRMED bookings whose slotStart has passed (the provider has not started them), most late

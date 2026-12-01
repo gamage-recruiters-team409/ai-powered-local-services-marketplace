@@ -4,6 +4,7 @@ import { Link, useParams } from 'react-router-dom'
 import { Alert, PageLoader, useToast } from '../../../shared/components/feedback'
 import { Button } from '../../../shared/components/forms'
 import { ProviderPage } from '../../../shared/layouts/provider'
+import { ServiceCompletionCard } from '../../completion-reviews'
 import { EmptyBox, StatusBadge } from '../components/BookingParts'
 import { BookingIcon } from '../components/BookingIcon'
 import { CancelBookingModal } from '../components/CancelBookingModal'
@@ -16,6 +17,7 @@ import {
 } from '../config/providerBooking'
 import { useAcceptRequest } from '../hooks/useAcceptRequest'
 import { useBookingDetails } from '../hooks/useBookingDetails'
+import { paymentStateOf } from '../utils/paymentState'
 import { isRequestCancelled } from '../services/bookingApi'
 import { getCalendar, getCustomerNames, getSeries } from '../services/providerBookingApi'
 import {
@@ -328,7 +330,16 @@ export function ProviderBookingDetailsPage() {
               </section>
             )}
 
-            {/* WP08 Service Completion section ("Start job" / "Mark complete") goes here from CONFIRMED on. */}
+            {/* WP08 Service Completion (agreed on 19/10): below the booking summary, above the timeline.
+                The card shows itself only for statuses of the completion flow (from CONFIRMED on). */}
+            <ServiceCompletionCard
+              bookingId={booking.id}
+              status={booking.status}
+              slotStart={booking.slotStart}
+              slotEnd={booking.slotEnd}
+              role="PROVIDER"
+              onStatusChange={reload}
+            />
 
             {!pending && (
               <section className={styles.card} aria-labelledby="bk-ptimeline-title">
@@ -370,7 +381,8 @@ export function ProviderBookingDetailsPage() {
                     </div>
                     <div className={styles.row}>
                       <dt>Payment</dt>
-                      <dd>{PAYMENT_LABEL[booking.status] ?? '—'}</dd>
+                      {/* Closed bookings: same timeline-based rule as the customer page (PR #81 F4). */}
+                      <dd>{PAYMENT_LABEL[booking.status] ?? paymentStateOf(booking).label}</dd>
                     </div>
                   </dl>
                   <Link to="/provider/earnings" className={styles.linkButton} style={{ display: 'inline-block', marginTop: 14 }}>

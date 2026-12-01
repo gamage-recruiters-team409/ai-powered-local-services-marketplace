@@ -29,6 +29,13 @@ vi.mock('../services/bookingApi', async (importOriginal) => ({
   cancelBooking: vi.fn(),
 }))
 
+// WP08's card has its own tests; here we only check that the provider Booking Details mounts it with the right props.
+vi.mock('../../completion-reviews', () => ({
+  ServiceCompletionCard: ({ bookingId, status, role, slotStart, slotEnd }) => (
+    <div data-testid="completion-card">{`${role} ${bookingId} ${status} ${slotStart} ${slotEnd}`}</div>
+  ),
+}))
+
 import { ProviderAvailabilityPage } from '../pages/ProviderAvailabilityPage'
 import { ProviderBookingDetailsPage } from '../pages/ProviderBookingDetailsPage'
 import { ProviderBookingsPage } from '../pages/ProviderBookingsPage'
@@ -238,6 +245,51 @@ describe('Booking request details (provider)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Accept request' }))
     await waitFor(() => expect(api.acceptBooking).toHaveBeenCalledWith('r1'))
+  })
+
+  it('mounts the WP08 Service Completion card as PROVIDER for a confirmed booking', async () => {
+    bookingApi.getBooking.mockResolvedValue({
+      ...item('b5', { status: 'CONFIRMED' }),
+      viewerRole: 'PROVIDER',
+      slotEnd: '2026-12-02T07:30:00Z',
+      durationMinutes: 180,
+      addressVisible: true,
+      address: { line1: '12, Flower Road', city: 'Colombo 07', district: 'Colombo' },
+      price: { totalPrice: 6500, currency: 'LKR' },
+      timeline: [
+        { fromStatus: null, toStatus: 'PENDING_PROVIDER', changedAt: '2026-11-30T03:30:00Z' },
+        { fromStatus: 'PENDING_PROVIDER', toStatus: 'AWAITING_PAYMENT', changedAt: '2026-11-30T05:00:00Z' },
+        { fromStatus: 'AWAITING_PAYMENT', toStatus: 'CONFIRMED', changedAt: '2026-11-30T06:00:00Z' },
+      ],
+    })
+
+    renderRoutes(ROUTES, '/provider/bookings/b5')
+
+    expect((await screen.findByTestId('completion-card')).textContent).toBe(
+      'PROVIDER b5 CONFIRMED 2026-12-02T04:30:00Z 2026-12-02T07:30:00Z',
+    )
+  })
+
+  it('shows a booking cancelled after payment as paid, not as unpaid', async () => {
+    bookingApi.getBooking.mockResolvedValue({
+      ...item('b6', { status: 'CANCELLED_BY_CUSTOMER' }),
+      viewerRole: 'PROVIDER',
+      durationMinutes: 180,
+      addressVisible: false,
+      address: { district: 'Colombo' },
+      price: { totalPrice: 6500, currency: 'LKR' },
+      timeline: [
+        { fromStatus: null, toStatus: 'PENDING_PROVIDER', changedAt: '2026-11-30T03:30:00Z' },
+        { fromStatus: 'PENDING_PROVIDER', toStatus: 'AWAITING_PAYMENT', changedAt: '2026-11-30T05:00:00Z' },
+        { fromStatus: 'AWAITING_PAYMENT', toStatus: 'CONFIRMED', changedAt: '2026-11-30T06:00:00Z' },
+        { fromStatus: 'CONFIRMED', toStatus: 'CANCELLED_BY_CUSTOMER', changedAt: '2026-11-30T08:00:00Z', reason: 'Change of plans' },
+      ],
+    })
+
+    renderRoutes(ROUTES, '/provider/bookings/b6')
+
+    expect(await screen.findByText('Paid – refund being processed')).toBeTruthy()
+    expect(screen.queryByText(/^Not paid/)).toBeNull()
   })
 })
 

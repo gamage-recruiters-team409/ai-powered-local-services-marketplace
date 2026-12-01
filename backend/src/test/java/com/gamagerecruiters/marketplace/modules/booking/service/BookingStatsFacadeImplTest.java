@@ -71,6 +71,8 @@ class BookingStatsFacadeImplTest {
     void nonAdminForbidden(Role role) {
         loginAs(role);
         assertThatThrownBy(() -> facade.findOverdueBookings(10)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> facade.findOverdueBookings(10, NOW.minusSeconds(3600)))
+                .isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(() -> facade.getUserStats("u-2")).isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(() -> facade.countByStatus()).isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(() -> facade.findLateStarts(10, null)).isInstanceOf(AccessDeniedException.class);
@@ -109,11 +111,21 @@ class BookingStatsFacadeImplTest {
     }
 
     @Test
+    @DisplayName("Overdue after a time that is not in the past → empty list, database not called")
+    void overdueEndedAfterNotPast() {
+        assertThat(facade.findOverdueBookings(10, NOW)).isEmpty();
+        assertThat(facade.findOverdueBookings(10, NOW.plusSeconds(60))).isEmpty();
+        verifyNoInteractions(mongoTemplate);
+    }
+
+    @Test
     @DisplayName("Bad inputs → 400 and the database is not called")
     void badInputs() {
         loginAs(Role.ADMIN);
         assertCode(() -> facade.findOverdueBookings(0), "INVALID_LIMIT");
         assertCode(() -> facade.findOverdueBookings(201), "INVALID_LIMIT");
+        assertCode(() -> facade.findOverdueBookings(0, NOW.minusSeconds(60)), "INVALID_LIMIT");
+        assertCode(() -> facade.findOverdueBookings(201, NOW.minusSeconds(60)), "INVALID_LIMIT");
         assertCode(() -> facade.findLateStarts(0, null), "INVALID_LIMIT");
         assertCode(() -> facade.findLateStarts(201, "cat-1"), "INVALID_LIMIT");
         assertCode(() -> facade.findRepeatCancellations(0, 30), "INVALID_MIN_COUNT");
