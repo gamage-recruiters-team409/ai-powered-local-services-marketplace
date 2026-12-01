@@ -12,6 +12,13 @@ vi.mock('../services/bookingApi', async (importOriginal) => ({
   cancelBooking: vi.fn(),
 }))
 
+// WP08's card has its own tests; here we only check that Booking Details mounts it with the right props.
+vi.mock('../../completion-reviews', () => ({
+  ServiceCompletionCard: ({ bookingId, status, role }) => (
+    <div data-testid="completion-card">{`${role} ${bookingId} ${status}`}</div>
+  ),
+}))
+
 import { BOOKING_ACCOUNT_ROUTES } from '../routes/bookingRoutes'
 import * as api from '../services/bookingApi'
 import { PROVIDER, renderRoutes } from './testUtils'
@@ -192,6 +199,7 @@ describe('Booking Details', () => {
     renderRoutes(BOOKING_ACCOUNT_ROUTES, '/customer/bookings/b3')
 
     expect(await screen.findByText('Paid')).toBeTruthy()
+    expect(screen.getByTestId('completion-card').textContent).toBe('CUSTOMER b3 CONFIRMED')
     fireEvent.click(screen.getByRole('button', { name: 'Cancel booking' }))
 
     expect(await screen.findByText(/Cancelling a paid booking online is not available yet/)).toBeTruthy()

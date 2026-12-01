@@ -4,6 +4,7 @@ import { Link, useParams } from 'react-router-dom'
 import { Alert, PageLoader, useToast } from '../../../shared/components/feedback'
 import { Button } from '../../../shared/components/forms'
 import { CustomerPage } from '../../../shared/layouts/customer'
+import { ServiceCompletionCard } from '../../completion-reviews'
 import { EmptyBox, StatusBadge } from '../components/BookingParts'
 import { BookingIcon } from '../components/BookingIcon'
 import { CancelBookingModal } from '../components/CancelBookingModal'
@@ -264,8 +265,16 @@ export function BookingDetailsPage() {
             {/* WP06: "Message" button goes here when the messaging page is available. */}
           </section>
 
-          {/* WP08 Service Completion section (start / complete / confirm / report no-show) goes here,
-              shown from CONFIRMED on (COMPLETION_SECTION_STATUSES) – agreed with WP08 on 19/10. */}
+          {/* WP08 Service Completion (agreed on 19/10): below the booking summary, above the timeline.
+              The card shows itself only from CONFIRMED on. */}
+          <ServiceCompletionCard
+            bookingId={booking.id}
+            status={booking.status}
+            slotStart={booking.slotStart}
+            slotEnd={booking.slotEnd}
+            role="CUSTOMER"
+            onStatusChange={reload}
+          />
 
           <section className={styles.card} aria-labelledby="bk-timeline-title">
             <h2 id="bk-timeline-title" className={styles.cardTitle}>

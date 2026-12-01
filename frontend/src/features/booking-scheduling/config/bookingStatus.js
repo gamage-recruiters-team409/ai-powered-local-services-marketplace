@@ -61,15 +61,6 @@ export const WITHDRAWABLE_STATUSES = Object.freeze([S.PENDING_PROVIDER, S.AWAITI
 /** Paid bookings the customer may cancel (BR-006 refund rules). */
 export const CANCELLABLE_PAID_STATUSES = Object.freeze([S.CONFIRMED, S.IN_PROGRESS])
 
-/** Statuses where the WP08 Service Completion section is shown (agreed with WP08, 19/10). */
-export const COMPLETION_SECTION_STATUSES = Object.freeze([
-  S.CONFIRMED,
-  S.IN_PROGRESS,
-  S.COMPLETION_PENDING,
-  S.COMPLETED,
-  S.DISPUTED,
-])
-
 /** BR-006 refund rules shown before booking and in the cancel pop-up. */
 export const CANCELLATION_POLICY = Object.freeze([
   { id: 'full', label: '24 hours or more before start', shortLabel: '24 h or more', refund: '100% refund', tone: 'ok' },

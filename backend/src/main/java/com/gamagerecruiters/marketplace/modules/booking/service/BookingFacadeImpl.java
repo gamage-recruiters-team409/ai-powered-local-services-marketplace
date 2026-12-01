@@ -281,7 +281,8 @@ public class BookingFacadeImpl implements BookingFacade {
                     "This booking has no captured price and cannot be paid");
         }
         return new BookingPaymentSnapshot(booking.getId(), booking.getRef(), booking.getCustomerId(),
-                booking.getProviderId(), booking.getListingId(), booking.getStatus(), price.totalPrice(),
+                booking.getProviderId(), booking.getListingId(), price.categoryId(), booking.getStatus(),
+                price.totalPrice(),
                 price.currency(), price.commissionRate(), price.capturedAt(), booking.getAcceptedAt(),
                 booking.getPaymentDueAt());
     }

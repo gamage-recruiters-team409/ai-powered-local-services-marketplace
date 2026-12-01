@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -31,6 +32,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -352,6 +354,34 @@ class BookingMongoIntegrationTest {
 
         assertThat(found).extracting(Booking::getStatus)
                 .containsExactlyInAnyOrder(BookingStatus.COMPLETION_PENDING, BookingStatus.DISPUTED);
+    }
+
+    @Test
+    @DisplayName("Real MongoDB: an old booking whose price snapshot has no duration fields is still readable (0)")
+    void oldPriceSnapshotWithoutDurationIsReadable() {
+        Document addOn = new Document("addOnId", "addon-1").append("title", "Extra room")
+                .append("extraPrice", "500");
+        Document price = new Document("serviceTitle", "Electric System")
+                .append("totalPrice", "2500")
+                .append("currency", "LKR")
+                .append("addOns", List.of(addOn));
+        Document old = new Document("ref", "BK-OLD-1").append("customerId", "customer-old")
+                .append("providerId", "provider-1").append("listingId", "listing-1")
+                .append("status", BookingStatus.CONFIRMED.name())
+                .append("slotStart", Date.from(Instant.parse("2026-12-01T04:30:00Z")))
+                .append("slotEnd", Date.from(Instant.parse("2026-12-01T06:30:00Z")))
+                .append("priceSnapshot", price);
+        mongoTemplate.getCollection("bookings").insertOne(old);
+
+        // Read through the normal mapping: before the fix this threw MappingInstantiationException.
+        Booking read = mongoTemplate.findOne(Query.query(Criteria.where("ref").is("BK-OLD-1")), Booking.class);
+
+        assertThat(read).isNotNull();
+        assertThat(read.getPriceSnapshot().serviceTitle()).isEqualTo("Electric System");
+        assertThat(read.getPriceSnapshot().totalPrice()).isEqualByComparingTo("2500");
+        assertThat(read.getPriceSnapshot().durationMinutes()).isZero();
+        assertThat(read.getPriceSnapshot().addOns()).singleElement()
+                .satisfies(a -> assertThat(a.extraDurationMinutes()).isZero());
     }
 
     private static void loginAs(String userId, Role role) {
