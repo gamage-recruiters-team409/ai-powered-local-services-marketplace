@@ -862,4 +862,34 @@ class ReviewModerationIntegrationTest {
         assertEquals("Rude reply b1", stored(review.getId()).getProviderReply().getText());
         assertTrue(stored(review.getId()).getProviderReply().isHidden());
     }
+
+    @Test
+    @DisplayName("R1: a provider reply create or edit increases the revision; a decision on the text seen before the edit -> 409")
+    void providerReplyEditMakesEarlierReplyDecisionStale() {
+        Review review = save("b1", CUSTOMER, 2, ReviewStatus.PUBLISHED);
+        long beforeReply = rev(review.getId());
+
+        reviewService.replyToReview(PROVIDER, review.getId(), new ProviderReplyRequest("First text"));
+        assertEquals(beforeReply + 1, rev(review.getId()));
+
+        // The moderator opens the reply and sees "First text" with this revision
+        ModerationReplyResponse seen = moderationFacade.getReplyForModeration(review.getId());
+        assertEquals("First text", seen.text());
+
+        // The provider changes the reply before the moderator decides
+        reviewService.replyToReview(PROVIDER, review.getId(), new ProviderReplyRequest("Changed text"));
+        assertEquals(seen.moderationRevision() + 1, rev(review.getId()));
+
+        assertCode(assertThrows(ApiException.class, () -> moderationFacade.hideReply(MODERATOR, review.getId(),
+                RemovalReason.OFFENSIVE, null, seen.moderationRevision())), "REVIEW_UPDATE_CONFLICT");
+        Review stored = stored(review.getId());
+        assertEquals("Changed text", stored.getProviderReply().getText());
+        assertEquals(false, stored.getProviderReply().isHidden());
+
+        // After reloading, the decision applies to the text the moderator now sees
+        ModerationReplyResponse reloaded = moderationFacade.getReplyForModeration(review.getId());
+        assertEquals("Changed text", reloaded.text());
+        assertTrue(moderationFacade.hideReply(MODERATOR, review.getId(), RemovalReason.OFFENSIVE, null,
+                reloaded.moderationRevision()).hidden());
+    }
 }

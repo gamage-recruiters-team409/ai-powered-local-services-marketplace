@@ -77,8 +77,9 @@ public class ReviewAtomicUpdates {
 
     /**
      * Adds or replaces the provider's single reply only if the review still belongs to the
-     * provider and is PUBLISHED. Only {@code providerReply} and {@code updatedAt} are written,
-     * so the customer's rating and comment are never touched.
+     * provider and is PUBLISHED and the reply is not hidden by a moderator. Only {@code providerReply},
+     * {@code updatedAt} and {@code moderationRevision} (+1) are written, so the customer's rating and comment are
+     * never touched.
      *
      * @return the updated review, or empty when any condition no longer holds
      */
@@ -89,9 +90,11 @@ public class ReviewAtomicUpdates {
                 // A reply hidden by a moderator cannot be replaced by the provider
                 .and("providerReply.hidden").ne(true));
 
+        // A new or changed reply changes what a moderator reviews: older hide/restore decisions become stale (TL R1)
         Update update = new Update()
                 .set("providerReply", reply)
-                .set("updatedAt", now);
+                .set("updatedAt", now)
+                .inc("moderationRevision", 1);
 
         return Optional.ofNullable(mongoTemplate.findAndModify(query, update,
                 FindAndModifyOptions.options().returnNew(true), Review.class));

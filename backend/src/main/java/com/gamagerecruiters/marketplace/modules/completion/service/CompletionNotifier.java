@@ -11,6 +11,7 @@ import org.springframework.stereotype.Component;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingParticipants;
 import com.gamagerecruiters.marketplace.modules.notification.domain.NotificationType;
+import com.gamagerecruiters.marketplace.modules.notification.service.NotificationDelivery;
 import com.gamagerecruiters.marketplace.modules.notification.service.NotificationEvent;
 import com.gamagerecruiters.marketplace.modules.notification.service.NotificationService;
 
@@ -62,10 +63,33 @@ public class CompletionNotifier {
         send(NotificationType.NO_SHOW_REPORTED, otherParty, booking, BookingStatus.DISPUTED);
     }
 
-    /** A scheduled WP08 reminder (CompletionReminderService), with the booking's current status. */
-    public void reminder(NotificationType type, String recipientId, String bookingId, BookingStatus status,
-                         Instant slotStart) {
-        send(type, recipientId, bookingId, status, slotStart);
+    /**
+     * A scheduled WP08 reminder (CompletionReminderService), with the booking's current status. Uses WP06's
+     * recoverable {@code deliverOnce}: the same {@code deliveryKey} never creates a second notification, and the
+     * result tells the scheduler whether to retry. Never throws.
+     */
+    public NotificationDelivery reminder(NotificationType type, String recipientId, String bookingId,
+                                         BookingStatus status, Instant slotStart, String deliveryKey) {
+        try {
+            NotificationDelivery result = notifications.deliverOnce(
+                    new NotificationEvent(type, recipientId, bookingId, data(status, slotStart)), deliveryKey);
+            return result == null ? NotificationDelivery.FAILED : result;
+        } catch (RuntimeException ex) {
+            log.warn("event=COMPLETION_REMINDER_DELIVERY_FAILED type={} bookingId={} cause={}",
+                    type, bookingId, ex.getClass().getSimpleName());
+            return NotificationDelivery.FAILED;
+        }
+    }
+
+    private static Map<String, String> data(BookingStatus status, Instant slotStart) {
+        Map<String, String> data = new LinkedHashMap<>();
+        if (status != null) {
+            data.put("bookingStatus", status.name());
+        }
+        if (slotStart != null) {
+            data.put("slotStart", slotStart.toString());
+        }
+        return data;
     }
 
     private void send(NotificationType type, String recipientId, BookingParticipants booking, BookingStatus status) {
@@ -75,14 +99,7 @@ public class CompletionNotifier {
     private void send(NotificationType type, String recipientId, String bookingId, BookingStatus status,
                       Instant slotStart) {
         try {
-            Map<String, String> data = new LinkedHashMap<>();
-            if (status != null) {
-                data.put("bookingStatus", status.name());
-            }
-            if (slotStart != null) {
-                data.put("slotStart", slotStart.toString());
-            }
-            notifications.notify(new NotificationEvent(type, recipientId, bookingId, data));
+            notifications.notify(new NotificationEvent(type, recipientId, bookingId, data(status, slotStart)));
         } catch (RuntimeException ex) {
             log.warn("event=COMPLETION_NOTIFICATION_FAILED type={} bookingId={} cause={}",
                     type, bookingId, ex.getClass().getSimpleName());

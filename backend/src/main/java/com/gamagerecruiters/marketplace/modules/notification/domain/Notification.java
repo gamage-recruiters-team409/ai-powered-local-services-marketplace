@@ -16,6 +16,8 @@ public class Notification {
     private Instant createdAt;
     private Instant readAt;
     private String emailStatus;
+    /** Only for {@code deliverOnce}; never blank. Absent (not saved) for {@code notify}, so the partial unique index ignores it. */
+    private String deliveryKey;
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }
     public String getUserId() { return userId; }
@@ -32,4 +34,7 @@ public class Notification {
     public void setReadAt(Instant readAt) { this.readAt = readAt; }
     public String getEmailStatus() { return emailStatus; }
     public void setEmailStatus(String emailStatus) { this.emailStatus = emailStatus; }
+
+    public String getDeliveryKey() { return deliveryKey; }
+    public void setDeliveryKey(String deliveryKey) { this.deliveryKey = deliveryKey; }
 }
