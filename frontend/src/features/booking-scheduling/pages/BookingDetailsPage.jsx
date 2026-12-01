@@ -248,22 +248,25 @@ export function BookingDetailsPage() {
             </dl>
           </section>
 
-          <section className={`${styles.card} ${styles.providerCard}`} aria-label="Provider">
-            <span className={styles.avatar} aria-hidden="true">
-              {initialsOf(provider?.name)}
-            </span>
-            <div className={styles.providerText}>
-              <p className={styles.providerName}>{provider?.name ?? 'Provider'}</p>
-              {provider?.rating != null && (
-                <p className={styles.serviceMeta}>
-                  <BookingIcon name="star" size={15} filled className={styles.star} />
-                  {provider.rating.toFixed(1)}
-                  {provider.reviewCount != null ? ` (${provider.reviewCount})` : ''}
-                </p>
-              )}
-            </div>
-            {/* WP06: "Message" button goes here when the messaging page is available. */}
-          </section>
+          {/* Shown only when the provider's public profile could be loaded (WP04). */}
+          {provider?.name && (
+            <section className={`${styles.card} ${styles.providerCard}`} aria-label="Provider">
+              <span className={styles.avatar} aria-hidden="true">
+                {initialsOf(provider?.name)}
+              </span>
+              <div className={styles.providerText}>
+                <p className={styles.providerName}>{provider.name}</p>
+                {provider?.rating != null && (
+                  <p className={styles.serviceMeta}>
+                    <BookingIcon name="star" size={15} filled className={styles.star} />
+                    {provider.rating.toFixed(1)}
+                    {provider.reviewCount != null ? ` (${provider.reviewCount})` : ''}
+                  </p>
+                )}
+              </div>
+              {/* WP06: "Message" button goes here when the messaging page is available. */}
+            </section>
+          )}
 
           {/* WP08 Service Completion (agreed on 19/10): below the booking summary, above the timeline.
               The card shows itself only from CONFIRMED on. */}

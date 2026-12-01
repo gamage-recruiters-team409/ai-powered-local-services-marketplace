@@ -474,6 +474,7 @@
 .selectedTimeValue {
   font-size: 17px;
   font-weight: 600;
+  color: var(--cus-color-heading, #0f172a);
 }
 
 .linkButton {
@@ -698,9 +699,11 @@
   font-family: var(--cus-font-heading);
   font-size: 17px;
   font-weight: 600;
+  color: var(--cus-color-heading, #0f172a);
 }
 
-.bookingTitle a {
+.bookingTitle a,
+.bookingTitle a:visited {
   color: inherit;
   text-decoration: none;
 }
@@ -806,6 +809,7 @@
 .providerName {
   font-size: 17px;
   font-weight: 600;
+  color: var(--cus-color-heading, #0f172a);
 }
 
 .stack {
@@ -868,6 +872,7 @@
 .timelineLabel {
   font-size: 15px;
   font-weight: 600;
+  color: var(--cus-color-heading, #0f172a);
 }
 
 .timelineFuture .timelineLabel {
@@ -905,6 +910,7 @@
   font-family: var(--cus-font-heading);
   font-size: 26px;
   font-weight: 700;
+  color: var(--cus-color-heading, #0f172a);
 }
 
 .inset {
@@ -1022,6 +1028,7 @@
   font-family: var(--cus-font-heading);
   font-size: 17px;
   font-weight: 600;
+  color: var(--cus-color-heading, #0f172a);
 }
 
 .emptyText {
