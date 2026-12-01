@@ -4,6 +4,46 @@ export const DEFAULT_CUSTOMER_HOME = '/';
 export const DEFAULT_ADMIN_HOME = '/admin';
 export const DEFAULT_PROVIDER_HOME = '/provider/profile';
 
+const DUMMY_ORIGIN = 'http://app.local';
+const MAX_REDIRECT_LENGTH = 2048;
+
+const GUEST_ONLY_PREFIXES = [
+  '/login',
+  '/register',
+  '/forgot-password',
+  '/reset-password',
+  '/verify-email',
+  '/check-email',
+];
+
+const SCHEME_PREFIX_REGEX = /^[a-zA-Z][a-zA-Z\d+\-.]*:/;
+
+function hasControlChar(str) {
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractCandidate(stateFrom) {
+  if (typeof stateFrom === 'string') {
+    return stateFrom;
+  }
+  if (stateFrom && typeof stateFrom === 'object' && typeof stateFrom.pathname === 'string') {
+    const search = typeof stateFrom.search === 'string' ? stateFrom.search : '';
+    const hash = typeof stateFrom.hash === 'string' ? stateFrom.hash : '';
+    return `${stateFrom.pathname}${search}${hash}`;
+  }
+  return null;
+}
+
+function matchesPrefix(path, prefix) {
+  return path === prefix || path.startsWith(`${prefix}/`);
+}
+
 /**
  * Returns the default home landing path for a given role.
  *
@@ -27,42 +67,84 @@ export function getRoleHomePath(role) {
 /**
  * Resolves the destination path after login.
  *
- * If the user was trying to access a specific protected page (stateFrom):
- * - Auth/guest-only pages are excluded (/login, /register, etc.)
- * - Cross-role guard: a PROVIDER cannot be redirected to /customer/* or /admin/*
- * - Cross-role guard: a CUSTOMER cannot be redirected to /provider/* or /admin/*
+ * Normalises and validates stateFrom as a strict internal relative path:
+ * - Supports string or location-like object ({ pathname, search, hash })
+ * - Rejects external URLs, schemes, protocol-relative paths, backslashes,
+ *   control chars/whitespace in path, encoded/unencoded dot traversal, and overlong inputs
+ * - Auth/guest-only pages are excluded (/login, /register, etc.) on segment boundaries
+ * - Cross-role guard: a PROVIDER cannot be redirected to /customer or /admin
+ * - Cross-role guard: a CUSTOMER cannot be redirected to /provider or /admin
  *
  * Otherwise, falls back to the user's role landing path.
  *
  * @param {{ role?: string }} user
- * @param {string} stateFrom
+ * @param {string | { pathname?: string, search?: string, hash?: string }} stateFrom
  * @returns {string}
  */
 export function resolvePostLoginRedirect(user, stateFrom) {
-  if (stateFrom && typeof stateFrom === 'string' && stateFrom.startsWith('/')) {
-    // Prevent redirecting back to guest-only auth pages
-    const guestOnlyPrefixes = [
-      '/login',
-      '/register',
-      '/forgot-password',
-      '/reset-password',
-      '/verify-email',
-      '/check-email',
-    ];
-    const isGuestPage = guestOnlyPrefixes.some((prefix) => stateFrom.startsWith(prefix));
-    if (!isGuestPage) {
-      const role = user?.role;
-      // Prevent cross-role redirect: PROVIDER must not be sent to /customer or /admin
-      if (role === ROLES.PROVIDER && (stateFrom.startsWith('/customer') || stateFrom.startsWith('/admin'))) {
-        return getRoleHomePath(role);
-      }
-      // Prevent CUSTOMER from being sent to /provider or /admin
-      if (role === ROLES.CUSTOMER && (stateFrom.startsWith('/provider') || stateFrom.startsWith('/admin'))) {
-        return getRoleHomePath(role);
-      }
-      return stateFrom;
-    }
+  const fallback = getRoleHomePath(user?.role);
+  const candidate = extractCandidate(stateFrom);
+
+  if (!candidate || candidate.length > MAX_REDIRECT_LENGTH) {
+    return fallback;
   }
 
-  return getRoleHomePath(user?.role);
+  if (!candidate.startsWith('/') || candidate.startsWith('//')) {
+    return fallback;
+  }
+
+  if (candidate.includes('\\') || hasControlChar(candidate) || SCHEME_PREFIX_REGEX.test(candidate)) {
+    return fallback;
+  }
+
+  const pathEnd = candidate.search(/[?#]/);
+  const rawPath = pathEnd === -1 ? candidate : candidate.slice(0, pathEnd);
+  if (/\s/.test(rawPath)) {
+    return fallback;
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(candidate, DUMMY_ORIGIN);
+  } catch {
+    return fallback;
+  }
+
+  if (parsed.origin !== DUMMY_ORIGIN || !parsed.pathname.startsWith('/') || parsed.pathname.startsWith('//')) {
+    return fallback;
+  }
+
+  let decodedPathname;
+  try {
+    decodedPathname = decodeURIComponent(parsed.pathname);
+  } catch {
+    return fallback;
+  }
+
+  if (decodedPathname.includes('..') || decodedPathname.includes('\\')) {
+    return fallback;
+  }
+
+  const normalizedForCheck = decodedPathname.toLowerCase().replace(/\/+$/, '') || '/';
+
+  if (GUEST_ONLY_PREFIXES.some((prefix) => matchesPrefix(normalizedForCheck, prefix))) {
+    return fallback;
+  }
+
+  const role = user?.role;
+  if (
+    role === ROLES.PROVIDER &&
+    (matchesPrefix(normalizedForCheck, '/customer') || matchesPrefix(normalizedForCheck, '/admin'))
+  ) {
+    return fallback;
+  }
+
+  if (
+    role === ROLES.CUSTOMER &&
+    (matchesPrefix(normalizedForCheck, '/provider') || matchesPrefix(normalizedForCheck, '/admin'))
+  ) {
+    return fallback;
+  }
+
+  return `${parsed.pathname}${parsed.search}${parsed.hash}`;
 }

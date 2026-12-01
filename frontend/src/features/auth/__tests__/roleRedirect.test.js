@@ -84,6 +84,96 @@ describe('roleRedirect', () => {
     expect(resolvePostLoginRedirect(provider, null)).toBe(DEFAULT_PROVIDER_HOME);
     expect(resolvePostLoginRedirect(provider, undefined)).toBe(DEFAULT_PROVIDER_HOME);
     expect(resolvePostLoginRedirect(provider, '')).toBe(DEFAULT_PROVIDER_HOME);
+    expect(resolvePostLoginRedirect(provider, '   ')).toBe(DEFAULT_PROVIDER_HOME);
+    expect(resolvePostLoginRedirect(provider, 123)).toBe(DEFAULT_PROVIDER_HOME);
+    expect(resolvePostLoginRedirect(provider, {})).toBe(DEFAULT_PROVIDER_HOME);
+    expect(resolvePostLoginRedirect(provider, 'search')).toBe(DEFAULT_PROVIDER_HOME);
     expect(resolvePostLoginRedirect(provider, 'https://external-malicious.com')).toBe(DEFAULT_PROVIDER_HOME);
+    expect(resolvePostLoginRedirect(provider, `/${'a'.repeat(2050)}`)).toBe(DEFAULT_PROVIDER_HOME);
+    expect(resolvePostLoginRedirect(provider, '/%E0%A4%A')).toBe(DEFAULT_PROVIDER_HOME);
+  });
+
+  it('rejects protocol-relative, backslash, control-char, and scheme URLs', () => {
+    const customer = { role: 'CUSTOMER' };
+    expect(resolvePostLoginRedirect(customer, '//evil.com')).toBe(DEFAULT_CUSTOMER_HOME);
+    expect(resolvePostLoginRedirect(customer, '///evil.com')).toBe(DEFAULT_CUSTOMER_HOME);
+    expect(resolvePostLoginRedirect(customer, '/\\evil.com')).toBe(DEFAULT_CUSTOMER_HOME);
+    expect(resolvePostLoginRedirect(customer, '\\\\evil.com')).toBe(DEFAULT_CUSTOMER_HOME);
+    expect(resolvePostLoginRedirect(customer, 'https://evil.com/x')).toBe(DEFAULT_CUSTOMER_HOME);
+    expect(resolvePostLoginRedirect(customer, 'javascript:alert(1)')).toBe(DEFAULT_CUSTOMER_HOME);
+    expect(resolvePostLoginRedirect(customer, 'data:text/html,<script>alert(1)</script>')).toBe(DEFAULT_CUSTOMER_HOME);
+    expect(resolvePostLoginRedirect(customer, '/search\n/evil')).toBe(DEFAULT_CUSTOMER_HOME);
+    expect(resolvePostLoginRedirect(customer, '/search /profile')).toBe(DEFAULT_CUSTOMER_HOME);
+  });
+
+  it('rejects dot-segment and encoded dot-segment traversal into forbidden areas', () => {
+    const customer = { role: 'CUSTOMER' };
+    const provider = { role: 'PROVIDER' };
+
+    expect(resolvePostLoginRedirect(customer, '/search/../provider/profile')).toBe(DEFAULT_CUSTOMER_HOME);
+    expect(resolvePostLoginRedirect(provider, '/customer/../admin')).toBe(DEFAULT_PROVIDER_HOME);
+    expect(resolvePostLoginRedirect(customer, '/./provider/profile')).toBe(DEFAULT_CUSTOMER_HOME);
+    expect(resolvePostLoginRedirect(customer, '/search/%2e%2e/provider/profile')).toBe(DEFAULT_CUSTOMER_HOME);
+    expect(resolvePostLoginRedirect(customer, '/search/..%2Fprovider/profile')).toBe(DEFAULT_CUSTOMER_HOME);
+  });
+
+  it('rejects differently capitalised protected prefixes across roles', () => {
+    const customer = { role: 'CUSTOMER' };
+    const provider = { role: 'PROVIDER' };
+
+    expect(resolvePostLoginRedirect(customer, '/Provider/profile')).toBe(DEFAULT_CUSTOMER_HOME);
+    expect(resolvePostLoginRedirect(customer, '/ADMIN')).toBe(DEFAULT_CUSTOMER_HOME);
+    expect(resolvePostLoginRedirect(provider, '/ADMIN')).toBe(DEFAULT_PROVIDER_HOME);
+    expect(resolvePostLoginRedirect(provider, '/Customer/account/profile')).toBe(DEFAULT_PROVIDER_HOME);
+  });
+
+  it('matches protected prefixes on segment boundaries only', () => {
+    const customer = { role: 'CUSTOMER' };
+    expect(resolvePostLoginRedirect(customer, '/provider-info')).toBe('/provider-info');
+  });
+
+  it('preserves normalised pathname, query, and hash for permitted destinations', () => {
+    const customer = { role: 'CUSTOMER' };
+    const provider = { role: 'PROVIDER' };
+
+    expect(resolvePostLoginRedirect(customer, '/search?q=plumber&city=Colombo')).toBe(
+      '/search?q=plumber&city=Colombo'
+    );
+    expect(resolvePostLoginRedirect(provider, '/search?q=plumber&city=Colombo')).toBe(
+      '/search?q=plumber&city=Colombo'
+    );
+    expect(resolvePostLoginRedirect(customer, '/customer/account/payments?page=2#top')).toBe(
+      '/customer/account/payments?page=2#top'
+    );
+    expect(resolvePostLoginRedirect(provider, '/provider/profile?tab=docs')).toBe(
+      '/provider/profile?tab=docs'
+    );
+  });
+
+  it('supports location-like objects as stateFrom', () => {
+    const customer = { role: 'CUSTOMER' };
+    const provider = { role: 'PROVIDER' };
+
+    expect(
+      resolvePostLoginRedirect(customer, {
+        pathname: '/customer/account/payments',
+        search: '?page=2',
+        hash: '#top',
+      })
+    ).toBe('/customer/account/payments?page=2#top');
+
+    expect(
+      resolvePostLoginRedirect(customer, {
+        pathname: '/provider/profile',
+        search: '?tab=docs',
+      })
+    ).toBe(DEFAULT_CUSTOMER_HOME);
+
+    expect(
+      resolvePostLoginRedirect(provider, {
+        pathname: '/provider/profile',
+        search: '?tab=docs',
+      })
+    ).toBe('/provider/profile?tab=docs');
   });
 });
