@@ -1,5 +1,7 @@
 package com.gamagerecruiters.marketplace.modules.booking.service;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -39,8 +41,11 @@ import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatusChan
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.BookingSummary;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.BookingUserStats;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.DailyCount;
+import com.gamagerecruiters.marketplace.modules.booking.dto.stats.FulfillmentRates;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.LateStart;
+import com.gamagerecruiters.marketplace.modules.booking.dto.stats.MonthlyCompletion;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.MonthlyCount;
+import com.gamagerecruiters.marketplace.modules.booking.dto.stats.ProviderCompletion;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.RepeatCancellation;
 
 @Service
@@ -52,6 +57,7 @@ public class BookingStatsFacadeImpl implements BookingStatsFacade {
     static final int MAX_DAY_RANGE = 366;
     static final int NEXT_BOOKINGS = 5;
     static final int MONTHS = 6;
+    static final int MAX_TOP_PROVIDERS = 50;
     static final String BOOKINGS_COLLECTION = "bookings";
 
     private static final Set<BookingStatus> CANCELLED = EnumSet.of(
@@ -314,13 +320,7 @@ public class BookingStatsFacadeImpl implements BookingStatsFacade {
     @Override
     public List<DailyCount> countCreatedPerDay(LocalDate from, LocalDate to) {
         assertStatsAccess();
-        if (from == null || to == null || to.isBefore(from)) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_DATE_RANGE", "from and to are required, from <= to");
-        }
-        if (ChronoUnit.DAYS.between(from, to) + 1 > MAX_DAY_RANGE) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_DATE_RANGE",
-                    "date range must be at most " + MAX_DAY_RANGE + " days");
-        }
+        assertDateRange(from, to);
         Instant start = from.atStartOfDay(SlotServiceImpl.BUSINESS_ZONE).toInstant();
         Instant end = to.plusDays(1).atStartOfDay(SlotServiceImpl.BUSINESS_ZONE).toInstant();
         Query query = new Query(Criteria.where("createdAt").gte(start).lt(end));
@@ -335,6 +335,147 @@ public class BookingStatsFacadeImpl implements BookingStatsFacade {
             days.computeIfPresent(d, (k, v) -> v + 1);
         }
         return days.entrySet().stream().map(e -> new DailyCount(e.getKey(), e.getValue())).toList();
+    }
+
+    private static void assertDateRange(LocalDate from, LocalDate to) {
+        if (from == null || to == null || to.isBefore(from)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_DATE_RANGE", "from and to are required, from <= to");
+        }
+        if (ChronoUnit.DAYS.between(from, to) + 1 > MAX_DAY_RANGE) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_DATE_RANGE",
+                    "date range must be at most " + MAX_DAY_RANGE + " days");
+        }
+    }
+
+    @Override
+    public FulfillmentRates getPlatformFulfillmentRates(LocalDate from, LocalDate to) {
+        assertStatsAccess();
+        assertDateRange(from, to);
+        Outcomes outcomes = new Outcomes();
+        bookingsWithSlotIn(startOf(from), startOf(to.plusDays(1))).forEach(outcomes::add);
+        return new FulfillmentRates(from, to, outcomes.total, outcomes.completed, outcomes.cancelledByCustomer,
+                outcomes.cancelledByProvider, outcomes.providerWithdrawn, outcomes.declined, outcomes.expired,
+                outcomes.refunded, outcomes.openDisputes, outcomes.rate());
+    }
+
+    @Override
+    public List<ProviderCompletion> getTopProvidersByCompletedBookings(int limit, LocalDate from, LocalDate to) {
+        assertStatsAccess();
+        if (limit < 1 || limit > MAX_TOP_PROVIDERS) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_LIMIT",
+                    "limit must be between 1 and " + MAX_TOP_PROVIDERS);
+        }
+        assertDateRange(from, to);
+        Map<String, Outcomes> byProvider = new HashMap<>();
+        for (Booking b : bookingsWithSlotIn(startOf(from), startOf(to.plusDays(1)))) {
+            if (b.getProviderId() != null) {
+                byProvider.computeIfAbsent(b.getProviderId(), k -> new Outcomes()).add(b);
+            }
+        }
+        Comparator<ProviderCompletion> order = Comparator.comparingLong(ProviderCompletion::completed).reversed()
+                .thenComparing(ProviderCompletion::completionRatePercent,
+                        Comparator.nullsLast(Comparator.reverseOrder()))
+                .thenComparing(ProviderCompletion::providerId);
+        return byProvider.entrySet().stream()
+                .filter(e -> e.getValue().completed > 0)
+                .map(e -> new ProviderCompletion(e.getKey(), e.getValue().completed,
+                        e.getValue().cancelledByProvider, e.getValue().refunded, e.getValue().rate()))
+                .sorted(order)
+                .limit(limit)
+                .toList();
+    }
+
+    @Override
+    public List<MonthlyCompletion> getSixMonthCompletionHistory() {
+        assertStatsAccess();
+        YearMonth thisMonth = YearMonth.now(clock.withZone(SlotServiceImpl.BUSINESS_ZONE));
+        YearMonth firstMonth = thisMonth.minusMonths(MONTHS - 1L);
+        Map<YearMonth, Outcomes> months = new LinkedHashMap<>();
+        for (int i = 0; i < MONTHS; i++) {
+            months.put(firstMonth.plusMonths(i), new Outcomes());
+        }
+        for (Booking b : bookingsWithSlotIn(startOf(firstMonth.atDay(1)),
+                startOf(thisMonth.plusMonths(1).atDay(1)))) {
+            YearMonth month = YearMonth.from(b.getSlotStart().atZone(SlotServiceImpl.BUSINESS_ZONE));
+            Outcomes outcomes = months.get(month);
+            if (outcomes != null) {
+                outcomes.add(b);
+            }
+        }
+        return months.entrySet().stream()
+                .map(e -> new MonthlyCompletion(e.getKey(), e.getValue().completed,
+                        e.getValue().cancelledByProvider, e.getValue().refunded, e.getValue().rate()))
+                .toList();
+    }
+
+    private static Instant startOf(LocalDate day) {
+        return day.atStartOfDay(SlotServiceImpl.BUSINESS_ZONE).toInstant();
+    }
+
+    /** Bookings whose slot starts in [start, end); only the fields the outcome counting needs. */
+    private List<Booking> bookingsWithSlotIn(Instant start, Instant end) {
+        Query query = new Query(Criteria.where("slotStart").gte(start).lt(end));
+        query.fields().include("providerId", "status", "slotStart", "timeline");
+        return mongoTemplate.find(query, Booking.class);
+    }
+
+    /** Counts each booking once by its current status (rules in {@link FulfillmentRates}). */
+    private static final class Outcomes {
+        private long total;
+        private long completed;
+        private long cancelledByCustomer;
+        private long cancelledByProvider;
+        private long providerWithdrawn;
+        private long declined;
+        private long expired;
+        private long refunded;
+        private long openDisputes;
+
+        void add(Booking b) {
+            total++;
+            if (b.getStatus() == null) {
+                return;
+            }
+            switch (b.getStatus()) {
+                case COMPLETED -> completed++;
+                case CANCELLED_BY_CUSTOMER -> cancelledByCustomer++;
+                case CANCELLED_BY_PROVIDER -> {
+                    if (providerCancellationCounts(b)) {
+                        cancelledByProvider++;
+                    } else {
+                        providerWithdrawn++;
+                    }
+                }
+                case DECLINED -> declined++;
+                case EXPIRED -> expired++;
+                case REFUNDED, PARTIALLY_REFUNDED -> refunded++;
+                case DISPUTED -> openDisputes++;
+                default -> {
+                    // still open (pending, awaiting payment, confirmed, in progress, completion pending)
+                }
+            }
+        }
+
+        /** Same rule as the cancellation limits: only a cancellation after confirmation counts. */
+        private static boolean providerCancellationCounts(Booking b) {
+            BookingStatusChange last = null;
+            for (BookingStatusChange c : b.getTimeline() == null ? List.<BookingStatusChange>of() : b.getTimeline()) {
+                if (c.getToStatus() == BookingStatus.CANCELLED_BY_PROVIDER) {
+                    last = c;
+                }
+            }
+            return last != null && CancellationTracker.counts(last);
+        }
+
+        Double rate() {
+            long finished = completed + cancelledByProvider + refunded;
+            if (finished == 0) {
+                return null;
+            }
+            return BigDecimal.valueOf(completed * 100L)
+                    .divide(BigDecimal.valueOf(finished), 1, RoundingMode.HALF_UP)
+                    .doubleValue();
+        }
     }
 
     /** Admin roles, or a background job (no user and no HTTP request). */

@@ -46,8 +46,11 @@ import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatusChan
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.BookingSummary;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.BookingUserStats;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.DailyCount;
+import com.gamagerecruiters.marketplace.modules.booking.dto.stats.FulfillmentRates;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.LateStart;
+import com.gamagerecruiters.marketplace.modules.booking.dto.stats.MonthlyCompletion;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.MonthlyCount;
+import com.gamagerecruiters.marketplace.modules.booking.dto.stats.ProviderCompletion;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.RepeatCancellation;
 import com.gamagerecruiters.marketplace.modules.booking.repository.BookingRepository;
 
@@ -411,6 +414,104 @@ class BookingStatsMongoIntegrationTest {
         assertThat(days).containsExactly(
                 new DailyCount(LocalDate.of(2026, 11, 17), 0), new DailyCount(LocalDate.of(2026, 11, 18), 1),
                 new DailyCount(LocalDate.of(2026, 11, 19), 1), new DailyCount(LocalDate.of(2026, 11, 20), 1));
+    }
+
+    @Test
+    @DisplayName("Fulfillment rates: each outcome counted once; rate = completed / (completed + provider cancelled "
+            + "after confirmation + refunded after dispute); slot dates outside the range ignored")
+    void fulfillmentRates() {
+        Instant inRange = Instant.parse("2026-11-10T04:30:00Z");
+        save("c", "p1", BookingStatus.COMPLETED, inRange, daysAgo(20));
+        save("c", "p1", BookingStatus.COMPLETED, inRange, daysAgo(20));
+        save("c", "p1", BookingStatus.COMPLETED, inRange, daysAgo(20),
+                change(BookingStatus.COMPLETION_PENDING, BookingStatus.DISPUTED, daysAgo(11)),
+                change(BookingStatus.DISPUTED, BookingStatus.COMPLETED, daysAgo(9)));
+        save("c", "p1", BookingStatus.CANCELLED_BY_PROVIDER, inRange, daysAgo(20),
+                change(BookingStatus.CONFIRMED, BookingStatus.CANCELLED_BY_PROVIDER, daysAgo(12)));
+        save("c", "p1", BookingStatus.CANCELLED_BY_PROVIDER, inRange, daysAgo(20),
+                change(BookingStatus.AWAITING_PAYMENT, BookingStatus.CANCELLED_BY_PROVIDER, daysAgo(12)));
+        save("c", "p1", BookingStatus.PARTIALLY_REFUNDED, inRange, daysAgo(20));
+        save("c", "p1", BookingStatus.CANCELLED_BY_CUSTOMER, inRange, daysAgo(20));
+        save("c", "p1", BookingStatus.DECLINED, inRange, daysAgo(20));
+        save("c", "p1", BookingStatus.EXPIRED, inRange, daysAgo(20));
+        save("c", "p1", BookingStatus.DISPUTED, inRange, daysAgo(20));
+        save("c", "p1", BookingStatus.CONFIRMED, inRange, daysAgo(20));
+        // 1 Nov 00:30 Colombo is still 31 Oct in UTC: inside the range. 1 Dec 00:30 Colombo: outside.
+        save("c", "p1", BookingStatus.COMPLETED, Instant.parse("2026-10-31T19:00:00Z"), daysAgo(40));
+        save("c", "p1", BookingStatus.COMPLETED, Instant.parse("2026-11-30T19:00:00Z"), daysAgo(1));
+
+        FulfillmentRates r = stats.getPlatformFulfillmentRates(LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 30));
+
+        assertThat(r.totalBookings()).isEqualTo(12);
+        assertThat(r.completed()).isEqualTo(4);
+        assertThat(r.cancelledByProvider()).isEqualTo(1);
+        assertThat(r.providerWithdrawnBeforePayment()).isEqualTo(1);
+        assertThat(r.refundedAfterDispute()).isEqualTo(1);
+        assertThat(r.cancelledByCustomer()).isEqualTo(1);
+        assertThat(r.declined()).isEqualTo(1);
+        assertThat(r.expired()).isEqualTo(1);
+        assertThat(r.openDisputes()).isEqualTo(1);
+        assertThat(r.completionRatePercent()).isEqualTo(66.7); // 4 / (4 + 1 + 1)
+    }
+
+    @Test
+    @DisplayName("Fulfillment rates with no finished outcomes: rate is null, not 0 or NaN")
+    void fulfillmentRatesEmpty() {
+        save("c", "p1", BookingStatus.CANCELLED_BY_CUSTOMER, Instant.parse("2026-11-10T04:30:00Z"), daysAgo(20));
+
+        FulfillmentRates r = stats.getPlatformFulfillmentRates(LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 30));
+
+        assertThat(r.totalBookings()).isEqualTo(1);
+        assertThat(r.completionRatePercent()).isNull();
+    }
+
+    @Test
+    @DisplayName("Top providers: most completed first, then higher rate; providers without completions left out")
+    void topProviders() {
+        Instant inRange = Instant.parse("2026-11-10T04:30:00Z");
+        for (int i = 0; i < 3; i++) {
+            save("c", "p-busy", BookingStatus.COMPLETED, inRange, daysAgo(20));
+        }
+        save("c", "p-busy", BookingStatus.CANCELLED_BY_PROVIDER, inRange, daysAgo(20),
+                change(BookingStatus.CONFIRMED, BookingStatus.CANCELLED_BY_PROVIDER, daysAgo(12)));
+        save("c", "p-good", BookingStatus.COMPLETED, inRange, daysAgo(20));
+        save("c", "p-good", BookingStatus.COMPLETED, inRange, daysAgo(20));
+        save("c", "p-mixed", BookingStatus.COMPLETED, inRange, daysAgo(20));
+        save("c", "p-mixed", BookingStatus.COMPLETED, inRange, daysAgo(20));
+        save("c", "p-mixed", BookingStatus.REFUNDED, inRange, daysAgo(20));
+        save("c", "p-none", BookingStatus.CANCELLED_BY_CUSTOMER, inRange, daysAgo(20));
+        save("c", "p-old", BookingStatus.COMPLETED, Instant.parse("2026-09-10T04:30:00Z"), daysAgo(80));
+
+        List<ProviderCompletion> top = stats.getTopProvidersByCompletedBookings(10,
+                LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 30));
+
+        assertThat(top).containsExactly(
+                new ProviderCompletion("p-busy", 3, 1, 0, 75.0),
+                new ProviderCompletion("p-good", 2, 0, 0, 100.0),
+                new ProviderCompletion("p-mixed", 2, 0, 1, 66.7));
+        assertThat(stats.getTopProvidersByCompletedBookings(1, LocalDate.of(2026, 11, 1),
+                LocalDate.of(2026, 11, 30))).extracting(ProviderCompletion::providerId).containsExactly("p-busy");
+    }
+
+    @Test
+    @DisplayName("Six-month history: June–November by slot month in Colombo time, every month present")
+    void sixMonthHistory() {
+        save("c", "p", BookingStatus.COMPLETED, Instant.parse("2026-11-05T04:30:00Z"), daysAgo(20));
+        save("c", "p", BookingStatus.CANCELLED_BY_PROVIDER, Instant.parse("2026-11-06T04:30:00Z"), daysAgo(20),
+                change(BookingStatus.IN_PROGRESS, BookingStatus.CANCELLED_BY_PROVIDER, daysAgo(14)));
+        save("c", "p", BookingStatus.COMPLETED, Instant.parse("2026-09-10T04:30:00Z"), daysAgo(80));
+        save("c", "p", BookingStatus.COMPLETED, Instant.parse("2026-05-31T19:00:00Z"), daysAgo(200)); // 1 June Colombo
+        save("c", "p", BookingStatus.COMPLETED, Instant.parse("2026-05-20T04:30:00Z"), daysAgo(200)); // too old
+
+        List<MonthlyCompletion> months = stats.getSixMonthCompletionHistory();
+
+        assertThat(months).containsExactly(
+                new MonthlyCompletion(YearMonth.of(2026, 6), 1, 0, 0, 100.0),
+                new MonthlyCompletion(YearMonth.of(2026, 7), 0, 0, 0, null),
+                new MonthlyCompletion(YearMonth.of(2026, 8), 0, 0, 0, null),
+                new MonthlyCompletion(YearMonth.of(2026, 9), 1, 0, 0, 100.0),
+                new MonthlyCompletion(YearMonth.of(2026, 10), 0, 0, 0, null),
+                new MonthlyCompletion(YearMonth.of(2026, 11), 1, 1, 0, 50.0));
     }
 
     @Test
