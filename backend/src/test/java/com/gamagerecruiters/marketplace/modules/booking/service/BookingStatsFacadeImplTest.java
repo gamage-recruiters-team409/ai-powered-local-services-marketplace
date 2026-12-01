@@ -74,6 +74,11 @@ class BookingStatsFacadeImplTest {
         assertThatThrownBy(() -> facade.getUserStats("u-2")).isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(() -> facade.countByStatus()).isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(() -> facade.findLateStarts(10, null)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> facade.getPlatformFulfillmentRates(LocalDate.of(2026, 11, 1),
+                LocalDate.of(2026, 11, 30))).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> facade.getTopProvidersByCompletedBookings(10, LocalDate.of(2026, 11, 1),
+                LocalDate.of(2026, 11, 30))).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> facade.getSixMonthCompletionHistory()).isInstanceOf(AccessDeniedException.class);
         verifyNoInteractions(mongoTemplate);
     }
 
@@ -120,6 +125,15 @@ class BookingStatsFacadeImplTest {
         assertCode(() -> facade.countCreatedPerDay(LocalDate.of(2025, 1, 1), LocalDate.of(2026, 1, 2)),
                 "INVALID_DATE_RANGE");
         assertCode(() -> facade.countCreatedPerDay(null, LocalDate.of(2026, 1, 2)), "INVALID_DATE_RANGE");
+        LocalDate nov1 = LocalDate.of(2026, 11, 1);
+        LocalDate nov30 = LocalDate.of(2026, 11, 30);
+        assertCode(() -> facade.getPlatformFulfillmentRates(nov30, nov1), "INVALID_DATE_RANGE");
+        assertCode(() -> facade.getPlatformFulfillmentRates(null, nov30), "INVALID_DATE_RANGE");
+        assertCode(() -> facade.getPlatformFulfillmentRates(LocalDate.of(2025, 1, 1), LocalDate.of(2026, 1, 2)),
+                "INVALID_DATE_RANGE");
+        assertCode(() -> facade.getTopProvidersByCompletedBookings(0, nov1, nov30), "INVALID_LIMIT");
+        assertCode(() -> facade.getTopProvidersByCompletedBookings(51, nov1, nov30), "INVALID_LIMIT");
+        assertCode(() -> facade.getTopProvidersByCompletedBookings(10, nov30, nov1), "INVALID_DATE_RANGE");
         verifyNoInteractions(mongoTemplate);
     }
 
