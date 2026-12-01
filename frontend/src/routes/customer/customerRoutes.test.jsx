@@ -168,7 +168,11 @@ describe('customerRoutes for a signed-in customer', () => {
 
 describe('customerRoutes structure', () => {
   it('registers the account page and keeps the page groups available for module owners', () => {
-    expect(CUSTOMER_ACCOUNT_ROUTES.map((route) => route.path)).toContain('/customer/account')
+    expect(CUSTOMER_ACCOUNT_ROUTES.map((route) => route.path)).toEqual(expect.arrayContaining([
+      '/customer/account',
+      '/customer/messages',
+      '/customer/messages/:bookingId',
+    ]))
     expect(Array.isArray(CUSTOMER_PAGE_ROUTES)).toBe(true)
   })
 
