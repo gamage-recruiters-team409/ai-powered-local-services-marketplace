@@ -7,6 +7,8 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
 
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import com.gamagerecruiters.marketplace.modules.moderation.domain.ContentType;
@@ -57,11 +59,30 @@ public class RuleBasedAiModerationAdapter implements AiModerationPort {
             "advance payment", "wire transfer", "gift card", "bank details", "otp", "pin number",
             "send money first", "guaranteed refund", "crypto", "bitcoin", "investment opportunity");
 
-    private static final double CONTACT_TOKEN_WEIGHT = 0.90;
-    private static final double OFF_PLATFORM_PHRASE_WEIGHT = 0.80;
+    /** Default high base score for a direct contact-data (phone/email/app token) match. */
+    public static final double DEFAULT_REGEX_BASE_SCORE = 0.90;
+
     private static final double ABUSE_WEIGHT = 0.70;
     private static final double FRAUD_WEIGHT = 0.75;
     private static final double SPAM_WEIGHT = 0.50;
+
+    /** Weight for a direct contact-token hit; off-platform/cash phrases score one band lower. */
+    private final double contactTokenWeight;
+    private final double offPlatformPhraseWeight;
+
+    @Autowired
+    public RuleBasedAiModerationAdapter(
+            @Value("${app.ai.moderation.regex.base-score:" + DEFAULT_REGEX_BASE_SCORE + "}") double regexBaseScore) {
+        double clamped = Math.max(0.0, Math.min(1.0, regexBaseScore));
+        this.contactTokenWeight = clamped;
+        // Off-platform / cash-deal phrases are a slightly weaker signal than a concrete phone/email token.
+        this.offPlatformPhraseWeight = Math.max(0.0, clamped - 0.10);
+    }
+
+    /** Test / default construction with the built-in base score. */
+    public RuleBasedAiModerationAdapter() {
+        this(DEFAULT_REGEX_BASE_SCORE);
+    }
 
     @Override
     public ModerationScore scoreContent(String redactedText, ContentType contentType) {
@@ -73,16 +94,16 @@ public class RuleBasedAiModerationAdapter implements AiModerationPort {
         for (String[] token : CONTACT_TOKENS) {
             if (lower.contains(token[0])) {
                 matchedPatterns.add(token[1]);
-                contactScore = Math.max(contactScore, CONTACT_TOKEN_WEIGHT);
+                contactScore = Math.max(contactScore, contactTokenWeight);
             }
         }
         if (OUTSIDE_PLATFORM.matcher(lower).find()) {
             matchedPatterns.add("OUTSIDE_PLATFORM");
-            contactScore = Math.max(contactScore, OFF_PLATFORM_PHRASE_WEIGHT);
+            contactScore = Math.max(contactScore, offPlatformPhraseWeight);
         }
         if (CASH_DISCOUNT.matcher(lower).find()) {
             matchedPatterns.add("CASH_DISCOUNT");
-            contactScore = Math.max(contactScore, OFF_PLATFORM_PHRASE_WEIGHT);
+            contactScore = Math.max(contactScore, offPlatformPhraseWeight);
         }
 
         double abuseScore = containsAny(lower, ABUSE_WORDS) ? ABUSE_WEIGHT : 0.0;

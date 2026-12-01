@@ -22,14 +22,19 @@ import com.gamagerecruiters.marketplace.modules.moderation.ai.AiInteractionLog;
 public class AiInteractionLogIndexInitializer {
 
     static final String TTL_INDEX = "createdAt_ttl";
-    private static final long NINETY_DAYS_SECONDS = 90L * 24 * 60 * 60;
+    static final long DEFAULT_RETENTION_DAYS = 90L;
 
     private static final Logger log = LoggerFactory.getLogger(AiInteractionLogIndexInitializer.class);
 
     private final MongoTemplate mongoTemplate;
+    private final long retentionDays;
 
-    public AiInteractionLogIndexInitializer(MongoTemplate mongoTemplate) {
+    public AiInteractionLogIndexInitializer(
+            MongoTemplate mongoTemplate,
+            @org.springframework.beans.factory.annotation.Value(
+                    "${app.ai.moderation.ai-log.retention-days:" + DEFAULT_RETENTION_DAYS + "}") long retentionDays) {
         this.mongoTemplate = mongoTemplate;
+        this.retentionDays = retentionDays > 0 ? retentionDays : DEFAULT_RETENTION_DAYS;
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -41,7 +46,7 @@ public class AiInteractionLogIndexInitializer {
         }
         mongoTemplate.indexOps(AiInteractionLog.class).ensureIndex(new Index()
                 .on("createdAt", org.springframework.data.domain.Sort.Direction.ASC)
-                .expire(NINETY_DAYS_SECONDS, TimeUnit.SECONDS)
+                .expire(retentionDays * 24 * 60 * 60, TimeUnit.SECONDS)
                 .named(TTL_INDEX));
         log.info("ai_interaction_logs indexes verified.");
     }
