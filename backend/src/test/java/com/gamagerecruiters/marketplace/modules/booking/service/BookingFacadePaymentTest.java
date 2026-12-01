@@ -145,6 +145,7 @@ class BookingFacadePaymentTest {
         assertThat(snapshot.paymentDueAt()).isEqualTo(DUE);
         assertThat(snapshot.status()).isEqualTo(BookingStatus.AWAITING_PAYMENT);
         assertThat(snapshot.bookingRef()).isEqualTo("BK-20261120-ABCDEF");
+        assertThat(snapshot.categoryId()).isEqualTo("cat-1");
     }
 
     @Test
