@@ -40,6 +40,7 @@ import com.gamagerecruiters.marketplace.modules.review.dto.ReviewReportResponse;
 import com.gamagerecruiters.marketplace.modules.review.mapper.ReviewMapper;
 import com.gamagerecruiters.marketplace.modules.review.repository.ReviewRepository;
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewAtomicUpdates;
+import com.gamagerecruiters.marketplace.modules.review.service.ReviewNotifier;
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewPeople;
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewRatingStatsService;
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewTransactions;
@@ -77,24 +78,29 @@ public class ReviewModerationService implements ReviewModerationFacade {
     private final ReviewTransactions transactions;
     private final ReviewRatingStatsService ratingStats;
     private final ReviewPeople people;
+    private final ReviewNotifier notifier;
     private final Clock clock;
 
     @Autowired
     public ReviewModerationService(ReviewRepository reviewRepository, MongoTemplate mongoTemplate,
                                    ReviewAtomicUpdates reviewUpdates, ReviewTransactions transactions,
-                                   ReviewRatingStatsService ratingStats, ReviewPeople people) {
-        this(reviewRepository, mongoTemplate, reviewUpdates, transactions, ratingStats, people, Clock.systemUTC());
+                                   ReviewRatingStatsService ratingStats, ReviewPeople people,
+                                   ReviewNotifier notifier) {
+        this(reviewRepository, mongoTemplate, reviewUpdates, transactions, ratingStats, people, notifier,
+                Clock.systemUTC());
     }
 
     ReviewModerationService(ReviewRepository reviewRepository, MongoTemplate mongoTemplate,
                             ReviewAtomicUpdates reviewUpdates, ReviewTransactions transactions,
-                            ReviewRatingStatsService ratingStats, ReviewPeople people, Clock clock) {
+                            ReviewRatingStatsService ratingStats, ReviewPeople people, ReviewNotifier notifier,
+                            Clock clock) {
         this.reviewRepository = reviewRepository;
         this.mongoTemplate = mongoTemplate;
         this.reviewUpdates = reviewUpdates;
         this.transactions = transactions;
         this.ratingStats = ratingStats;
         this.people = people;
+        this.notifier = notifier;
         this.clock = clock;
     }
 
@@ -193,6 +199,10 @@ public class ReviewModerationService implements ReviewModerationFacade {
 
         Review decided = decide(review, revision, requireReports, ReviewStatus.PUBLISHED, null, entry, action,
                 moderatorId, now);
+        if (action == ModerationAction.PUBLISHED) {
+            // A held review became visible; keeping a reported review changes nothing for author or provider
+            notifier.published(decided);
+        }
         return toModerationResponses(List.of(decided)).get(0);
     }
 
@@ -212,6 +222,7 @@ public class ReviewModerationService implements ReviewModerationFacade {
 
         Review decided = decide(review, revision, false, ReviewStatus.REMOVED, request.reasonCode(), entry,
                 ModerationAction.REMOVED, moderatorId, now);
+        notifier.removed(decided);
         return toModerationResponses(List.of(decided)).get(0);
     }
 
@@ -230,6 +241,7 @@ public class ReviewModerationService implements ReviewModerationFacade {
 
         Review decided = decide(review, revision, false, ReviewStatus.PUBLISHED, null, entry,
                 ModerationAction.RESTORED, moderatorId, now);
+        notifier.restored(decided);
         return toModerationResponses(List.of(decided)).get(0);
     }
 

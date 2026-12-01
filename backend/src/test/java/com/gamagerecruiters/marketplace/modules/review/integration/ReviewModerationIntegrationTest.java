@@ -9,6 +9,7 @@ import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import java.time.Duration;
@@ -71,6 +72,7 @@ import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewModerati
 import com.gamagerecruiters.marketplace.modules.review.repository.ReviewRepository;
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewRatingFacade;
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewRatingQuery;
+import com.gamagerecruiters.marketplace.modules.review.service.ReviewNotifier;
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewRatingStatsService;
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewService;
 
@@ -145,9 +147,13 @@ class ReviewModerationIntegrationTest {
     @MockitoSpyBean
     private ReviewRatingQuery ratingQuery;
 
+    /** The real notifier, observed to check which moderation results are announced. */
+    @MockitoSpyBean
+    private ReviewNotifier reviewNotifier;
+
     @AfterEach
     void restoreRatingQuery() {
-        reset(ratingQuery);
+        reset(ratingQuery, reviewNotifier);
     }
 
     @BeforeEach
@@ -716,5 +722,30 @@ class ReviewModerationIntegrationTest {
         assertCode(assertThrows(ApiException.class, () -> moderationFacade.hideReview(MODERATOR, review.getId(),
                 RemovalReason.SPAM, null, rev(review.getId()) + 5)), "REVIEW_UPDATE_CONFLICT");
         assertEquals(ReviewStatus.PUBLISHED, stored(review.getId()).getStatus());
+    }
+
+    @Test
+    @DisplayName("Notifications: publish a held review -> REVIEW_PUBLISHED; keep a reported one -> none; hide/restore through the facade -> REVIEW_REMOVED/RESTORED")
+    void moderationNotifications() {
+        Review held = save("b1", CUSTOMER, 4, ReviewStatus.AWAITING_MODERATION);
+        Review reported = save("b2", "cust-2", 2, ReviewStatus.PUBLISHED);
+        moderationService.reportReview(PROVIDER, Role.PROVIDER, reported.getId(), new ReportReviewRequest(ReportReason.FAKE, null));
+        clearInvocations(reviewNotifier);
+
+        moderationService.publish(MODERATOR, held.getId(), new PublishReviewRequest(null, rev(held.getId())));
+        moderationService.publish(MODERATOR, reported.getId(), new PublishReviewRequest(null, rev(reported.getId())));
+        verify(reviewNotifier, times(1)).published(org.mockito.ArgumentMatchers.argThat(r -> held.getId().equals(r.getId())));
+        verify(reviewNotifier, never()).published(org.mockito.ArgumentMatchers.argThat(r -> reported.getId().equals(r.getId())));
+
+        moderationFacade.hideReview(MODERATOR, held.getId(), RemovalReason.SPAM, null, rev(held.getId()));
+        moderationFacade.restoreReview(MODERATOR, held.getId(), null, rev(held.getId()));
+        verify(reviewNotifier, times(1)).removed(org.mockito.ArgumentMatchers.argThat(r -> held.getId().equals(r.getId())));
+        verify(reviewNotifier, times(1)).restored(org.mockito.ArgumentMatchers.argThat(r -> held.getId().equals(r.getId())));
+
+        // A rejected (stale) decision announces nothing
+        clearInvocations(reviewNotifier);
+        long stale = rev(held.getId()) - 1;
+        assertThrows(ApiException.class, () -> moderationFacade.hideReview(MODERATOR, held.getId(), RemovalReason.SPAM, null, stale));
+        verify(reviewNotifier, never()).removed(org.mockito.ArgumentMatchers.any());
     }
 }

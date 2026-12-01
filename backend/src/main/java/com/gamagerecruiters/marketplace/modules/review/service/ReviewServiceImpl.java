@@ -73,21 +73,32 @@ public class ReviewServiceImpl implements ReviewService {
     private final ReviewContentChecker contentChecker;
     private final ReviewRatingStatsService ratingStats;
     private final ReviewPeople people;
+    private final ReviewNotifier notifier;
     private final Clock clock;
 
     @Autowired
     public ReviewServiceImpl(ReviewRepository reviewRepository, BookingFacade bookingFacade,
                              CompletionLookup completionLookup, ReviewRatingQuery ratingQuery,
                              ReviewAtomicUpdates reviewUpdates, ReviewContentChecker contentChecker,
-                             ReviewRatingStatsService ratingStats, ReviewPeople people) {
+                             ReviewRatingStatsService ratingStats, ReviewPeople people, ReviewNotifier notifier) {
         this(reviewRepository, bookingFacade, completionLookup, ratingQuery, reviewUpdates, contentChecker,
-                ratingStats, people, Clock.systemUTC());
+                ratingStats, people, notifier, Clock.systemUTC());
+    }
+
+    /** Without notifications (unit tests of the review rules). */
+    ReviewServiceImpl(ReviewRepository reviewRepository, BookingFacade bookingFacade,
+                      CompletionLookup completionLookup, ReviewRatingQuery ratingQuery,
+                      ReviewAtomicUpdates reviewUpdates, ReviewContentChecker contentChecker,
+                      ReviewRatingStatsService ratingStats, ReviewPeople people, Clock clock) {
+        this(reviewRepository, bookingFacade, completionLookup, ratingQuery, reviewUpdates, contentChecker,
+                ratingStats, people, ReviewNotifier.none(), clock);
     }
 
     ReviewServiceImpl(ReviewRepository reviewRepository, BookingFacade bookingFacade,
                       CompletionLookup completionLookup, ReviewRatingQuery ratingQuery,
                       ReviewAtomicUpdates reviewUpdates, ReviewContentChecker contentChecker,
-                      ReviewRatingStatsService ratingStats, ReviewPeople people, Clock clock) {
+                      ReviewRatingStatsService ratingStats, ReviewPeople people, ReviewNotifier notifier,
+                      Clock clock) {
         this.reviewRepository = reviewRepository;
         this.bookingFacade = bookingFacade;
         this.completionLookup = completionLookup;
@@ -96,6 +107,7 @@ public class ReviewServiceImpl implements ReviewService {
         this.contentChecker = contentChecker;
         this.ratingStats = ratingStats;
         this.people = people;
+        this.notifier = notifier;
         this.clock = clock;
     }
 
@@ -152,6 +164,10 @@ public class ReviewServiceImpl implements ReviewService {
             throw reviewAlreadyExists();
         }
         ratingStats.recompute(saved.getProviderId(), saved.getListingId());
+        if (saved.getStatus() == ReviewStatus.PUBLISHED) {
+            // A held review is announced when a moderator publishes it (REVIEW_PUBLISHED)
+            notifier.reviewReceived(saved);
+        }
         return ReviewMapper.toResponse(saved);
     }
 
@@ -225,9 +241,10 @@ public class ReviewServiceImpl implements ReviewService {
         reply.setRepliedAt(now);
 
         // Writes only the reply fields, and only while the review is still PUBLISHED
-        return reviewUpdates.applyProviderReply(reviewId, providerId, reply, now)
-                .map(ReviewMapper::toResponse)
+        Review replied = reviewUpdates.applyProviderReply(reviewId, providerId, reply, now)
                 .orElseThrow(ReviewServiceImpl::concurrentUpdateConflict);
+        notifier.replyPosted(replied);
+        return ReviewMapper.toResponse(replied);
     }
 
     @Override
