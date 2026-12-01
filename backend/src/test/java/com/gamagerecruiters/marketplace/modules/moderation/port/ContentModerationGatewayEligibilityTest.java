@@ -2,8 +2,9 @@ package com.gamagerecruiters.marketplace.modules.moderation.port;
 
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.Mockito.doThrow;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -11,7 +12,6 @@ import static org.mockito.Mockito.when;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.access.AccessDeniedException;
 
-import com.gamagerecruiters.marketplace.common.exception.ResourceNotFoundException;
 import com.gamagerecruiters.marketplace.modules.listing.service.ListingService;
 import com.gamagerecruiters.marketplace.modules.messaging.service.MessageService;
 import com.gamagerecruiters.marketplace.modules.moderation.domain.ContentType;
@@ -28,43 +28,51 @@ class ContentModerationGatewayEligibilityTest {
             new ContentModerationGateway(messageService, reviewModerationService, listingService);
 
     @Test
-    void messageReportGoesThroughWp06ParticipantContract() {
-        assertThatCode(() -> gateway.validateReportEligibility(ContentType.MESSAGE, "msg-1"))
+    void messageEligibilityAuthorizesViaParticipantCheckWithoutFlagging() {
+        when(messageService.isMessageParticipant("msg-1", "reporter-1")).thenReturn(true);
+
+        assertThatCode(() -> gateway.validateReportEligibility(ContentType.MESSAGE, "msg-1", "reporter-1"))
                 .doesNotThrowAnyException();
-        verify(messageService).reportMessage("msg-1");
+        verify(messageService).isMessageParticipant("msg-1", "reporter-1");
+        // F6-R1: authorization must NOT flag — the flag is applied separately, after the case is stored.
+        verify(messageService, never()).reportMessage(any());
+        verify(messageService, never()).flagMessage(any(), any());
     }
 
     @Test
     void nonParticipantReportingAMessageIsRejectedAsUnauthorized() {
-        doThrow(new AccessDeniedException("not a participant"))
-                .when(messageService).reportMessage("msg-1");
+        when(messageService.isMessageParticipant("msg-1", "intruder")).thenReturn(false);
 
-        assertThatThrownBy(() -> gateway.validateReportEligibility(ContentType.MESSAGE, "msg-1"))
+        assertThatThrownBy(() -> gateway.validateReportEligibility(ContentType.MESSAGE, "msg-1", "intruder"))
                 .isInstanceOf(AccessDeniedException.class);
+        verify(messageService, never()).flagMessage(any(), any());
     }
 
     @Test
-    void reportingANonexistentMessageIsRejectedAsNotFound() {
-        doThrow(new ResourceNotFoundException("MESSAGE_NOT_FOUND", "Message not found"))
-                .when(messageService).reportMessage("gone");
+    void flaggingAppliesTheWp06UserReportFlag() {
+        gateway.flagReportedContent(ContentType.MESSAGE, "msg-1");
+        verify(messageService).flagMessage("msg-1",
+                com.gamagerecruiters.marketplace.modules.messaging.domain.FlagSource.USER_REPORT);
 
-        assertThatThrownBy(() -> gateway.validateReportEligibility(ContentType.MESSAGE, "gone"))
-                .isInstanceOf(ResourceNotFoundException.class);
+        // Content types with no WP06 flag are a no-op.
+        gateway.flagReportedContent(ContentType.REVIEW, "rev-1");
+        gateway.flagReportedContent(ContentType.LISTING, "lst-1");
+        verifyNoInteractions(reviewModerationService, listingService);
     }
 
     @Test
     void reviewAndListingExistenceAreCheckedThroughOwningFacades() {
-        gateway.validateReportEligibility(ContentType.REVIEW, "rev-1");
-        gateway.validateReportEligibility(ContentType.LISTING, "lst-1");
+        gateway.validateReportEligibility(ContentType.REVIEW, "rev-1", "reporter-1");
+        gateway.validateReportEligibility(ContentType.LISTING, "lst-1", "reporter-1");
         verify(reviewModerationService).getDetail("rev-1");
         verify(listingService).getListingById("lst-1");
     }
 
     @Test
     void unsupportedContentTypesAreRejectedWithoutTouchingAnyModule() {
-        assertThatThrownBy(() -> gateway.validateReportEligibility(ContentType.PROVIDER_PROFILE, "p-1"))
+        assertThatThrownBy(() -> gateway.validateReportEligibility(ContentType.PROVIDER_PROFILE, "p-1", "reporter-1"))
                 .isInstanceOf(ReportContentTypeUnsupportedException.class);
-        assertThatThrownBy(() -> gateway.validateReportEligibility(ContentType.COMMENT, "c-1"))
+        assertThatThrownBy(() -> gateway.validateReportEligibility(ContentType.COMMENT, "c-1", "reporter-1"))
                 .isInstanceOf(ReportContentTypeUnsupportedException.class);
         verifyNoInteractions(messageService, reviewModerationService, listingService);
     }
@@ -73,7 +81,7 @@ class ContentModerationGatewayEligibilityTest {
     void genuineDependencyOutageSurfacesAs503NotASilentCase() {
         when(listingService.getListingById("lst-1")).thenThrow(new IllegalStateException("mongo down"));
 
-        assertThatThrownBy(() -> gateway.validateReportEligibility(ContentType.LISTING, "lst-1"))
+        assertThatThrownBy(() -> gateway.validateReportEligibility(ContentType.LISTING, "lst-1", "reporter-1"))
                 .isInstanceOf(ContentModerationUnavailableException.class);
     }
 }

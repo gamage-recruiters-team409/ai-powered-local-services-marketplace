@@ -58,9 +58,10 @@ public class ContentModerationGateway {
      * contract. Outcomes are deliberately distinguished:
      *
      * <ul>
-     *   <li><b>MESSAGE</b> → {@link MessageService#reportMessage} enforces the WP06 participant rule: a non-participant
-     *       gets {@link org.springframework.security.access.AccessDeniedException} (403) and a missing message/
-     *       conversation gets {@code ResourceNotFoundException} (404). It also records the user report flag.</li>
+     *   <li><b>MESSAGE</b> → {@link MessageService#isMessageParticipant} enforces the WP06 participant rule without any
+     *       side effect: a non-participant (or a message the reporter cannot see) gets {@link
+     *       org.springframework.security.access.AccessDeniedException} (403). The flag is applied separately via
+     *       {@link #flagReportedContent} only after the case is stored (F6-R1).</li>
      *   <li><b>REVIEW / LISTING</b> → public content; existence is confirmed through the owning read facade
      *       ({@code ResourceNotFoundException} → 404 for a nonexistent reference).</li>
      *   <li><b>PROVIDER_PROFILE / COMMENT</b> → no ownership contract wired → {@link
@@ -71,10 +72,18 @@ public class ContentModerationGateway {
      * (404 not-found, 422 unsupported) propagate unchanged; any other owning-module failure is a genuine dependency
      * outage and is surfaced as {@link ContentModerationUnavailableException} (503) rather than a silent case.
      */
-    public void validateReportEligibility(ContentType contentType, String contentRef) {
+    public void validateReportEligibility(ContentType contentType, String contentRef, String reporterId) {
         try {
             switch (contentType) {
-                case MESSAGE -> messageService.reportMessage(contentRef);
+                case MESSAGE -> {
+                    // Authorize WITHOUT flagging (F6-R1): the flag is applied only after the case is durably stored,
+                    // so a persistence failure can never leave a flagged message with no case. A non-participant (or a
+                    // message the reporter cannot see) is refused; we do not leak existence to non-participants.
+                    if (!messageService.isMessageParticipant(contentRef, reporterId)) {
+                        throw new AccessDeniedException(
+                                "You can only report messages from your own conversations");
+                    }
+                }
                 case REVIEW -> reviewModerationService.getDetail(contentRef);
                 case LISTING -> listingService.getListingById(contentRef);
                 case PROVIDER_PROFILE, COMMENT -> throw new ReportContentTypeUnsupportedException(
@@ -88,6 +97,19 @@ public class ContentModerationGateway {
                     ex.getClass().getSimpleName(), ex.getMessage());
             throw new ContentModerationUnavailableException(
                     "Could not verify this " + contentType + " report right now. Please try again later.");
+        }
+    }
+
+    /**
+     * Flags the owning content as user-reported, called by WP09 <b>after</b> the moderation case is durably persisted
+     * (F6-R1). Keeping the flag strictly after case creation means (a) a case always exists before its flag, so a
+     * concurrent reject's count-then-clear stays consistent, and (b) an insert failure can never orphan a flag.
+     * Only MESSAGE carries a WP06 flag; other content types have no equivalent and this is a no-op.
+     */
+    public void flagReportedContent(ContentType contentType, String contentRef) {
+        if (contentType == ContentType.MESSAGE) {
+            messageService.flagMessage(contentRef,
+                    com.gamagerecruiters.marketplace.modules.messaging.domain.FlagSource.USER_REPORT);
         }
     }
 

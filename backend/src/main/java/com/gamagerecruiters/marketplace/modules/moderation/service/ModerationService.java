@@ -45,6 +45,7 @@ import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationPageRes
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationThresholdsView;
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ReportAcknowledgementResponse;
 import com.gamagerecruiters.marketplace.modules.moderation.port.ContentModerationGateway;
+import com.gamagerecruiters.marketplace.modules.moderation.port.ContentModerationUnavailableException;
 import com.gamagerecruiters.marketplace.modules.moderation.repository.ModerationCaseRepository;
 
 /**
@@ -62,6 +63,12 @@ public class ModerationService {
     static final int LATEST_PENDING_LIMIT = 10;
     static final int DASHBOARD_DAYS = 14;
     static final String ADVISORY_NOTE = "Advisory only — a moderator decides whether to act (BR-016).";
+    /**
+     * How long a decision-claim is considered genuinely in flight. A claim older than this is treated as abandoned
+     * (process crash / interrupted finalize) and may be reconciled by a new decision (F3-R1). Comfortably longer than
+     * any single synchronous owning-module take-down.
+     */
+    static final java.time.Duration CLAIM_TTL = java.time.Duration.ofMinutes(2);
 
     private static final ZoneId ZONE = ZoneId.of("Asia/Colombo");
     private static final Logger log = LoggerFactory.getLogger(ModerationService.class);
@@ -101,8 +108,8 @@ public class ModerationService {
         ContentType contentType = request.contentType();
         String contentRef = request.contentRef().strip();
 
-        // F1: owning-module eligibility gate before any case is created (authorization + existence + supported type).
-        contentGateway.validateReportEligibility(contentType, contentRef);
+        // F1: owning-module authorization gate before any case is created (no side effect — the flag is applied later).
+        contentGateway.validateReportEligibility(contentType, contentRef, reporterId);
 
         if (repository.findByContentTypeAndContentRefAndReporterIdAndStatus(
                 contentType, contentRef, reporterId, CaseStatus.PENDING).isPresent()) {
@@ -130,6 +137,19 @@ public class ModerationService {
             // Partial unique index (one open case per content + reporter) — concurrent duplicate report.
             throw alreadyReported();
         }
+
+        // F6-R1: flag the owning content ONLY after the case is durably stored. If flagging fails, compensate by
+        // removing our own case so the two stores never diverge (no case without its flag, no flag without a case).
+        try {
+            contentGateway.flagReportedContent(contentType, contentRef);
+        } catch (RuntimeException ex) {
+            repository.deleteById(saved.getId());
+            log.warn("event=MODERATION_REPORT_FLAG_FAILED caseId={} contentType={} cause={} — case rolled back",
+                    saved.getId(), contentType, ex.getClass().getSimpleName());
+            throw new ContentModerationUnavailableException(
+                    "Could not record this report right now. Please try again.");
+        }
+
         log.info("event=MODERATION_REPORTED caseId={} contentType={} reporterId={} aiScored={}",
                 saved.getId(), contentType, reporterId, saved.getAiScore() != null);
         return ReportAcknowledgementResponse.of(saved.getId(), saved.getStatus(), saved.getCreatedAt());
@@ -209,14 +229,21 @@ public class ModerationService {
             throw notPending(moderationCase.getStatus());
         }
 
-        // Idempotent recovery: a prior HIDE applied the take-down but crashed before finalizing — re-finalize only.
+        // A claim is in place (another decision is deciding, or a previous one was interrupted). F3-R1: distinguish an
+        // ACTIVE claim (reject) from an ABANDONED/interrupted one (reconcile), so a crash can never lock a case forever.
         if (moderationCase.getPendingAction() != null) {
+            // A HIDE whose take-down is already durably recorded only needs finalizing — always safe, no staleness wait.
             if (moderationCase.isOwnerActionApplied()
                     && moderationCase.getPendingAction() == ModerationActionType.HIDE) {
-                log.info("event=MODERATION_DECISION_RECOVERED caseId={} action=HIDE", moderationCase.getId());
+                log.info("event=MODERATION_DECISION_RECOVERED caseId={} action=HIDE applied=true",
+                        moderationCase.getId());
                 return finalize(moderationCase, CaseStatus.HIDDEN, ModerationActionType.HIDE);
             }
-            throw decisionInProgress();
+            // Otherwise the claim is either genuinely in flight (fresh) or abandoned (stale).
+            if (isClaimActive(moderationCase)) {
+                throw decisionInProgress();
+            }
+            return recoverAbandonedClaim(moderationCase);
         }
 
         ModerationActionType action = request.action();
@@ -289,6 +316,43 @@ public class ModerationService {
         } catch (org.springframework.dao.OptimisticLockingFailureException e) {
             log.warn("event=MODERATION_CLAIM_RELEASE_CONFLICT caseId={}", moderationCase.getId());
         }
+    }
+
+    /** A claim is "active" (a decision is genuinely in flight) only while it is newer than {@link #CLAIM_TTL}. */
+    private boolean isClaimActive(ModerationCase moderationCase) {
+        Instant claimedAt = moderationCase.getClaimedAt();
+        return claimedAt != null && claimedAt.isAfter(clock.instant().minus(CLAIM_TTL));
+    }
+
+    /**
+     * Reconciles an abandoned/interrupted claim (F3-R1), preserving the original moderator attribution and the
+     * optimistic lock. A HIDE whose take-down is not yet durably recorded is re-driven idempotently — hiding
+     * already-hidden content is a no-op in the owning module, so no duplicate side effect occurs — before the case is
+     * finalized. A REJECT simply finalizes. If the owning module cannot be reconciled now, the claim is released back
+     * to a clean PENDING so the case is never permanently locked and a fresh decision can retry.
+     */
+    private ModerationCaseDetailResponse recoverAbandonedClaim(ModerationCase moderationCase) {
+        ModerationActionType action = moderationCase.getPendingAction();
+        log.warn("event=MODERATION_CLAIM_RECOVERED caseId={} action={} actorId={} ownerApplied={} claimedAt={}",
+                moderationCase.getId(), action, moderationCase.getDecisionBy(),
+                moderationCase.isOwnerActionApplied(), moderationCase.getClaimedAt());
+
+        if (action == ModerationActionType.HIDE && !moderationCase.isOwnerActionApplied()) {
+            // The interrupted take-down may or may not have reached the owning module — re-drive it idempotently under
+            // the ORIGINAL moderator, then durably record success before finalizing.
+            try {
+                contentGateway.hide(moderationCase.getContentType(), moderationCase.getContentRef(),
+                        moderationCase.getDecisionBy(), null, moderationCase.getDecisionNote());
+            } catch (RuntimeException ex) {
+                releaseClaim(moderationCase); // cannot reconcile now — unlock for a fresh decision rather than lock
+                throw ex;
+            }
+            moderationCase.markOwnerActionApplied();
+            persist(moderationCase);
+        }
+
+        CaseStatus terminal = action == ModerationActionType.HIDE ? CaseStatus.HIDDEN : CaseStatus.REJECTED;
+        return finalize(moderationCase, terminal, action);
     }
 
     // ------------------------------------------------------------------ dashboard

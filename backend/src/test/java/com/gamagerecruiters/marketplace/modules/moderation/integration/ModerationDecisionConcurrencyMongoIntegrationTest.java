@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -133,6 +134,18 @@ class ModerationDecisionConcurrencyMongoIntegrationTest {
         return mongoTemplate.insert(c).getId();
     }
 
+    /** Persists a case already in a claimed state, as if a decision had claimed it and then been interrupted. */
+    private String insertClaimedCase(String contentRef, ModerationActionType action, boolean ownerApplied,
+                                     Instant claimedAt) {
+        ModerationCase c = ModerationCase.open(ContentType.MESSAGE, contentRef, null, "reporter-1",
+                FlagSource.USER_REPORT, "SPAM", null, Instant.now());
+        c.claim(action, "mod-1", "Original note", claimedAt);
+        if (ownerApplied) {
+            c.markOwnerActionApplied();
+        }
+        return mongoTemplate.insert(c).getId();
+    }
+
     private ModerationCase reload(String id) {
         return mongoTemplate.findById(id, ModerationCase.class);
     }
@@ -221,6 +234,68 @@ class ModerationDecisionConcurrencyMongoIntegrationTest {
         assertThat(persisted.getStatus()).isEqualTo(CaseStatus.HIDDEN);
         assertThat(persisted.getDecisionNote()).isEqualTo("Taken down");
         assertThat(persisted.getDecisionAt()).isNotNull();
+    }
+
+    // ------------------------------------------------------------------ F3-R1 persistence-interruption recovery
+
+    @Test
+    @DisplayName("F3-R1 (i) interrupted HIDE before the take-down (stale, ownerApplied=false) is recovered: the "
+            + "take-down is re-driven once and the case ends HIDDEN")
+    void abandonedHideBeforeTakeDownIsRecovered() {
+        String caseId = insertClaimedCase("msg-R1", ModerationActionType.HIDE, false,
+                Instant.now().minusSeconds(600)); // stale claim
+
+        ModerationCaseDetailResponse detail = moderationService.decide(
+                "mod-2", caseId, new ModerationDecisionRequest(ModerationActionType.HIDE, "SPAM", "retry"));
+
+        assertThat(detail.status()).isEqualTo(CaseStatus.HIDDEN);
+        ModerationCase persisted = reload(caseId);
+        assertThat(persisted.getStatus()).isEqualTo(CaseStatus.HIDDEN);
+        assertThat(persisted.getPendingAction()).isNull();
+        assertThat(persisted.isOwnerActionApplied()).isTrue();
+        assertThat(persisted.getDecisionBy()).isEqualTo("mod-1"); // original attribution preserved
+        verify(gateway, times(1)).hide(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("F3-R1 (ii) HIDE whose take-down succeeded but failed to record ownerActionApplied is recovered "
+            + "WITHOUT re-driving the take-down")
+    void appliedHideInterruptedBeforeFinalizeIsRecoveredWithoutReapplying() {
+        String caseId = insertClaimedCase("msg-R2", ModerationActionType.HIDE, true, Instant.now());
+
+        ModerationCaseDetailResponse detail = moderationService.decide(
+                "mod-2", caseId, new ModerationDecisionRequest(ModerationActionType.HIDE, "SPAM", "retry"));
+
+        assertThat(detail.status()).isEqualTo(CaseStatus.HIDDEN);
+        assertThat(reload(caseId).getStatus()).isEqualTo(CaseStatus.HIDDEN);
+        verify(gateway, never()).hide(any(), any(), any(), any(), any()); // idempotent: not re-applied
+    }
+
+    @Test
+    @DisplayName("F3-R1 (iii) interrupted REJECT finalization (stale) is recovered to REJECTED with no owning mutation")
+    void abandonedRejectIsRecovered() {
+        String caseId = insertClaimedCase("msg-R3", ModerationActionType.REJECT, false,
+                Instant.now().minusSeconds(600));
+
+        ModerationCaseDetailResponse detail = moderationService.decide(
+                "mod-2", caseId, new ModerationDecisionRequest(ModerationActionType.HIDE, null, "retry"));
+
+        assertThat(detail.status()).isEqualTo(CaseStatus.REJECTED);
+        assertThat(reload(caseId).getStatus()).isEqualTo(CaseStatus.REJECTED);
+        verify(gateway, never()).hide(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("F3-R1 (iv) a fresh (active) claim is NOT recovered — a concurrent decision still gets 409")
+    void activeClaimIsNotTreatedAsAbandoned() {
+        String caseId = insertClaimedCase("msg-R4", ModerationActionType.HIDE, false, Instant.now());
+
+        assertThatThrownBy(() -> moderationService.decide(
+                "mod-2", caseId, new ModerationDecisionRequest(ModerationActionType.REJECT, null, "late")))
+                .isInstanceOf(ResourceConflictException.class)
+                .satisfies(e -> assertThat(((ApiException) e).getErrorCode())
+                        .isEqualTo("MODERATION_DECISION_IN_PROGRESS"));
+        assertThat(reload(caseId).getStatus()).isEqualTo(CaseStatus.PENDING);
     }
 
     // ------------------------------------------------------------------ (d) duplicate-report protection (concurrent)

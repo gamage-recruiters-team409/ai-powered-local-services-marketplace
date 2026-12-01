@@ -64,6 +64,7 @@ class ModerationReportIntegrationTest {
 
         when(repository.findByContentTypeAndContentRefAndReporterIdAndStatus(
                 ContentType.MESSAGE, messageId, customerId, CaseStatus.PENDING)).thenReturn(Optional.empty());
+        when(messageService.isMessageParticipant(messageId, customerId)).thenReturn(true); // WP06 authorization
         when(messageService.getMessageForModeration(messageId)).thenReturn(
                 new ModerationMessageResponse(messageId, "conv-1", "book-1", "list-1", "prov-1", "call me 0771234567",
                         MessageStatus.VISIBLE, true,
@@ -82,12 +83,14 @@ class ModerationReportIntegrationTest {
         });
         when(repository.save(any(ModerationCase.class))).thenAnswer(inv -> inv.getArgument(0));
 
-        // 1. Customer reports message -> WP06 reportMessage() called & case created
+        // 1. Customer reports message -> WP06 participant check authorizes, case is created, then the message is flagged
         ReportAcknowledgementResponse ack = service.report(customerId,
                 new CreateReportRequest(ContentType.MESSAGE, messageId, "Contact sharing", "Sharing phone"));
         assertThat(ack.reportId()).isEqualTo("case-100");
         assertThat(ack.status()).isEqualTo(CaseStatus.PENDING);
-        verify(messageService).reportMessage(messageId);
+        verify(messageService).isMessageParticipant(messageId, customerId);
+        verify(messageService).flagMessage(messageId,
+                com.gamagerecruiters.marketplace.modules.messaging.domain.FlagSource.USER_REPORT);
 
         // 2. Case appears in moderator queue
         ModerationCase created = ModerationCase.open(ContentType.MESSAGE, messageId, "prov-1", customerId,

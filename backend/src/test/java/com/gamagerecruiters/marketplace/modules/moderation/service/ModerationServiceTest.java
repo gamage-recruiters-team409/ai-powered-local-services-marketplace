@@ -9,6 +9,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -74,10 +75,11 @@ class ModerationServiceTest {
         CreateReportRequest request = new CreateReportRequest(ContentType.MESSAGE, "msg-1", "SPAM", "note");
         ReportAcknowledgementResponse ack = service.report("reporter-1", request);
 
-        // F1: eligibility is validated before the case is created.
+        // F1/F6-R1: authorize first, create the case, and flag the owning content only AFTER the case is stored.
         InOrder order = inOrder(gateway, repository);
-        order.verify(gateway).validateReportEligibility(ContentType.MESSAGE, "msg-1");
+        order.verify(gateway).validateReportEligibility(ContentType.MESSAGE, "msg-1", "reporter-1");
         order.verify(repository).insert((ModerationCase) any());
+        order.verify(gateway).flagReportedContent(ContentType.MESSAGE, "msg-1");
 
         // F2: the reporter sees only reportId + status + createdAt (no AI signals / target / excerpt / history).
         assertThat(ack.status()).isEqualTo(CaseStatus.PENDING);
@@ -87,13 +89,31 @@ class ModerationServiceTest {
     @Test
     void reportRejectedWhenNotEligibleCreatesNoCase() {
         doThrow(new AccessDeniedException("not a participant"))
-                .when(gateway).validateReportEligibility(ContentType.MESSAGE, "msg-1");
+                .when(gateway).validateReportEligibility(ContentType.MESSAGE, "msg-1", "reporter-1");
 
         CreateReportRequest request = new CreateReportRequest(ContentType.MESSAGE, "msg-1", "SPAM", "note");
         assertThatThrownBy(() -> service.report("reporter-1", request))
                 .isInstanceOf(AccessDeniedException.class);
 
         verify(repository, never()).insert((ModerationCase) any());
+        verify(gateway, never()).flagReportedContent(any(), any());
+    }
+
+    @Test
+    void reportRollsBackTheCaseWhenFlaggingTheOwningContentFails() {
+        when(repository.findByContentTypeAndContentRefAndReporterIdAndStatus(any(), any(), any(), any()))
+                .thenReturn(Optional.empty());
+        when(gateway.fetchExcerpt(any(), any())).thenReturn(ContentExcerpt.unavailable("MESSAGE"));
+        when(repository.insert((ModerationCase) any())).thenAnswer(inv -> inv.getArgument(0));
+        doThrow(new IllegalStateException("flag write failed"))
+                .when(gateway).flagReportedContent(ContentType.MESSAGE, "msg-1");
+
+        CreateReportRequest request = new CreateReportRequest(ContentType.MESSAGE, "msg-1", "SPAM", null);
+        assertThatThrownBy(() -> service.report("reporter-1", request))
+                .isInstanceOf(ContentModerationUnavailableException.class);
+
+        // F6-R1: the just-created case is rolled back so a flagged message never exists without a case (and vice versa).
+        verify(repository).deleteById(any());
     }
 
     @Test
@@ -198,6 +218,65 @@ class ModerationServiceTest {
         assertThatThrownBy(() -> service.decide("mod-2", "case-1", req))
                 .isInstanceOf(ResourceConflictException.class)
                 .hasMessageContaining("being decided");
+    }
+
+    @Test
+    void recoversAbandonedHideByRedrivingTheTakeDownIdempotently() {
+        // F3-R1: a HIDE claim that was interrupted before the take-down was durably recorded (ownerActionApplied=false)
+        // and is now stale -> reconciled by re-driving the take-down under the ORIGINAL moderator, then finalized.
+        ModerationCase c = pendingCase();
+        c.claim(ModerationActionType.HIDE, "mod-1", "Taken down", Instant.parse("2026-12-01T09:00:00Z")); // stale
+        when(repository.findById("case-1")).thenReturn(Optional.of(c));
+        when(repository.save(any(ModerationCase.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(gateway.fetchExcerpt(any(), any()))
+                .thenReturn(new ContentExcerpt(true, "MESSAGE", "x", "author-1", "HIDDEN"));
+        when(scorer.thresholds()).thenReturn(new ModerationThresholds(0.6, 0.85));
+        when(repository.countByTargetIdAndStatus(any(), any())).thenReturn(1L);
+
+        // A fresh request (any action) that lands on the abandoned claim triggers recovery of the claimed HIDE.
+        ModerationDecisionRequest req = new ModerationDecisionRequest(ModerationActionType.REJECT, null, "retry");
+        ModerationCaseDetailResponse detail = service.decide("mod-2", "case-1", req);
+
+        assertThat(detail.status()).isEqualTo(CaseStatus.HIDDEN);
+        verify(gateway, times(1)).hide(ContentType.MESSAGE, "msg-1", "mod-1", null, "Taken down"); // original actor+note
+        assertThat(c.getStatus()).isEqualTo(CaseStatus.HIDDEN);
+        assertThat(c.getPendingAction()).isNull();
+    }
+
+    @Test
+    void recoversAbandonedRejectByFinalizingWithoutOwningMutation() {
+        ModerationCase c = pendingCase();
+        c.claim(ModerationActionType.REJECT, "mod-1", "Not upheld", Instant.parse("2026-12-01T09:00:00Z")); // stale
+        when(repository.findById("case-1")).thenReturn(Optional.of(c));
+        when(repository.save(any(ModerationCase.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(gateway.fetchExcerpt(any(), any()))
+                .thenReturn(new ContentExcerpt(true, "MESSAGE", "x", "author-1", "VISIBLE"));
+        when(scorer.thresholds()).thenReturn(new ModerationThresholds(0.6, 0.85));
+        when(repository.countByTargetIdAndStatus(any(), any())).thenReturn(0L);
+
+        ModerationDecisionRequest req = new ModerationDecisionRequest(ModerationActionType.HIDE, null, "retry");
+        ModerationCaseDetailResponse detail = service.decide("mod-2", "case-1", req);
+
+        assertThat(detail.status()).isEqualTo(CaseStatus.REJECTED);
+        verify(gateway, never()).hide(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void abandonedHideWhoseRecoveryFailsIsUnlockedBackToPending() {
+        ModerationCase c = pendingCase();
+        c.claim(ModerationActionType.HIDE, "mod-1", "Taken down", Instant.parse("2026-12-01T09:00:00Z")); // stale
+        when(repository.findById("case-1")).thenReturn(Optional.of(c));
+        when(repository.save(any(ModerationCase.class))).thenAnswer(inv -> inv.getArgument(0));
+        doThrow(new ContentModerationUnavailableException("still down"))
+                .when(gateway).hide(any(), any(), any(), any(), any());
+
+        ModerationDecisionRequest req = new ModerationDecisionRequest(ModerationActionType.HIDE, null, "retry");
+        assertThatThrownBy(() -> service.decide("mod-2", "case-1", req))
+                .isInstanceOf(ContentModerationUnavailableException.class);
+
+        // Not locked forever: the claim is released so a later decision can retry.
+        assertThat(c.getStatus()).isEqualTo(CaseStatus.PENDING);
+        assertThat(c.getPendingAction()).isNull();
     }
 
     @Test
