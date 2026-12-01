@@ -51,6 +51,7 @@ import com.gamagerecruiters.marketplace.modules.listing.service.ProviderVerifica
 import com.gamagerecruiters.marketplace.modules.listing.service.ReviewListingRatingAdapter;
 import com.gamagerecruiters.marketplace.modules.messaging.repository.ConversationRepository;
 import com.gamagerecruiters.marketplace.modules.messaging.repository.MessageRepository;
+import com.gamagerecruiters.marketplace.modules.notification.repository.NotificationPreferenceRepository;
 import com.gamagerecruiters.marketplace.modules.notification.repository.NotificationRepository;
 import com.gamagerecruiters.marketplace.modules.payment.repository.DisputePayoutHoldRepository;
 import com.gamagerecruiters.marketplace.modules.payment.repository.EarningsLedgerRepository;
@@ -146,6 +147,9 @@ class ApplicationContextRealStartupTest {
 
         @MockitoBean
         private NotificationRepository notificationRepository;
+
+        @MockitoBean
+        private NotificationPreferenceRepository notificationPreferenceRepository;
 
         @MockitoBean
         private EarningsLedgerRepository earningsLedgerRepository;

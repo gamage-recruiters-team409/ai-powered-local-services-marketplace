@@ -133,7 +133,9 @@ describe('NotificationPreferencesTab', () => {
 
     fireEvent.click(lockedToggle)
 
-    expect(screen.getByText(/cannot be turned off/i)).toBeTruthy()
+    expect(
+      screen.getByText('Payment successful is a required notification and cannot be turned off.'),
+    ).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Save changes' }).disabled).toBe(true)
   })
 

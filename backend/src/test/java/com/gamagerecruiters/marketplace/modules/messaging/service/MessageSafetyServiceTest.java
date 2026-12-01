@@ -119,7 +119,7 @@ class MessageSafetyServiceTest {
                 .isEqualTo(SpamVerdict.ALLOW);
         assertThat(safety.checkAndRecordSpam("user-1", "https://a.com https://b.com https://c.com").verdict())
                 .isEqualTo(SpamVerdict.FLAG_BORDERLINE);
-        assertThat(safety.checkAndRecordSpam("user-1", "Whaaaaaaat").verdict())
+        assertThat(safety.checkAndRecordSpam("user-1", "Whaaaaaaaat").verdict())
                 .isEqualTo(SpamVerdict.FLAG_BORDERLINE);
         assertThat(safety.checkAndRecordSpam("user-1", "word ".repeat(310)).verdict())
                 .isEqualTo(SpamVerdict.FLAG_BORDERLINE);

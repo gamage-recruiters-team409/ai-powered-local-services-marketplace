@@ -57,9 +57,11 @@ class NotificationPreferencesIndexInitializerTest {
         Document userIdIndex = new Document("key", new Document("userId", 1))
                 .append("name", NotificationPreferencesIndexInitializer.USER_ID_INDEX)
                 .append("unique", true);
+        ListIndexesIterable<Document> empty = indexes();
+        ListIndexesIterable<Document> created = indexes(userIdIndex);
         when(mongoTemplate.collectionExists(NotificationPreferencesIndexInitializer.COLLECTION)).thenReturn(false);
         when(mongoTemplate.getCollection(NotificationPreferencesIndexInitializer.COLLECTION)).thenReturn(preferences);
-        when(preferences.listIndexes()).thenReturn(indexes(), indexes(userIdIndex));
+        when(preferences.listIndexes()).thenReturn(empty, created);
 
         assertThatCode(initializer::initializeIndexes).doesNotThrowAnyException();
 
@@ -72,9 +74,10 @@ class NotificationPreferencesIndexInitializerTest {
         Document nonUnique = new Document("key", new Document("userId", 1))
                 .append("name", NotificationPreferencesIndexInitializer.USER_ID_INDEX)
                 .append("unique", false);
+        ListIndexesIterable<Document> conflict = indexes(nonUnique);
         when(mongoTemplate.collectionExists(NotificationPreferencesIndexInitializer.COLLECTION)).thenReturn(true);
         when(mongoTemplate.getCollection(NotificationPreferencesIndexInitializer.COLLECTION)).thenReturn(preferences);
-        when(preferences.listIndexes()).thenReturn(indexes(nonUnique));
+        when(preferences.listIndexes()).thenReturn(conflict);
 
         assertThatThrownBy(initializer::initializeIndexes).isInstanceOf(IllegalStateException.class);
         verify(preferences, never()).dropIndex(anyString());
