@@ -163,6 +163,31 @@ describe('ProfilePage', () => {
     expect(customerAccountApi.updateProfile).not.toHaveBeenCalled();
   });
 
+  it('validates name length over 100 characters instead of silently truncating', async () => {
+    render(
+      <MemoryRouter>
+        <ProfilePage />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByDisplayValue('Nimal Perera')).toBeTruthy();
+    });
+
+    const nameInput = screen.getByDisplayValue('Nimal Perera');
+    expect(nameInput.getAttribute('maxlength')).toBeNull();
+
+    const longName = 'Kasun ' + 'A'.repeat(96); // 102 chars
+    fireEvent.change(nameInput, { target: { value: longName } });
+    fireEvent.blur(nameInput);
+
+    expect(screen.getByText(/full name must be 100 characters or fewer/i)).toBeTruthy();
+
+    const saveBtn = screen.getByRole('button', { name: /save changes/i });
+    fireEvent.click(saveBtn);
+    expect(customerAccountApi.updateProfile).not.toHaveBeenCalled();
+  });
+
   it('normalizes multiple spaces in name when saving profile', async () => {
     customerAccountApi.updateProfile.mockResolvedValueOnce({
       id: 'cust-1',

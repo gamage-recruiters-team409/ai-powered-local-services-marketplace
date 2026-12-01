@@ -9,6 +9,7 @@ import java.util.regex.Pattern;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.MediaType;
@@ -31,6 +32,7 @@ public class BrevoEmailSender implements EmailSender {
     private final int timeoutSeconds;
     private RestClient client;
 
+    @Autowired
     public BrevoEmailSender(RestClient.Builder builder, EmailTemplateBuilder templates,
             @Value("${app.email.brevo.api-key:}") String apiKey,
             @Value("${app.email.from-address:}") String fromAddress,

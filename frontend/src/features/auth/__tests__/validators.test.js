@@ -66,6 +66,16 @@ describe('validators', () => {
       expect(validateFullName('😀 Kalana')).toBe(err);
       expect(validateFullName('Kalana @ Dinuja')).toBe(err);
     });
+
+    it('rejects names containing prohibited control characters', () => {
+      const err = 'Full name can only contain letters, spaces, apostrophes, hyphens and dots.';
+      expect(validateFullName('Kalana\u0000Dinuja')).toBe(err);
+      expect(validateFullName('Kalana\u0007Dinuja')).toBe(err);
+      expect(validateFullName('Kalana\u001FDinuja')).toBe(err);
+      expect(validateFullName('Kalana\u007FDinuja')).toBe(err);
+      expect(validateFullName('Kalana\u0080Dinuja')).toBe(err);
+      expect(validateFullName('Kalana\u009FDinuja')).toBe(err);
+    });
   });
 
   describe('normalizeFullName', () => {

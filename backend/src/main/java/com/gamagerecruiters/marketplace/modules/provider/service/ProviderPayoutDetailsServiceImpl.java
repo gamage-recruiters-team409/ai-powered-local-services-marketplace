@@ -1,7 +1,9 @@
+
 package com.gamagerecruiters.marketplace.modules.provider.service;
 
 import java.time.Instant;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
@@ -29,6 +31,11 @@ public class ProviderPayoutDetailsServiceImpl
     private static final int MIN_ACCOUNT_NUMBER_DIGITS = 6;
     private static final int MAX_ACCOUNT_NUMBER_DIGITS = 34;
 
+    private static final Pattern ACCOUNT_HOLDER_NAME_PATTERN =
+            Pattern.compile(
+                    "^[\\p{L}\\p{M}]+(?: [\\p{L}\\p{M}]+)*$"
+            );
+
     private final ProviderProfileRepository providerProfileRepository;
     private final ProviderPayoutEncryptionService encryptionService;
     private final MongoTemplate mongoTemplate;
@@ -46,7 +53,9 @@ public class ProviderPayoutDetailsServiceImpl
     @Override
     public ProviderPayoutDetailsResponse getMyPayoutDetails() {
         String userId = requireCurrentUserId();
+
         ProviderProfile profile = requireProviderProfile(userId);
+
         return toProviderResponse(profile);
     }
 
@@ -67,28 +76,69 @@ public class ProviderPayoutDetailsServiceImpl
                 request.getBankName(),
                 "Bank name is required"
         );
-        String accountHolderName = requireText(
-                request.getAccountHolderName(),
-                "Account holder name is required"
-        );
-        String accountNumber = normalizeAccountNumber(
-                request.getAccountNumber()
+
+        String accountHolderName = validateAccountHolderName(
+                request.getAccountHolderName()
         );
 
-        // Account numbers must never be persisted in plaintext.
-        String encryptedAccountNumber =
-                encryptionService.encrypt(accountNumber);
+        /*
+         * If a new number is supplied, the provider is creating
+         * or replacing the bank account number.
+         *
+         * If omitted, the existing encrypted account number
+         * is retained.
+         */
+        boolean replaceAccountNumber =
+                request.getAccountNumber() != null;
+
+        String normalizedAccountNumber = null;
+        String encryptedAccountNumber = null;
+
+        if (replaceAccountNumber) {
+            normalizedAccountNumber = normalizeAccountNumber(
+                    request.getAccountNumber()
+            );
+
+            encryptedAccountNumber = encryptionService.encrypt(
+                    normalizedAccountNumber
+            );
+        } else {
+            ProviderProfile existingProfile =
+                    requireProviderProfile(userId);
+
+            if (!hasCompletePayoutDetails(existingProfile)) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST,
+                        "Account number is required"
+                );
+            }
+        }
+
         Instant now = Instant.now();
 
-        // Atomically change just the payout fields. Never save a previously
-        // loaded full ProviderProfile: doing so could undo a concurrent pause,
-        // image replacement, service-area edit, or other profile update.
-        Query query = Query.query(Criteria.where("userId").is(userId));
+        /*
+         * Use an atomic field-level update to avoid overwriting
+         * unrelated provider profile information.
+         */
+        Query query = Query.query(
+                Criteria.where("userId").is(userId)
+        );
+
         Update update = new Update()
                 .set("payoutBankName", bankName)
                 .set("payoutAccountHolderName", accountHolderName)
-                .set("payoutAccountNumberEncrypted", encryptedAccountNumber)
                 .set("updatedAt", now);
+
+        /*
+         * Never overwrite the existing encrypted account number
+         * when the provider is only updating bank information.
+         */
+        if (replaceAccountNumber) {
+            update.set(
+                    "payoutAccountNumberEncrypted",
+                    encryptedAccountNumber
+            );
+        }
 
         ProviderProfile updatedProfile = mongoTemplate.findAndModify(
                 query,
@@ -104,15 +154,16 @@ public class ProviderPayoutDetailsServiceImpl
             );
         }
 
-        // Return the normalized input masked; do not expose ciphertext or
-        // decrypt another request's concurrent payout update.
-        return toProviderResponse(updatedProfile, accountNumber);
+        if (replaceAccountNumber) {
+            return toProviderResponse(
+                    updatedProfile,
+                    normalizedAccountNumber
+            );
+        }
+
+        return toProviderResponse(updatedProfile);
     }
 
-    /**
-     * Internal read-only integration contract for WP07.
-     * The providerUserId is the provider USER ID, not the profile document ID.
-     */
     @Override
     public Optional<ProviderPayoutDetails> getPayoutDetailsForPayoutProcessing(
             String providerUserId
@@ -186,6 +237,7 @@ public class ProviderPayoutDetailsServiceImpl
                 VISIBLE_ACCOUNT_NUMBER_DIGITS,
                 accountNumber.length()
         );
+
         int maskedLength = accountNumber.length() - visibleDigits;
 
         return "*".repeat(maskedLength)
@@ -200,11 +252,26 @@ public class ProviderPayoutDetailsServiceImpl
             );
         }
 
-        // Spaces and hyphens are accepted in the request but not stored.
-        String normalized = accountNumber.replaceAll("[\\s-]", "");
+        /*
+         * Preserve compatibility with older clients that send
+         * formatted numbers. Only digits reach encryption/storage.
+         */
+        if (!accountNumber.matches("[0-9\\s-]+")) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Account number must contain only digits"
+            );
+        }
 
-        if (!normalized.matches("\\d{" + MIN_ACCOUNT_NUMBER_DIGITS
-                + "," + MAX_ACCOUNT_NUMBER_DIGITS + "}")) {
+        String normalized = accountNumber.replaceAll(
+                "[\\s-]",
+                ""
+        );
+
+        if (!normalized.matches(
+                "\\d{" + MIN_ACCOUNT_NUMBER_DIGITS
+                        + "," + MAX_ACCOUNT_NUMBER_DIGITS + "}"
+        )) {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
                     "Account number must contain between "
@@ -218,6 +285,29 @@ public class ProviderPayoutDetailsServiceImpl
         return normalized;
     }
 
+    private String validateAccountHolderName(String value) {
+        String name = requireText(
+                value,
+                "Account holder name is required"
+        );
+
+        if (!ACCOUNT_HOLDER_NAME_PATTERN.matcher(name).matches()) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Account holder name must contain only letters and spaces"
+            );
+        }
+
+        if (name.length() > 150) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Account holder name must not exceed 150 characters"
+            );
+        }
+
+        return name;
+    }
+
     private String requireText(String value, String message) {
         if (!hasText(value)) {
             throw new ResponseStatusException(
@@ -225,11 +315,13 @@ public class ProviderPayoutDetailsServiceImpl
                     message
             );
         }
+
         return value.trim();
     }
 
     private ProviderProfile requireProviderProfile(String providerUserId) {
-        return providerProfileRepository.findByUserId(providerUserId)
+        return providerProfileRepository
+                .findByUserId(providerUserId)
                 .orElseThrow(() -> new ResourceNotFoundException(
                         "PROVIDER_PROFILE_NOT_FOUND",
                         "Provider profile not found"
@@ -242,6 +334,7 @@ public class ProviderPayoutDetailsServiceImpl
         if (!hasText(userId)) {
             throw new AccessDeniedException("Authentication required");
         }
+
         return userId.trim();
     }
 
