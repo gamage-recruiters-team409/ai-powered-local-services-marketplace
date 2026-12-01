@@ -7,6 +7,7 @@ import PaymentsPage from '../../features/customer-account/pages/PaymentsPage'
 import ProfilePage from '../../features/customer-account/pages/ProfilePage'
 import SavedAddressesPage from '../../features/customer-account/pages/SavedAddressesPage'
 import SettingsPage from '../../features/customer-account/pages/SettingsPage'
+import { BOOKING_ACCOUNT_ROUTES, BOOKING_PAGE_ROUTES } from '../../features/booking-scheduling/routes/bookingRoutes'
 import { CustomerDisputePage } from '../../features/disputes/pages/CustomerDisputePage'
 import { MyDisputesPage } from '../../features/disputes/pages/MyDisputesPage'
 import { CustomerGuards } from './CustomerGuards'
@@ -52,9 +53,14 @@ export const CUSTOMER_ACCOUNT_ROUTES = [
     path: '/customer/reviews/:reviewId/edit',
     lazy: reviewPage(() => import('../../features/completion-reviews/pages/EditReviewPage')),
   },
+  // WP05 – My Bookings and Booking Details (sidebar item "My Bookings")
+  ...BOOKING_ACCOUNT_ROUTES,
 ]
 
-export const CUSTOMER_PAGE_ROUTES = []
+export const CUSTOMER_PAGE_ROUTES = [
+  // WP05 – booking flow: Select Slot → Booking Form → Request Sent
+  ...BOOKING_PAGE_ROUTES,
+]
 
 const layoutGroups = [
   { element: <CustomerLayoutRoute showAccountNav />, children: CUSTOMER_ACCOUNT_ROUTES },
