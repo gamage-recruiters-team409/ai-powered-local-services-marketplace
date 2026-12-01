@@ -156,12 +156,12 @@ class AdminDashboardServiceTest {
 
         // 8. Needs attention - F8: aligned with registered operational routes
         assertThat(res.needsAttention().overdueBookings().count()).isEqualTo(7L);
-        assertThat(res.needsAttention().overdueBookings().targetPath()).isEqualTo("/admin/overdue-bookings");
+        assertThat(res.needsAttention().overdueBookings().targetPath()).isEqualTo("/admin/admin/overdue-bookings");
         assertThat(res.needsAttention().lateCases().count()).isEqualTo(5L);
-        assertThat(res.needsAttention().lateCases().targetPath()).isEqualTo("/admin/late-cases");
+        assertThat(res.needsAttention().lateCases().targetPath()).isEqualTo("/admin/admin/late-cases");
         assertThat(res.needsAttention().repeatCancellations().count()).isEqualTo(4L);
-        assertThat(res.needsAttention().repeatCancellations().targetPath()).isEqualTo("/admin/repeat-cancellations");
-        assertThat(res.needsAttention().appealsWaiting().targetPath()).isEqualTo("/admin/disputes?status=APPEALED");
+        assertThat(res.needsAttention().repeatCancellations().targetPath()).isEqualTo("/admin/admin/repeat-cancellations");
+        assertThat(res.needsAttention().appealsWaiting().targetPath()).isEqualTo("/admin/admin/disputes?status=APPEALED");
 
         // F5: Dispatch status is UNKNOWN (not hardcoded ONLINE)
         assertThat(res.needsAttention().automatedDispatch().status()).isEqualTo("UNKNOWN");

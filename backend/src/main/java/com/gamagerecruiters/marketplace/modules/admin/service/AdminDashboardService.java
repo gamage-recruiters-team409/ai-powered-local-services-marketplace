@@ -174,22 +174,22 @@ public class AdminDashboardService {
                 appealsCount,
                 true,
                 appealsCount > 0 ? "Oldest: " + oldestAppealAge : "No pending appeals",
-                "/admin/disputes?status=APPEALED");
+                "/admin/admin/disputes?status=APPEALED");
         QueueItem qOverdue = new QueueItem(
                 overdueCount,
                 overdueAvailable,
                 overdueCount > 0 ? "Action required within 4h" : "No overdue bookings",
-                "/admin/overdue-bookings");
+                "/admin/admin/overdue-bookings");
         QueueItem qLate = new QueueItem(
                 lateCount,
                 lateAvailable,
                 lateCount > 0 ? "Breaching response SLA" : "No late starts",
-                "/admin/late-cases");
+                "/admin/admin/late-cases");
         QueueItem qRepeat = new QueueItem(
                 repeatCount,
                 repeatAvailable,
                 repeatCount > 0 ? "Provider review triggered" : "No repeat cancellations",
-                "/admin/repeat-cancellations");
+                "/admin/admin/repeat-cancellations");
         // F5 fix: Dispatch health source is not connected — return explicit unknown
         // state
         DispatchStatus dispatchStatus = new DispatchStatus("UNKNOWN", "Dispatch health source not connected", false);

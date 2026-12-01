@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { PageError } from '../../../shared/components/feedback'
 import { AdminPage, Icon } from '../../../shared/layouts/admin'
+import { ADMIN_ROLES, areaPath } from '../../disputes-admin/config/adminAreas'
 import { getAdminDashboard, isRequestCancelled } from '../services/adminConsoleApi'
 import { StatCard } from '../components/StatCard'
 import { LineChart } from '../components/LineChart'
@@ -291,7 +292,11 @@ export default function AdminDashboardPage() {
                       <tr key={item.disputeId || item.caseId}>
                         <td style={{ fontWeight: 600, color: '#0f766e' }}>
                           <Link
-                            to={item.disputeId ? `/admin/disputes/${encodeURIComponent(item.disputeId)}` : `/admin/disputes?q=${encodeURIComponent(item.caseId || '')}`}
+                            to={
+                              item.disputeId
+                                ? areaPath(ADMIN_ROLES.ADMIN, `disputes/${encodeURIComponent(item.disputeId)}`)
+                                : areaPath(ADMIN_ROLES.ADMIN, `disputes?q=${encodeURIComponent(item.caseId || '')}`)
+                            }
                             style={{ color: '#0f766e', textDecoration: 'none' }}
                           >
                             #{item.caseId ? item.caseId.replace(/^#+/, '') : '0000'}
@@ -340,7 +345,7 @@ export default function AdminDashboardPage() {
             <div className={styles.queueList}>
               {/* Appeals waiting */}
               <Link
-                to={d?.needsAttention?.appealsWaiting?.targetPath || '/admin/disputes'}
+                to={areaPath(ADMIN_ROLES.ADMIN, 'disputes?status=APPEALED')}
                 className={styles.queueItem}
               >
                 <div className={styles.queueItemLeft}>
@@ -364,7 +369,7 @@ export default function AdminDashboardPage() {
 
               {/* Overdue bookings */}
               <Link
-                to={d?.needsAttention?.overdueBookings?.targetPath || '/admin/overdue-bookings'}
+                to={areaPath(ADMIN_ROLES.ADMIN, 'overdue-bookings')}
                 className={styles.queueItem}
               >
                 <div className={styles.queueItemLeft}>
@@ -388,7 +393,7 @@ export default function AdminDashboardPage() {
 
               {/* Late cases */}
               <Link
-                to={d?.needsAttention?.lateCases?.targetPath || '/admin/late-cases'}
+                to={areaPath(ADMIN_ROLES.ADMIN, 'late-cases')}
                 className={styles.queueItem}
               >
                 <div className={styles.queueItemLeft}>
@@ -412,7 +417,7 @@ export default function AdminDashboardPage() {
 
               {/* Repeat cancellations */}
               <Link
-                to={d?.needsAttention?.repeatCancellations?.targetPath || '/admin/repeat-cancellations'}
+                to={areaPath(ADMIN_ROLES.ADMIN, 'repeat-cancellations')}
                 className={styles.queueItem}
               >
                 <div className={styles.queueItemLeft}>
