@@ -53,9 +53,9 @@ function DocumentCard({
         {document && (
           <p className={`${styles.uploadedDocument} ${expired ? styles.expiredDocument : ''}`}>
             {expired ? 'Expired: ' : 'Uploaded: '}{document.originalFileName || 'Document'}
-            {document.expiryDate ? ` · Expiry ${formatDocumentDate(document.expiryDate)}` : ''}
           </p>
         )}
+        {document && <DocumentDateLines document={document} />}
       </div>
       <div className={styles.documentActions}>
         {document && <Button variant="outline" onClick={onView}>View</Button>}
@@ -140,6 +140,82 @@ function CalendarDateField({ label, value, min, max, onChange, disabled }) {
         </button>
       </div>
     </div>
+  )
+}
+
+function DocumentDateLines({ document }) {
+  if (!document) return null
+
+  const datesNotRequired = document.documentType === 'ID'
+
+  return (
+    <>
+      <small className={styles.docDateInfo}>
+        Issue date: {document.issueDate
+          ? formatDocumentDate(document.issueDate)
+          : datesNotRequired ? 'Not required' : 'Not recorded'}
+      </small>
+      <small className={styles.docDateInfo}>
+        Expiry date: {document.expiryDate
+          ? formatDocumentDate(document.expiryDate)
+          : datesNotRequired ? 'Not required' : 'Not recorded'}
+      </small>
+    </>
+  )
+}
+
+// Display-only component.
+// Existing backend permissions determine whether removal is allowed.
+function EvidenceRow({
+  document,
+  pending = false,
+  expired = false,
+  canRemove = false,
+  onView,
+  onRemove,
+  busy,
+}) {
+  return (
+    <article className={styles.savedDocument}>
+      <span aria-hidden="true">
+        <ProviderFeatureIcon name="document" size={21} />
+      </span>
+
+      <div>
+        <strong>{documentDisplayTitle(document)}</strong>
+        <small>{document.originalFileName || 'Uploaded document'}</small>
+        <small>Uploaded: {formatDocumentDate(document.uploadedAt)}</small>
+        <DocumentDateLines document={document} />
+      </div>
+
+      {pending && (
+        <span className={styles.pendingBadge}>NEW UPLOAD</span>
+      )}
+
+      {!pending && expired && (
+        <span className={styles.oldExpiredBadge}>EXPIRED</span>
+      )}
+
+      <span className={styles.evidenceActions}>
+        <Button
+          variant="outline"
+          onClick={() => onView(document)}
+        >
+          View
+        </Button>
+
+        {pending && canRemove && (
+          <Button
+            variant="outline"
+            className={styles.removeButton}
+            disabled={busy}
+            onClick={() => onRemove(document)}
+          >
+            Remove
+          </Button>
+        )}
+      </span>
+    </article>
   )
 }
 
@@ -356,7 +432,15 @@ export default function ProviderVerificationDocumentsPage() {
   const categoryReverification = status === 'RESUBMISSION_REQUESTED' && /categor(y|ies)/i.test(verification?.decisionReason || '')
   const showReverification = editingDocuments && (status === 'EXPIRED' || categoryReverification)
   const neededTypes = requiredDocumentTypes(profile?.providerType)
-  const requiredReady = neededTypes.every((type) => isDocumentCurrent(newestDocumentOfType(documents, type), today))
+
+  // F1: Restore mandatory-document upload controls only when the
+  // latest required identity or business document is missing/invalid.
+  // Valid previously submitted documents remain protected.
+  const missingMandatoryTypes = neededTypes.filter(
+    (type) => !isDocumentCurrent(newestDocumentOfType(documents, type), today),
+  )
+
+  const requiredReady = missingMandatoryTypes.length === 0
   // Old upload records may remain on the server; assess the newest upload per type.
   const typesPresent = [...new Set(documents.map((document) => document.documentType))]
   const newestByTypeValid = typesPresent.every((type) => isDocumentCurrent(newestDocumentOfType(documents, type), today))
@@ -364,14 +448,28 @@ export default function ProviderVerificationDocumentsPage() {
   const hasUpdatedUpload = documentsUploadedAfter(documents, previousCutoff)
   const canSubmit = canEdit && requiredReady && newestByTypeValid
     && (!requiresUpdates || hasUpdatedUpload) && !uploading && !submitting && !removing
-  const expiredDocuments = shownDocuments.filter((document) => isDocumentExpired(document, today))
-  const nonExpiredDocuments = shownDocuments.filter((document) => !isDocumentExpired(document, today))
-  const certificates = shownDocuments.filter((document) => document.documentType === 'CERTIFICATE')
+  const certificates = shownDocuments.filter(
+    (document) => document.documentType === 'CERTIFICATE'
+  )
+
   const previousDocumentsCutoff = verificationUploadCutoff(verification)
-  // Only evidence uploaded after the previous review is new re-verification evidence.
-  // Prior submitted certificates remain protected and are not shown as removable here.
-  const newCategoryCertificates = certificates.filter((document) =>
-    documentsUploadedAfter([document], previousDocumentsCutoff),
+
+  // Reuse existing removal eligibility to distinguish new drafts
+  // from previously submitted protected evidence.
+  const newEvidence = shownDocuments.filter(
+    (document) => canRemoveDocument(document)
+  )
+
+  const previousEvidence = shownDocuments.filter(
+    (document) => !canRemoveDocument(document)
+  )
+
+  const expiredDocuments = previousEvidence.filter(
+    (document) => isDocumentExpired(document, today)
+  )
+
+  const nonExpiredDocuments = previousEvidence.filter(
+    (document) => !isDocumentExpired(document, today)
   )
 
   function canRemoveDocument(document) {
@@ -579,20 +677,54 @@ export default function ProviderVerificationDocumentsPage() {
                     : verification?.decisionReason || 'Your selected service categories require updated verification evidence.'}</p>
                 </div>
               </div>
+              <section className={`${styles.section} ${styles.boxedSection} ${styles.newEvidenceSection}`}>
+                <h2>New uploads — pending submission ({newEvidence.length})</h2>
+
+                <p>
+                  These documents were added for your current re-verification.
+                  You can view or remove them before submitting.
+                  Previously submitted files remain protected.
+                </p>
+
+                {newEvidence.length ? (
+                  <div className={styles.docList}>
+                    {newEvidence.map((document) => (
+                      <EvidenceRow
+                        key={document.id}
+                        document={document}
+                        pending
+                        canRemove={canRemoveDocument(document)}
+                        busy={uploading || submitting || removing}
+                        onView={viewDocument}
+                        onRemove={setRemoveCandidate}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <p className={styles.hint}>
+                    No new documents uploaded yet.
+                    Use the upload options below.
+                  </p>
+                )}
+              </section>
+
               {status === 'EXPIRED' && <section className={`${styles.section} ${styles.boxedSection}`}>
-                <h2>Documents requiring replacement</h2>
-                <p>Only documents actually uploaded with a recorded expired date are listed.</p>
+                <h2>Previously submitted expired documents</h2>
+                <p>
+                  These older documents have expired dates and cannot be
+                  removed. Upload valid replacement evidence below.
+                </p>
                 <div className={styles.docList}>
                   {expiredDocuments.length ? expiredDocuments.map((document, index) => (
                     <DocumentCard
                       key={document.id || `expired-${index}`}
-                      title={DOCUMENT_LABELS[document.documentType] || 'Verification document'}
+                      title={documentDisplayTitle(document)}
                       detail={`Recorded expiry: ${formatDocumentDate(document.expiryDate)}`}
                       document={document}
                       number={index + 1}
                       expired
                       disabled={!canEdit || uploading || submitting || removing}
-                      onUpload={() => openUploader(document.documentType)}
+                      onUpload={() => openUploader(document.documentType, document.documentType === 'CERTIFICATE')}
                       onView={() => viewDocument(document)}
                       canRemove={canRemoveDocument(document)}
                       onRemove={() => setRemoveCandidate(document)}
@@ -602,16 +734,18 @@ export default function ProviderVerificationDocumentsPage() {
               </section>}
               {status === 'EXPIRED' && nonExpiredDocuments.length > 0 && (
                 <section className={`${styles.section} ${styles.boxedSection}`}>
-                  <h2>Documents not expired by recorded date</h2>
-                  <p>These uploaded documents do not have an expired date recorded.</p>
+                  <h2>Previously submitted documents</h2>
+                  <p>
+                    These older documents are read-only.
+                    Their recorded dates appear below.
+                  </p>
                   <div className={styles.docList}>
                     {nonExpiredDocuments.map((document, index) => (
-                      <div className={styles.savedDocument} key={document.id || `saved-${index}`}>
-                        <span aria-hidden="true"><ProviderFeatureIcon name="document" size={21} /></span>
-                        <div><strong>{documentDisplayTitle(document)}</strong><small>{document.originalFileName || 'Filename unavailable'}</small></div>
-                        <span className={styles.savedBadge}>{document.expiryDate ? 'VALID BY DATE' : document.documentType === 'ID' ? 'DATE NOT REQUIRED' : 'DATE NOT RECORDED'}</span>
-                        <Button variant="outline" onClick={() => viewDocument(document)}>View</Button>
-                      </div>
+                      <EvidenceRow
+                        key={document.id || `saved-${index}`}
+                        document={document}
+                        onView={viewDocument}
+                      />
                     ))}
                   </div>
                 </section>
@@ -619,45 +753,59 @@ export default function ProviderVerificationDocumentsPage() {
               <section className={`${styles.section} ${styles.boxedSection}`}>
                 <h2>{categoryReverification ? 'Documents for your updated services' : 'Upload updated documents'}</h2>
                 <p>{categoryReverification
-                  ? 'Add supporting certificates for your updated service categories. Your previously submitted identity and business documents remain on record.'
+                  ? missingMandatoryTypes.length
+                    ? 'Add certificates for your updated services and replace any missing or expired required documents shown below.'
+                    : 'Add supporting certificates for your updated service categories. Your previously submitted identity and business documents remain on record.'
                   : 'Upload a replacement or additional evidence before submitting re-verification.'}</p>
                 <div className={styles.quickUploads}>
-                  {!categoryReverification && (
-                    <>
-                      <Button variant="outline" disabled={uploading || submitting || removing} onClick={() => openUploader('ID')}>Upload identity document</Button>
-                      {profile.providerType === 'BUSINESS' && <Button variant="outline" disabled={uploading || submitting || removing} onClick={() => openUploader('BUSINESS')}>Upload business registration</Button>}
-                      <Button variant="outline" disabled={uploading || submitting || removing} onClick={() => openUploader('CERTIFICATE')}>Upload certificate</Button>
-                    </>
+                  {(!categoryReverification || missingMandatoryTypes.includes('ID')) && (
+                    <Button
+                      variant="outline"
+                      disabled={uploading || submitting || removing}
+                      onClick={() => openUploader('ID')}
+                    >
+                      {categoryReverification
+                        ? 'Replace identity document'
+                        : 'Upload identity document'}
+                    </Button>
                   )}
-                  <Button variant="outline" disabled={uploading || submitting || removing} onClick={() => openUploader('CERTIFICATE', true)}>+ Add another certificate</Button>
+
+                  {profile.providerType === 'BUSINESS' &&
+                    (!categoryReverification || missingMandatoryTypes.includes('BUSINESS')) && (
+                      <Button
+                        variant="outline"
+                        disabled={uploading || submitting || removing}
+                        onClick={() => openUploader('BUSINESS')}
+                      >
+                        {categoryReverification
+                          ? 'Replace business registration'
+                          : 'Upload business registration'}
+                      </Button>
+                    )}
+
+                  {!categoryReverification && (
+                    <Button
+                      variant="outline"
+                      disabled={uploading || submitting || removing}
+                      onClick={() => openUploader('CERTIFICATE')}
+                    >
+                      Upload certificate
+                    </Button>
+                  )}
+
+                  <Button
+                    variant="outline"
+                    disabled={uploading || submitting || removing}
+                    onClick={() => openUploader('CERTIFICATE', true)}
+                  >
+                    + Add another certificate
+                  </Button>
                 </div>
-                {categoryReverification && newCategoryCertificates.length > 0 && (
-                  <div className={styles.docList} style={{ marginTop: 16 }} aria-label="Newly uploaded certificates">
-                    {newCategoryCertificates.map((document) => (
-                      <div className={styles.savedDocument} key={document.id}>
-                        <span aria-hidden="true"><ProviderFeatureIcon name="document" size={21} /></span>
-                        <div>
-                          <strong>{documentDisplayTitle(document)}</strong>
-                          <small>{document.originalFileName || 'Uploaded certificate'}</small>
-                          <small>
-                            Uploaded {formatDocumentDate(document.uploadedAt)}
-                            {document.expiryDate ? ` · Expires ${formatDocumentDate(document.expiryDate)}` : ''}
-                          </small>
-                        </div>
-                        <Button variant="outline" onClick={() => viewDocument(document)}>View</Button>
-                        {canRemoveDocument(document) && (
-                          <Button
-                            variant="outline"
-                            className={styles.removeButton}
-                            disabled={uploading || submitting || removing}
-                            onClick={() => setRemoveCandidate(document)}
-                          >
-                            Remove
-                          </Button>
-                        )}
-                      </div>
-                    ))}
-                  </div>
+                {categoryReverification && previousEvidence.length > 0 && (
+                  <p className={styles.hint}>
+                    Earlier submitted documents remain available
+                    on your verification status page.
+                  </p>
                 )}
               </section>
             </>

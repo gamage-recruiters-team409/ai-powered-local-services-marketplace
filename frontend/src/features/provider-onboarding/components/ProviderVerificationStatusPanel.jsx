@@ -118,6 +118,22 @@ function DocumentRow({ document, asOfDate, showExpiry = false, onView }) {
         </strong>
         <small>{document.originalFileName || 'Filename unavailable'}</small>
         <small>Uploaded {formatDocumentDate(document.uploadedAt)}</small>
+
+        <small>
+          Issue date: {document.issueDate
+            ? formatDocumentDate(document.issueDate)
+            : document.documentType === 'ID'
+              ? 'Not required'
+              : 'Not recorded'}
+        </small>
+
+        <small>
+          Expiry date: {document.expiryDate
+            ? formatDocumentDate(document.expiryDate)
+            : document.documentType === 'ID'
+              ? 'Not required'
+              : 'Not recorded'}
+        </small>
       </div>
 
       {document.id && (
@@ -150,11 +166,7 @@ function DocumentRow({ document, asOfDate, showExpiry = false, onView }) {
                   : 'DATE NOT RECORDED'}
           </span>
 
-          <small>
-            {document.expiryDate
-              ? `Expires ${formatDocumentDate(document.expiryDate)}`
-              : 'No expiry date supplied'}
-          </small>
+
         </div>
       )}
     </div>

@@ -25,7 +25,33 @@ const INVALID_NAME_CHARACTERS = /[^\p{L}\p{M} ]/gu
 const VALID_ACCOUNT_HOLDER_NAME =
   /^[\p{L}\p{M}]+(?: [\p{L}\p{M}]+)*$/u
 
-const ACCOUNT_NUMBER_PATTERN = /^\d{6,34}$/
+// F2: Do not silently alter financial identifiers.
+// Spaces and hyphens are allowed only as formatting.
+function validateAccountNumber(value) {
+  if (!value.trim()) {
+    return 'Enter an account number.'
+  }
+
+  if (/[^0-9 -]/.test(value)) {
+    return 'Use digits only. Spaces and hyphens may separate digits; letters and other symbols are not allowed.'
+  }
+
+  const digits = value.replace(/[ -]/g, '')
+
+  if (digits.length < 6) {
+    return 'Enter at least 6 digits.'
+  }
+
+  if (digits.length > 34) {
+    return 'Enter no more than 34 digits.'
+  }
+
+  return ''
+}
+
+function normalizeAccountNumber(value) {
+  return value.replace(/[ -]/g, '')
+}
 
 function Footer({
   loading,
@@ -272,12 +298,9 @@ export function PayoutEditor({
   }
 
   const handleAccountNumberChange = (event) => {
-    // Keep digits only, including when the user pastes text.
-    const cleaned = event.target.value
-      .replace(/\D/g, '')
-      .slice(0, 34)
-
-    change('accountNumber', cleaned)
+    // Preserve the actual input so invalid characters and excessive
+    // lengths are visible and produce an explicit validation error.
+    change('accountNumber', event.target.value)
   }
 
   const bankName = form.bankName.trim()
@@ -288,8 +311,8 @@ export function PayoutEditor({
   const accountHolderValid =
     VALID_ACCOUNT_HOLDER_NAME.test(accountHolderName)
 
-  const newAccountValid =
-    ACCOUNT_NUMBER_PATTERN.test(form.accountNumber)
+  const accountNumberError = validateAccountNumber(form.accountNumber)
+  const newAccountValid = !accountNumberError
 
   const accountNumberRequired = !configured || replaceAccountNumber
 
@@ -328,7 +351,7 @@ export function PayoutEditor({
       bankName,
       accountHolderName,
       ...(accountNumberRequired
-        ? { accountNumber: form.accountNumber }
+        ? { accountNumber: normalizeAccountNumber(form.accountNumber) }
         : {}),
     }
 
@@ -432,18 +455,15 @@ export function PayoutEditor({
             required
             type="text"
             inputMode="numeric"
-            pattern="[0-9]*"
-            maxLength={34}
             value={form.accountNumber}
             onChange={handleAccountNumberChange}
             disabled={loading}
             autoComplete="off"
             placeholder="Enter account number"
-            helperText="Numbers only. Enter 6 to 34 digits, including any leading zeros."
+            helperText="Enter 6 to 34 digits. Spaces and hyphens are allowed for formatting. Leading zeros are preserved."
             error={
-              form.accountNumber.length > 0 &&
-              !newAccountValid
-                ? 'Account number must contain 6 to 34 digits.'
+              form.accountNumber.length > 0 && accountNumberError
+                ? accountNumberError
                 : undefined
             }
           />

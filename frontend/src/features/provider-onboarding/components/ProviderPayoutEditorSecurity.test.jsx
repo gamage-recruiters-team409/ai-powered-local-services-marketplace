@@ -148,7 +148,7 @@ describe('WP02 payout details security and editing', () => {
     expect(onSave).not.toHaveBeenCalled()
   })
 
-  it('removes letters and punctuation from account-number input', async () => {
+  it('rejects unsupported account-number characters instead of silently removing them', async () => {
     const user = userEvent.setup()
     const onSave = renderEditor()
 
@@ -162,20 +162,83 @@ describe('WP02 payout details security and editing', () => {
       name: /new account number/i,
     })
 
+    const save = screen.getByRole('button', {
+      name: 'Save changes',
+    })
+
     await user.type(accountInput, '123abc-456 7890')
 
-    expect(accountInput.value).toBe('1234567890')
+    // Unsupported characters must not be silently stripped,
+    // potentially changing an invalid financial identifier.
+    expect(accountInput.value).toBe('123abc-456 7890')
+
+    // The invalid account number must not be submitted.
+    expect(save.disabled).toBe(true)
+
+    await user.click(save)
+
+    expect(onSave).not.toHaveBeenCalled()
+  })
+
+  it('rejects account numbers longer than 34 digits without silently truncating them', async () => {
+    const user = userEvent.setup()
+    const onSave = renderEditor()
 
     await user.click(
       screen.getByRole('button', {
-        name: 'Save changes',
+        name: 'Change account number',
       }),
     )
+
+    const accountInput = screen.getByRole('textbox', {
+      name: /new account number/i,
+    })
+
+    const save = screen.getByRole('button', {
+      name: 'Save changes',
+    })
+
+    const oversizedNumber = '12345678901234567890123456789012345'
+
+    await user.type(accountInput, oversizedNumber)
+
+    // Oversized identifiers must be rejected rather than saved
+    // as a different, truncated account number.
+    expect(save.disabled).toBe(true)
+
+    await user.click(save)
+
+    expect(onSave).not.toHaveBeenCalled()
+  })
+
+  it('normalizes supported separators and preserves leading zeros', async () => {
+    const user = userEvent.setup()
+    const onSave = renderEditor()
+
+    await user.click(
+      screen.getByRole('button', {
+        name: 'Change account number',
+      }),
+    )
+
+    const accountInput = screen.getByRole('textbox', {
+      name: /new account number/i,
+    })
+
+    const save = screen.getByRole('button', {
+      name: 'Save changes',
+    })
+
+    await user.type(accountInput, '0012-3456 7890')
+
+    expect(save.disabled).toBe(false)
+
+    await user.click(save)
 
     expect(onSave).toHaveBeenCalledWith({
       bankName: 'Seylan Bank',
       accountHolderName: 'Yara S',
-      accountNumber: '1234567890',
+      accountNumber: '001234567890',
     })
   })
 
@@ -198,7 +261,8 @@ describe('WP02 payout details security and editing', () => {
       }),
     )
 
-    // No changes were made after sanitization, so saving remains disabled.
+    // The sanitized name matches the saved value.
+    // No actual changes should be submitted.
     expect(onSave).not.toHaveBeenCalled()
   })
 
