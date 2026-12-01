@@ -56,7 +56,8 @@ export function SelectSlotPage() {
     return { year: Number(base.slice(0, 4)), month: Number(base.slice(5, 7)) - 1 }
   })
   const [slots, setSlots] = useState({ key: null, data: null, error: null })
-  const [selectedSlot, setSelectedSlot] = useState(null)
+  // The chosen time belongs to one availability request (listing, provider, date, duration) – PR #81 F5.
+  const [selection, setSelection] = useState({ key: null, slot: null })
   const [nextAvailable, setNextAvailable] = useState({ key: null, date: null })
 
   const providerId = listing?.providerId
@@ -66,7 +67,7 @@ export function SelectSlotPage() {
 
   const selectDate = useCallback(
     (dateKey) => {
-      setSelectedSlot(null)
+      setSelection({ key: null, slot: null })
       setMonth({ year: Number(dateKey.slice(0, 4)), month: Number(dateKey.slice(5, 7)) - 1 })
       setParams((current) => {
         const next = new URLSearchParams(current)
@@ -104,7 +105,8 @@ export function SelectSlotPage() {
     return () => controller.abort()
   }, [status, selectedDate, providerId, durationMinutes, minDate, maxDate, selectDate])
 
-  const slotsKey = selectedDate ? `${providerId}#${selectedDate}#${durationMinutes}` : null
+  const slotsKey =
+    status === 'ready' && selectedDate ? `${listingId}#${providerId}#${selectedDate}#${durationMinutes}` : null
 
   useEffect(() => {
     if (status !== 'ready' || !selectedDate) {
@@ -131,6 +133,17 @@ export function SelectSlotPage() {
       : { loading: Boolean(slotsKey), data: null, error: null }
 
   const emptyDay = !slotResult.loading && slotResult.data && slotResult.data.slots?.length === 0
+
+  // Valid only while it belongs to the current, successfully loaded availability and is still in it.
+  const selectedSlot =
+    selection.slot &&
+    selection.key === slotsKey &&
+    !slotResult.loading &&
+    !slotResult.error &&
+    (slotResult.data?.slots ?? []).some((s) => s.start === selection.slot.start)
+      ? selection.slot
+      : null
+  const chooseSlot = (slot) => setSelection({ key: slotsKey, slot })
 
   // The selected date has no free time: look for the next date that has.
   useEffect(() => {
@@ -167,7 +180,12 @@ export function SelectSlotPage() {
   }
 
   const continueToDetails = () => {
-    navigate(bookingFormPath(listingId, selectedSlot.start), { state: { slot: selectedSlot } })
+    if (!selectedSlot) {
+      return
+    }
+    navigate(bookingFormPath(listingId, selectedSlot.start), {
+      state: { slot: selectedSlot, context: { listingId, providerId, durationMinutes } },
+    })
   }
 
   const breadcrumbs = [
@@ -232,7 +250,7 @@ export function SelectSlotPage() {
               result={slotResult}
               searching={searching}
               selectedStart={selectedSlot?.start}
-              onSelect={setSelectedSlot}
+              onSelect={chooseSlot}
               nextAvailable={nextAvailable.key === slotsKey ? nextAvailable.date : null}
               onShowNext={() => selectDate(nextAvailable.date)}
             />

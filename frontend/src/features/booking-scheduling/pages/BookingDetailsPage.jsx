@@ -16,6 +16,7 @@ import {
   WITHDRAWABLE_STATUSES,
 } from '../config/bookingStatus'
 import { useBookingDetails } from '../hooks/useBookingDetails'
+import { paymentStateOf } from '../utils/paymentState'
 import { bookServicePath, CUSTOMER_BOOKINGS_PATH } from '../routes/bookingPaths'
 import {
   formatAddress,
@@ -31,18 +32,6 @@ import {
 import styles from '../booking.module.css'
 
 const S = BOOKING_STATUS
-
-const PAYMENT_LABEL = {
-  [S.PENDING_PROVIDER]: 'Not paid yet',
-  [S.AWAITING_PAYMENT]: 'Waiting for payment',
-  [S.CONFIRMED]: 'Paid',
-  [S.IN_PROGRESS]: 'Paid',
-  [S.COMPLETION_PENDING]: 'Paid',
-  [S.COMPLETED]: 'Paid',
-  [S.DISPUTED]: 'Paid – under review',
-  [S.REFUNDED]: 'Refunded',
-  [S.PARTIALLY_REFUNDED]: 'Partially refunded',
-}
 
 /** Status changes that happened, then the remaining normal steps greyed out. */
 function timelineOf(booking) {
@@ -194,6 +183,7 @@ export function BookingDetailsPage() {
   const withdrawable = WITHDRAWABLE_STATUSES.includes(booking.status)
   const cancellable = CANCELLABLE_PAID_STATUSES.includes(booking.status)
   const price = booking.price ?? {}
+  const payment = paymentStateOf(booking)
 
   const onCancelled = (result, { withdraw }) => {
     setCancelOpen(false)
@@ -313,9 +303,14 @@ export function BookingDetailsPage() {
               </div>
               <div className={styles.row}>
                 <dt>Status</dt>
-                <dd>{PAYMENT_LABEL[booking.status] ?? 'Not paid'}</dd>
+                <dd>{payment.label}</dd>
               </div>
             </dl>
+            {payment.note && (
+              <p className={styles.small} style={{ margin: '8px 0 0' }}>
+                {payment.note}
+              </p>
+            )}
           </section>
 
           <section className={styles.card} aria-labelledby="bk-actions-title">

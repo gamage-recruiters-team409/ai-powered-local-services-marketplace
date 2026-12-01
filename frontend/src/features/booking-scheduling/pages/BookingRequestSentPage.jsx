@@ -1,6 +1,6 @@
-import { Link, useParams } from 'react-router-dom'
+import { Link, useLocation, useParams } from 'react-router-dom'
 
-import { PageLoader } from '../../../shared/components/feedback'
+import { Alert, PageLoader } from '../../../shared/components/feedback'
 import { CustomerPage } from '../../../shared/layouts/customer'
 import { BookingStepper, EmptyBox, ServiceLine, StatusBadge } from '../components/BookingParts'
 import { BookingIcon } from '../components/BookingIcon'
@@ -12,23 +12,54 @@ import styles from '../booking.module.css'
 /** Step 3 – Booking Request Sent (S04). Always shows the booking as stored by the server. */
 export function BookingRequestSentPage() {
   const { bookingId } = useParams()
-  const { status, booking, provider } = useBookingDetails(bookingId)
+  const location = useLocation()
+  const { status, booking, provider, reload } = useBookingDetails(bookingId)
 
   if (status === 'loading') {
     return <PageLoader label="Loading your booking" />
   }
 
   if (status !== 'ready') {
+    // PR #81 R2: a 403/404 means the booking is not there for this customer; anything else is temporary.
+    const justSent = location.state?.booking?.id === bookingId ? location.state.booking : null
     return (
       <CustomerPage title="Booking request" breadcrumbs={[{ label: 'Home', to: '/' }, { label: 'My Bookings', to: CUSTOMER_BOOKINGS_PATH }]}>
         <div className={styles.card}>
-          <EmptyBox
-            icon="search"
-            title="Booking not found"
-            message="It may have been removed or you don't have access."
-            actionLabel="Back to My Bookings"
-            actionTo={CUSTOMER_BOOKINGS_PATH}
-          />
+          {status === 'notFound' ? (
+            <EmptyBox
+              icon="search"
+              title="Booking not found"
+              message="It may have been removed or you don't have access."
+              actionLabel="Back to My Bookings"
+              actionTo={CUSTOMER_BOOKINGS_PATH}
+            />
+          ) : (
+            <>
+              {justSent && (
+                <div style={{ marginBottom: 16 }}>
+                  <Alert variant="success" title="Your booking request was sent">
+                    Reference <strong>{justSent.ref}</strong>. Please don&apos;t send it again.
+                  </Alert>
+                </div>
+              )}
+              <EmptyBox
+                icon="warning"
+                title="The booking details could not be loaded"
+                message={
+                  justSent
+                    ? 'Please check your connection and try again. You can also find it in My Bookings.'
+                    : 'Please check your connection and try again.'
+                }
+                actionLabel="Try again"
+                onAction={reload}
+              />
+              <p className={styles.small} style={{ textAlign: 'center', margin: '12px 0 0' }}>
+                <Link to={CUSTOMER_BOOKINGS_PATH} className={styles.linkButton}>
+                  Go to My Bookings
+                </Link>
+              </p>
+            </>
+          )}
         </div>
       </CustomerPage>
     )

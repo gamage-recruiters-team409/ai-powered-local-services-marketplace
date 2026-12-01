@@ -1,7 +1,11 @@
 import { render } from '@testing-library/react'
 import { createMemoryRouter, RouterProvider } from 'react-router-dom'
 
+import { AuthContext } from '../../auth/context/authContextValue'
 import { ToastProvider } from '../../../shared/components/feedback'
+
+/** The signed-in customer used by the booking pages in tests. */
+export const CUSTOMER = Object.freeze({ id: 'c1', role: 'CUSTOMER', name: 'Nimal Perera' })
 
 // Native <dialog> support for jsdom (the shared Modal uses showModal / close).
 if (typeof HTMLDialogElement !== 'undefined') {
@@ -17,16 +21,21 @@ if (typeof HTMLDialogElement !== 'undefined') {
   }
 }
 
-/** Renders {@code routes} at {@code path} with the toast provider; returns the router to inspect navigation. */
-export function renderRoutes(routes, path) {
+/**
+ * Renders {@code routes} at {@code path} with the toast provider and a signed-in customer ({@code user}, default
+ * {@link CUSTOMER}; pass null for nobody); returns the router to inspect navigation.
+ */
+export function renderRoutes(routes, path, { user = CUSTOMER, state } = {}) {
   const router = createMemoryRouter(
     [...routes, { path: '*', element: <p>Other page</p> }],
-    { initialEntries: [path] },
+    { initialEntries: [state ? { pathname: path.split('?')[0], search: path.includes('?') ? `?${path.split('?')[1]}` : '', state } : path] },
   )
   render(
-    <ToastProvider>
-      <RouterProvider router={router} />
-    </ToastProvider>,
+    <AuthContext.Provider value={user ? { user, isAuthenticated: true } : { user: null, isAuthenticated: false }}>
+      <ToastProvider>
+        <RouterProvider router={router} />
+      </ToastProvider>
+    </AuthContext.Provider>,
   )
   return router
 }

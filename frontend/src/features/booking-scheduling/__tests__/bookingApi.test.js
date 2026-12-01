@@ -56,13 +56,13 @@ describe('bookingApi', () => {
     expect(await getProviderSummary('p2')).toBeNull()
   })
 
-  it('flattens and sorts districts from all provinces; an error gives an empty list', async () => {
+  it('flattens and sorts districts from all provinces; a failure is thrown so the form can offer a retry', async () => {
     const get = vi.spyOn(apiClient, 'get').mockResolvedValueOnce({
       data: { provinces: [{ districts: ['Kandy', 'Colombo'] }, { districts: ['Galle', 'Colombo'] }] },
     })
     expect(await getDistricts()).toEqual(['Colombo', 'Galle', 'Kandy'])
     get.mockRejectedValueOnce(new Error('down'))
-    expect(await getDistricts()).toEqual([])
+    await expect(getDistricts()).rejects.toThrow('down')
   })
 
   it('reads the backend error code from "error" and the text from "message"', () => {

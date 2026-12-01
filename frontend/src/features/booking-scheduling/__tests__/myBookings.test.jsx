@@ -141,6 +141,37 @@ describe('My Bookings', () => {
     expect(await within(list).findByText('Cancelled')).toBeTruthy()
     expect(within(list).queryByRole('button', { name: 'Withdraw' })).toBeNull()
   })
+
+  it('goes back to the last existing page after withdrawing the only booking on a later page (R1)', async () => {
+    api.listCustomerBookings.mockImplementation(async ({ page: index }) => {
+      if (api.cancelBooking.mock.calls.length === 0) {
+        return { ...page([item({ id: index === 1 ? 'b11' : 'b1', status: 'PENDING_PROVIDER' })], 2), page: index }
+      }
+      // After the withdrawal the pending tab has only one page left.
+      return index === 1
+        ? { content: [], page: 1, size: 10, totalElements: 10, totalPages: 1 }
+        : { ...page([item({ id: 'b1', status: 'PENDING_PROVIDER' })], 1), page: 0 }
+    })
+    api.getCancellationPreview.mockResolvedValue({ ...WITHDRAW_PREVIEW, bookingId: 'b11', cancellationsInWindow: 0 })
+    api.cancelBooking.mockResolvedValue({ bookingId: 'b11', status: 'CANCELLED_BY_CUSTOMER' })
+
+    const router = renderRoutes(BOOKING_ACCOUNT_ROUTES, '/customer/bookings?tab=pending&page=2')
+    fireEvent.click(await screen.findByRole('button', { name: 'Withdraw' }))
+    const dialog = within(document.querySelector('dialog'))
+    fireEvent.change(await dialog.findByLabelText(/^Reason/), { target: { value: 'CHANGE_OF_PLANS' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Withdraw', exact: true }))
+
+    await waitFor(() => expect(router.state.location.search).toBe('?tab=pending'))
+    // The page-1 request starts after the URL change has rendered, so wait for it too.
+    await waitFor(() =>
+      expect(api.listCustomerBookings).toHaveBeenLastCalledWith(
+        { statuses: ['PENDING_PROVIDER', 'AWAITING_PAYMENT'], page: 0, size: 10 },
+        expect.anything(),
+      ),
+    )
+    expect(await screen.findByRole('list', { name: 'Bookings' })).toBeTruthy()
+    expect(screen.queryByText('No pending requests')).toBeNull()
+  })
 })
 
 describe('Booking Details', () => {
@@ -223,6 +254,25 @@ describe('Booking Details', () => {
     expect(screen.getByRole('link', { name: 'Book again' }).getAttribute('href')).toBe('/customer/book/l1')
     expect(screen.getByText('Emergency')).toBeTruthy()
     expect(screen.queryByText('Service in progress')).toBeNull()
+    expect(screen.getByText('Not paid – no charge')).toBeTruthy()
+  })
+
+  it('does not say "Not paid" for a booking cancelled after payment (F4)', async () => {
+    api.getBooking.mockResolvedValue({
+      ...base,
+      status: 'CANCELLED_BY_CUSTOMER',
+      timeline: [
+        ...base.timeline,
+        { fromStatus: 'AWAITING_PAYMENT', toStatus: 'CONFIRMED', changedAt: '2026-11-28T06:00:00Z' },
+        { fromStatus: 'CONFIRMED', toStatus: 'CANCELLED_BY_CUSTOMER', changedAt: '2026-11-29T06:00:00Z', reason: 'Change of plans' },
+      ],
+    })
+
+    renderRoutes(BOOKING_ACCOUNT_ROUTES, '/customer/bookings/b3')
+
+    expect(await screen.findByText('Paid – refund being processed')).toBeTruthy()
+    expect(screen.getByText(/shown in Payments once it is processed/)).toBeTruthy()
+    expect(screen.queryByText(/^Not paid/)).toBeNull()
   })
 
   it('shows "Booking not found" for a booking of someone else', async () => {

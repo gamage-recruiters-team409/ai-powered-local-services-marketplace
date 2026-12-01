@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useContext, useEffect, useMemo, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 
+import { AuthContext } from '../../auth/context/authContextValue'
 import { Alert, PageLoader } from '../../../shared/components/feedback'
 import { Button, Checkbox, Input, Select, Textarea } from '../../../shared/components/forms'
 import { CustomerPage } from '../../../shared/layouts/customer'
@@ -18,39 +19,25 @@ import {
   parseBookingError,
 } from '../services/bookingApi'
 import { bookingRequestSentPath, bookServicePath, CUSTOMER_BOOKINGS_PATH } from '../routes/bookingPaths'
+import { clearDraft, clearOtherCustomersDrafts, installDraftCleanup, readDraft, writeDraft } from '../utils/bookingDraft'
 import { dateKeyOf, formatDay, formatTimeRange } from '../utils/format'
 import styles from '../booking.module.css'
 
 const EMPTY_FORM = { savedAddressId: '', line1: '', line2: '', city: '', district: '', postalCode: '', notes: '' }
 
-function draftKey(listingId) {
-  return `wp05.bookingDraft.${listingId}`
-}
-
-/** The form survives "Change" and a taken slot (kept for this browser tab only). */
-function readDraft(listingId) {
-  try {
-    const raw = window.sessionStorage.getItem(draftKey(listingId))
-    return raw ? { ...EMPTY_FORM, ...JSON.parse(raw) } : null
-  } catch {
+/** Only the known text fields of a stored draft are used. */
+function draftForm(customerId, listingId) {
+  const saved = readDraft(customerId, listingId)
+  if (!saved) {
     return null
   }
-}
-
-function writeDraft(listingId, form) {
-  try {
-    window.sessionStorage.setItem(draftKey(listingId), JSON.stringify(form))
-  } catch {
-    // storage full or blocked: the form still works, it is only not kept
-  }
-}
-
-function clearDraft(listingId) {
-  try {
-    window.sessionStorage.removeItem(draftKey(listingId))
-  } catch {
-    // ignore
-  }
+  const form = { ...EMPTY_FORM }
+  Object.keys(EMPTY_FORM).forEach((field) => {
+    if (typeof saved[field] === 'string') {
+      form[field] = saved[field]
+    }
+  })
+  return form
 }
 
 function validate(form) {
@@ -83,11 +70,28 @@ function outsideServiceArea(listing, district) {
   return areas.length > 0 && !areas.includes(district.trim().toLowerCase())
 }
 
+/**
+ * True only when the slot handed over by Select Slot was picked for this same listing, provider and duration
+ * (PR #81 F5). Anything else – a stale or foreign slot, or no hand-over at all – is loaded again from the server.
+ */
+function trustedStateSlot(listing, slotStart, navState) {
+  const slot = navState?.slot
+  const context = navState?.context
+  if (!listing || !slot || slot.start !== slotStart || !context) {
+    return null
+  }
+  const sameContext =
+    context.listingId === listing.id &&
+    context.providerId === listing.providerId &&
+    Number(context.durationMinutes) === Number(listing.durationMin)
+  return sameContext ? slot : null
+}
+
 /** Loads the chosen slot again from the server so a refreshed or shared link still shows real times. */
-function useChosenSlot(listing, slotStart, stateSlot) {
+function useChosenSlot(listing, slotStart, navState) {
   const [result, setResult] = useState({ key: null, slot: null, error: null })
-  const fromState = stateSlot && stateSlot.start === slotStart ? stateSlot : null
-  const key = listing && slotStart ? `${listing.id}#${slotStart}` : null
+  const fromState = trustedStateSlot(listing, slotStart, navState)
+  const key = listing && slotStart ? `${listing.id}#${listing.providerId}#${listing.durationMin}#${slotStart}` : null
 
   useEffect(() => {
     if (!key || fromState) {
@@ -99,11 +103,12 @@ function useChosenSlot(listing, slotStart, stateSlot) {
       controller.signal,
     )
       .then((data) => {
+        if (controller.signal.aborted) return
         const slot = (data?.slots ?? []).find((s) => s.start === slotStart) ?? null
         setResult({ key, slot, error: null })
       })
       .catch((error) => {
-        if (!isRequestCancelled(error)) {
+        if (!controller.signal.aborted && !isRequestCancelled(error)) {
           setResult({ key, slot: null, error: parseBookingError(error) })
         }
       })
@@ -119,45 +124,95 @@ function useChosenSlot(listing, slotStart, stateSlot) {
   return result.key === key ? { loading: false, slot: result.slot, error: result.error } : { loading: true, slot: null }
 }
 
-/** Step 2 – Booking Form (S02): service address, notes, cancellation policy, then send the request. */
-export function BookingFormPage() {
-  const { listingId } = useParams()
-  const [params] = useSearchParams()
-  const location = useLocation()
-  const navigate = useNavigate()
-  const slotStart = params.get('slot')
-  const { status, listing, provider } = useBookableListing(listingId)
-  const chosen = useChosenSlot(status === 'ready' ? listing : null, slotStart, location.state?.slot)
-
-  const [form, setForm] = useState(() => readDraft(listingId) ?? EMPTY_FORM)
-  const [errors, setErrors] = useState({})
-  const [agreed, setAgreed] = useState(false)
-  const [agreeError, setAgreeError] = useState(false)
+/** Saved addresses (optional – a failure just hides the picker) and districts (required – with a retry). */
+function useAddressOptions() {
   const [savedAddresses, setSavedAddresses] = useState([])
-  const [districts, setDistricts] = useState([])
-  const [submitting, setSubmitting] = useState(false)
-  const [submitError, setSubmitError] = useState(null)
+  const [districtAttempt, setDistrictAttempt] = useState(0)
+  const [districtResult, setDistrictResult] = useState({ attempt: -1, list: [], failed: false })
 
   useEffect(() => {
     const controller = new AbortController()
-    Promise.all([getSavedAddresses(controller.signal), getDistricts(controller.signal)])
-      .then(([addresses, districtList]) => {
-        setSavedAddresses(addresses)
-        setDistricts(districtList)
-        const preferred = addresses.find((a) => a.isDefault) ?? addresses[0]
-        setForm((current) =>
-          preferred && !current.line1 && !current.savedAddressId ? { ...current, ...fromSavedAddress(preferred) } : current,
-        )
+    getSavedAddresses(controller.signal)
+      .then((addresses) => {
+        if (!controller.signal.aborted) setSavedAddresses(addresses)
       })
       .catch(() => {
-        // both helpers already return [] on failure; only an abort reaches here
+        // getSavedAddresses already returns [] on failure; only an abort reaches here
       })
     return () => controller.abort()
   }, [])
 
   useEffect(() => {
-    writeDraft(listingId, form)
-  }, [listingId, form])
+    const controller = new AbortController()
+    getDistricts(controller.signal)
+      .then((list) => {
+        if (!controller.signal.aborted) setDistrictResult({ attempt: districtAttempt, list, failed: false })
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted && !isRequestCancelled(error)) {
+          setDistrictResult({ attempt: districtAttempt, list: [], failed: true })
+        }
+      })
+    return () => controller.abort()
+  }, [districtAttempt])
+
+  const loading = districtResult.attempt !== districtAttempt
+  // While retrying, keep the last successful list (if any) so the field does not flicker empty.
+  return {
+    savedAddresses,
+    districts: districtResult.list,
+    districtsStatus: loading ? 'loading' : districtResult.failed ? 'error' : 'ready',
+    retryDistricts: () => setDistrictAttempt((n) => n + 1),
+  }
+}
+
+/**
+ * Step 2 – Booking Form (S02): service address, notes, cancellation policy, then send the request.
+ * The form is remounted per customer and listing ({@code key}), so a draft can never move to another customer or
+ * listing (PR #81 F1).
+ */
+export function BookingFormPage() {
+  const { listingId } = useParams()
+  const auth = useContext(AuthContext)
+  const customerId = auth?.user?.id ?? null
+
+  useEffect(() => {
+    installDraftCleanup()
+    clearOtherCustomersDrafts(customerId)
+  }, [customerId])
+
+  return <BookingForm key={`${customerId ?? 'none'}#${listingId}`} customerId={customerId} listingId={listingId} />
+}
+
+function BookingForm({ customerId, listingId }) {
+  const [params] = useSearchParams()
+  const location = useLocation()
+  const navigate = useNavigate()
+  const slotStart = params.get('slot')
+  const { status, listing, provider } = useBookableListing(listingId)
+  const chosen = useChosenSlot(status === 'ready' ? listing : null, slotStart, location.state)
+  const { savedAddresses, districts, districtsStatus, retryDistricts } = useAddressOptions()
+
+  const [form, setForm] = useState(() => draftForm(customerId, listingId) ?? EMPTY_FORM)
+  const [errors, setErrors] = useState({})
+  const [agreed, setAgreed] = useState(false)
+  const [agreeError, setAgreeError] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [submitError, setSubmitError] = useState(null)
+  const [prefilled, setPrefilled] = useState(false)
+
+  // Fill the default saved address once, only when the customer has not typed or restored an address.
+  if (!prefilled && savedAddresses.length > 0) {
+    setPrefilled(true)
+    const preferred = savedAddresses.find((a) => a.isDefault) ?? savedAddresses[0]
+    if (preferred && !form.line1 && !form.savedAddressId) {
+      setForm((current) => ({ ...current, ...fromSavedAddress(preferred) }))
+    }
+  }
+
+  useEffect(() => {
+    writeDraft(customerId, listingId, form)
+  }, [customerId, listingId, form])
 
   const districtOptions = useMemo(() => {
     const list = form.district && !districts.includes(form.district) ? [form.district, ...districts] : districts
@@ -207,7 +262,7 @@ export function BookingFormPage() {
         },
         notes: form.notes,
       })
-      clearDraft(listingId)
+      clearDraft(customerId, listingId)
       navigate(bookingRequestSentPath(booking.id), { replace: true, state: { booking, provider, listing } })
     } catch (error) {
       setSubmitting(false)
@@ -333,11 +388,12 @@ export function BookingFormPage() {
                 <Select
                   label="District"
                   required
-                  placeholder="Choose your district"
+                  placeholder={districtsStatus === 'loading' ? 'Loading districts…' : 'Choose your district'}
                   value={form.district}
                   onChange={update('district')}
                   options={districtOptions}
                   error={errors.district}
+                  disabled={districtsStatus === 'loading' && districtOptions.length === 0}
                 />
                 <Input
                   label="Postal code"
@@ -348,6 +404,17 @@ export function BookingFormPage() {
                   onChange={update('postalCode')}
                 />
               </div>
+              {districtsStatus === 'error' && (
+                <div style={{ marginTop: 16 }}>
+                  <Alert
+                    variant="error"
+                    title="The district list could not be loaded"
+                    action={{ label: 'Try again', onClick: retryDistricts }}
+                  >
+                    Your details are kept. Please try again to choose your district.
+                  </Alert>
+                </div>
+              )}
               <p className={styles.hint}>
                 <BookingIcon name="lock" size={16} />
                 <span>The provider sees only your city until the booking is confirmed.</span>

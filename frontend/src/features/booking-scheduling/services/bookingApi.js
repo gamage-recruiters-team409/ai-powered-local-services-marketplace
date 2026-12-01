@@ -109,20 +109,16 @@ export async function getSavedAddresses(signal) {
   }
 }
 
-/** Sri Lankan districts, flat and sorted. Empty list when they cannot be loaded. */
+/**
+ * Sri Lankan districts, flat and sorted. A failed request is thrown (not turned into an empty list), so the
+ * booking form can show a retry for its required District field instead of an unusable empty dropdown.
+ */
 export async function getDistricts(signal) {
-  try {
-    const { data } = await apiClient.get('/locations/districts', { signal })
-    const provinces = Array.isArray(data?.provinces) ? data.provinces : []
-    return [...new Set(provinces.flatMap((p) => (Array.isArray(p?.districts) ? p.districts : [])))]
-      .filter(Boolean)
-      .sort((a, b) => a.localeCompare(b))
-  } catch (error) {
-    if (isRequestCancelled(error)) {
-      throw error
-    }
-    return []
-  }
+  const { data } = await apiClient.get('/locations/districts', { signal })
+  const provinces = Array.isArray(data?.provinces) ? data.provinces : []
+  return [...new Set(provinces.flatMap((p) => (Array.isArray(p?.districts) ? p.districts : [])))]
+    .filter(Boolean)
+    .sort((a, b) => a.localeCompare(b))
 }
 
 export function isRequestCancelled(error) {

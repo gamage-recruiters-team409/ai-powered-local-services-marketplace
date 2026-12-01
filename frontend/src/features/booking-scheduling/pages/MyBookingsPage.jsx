@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 
 import { Alert, Skeleton, useToast } from '../../../shared/components/feedback'
@@ -140,12 +140,26 @@ export function MyBookingsPage() {
   const bookings = result.data?.content ?? []
   const totalPages = result.data?.totalPages ?? 0
 
-  const go = (nextTab, nextPage = 1) => {
-    const next = new URLSearchParams()
-    if (nextTab !== 'all') next.set('tab', nextTab)
-    if (nextPage > 1) next.set('page', String(nextPage))
-    setParams(next)
-  }
+  const go = useCallback(
+    (nextTab, nextPage = 1, options) => {
+      const next = new URLSearchParams()
+      if (nextTab !== 'all') next.set('tab', nextTab)
+      if (nextPage > 1) next.set('page', String(nextPage))
+      setParams(next, options)
+    },
+    [setParams],
+  )
+
+  // PR #81 R1: after a withdrawal (or any change) the page may no longer exist – go to the last page that does.
+  const loadedPages = !loading && !result.error && result.data ? totalPages : null
+  useEffect(() => {
+    if (loadedPages === null || page <= 1) return
+    const lastPage = Math.max(loadedPages, 1)
+    if (page > lastPage) {
+      go(tab.id, lastPage, { replace: true })
+    }
+  }, [loadedPages, page, tab.id, go])
+  const busy = loading || (loadedPages !== null && page > Math.max(loadedPages, 1))
 
   const onWithdrawn = () => {
     setWithdrawing(null)
@@ -183,7 +197,7 @@ export function MyBookingsPage() {
           ))}
         </div>
 
-        {loading && (
+        {busy && (
           <div className={styles.card} aria-busy="true" aria-label="Loading bookings">
             {[0, 1].map((i) => (
               <div key={i} className={styles.service} style={{ marginBottom: i === 0 ? 20 : 0 }}>
@@ -197,7 +211,7 @@ export function MyBookingsPage() {
           </div>
         )}
 
-        {!loading && result.error && (
+        {!busy && result.error && (
           <Alert
             variant="error"
             title="Your bookings could not be loaded"
@@ -207,13 +221,13 @@ export function MyBookingsPage() {
           </Alert>
         )}
 
-        {!loading && !result.error && bookings.length === 0 && (
+        {!busy && !result.error && bookings.length === 0 && (
           <div className={styles.card}>
             <EmptyBox icon="inbox" title={empty.title} message={empty.message} actionLabel="Find services" actionTo="/search" />
           </div>
         )}
 
-        {!loading && bookings.length > 0 && (
+        {!busy && bookings.length > 0 && (
           <ul className={styles.list} aria-label="Bookings">
             {bookings.map((booking) => (
               <BookingRow
@@ -226,7 +240,7 @@ export function MyBookingsPage() {
           </ul>
         )}
 
-        {!loading && totalPages > 1 && (
+        {!busy && totalPages > 1 && (
           <div className={styles.pagination}>
             <Pagination currentPage={page} totalPages={totalPages} onPageChange={(p) => go(tab.id, p)} />
           </div>

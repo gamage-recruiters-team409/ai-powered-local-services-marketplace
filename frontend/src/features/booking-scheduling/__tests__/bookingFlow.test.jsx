@@ -38,6 +38,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers()
+  window.sessionStorage.clear()
 })
 
 describe('Select Slot (step 1)', () => {
@@ -49,7 +50,8 @@ describe('Select Slot (step 1)', () => {
     const router = renderRoutes(BOOKING_PAGE_ROUTES, '/customer/book/l1')
 
     expect(await screen.findByRole('heading', { name: 'Choose a date & time' })).toBeTruthy()
-    expect(await screen.findByRole('button', { name: '9:00 AM' })).toBeTruthy()
+    // Two availability look-ups run one after another (30 Nov is empty), so allow more time on a busy machine.
+    expect(await screen.findByRole('button', { name: '9:00 AM' }, { timeout: 5000 })).toBeTruthy()
     expect(router.state.location.search).toBe('?date=2026-12-01')
     expect(screen.getByText('Morning')).toBeTruthy()
     expect(screen.getByText('Afternoon')).toBeTruthy()
@@ -200,7 +202,9 @@ describe('Booking Form (step 2)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Choose another time' }))
     await waitFor(() => expect(router.state.location.pathname).toBe('/customer/book/l1'))
     expect(router.state.location.search).toBe('?date=2026-12-01')
-    expect(JSON.parse(window.sessionStorage.getItem('wp05.bookingDraft.l1')).line1).toBe('12, Flower Road')
+    const saved = JSON.parse(window.sessionStorage.getItem('wp05.bookingDraft.v2.c1.l1'))
+    expect(saved).toMatchObject({ customerId: 'c1', listingId: 'l1' })
+    expect(saved.form.line1).toBe('12, Flower Road')
   })
 
   it('explains the pending-request limit for a restricted customer', async () => {
