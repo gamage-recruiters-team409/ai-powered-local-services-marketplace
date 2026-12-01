@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.bson.Document;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -52,10 +53,22 @@ class ProviderProfileModerationMongoIntegrationTest {
     @BeforeAll
     void connectToLocalTestMongoDB() {
 
-        String uri = System.getProperty(
-                "wp02.moderation.test.mongo-uri",
-                "mongodb://127.0.0.1:27018/?directConnection=true"
+        // Real MongoDB tests must be explicitly enabled.
+        // Normal Maven regression must not require local MongoDB.
+        Assumptions.assumeTrue(
+                Boolean.getBoolean("wp02.moderation.test.enabled"),
+                "Real MongoDB moderation tests require explicit opt-in"
         );
+
+        // The enabled test must receive an explicit local connection URI.
+        String uri = System.getProperty("wp02.moderation.test.mongo-uri");
+
+        if (uri == null || uri.isBlank()) {
+            throw new IllegalArgumentException(
+                    "Set -Dwp02.moderation.test.mongo-uri to a local "
+                            + "MongoDB connection when enabling these tests"
+            );
+        }
 
         /*
          * Safety guard: only a local, single-host MongoDB instance
