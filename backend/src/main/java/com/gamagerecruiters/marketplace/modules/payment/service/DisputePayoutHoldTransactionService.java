@@ -260,7 +260,7 @@ public class DisputePayoutHoldTransactionService {
         }
 
         EarningsBalanceCalculator.EarningsBalance balance =
-                balanceCalculator.calculate(entries);
+                balanceCalculator.calculateForPayment(entries);
 
         BigDecimal pending = balance.pending();
         BigDecimal available = balance.available();

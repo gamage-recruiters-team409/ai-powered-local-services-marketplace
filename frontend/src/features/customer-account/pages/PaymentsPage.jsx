@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { CustomerPage } from '../../../shared/layouts/customer/CustomerPage';
 import { getMyPayments } from '../services/paymentsApi';
 import { getPaymentStatusInfo } from '../config/paymentStatus';
@@ -6,8 +7,6 @@ import { getRefundStatusInfo } from '../config/refundStatus';
 import { StatusBadge } from '../components/StatusBadge';
 import { Pagination } from '../components/Pagination';
 import { EmptyState } from '../components/EmptyState';
-import { ReceiptModal } from '../components/ReceiptModal';
-import { RefundDetailsModal } from '../components/RefundDetailsModal';
 import styles from '../customerAccount.module.css';
 
 function formatDate(isoString) {
@@ -38,9 +37,6 @@ function formatBookingId(bookingId) {
   return `#BK-${bookingId.slice(-4).toUpperCase()}`;
 }
 
-const RECEIPT_ELIGIBLE = ['CAPTURED', 'RELEASED', 'PARTIALLY_REFUNDED', 'REFUNDED'];
-const REFUND_ELIGIBLE = ['REFUND_PENDING', 'PARTIALLY_REFUNDED', 'REFUNDED'];
-
 export function PaymentsPage() {
   const [page, setPage] = useState(0);
   const pageSize = 10;
@@ -49,11 +45,6 @@ export function PaymentsPage() {
     data: null,
     error: null,
   });
-  const [activeModal, setActiveModal] = useState(null);
-
-  const handleCloseModal = useCallback(() => {
-    setActiveModal(null);
-  }, []);
 
   const loading = result.key !== page;
   const payments = result.data?.content || [];
@@ -110,9 +101,9 @@ export function PaymentsPage() {
             {refundReference}
           </div>
         )}
-        {status === 'REFUND_PENDING' && (
+        {status === 'REFUND_PENDING' && refundedAmount > 0 && (
           <div style={{ fontSize: '12px', color: '#64748b', marginTop: '4px' }}>
-            Requested {formatAmount(refundedAmount)} {curr}
+            Refunded so far {formatAmount(refundedAmount)} {curr}
           </div>
         )}
         {status === 'PARTIALLY_REFUNDED' && (
@@ -131,42 +122,20 @@ export function PaymentsPage() {
           </div>
         )}
         <div>
-          {(REFUND_ELIGIBLE.includes(status) || refundedAmount > 0) ? (
-            <button
-              type="button"
+          {p.paymentId && (
+            <Link
+              to={`/customer/account/payments/${encodeURIComponent(p.paymentId)}/refunds`}
               data-testid="Link_ViewRefundDetails"
-              onClick={() => setActiveModal({ type: 'refunds', paymentId: p.paymentId })}
               style={{
-                background: 'none',
-                border: 'none',
-                padding: 0,
-                color: '#2563eb',
+                display: 'inline-block',
+                color: '#0f766e',
                 fontSize: '12px',
-                cursor: 'pointer',
-                marginTop: '2px',
-                textDecoration: 'underline',
-              }}
-            >
-              View refund details &gt;
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled
-              data-testid="Link_ViewRefundDetails"
-              title="Not available yet"
-              style={{
-                background: 'none',
-                border: 'none',
-                padding: 0,
-                color: '#94a3b8',
-                fontSize: '12px',
-                cursor: 'not-allowed',
+                fontWeight: 500,
                 marginTop: '2px',
               }}
             >
               View refund details &gt;
-            </button>
+            </Link>
           )}
         </div>
       </div>
@@ -242,31 +211,26 @@ export function PaymentsPage() {
                             {p.receiptReference || '—'}
                           </div>
                           <div>
-                            {RECEIPT_ELIGIBLE.includes(p.status) ? (
-                              <button
-                                type="button"
+                            {p.receiptReference && p.paymentId ? (
+                              <Link
+                                to={`/customer/account/payments/${encodeURIComponent(p.paymentId)}/receipt`}
                                 data-testid="Link_ViewReceipt"
-                                onClick={() => setActiveModal({ type: 'receipt', paymentId: p.paymentId })}
                                 style={{
-                                  background: 'none',
-                                  border: 'none',
-                                  padding: 0,
-                                  color: '#2563eb',
+                                  display: 'inline-block',
+                                  color: '#0f766e',
                                   fontSize: '13px',
                                   fontWeight: 500,
-                                  cursor: 'pointer',
                                   marginTop: '2px',
-                                  textDecoration: 'underline',
                                 }}
                               >
                                 View receipt
-                              </button>
+                              </Link>
                             ) : (
                               <button
                                 type="button"
                                 disabled
                                 data-testid="Link_ViewReceipt"
-                                title="Not available yet"
+                                title="Receipt unavailable"
                                 style={{
                                   background: 'none',
                                   border: 'none',
@@ -303,17 +267,6 @@ export function PaymentsPage() {
           </div>
         )}
       </div>
-
-      <ReceiptModal
-        isOpen={activeModal?.type === 'receipt'}
-        paymentId={activeModal?.type === 'receipt' ? activeModal.paymentId : null}
-        onClose={handleCloseModal}
-      />
-      <RefundDetailsModal
-        isOpen={activeModal?.type === 'refunds'}
-        paymentId={activeModal?.type === 'refunds' ? activeModal.paymentId : null}
-        onClose={handleCloseModal}
-      />
     </CustomerPage>
   );
 }

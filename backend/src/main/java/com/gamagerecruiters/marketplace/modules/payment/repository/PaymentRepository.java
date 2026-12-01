@@ -142,4 +142,114 @@ public interface PaymentRepository extends MongoRepository<Payment, String> {
     List<Document> findCheckoutExpiryCandidatesAfter(
             Object lastPaymentId,
             Pageable pageable);
+
+    /**
+     * Finds captured payments requiring initial earnings recognition.
+     * Booking completion must be independently verified before recognition.
+     */
+    @Query(
+            value = """
+                    {
+                        'status': {
+                            '$in': ['CAPTURED', 'PARTIALLY_REFUNDED']
+                        },
+                        'paidAt': { '$ne': null },
+                        'checkoutReservationToken': null,
+                        'refundReservationToken': null,
+                        'earningsRecognitionWriteToken': null
+                    }
+                    """,
+            fields = "{ '_id': 1 }",
+            sort = "{ '_id': 1 }")
+    List<Document> findEarningsRecognitionCandidates(Pageable pageable);
+
+    /**
+     * Continues the earnings recognition scan using a stable BSON cursor.
+     */
+    @Query(
+            value = """
+                    {
+                        '$expr': {
+                            '$gt': [
+                                '$_id',
+                                { '$literal': ?0 }
+                            ]
+                        },
+                        'status': {
+                            '$in': ['CAPTURED', 'PARTIALLY_REFUNDED']
+                        },
+                        'paidAt': { '$ne': null },
+                        'checkoutReservationToken': null,
+                        'refundReservationToken': null,
+                        'earningsRecognitionWriteToken': null
+                    }
+                    """,
+            fields = "{ '_id': 1 }",
+            sort = "{ '_id': 1 }")
+    List<Document> findEarningsRecognitionCandidatesAfter(
+            Object lastPaymentId,
+            Pageable pageable);
+
+    /**
+     * Finds recognized payments awaiting earnings release.
+     */
+    @Query(
+            value = """
+                    {
+                        'status': {
+                            '$in': [
+                                'CAPTURED',
+                                'PARTIALLY_REFUNDED',
+                                'RELEASED'
+                            ]
+                        },
+                        'currency': 'LKR',
+                        'paidAt': { '$ne': null },
+                        'checkoutReservationToken': null,
+                        'refundReservationToken': null,
+                        'earningsRecognitionWriteToken': {
+                            '$ne': null
+                        },
+                        'earningsReleaseWriteToken': null
+                    }
+                    """,
+            fields = "{ '_id': 1 }",
+            sort = "{ '_id': 1 }")
+    List<Document> findEarningsReleaseCandidates(
+            Pageable pageable);
+
+    /**
+     * Continues the release scan using the original BSON ID.
+     */
+    @Query(
+            value = """
+                    {
+                        '$expr': {
+                            '$gt': [
+                                '$_id',
+                                { '$literal': ?0 }
+                            ]
+                        },
+                        'status': {
+                            '$in': [
+                                'CAPTURED',
+                                'PARTIALLY_REFUNDED',
+                                'RELEASED'
+                            ]
+                        },
+                        'currency': 'LKR',
+                        'paidAt': { '$ne': null },
+                        'checkoutReservationToken': null,
+                        'refundReservationToken': null,
+                        'earningsRecognitionWriteToken': {
+                            '$ne': null
+                        },
+                        'earningsReleaseWriteToken': null
+                    }
+                    """,
+            fields = "{ '_id': 1 }",
+            sort = "{ '_id': 1 }")
+    List<Document> findEarningsReleaseCandidatesAfter(
+            Object lastPaymentId,
+            Pageable pageable);
 }

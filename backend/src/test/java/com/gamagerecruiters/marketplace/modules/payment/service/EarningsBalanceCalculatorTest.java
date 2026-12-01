@@ -254,6 +254,173 @@ class EarningsBalanceCalculatorTest {
                 () -> calculator.calculate(List.of(first, second)));
     }
 
+    @Test
+    void penaltyAssessmentIncreasesOutstandingLiability() {
+        EarningsBalance balance = calculator.calculate(List.of(
+                event("e1", EarningsLedgerEventType.PENALTY_ASSESSED, "3000")));
+
+        assertBalance(balance, "0", "0", "0", "0");
+        assertEquals(0, balance.outstandingPenalty()
+                .compareTo(new BigDecimal("3000")));
+    }
+
+    @Test
+    void fullPenaltyRecoveryReducesAvailableAndOutstandingBalances() {
+        EarningsBalance balance = calculator.calculate(List.of(
+                event("e1", EarningsLedgerEventType.PENALTY_ASSESSED, "3000"),
+                event("e2", EarningsLedgerEventType.EARNING_PENDING, "5000"),
+                event("e3", EarningsLedgerEventType.EARNING_AVAILABLE, "5000"),
+                event("e4", EarningsLedgerEventType.PENALTY_RECOVERED, "3000")));
+
+        assertBalance(balance, "0", "2000", "0", "0");
+        assertEquals(0, balance.outstandingPenalty().signum());
+    }
+
+    @Test
+    void partialPenaltyRecoveryPreservesOutstandingDebt() {
+        EarningsBalance balance = calculator.calculate(List.of(
+                event("e1", EarningsLedgerEventType.PENALTY_ASSESSED, "3000"),
+                event("e2", EarningsLedgerEventType.EARNING_PENDING, "1000"),
+                event("e3", EarningsLedgerEventType.EARNING_AVAILABLE, "1000"),
+                event("e4", EarningsLedgerEventType.PENALTY_RECOVERED, "1000")));
+
+        assertBalance(balance, "0", "0", "0", "0");
+        assertEquals(0, balance.outstandingPenalty()
+                .compareTo(new BigDecimal("2000")));
+    }
+
+    @Test
+    void rejectsPenaltyRecoveryExceedingAvailableEarnings() {
+        assertThrows(IllegalStateException.class,
+                () -> calculator.calculate(List.of(
+                        event("e1", EarningsLedgerEventType.PENALTY_ASSESSED, "3000"),
+                        event("e2", EarningsLedgerEventType.EARNING_PENDING, "1000"),
+                        event("e3", EarningsLedgerEventType.EARNING_AVAILABLE, "1000"),
+                        event("e4", EarningsLedgerEventType.PENALTY_RECOVERED, "2000"))));
+    }
+
+    @Test
+    void rejectsPenaltyRecoveryExceedingOutstandingDebt() {
+        assertThrows(IllegalStateException.class,
+                () -> calculator.calculate(List.of(
+                        event("e1", EarningsLedgerEventType.PENALTY_ASSESSED, "1000"),
+                        event("e2", EarningsLedgerEventType.EARNING_PENDING, "5000"),
+                        event("e3", EarningsLedgerEventType.EARNING_AVAILABLE, "5000"),
+                        event("e4", EarningsLedgerEventType.PENALTY_RECOVERED, "2000"))));
+    }
+
+    @Test
+    void supportsCrossBookingPenaltyRecovery() {
+        EarningsLedgerEntry assessment = event(
+                "e1", EarningsLedgerEventType.PENALTY_ASSESSED, "3000");
+
+        assessment.setBookingId("cancelled-booking");
+        assessment.setPaymentId("cancelled-payment");
+
+        EarningsLedgerEntry pending = event(
+                "e2", EarningsLedgerEventType.EARNING_PENDING, "5000");
+
+        EarningsLedgerEntry available = event(
+                "e3", EarningsLedgerEventType.EARNING_AVAILABLE, "5000");
+
+        EarningsLedgerEntry recovery = event(
+                "e4", EarningsLedgerEventType.PENALTY_RECOVERED, "3000");
+
+        EarningsBalance providerBalance = calculator.calculate(
+                List.of(recovery, available, assessment, pending));
+
+        EarningsBalance paymentBalance = calculator.calculateForPayment(
+                List.of(recovery, available, pending));
+
+        assertBalance(providerBalance, "0", "2000", "0", "0");
+        assertBalance(paymentBalance, "0", "2000", "0", "0");
+        assertEquals(0, providerBalance.outstandingPenalty().signum());
+        assertEquals(0, paymentBalance.outstandingPenalty().signum());
+    }
+
+    @Test
+    void paymentReplayDoesNotTreatPenaltyAssessmentAsEarnings() {
+        EarningsBalance balance = calculator.calculateForPayment(List.of(
+                event("e1", EarningsLedgerEventType.PENALTY_ASSESSED, "3000")));
+
+        assertBalance(balance, "0", "0", "0", "0");
+        assertEquals(0, balance.outstandingPenalty().signum());
+    }
+
+    @Test
+    void paymentReplayRejectsMixedBookingPaymentPairs() {
+        EarningsLedgerEntry first = event(
+                "e1", EarningsLedgerEventType.EARNING_PENDING, "1000");
+
+        EarningsLedgerEntry second = event(
+                "e2", EarningsLedgerEventType.EARNING_PENDING, "1000");
+
+        second.setBookingId("another-booking");
+        second.setPaymentId("another-payment");
+
+        assertThrows(IllegalArgumentException.class,
+                () -> calculator.calculateForPayment(List.of(first, second)));
+    }
+
+    @Test
+    void paymentReplayRejectsRecoveryWithoutAvailableEarnings() {
+        assertThrows(IllegalStateException.class,
+                () -> calculator.calculateForPayment(List.of(
+                        event("e1", EarningsLedgerEventType.PENALTY_RECOVERED, "1000"))));
+    }
+
+
+    @Test
+    void rejectsPayoutReservationWhilePenaltyIsOutstanding() {
+        assertThrows(IllegalStateException.class,
+                () -> calculator.calculate(List.of(
+                        event("e1", EarningsLedgerEventType.EARNING_PENDING, "5000"),
+                        event("e2", EarningsLedgerEventType.EARNING_AVAILABLE, "5000"),
+                        event("e3", EarningsLedgerEventType.PENALTY_ASSESSED, "1000"),
+                        event("e4", EarningsLedgerEventType.PAYOUT_RESERVE, "500"))));
+    }
+
+    @Test
+    void rejectsDirectPayoutWhilePenaltyIsOutstanding() {
+        assertThrows(IllegalStateException.class,
+                () -> calculator.calculate(List.of(
+                        event("e1", EarningsLedgerEventType.EARNING_PENDING, "5000"),
+                        event("e2", EarningsLedgerEventType.EARNING_AVAILABLE, "5000"),
+                        event("e3", EarningsLedgerEventType.PENALTY_ASSESSED, "1000"),
+                        event("e4", EarningsLedgerEventType.PAYOUT_DEBIT, "500"))));
+    }
+
+    @Test
+    void allowsPayoutAfterFullPenaltyRecovery() {
+        EarningsBalance balance = calculator.calculate(List.of(
+                event("e1", EarningsLedgerEventType.EARNING_PENDING, "5000"),
+                event("e2", EarningsLedgerEventType.EARNING_AVAILABLE, "5000"),
+                event("e3", EarningsLedgerEventType.PENALTY_ASSESSED, "1000"),
+                event("e4", EarningsLedgerEventType.PENALTY_RECOVERED, "1000"),
+                event("e5", EarningsLedgerEventType.PAYOUT_RESERVE, "2000")));
+
+        assertBalance(balance, "0", "2000", "0", "0");
+        assertEquals(0, balance.outstandingPenalty().signum());
+        assertEquals(0, balance.payoutReserved()
+                .compareTo(new BigDecimal("2000")));
+    }
+
+    @Test
+    void preservesPreviouslyReservedPayoutSettlement() {
+        EarningsBalance balance = calculator.calculate(List.of(
+                event("e1", EarningsLedgerEventType.EARNING_PENDING, "5000"),
+                event("e2", EarningsLedgerEventType.EARNING_AVAILABLE, "5000"),
+                event("e3", EarningsLedgerEventType.PAYOUT_RESERVE, "2000"),
+                event("e4", EarningsLedgerEventType.PENALTY_ASSESSED, "1000"),
+                event("e5", EarningsLedgerEventType.PAYOUT_SETTLE, "2000")));
+
+        assertBalance(balance, "0", "3000", "0", "2000");
+        assertEquals(0, balance.payoutReserved().signum());
+        assertEquals(0, balance.outstandingPenalty()
+                .compareTo(new BigDecimal("1000")));
+    }
+
+
     /**
      * Creates a valid ledger event for calculator tests.
      */

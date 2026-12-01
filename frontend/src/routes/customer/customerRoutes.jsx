@@ -4,6 +4,10 @@ import { CUSTOMER_ACCOUNT_PATH } from '../../shared/layouts/customer'
 import DeactivatePage from '../../features/customer-account/pages/DeactivatePage'
 import FavoritesPage from '../../features/customer-account/pages/FavoritesPage'
 import PaymentsPage from '../../features/customer-account/pages/PaymentsPage'
+import CustomerCheckoutPage from '../../features/payments-earnings/pages/CustomerCheckoutPage'
+import CustomerPaymentResultPage from '../../features/payments-earnings/pages/CustomerPaymentResultPage'
+import CustomerPaymentReceiptPage from '../../features/payments-earnings/pages/CustomerPaymentReceiptPage'
+import CustomerRefundDetailsPage from '../../features/payments-earnings/pages/CustomerRefundDetailsPage'
 import ProfilePage from '../../features/customer-account/pages/ProfilePage'
 import SavedAddressesPage from '../../features/customer-account/pages/SavedAddressesPage'
 import SettingsPage from '../../features/customer-account/pages/SettingsPage'
@@ -38,6 +42,18 @@ export const CUSTOMER_ACCOUNT_ROUTES = [
   { path: '/customer/account/settings', element: <SettingsPage /> },
   { path: '/customer/account/deactivate', element: <DeactivatePage /> },
   { path: '/customer/account/payments', element: <PaymentsPage /> },
+  {
+    path: '/customer/account/payments/:paymentId/receipt',
+    element: <CustomerPaymentReceiptPage />,
+  },
+  {
+    path: '/customer/account/payments/:paymentId/refunds',
+    element: <CustomerRefundDetailsPage />,
+  },
+  {
+    path: '/customer/account/payments/result',
+    element: <CustomerPaymentResultPage />,
+  },
   { path: '/customer/account/favorites', element: <FavoritesPage /> },
   // WP09 – My Disputes (sidebar item "My Disputes", active on the list and on each dispute)
   { path: '/customer/disputes', element: <MyDisputesPage role="CUSTOMER" /> },
@@ -54,7 +70,12 @@ export const CUSTOMER_ACCOUNT_ROUTES = [
   },
 ]
 
-export const CUSTOMER_PAGE_ROUTES = []
+export const CUSTOMER_PAGE_ROUTES = [
+  {
+    path: '/customer/payments/checkout/:bookingId',
+    element: <CustomerCheckoutPage />,
+  },
+]
 
 const layoutGroups = [
   { element: <CustomerLayoutRoute showAccountNav />, children: CUSTOMER_ACCOUNT_ROUTES },
