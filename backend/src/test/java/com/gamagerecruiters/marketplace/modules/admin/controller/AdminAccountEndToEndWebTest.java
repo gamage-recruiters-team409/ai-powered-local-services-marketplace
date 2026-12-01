@@ -100,6 +100,9 @@ class AdminAccountEndToEndWebTest {
     @MockitoBean
     private AdminAuditLogService auditLogService;
 
+    @MockitoBean
+    private org.springframework.data.mongodb.core.MongoTemplate mongoTemplate;
+
     private ListAppender<ILoggingEvent> logs;
     private Logger rootLogger;
     private ch.qos.logback.classic.Level previousLevel;
