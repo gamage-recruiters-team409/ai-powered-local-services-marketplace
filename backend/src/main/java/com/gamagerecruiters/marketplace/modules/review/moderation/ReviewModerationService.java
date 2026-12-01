@@ -34,6 +34,7 @@ import com.gamagerecruiters.marketplace.modules.review.dto.ModerationReviewDetai
 import com.gamagerecruiters.marketplace.modules.review.dto.ModerationReviewResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.PublishReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.RemoveReviewRequest;
+import com.gamagerecruiters.marketplace.modules.review.dto.RestoreReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReportReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewReportResponse;
 import com.gamagerecruiters.marketplace.modules.review.mapper.ReviewMapper;
@@ -58,10 +59,12 @@ import com.gamagerecruiters.marketplace.modules.review.service.ReviewTransaction
  *       the status does not change, e.g. dismissing reports), is recorded in the
  *       review's moderation history (BR-014), closes the open reports in the same transaction, and recalculates
  *       the stored ratings (FR-REV-004). Providers can never delete reviews (BR-012).</li>
+ *   <li>Restore: a moderator can put a removed review back (REMOVED -> PUBLISHED), with the same revision rule.</li>
+ *   <li>Other modules (WP09 Admin Console) use the same rules through {@link ReviewModerationFacade}.</li>
  * </ul>
  */
 @Service
-public class ReviewModerationService {
+public class ReviewModerationService implements ReviewModerationFacade {
 
     static final int DEFAULT_PAGE_SIZE = 20;
     static final int MAX_PAGE_SIZE = 50;
@@ -210,6 +213,53 @@ public class ReviewModerationService {
         Review decided = decide(review, revision, false, ReviewStatus.REMOVED, request.reasonCode(), entry,
                 ModerationAction.REMOVED, moderatorId, now);
         return toModerationResponses(List.of(decided)).get(0);
+    }
+
+    /** Restores a removed review (REMOVED -> PUBLISHED); the removal reason is cleared. */
+    public ModerationReviewResponse restore(String moderatorId, String reviewId, RestoreReviewRequest request) {
+        long revision = requireRevision(request == null ? null : request.revision());
+        Review review = findReview(reviewId);
+        if (review.getStatus() != ReviewStatus.REMOVED) {
+            throw new ResourceConflictException("REVIEW_NOT_REMOVED", "Only a removed review can be restored");
+        }
+
+        Instant now = clock.instant();
+        ModerationEntry entry = ModerationEntry.of(ModerationAction.RESTORED, ReviewStatus.REMOVED,
+                ReviewStatus.PUBLISHED, moderatorId, now);
+        entry.setNote(trimToNull(request.note()));
+
+        Review decided = decide(review, revision, false, ReviewStatus.PUBLISHED, null, entry,
+                ModerationAction.RESTORED, moderatorId, now);
+        return toModerationResponses(List.of(decided)).get(0);
+    }
+
+    // ------------------------------------------------------------------ ReviewModerationFacade (WP09)
+
+    @Override
+    public ModerationReviewDetailResponse getReviewForModeration(String reviewId) {
+        return getDetail(reviewId);
+    }
+
+    @Override
+    public ModerationReviewResponse hideReview(String moderatorId, String reviewId, RemovalReason reasonCode,
+                                               String note, Long revision) {
+        // Same validation as the REST request (RemoveReviewRequest), because a Java call skips Bean Validation
+        if (reasonCode == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Please choose a reason");
+        }
+        return remove(moderatorId, reviewId, new RemoveReviewRequest(reasonCode, requireNoteLength(note), revision));
+    }
+
+    @Override
+    public ModerationReviewResponse restoreReview(String moderatorId, String reviewId, String note, Long revision) {
+        return restore(moderatorId, reviewId, new RestoreReviewRequest(requireNoteLength(note), revision));
+    }
+
+    private static String requireNoteLength(String note) {
+        if (note != null && note.length() > 500) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "The note must not exceed 500 characters");
+        }
+        return note;
     }
 
     private Review decide(Review review, long revision, boolean requireReports, ReviewStatus newStatus,

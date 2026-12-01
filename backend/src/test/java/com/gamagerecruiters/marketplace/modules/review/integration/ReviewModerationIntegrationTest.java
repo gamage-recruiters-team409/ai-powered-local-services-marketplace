@@ -58,11 +58,15 @@ import com.gamagerecruiters.marketplace.modules.review.domain.ReviewStatus;
 import com.gamagerecruiters.marketplace.modules.review.dto.ModerationPageResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.PublishReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.RatingAggregate;
+import com.gamagerecruiters.marketplace.modules.review.dto.ModerationReviewDetailResponse;
+import com.gamagerecruiters.marketplace.modules.review.dto.ModerationReviewResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.RemoveReviewRequest;
+import com.gamagerecruiters.marketplace.modules.review.dto.RestoreReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReportReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.UpdateReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.moderation.ModerationQueueFilter;
+import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewModerationFacade;
 import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewModerationService;
 import com.gamagerecruiters.marketplace.modules.review.repository.ReviewRepository;
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewRatingFacade;
@@ -123,6 +127,10 @@ class ReviewModerationIntegrationTest {
 
     @Autowired
     private ReviewModerationService moderationService;
+
+    /** WP09 Admin Console entry point (same bean as moderationService). */
+    @Autowired
+    private ReviewModerationFacade moderationFacade;
 
     @Autowired
     private ReviewService reviewService;
@@ -625,5 +633,88 @@ class ReviewModerationIntegrationTest {
         assertEquals(new RatingAggregate(LISTING, 4.0, 1), ratingFacade.getListingRating(LISTING));
         verify(ratingQuery, never()).countPublishedByRating(PROVIDER);
         verify(ratingQuery, never()).countPublishedByRatingForListing(LISTING);
+    }
+
+    // ------------------------------------------------------------------ WP09 facade: read, hide, restore
+
+    @Test
+    @DisplayName("Facade read: text, author, target, status, reports and the revision for the WP09 queue")
+    void facadeReadsReviewForModeration() {
+        Review review = save("b1", CUSTOMER, 2, ReviewStatus.PUBLISHED);
+        moderationService.reportReview(PROVIDER, Role.PROVIDER, review.getId(), new ReportReviewRequest(ReportReason.SPAM, null));
+
+        ModerationReviewDetailResponse detail = moderationFacade.getReviewForModeration(review.getId());
+
+        assertEquals("Comment b1", detail.review().comment());
+        assertEquals(CUSTOMER, detail.review().customerId());
+        assertEquals(PROVIDER, detail.review().providerId());
+        assertEquals(ReviewStatus.PUBLISHED, detail.review().status());
+        assertEquals(1, detail.openReports().size());
+        assertEquals(rev(review.getId()), detail.review().moderationRevision());
+        assertCode(assertThrows(ApiException.class, () -> moderationFacade.getReviewForModeration("missing")),
+                "REVIEW_NOT_FOUND");
+    }
+
+    @Test
+    @DisplayName("Facade hide then restore: REMOVED with reason, then PUBLISHED again with the reason cleared; history and ratings follow")
+    void facadeHideAndRestore() {
+        save("b1", "cust-a", 5, ReviewStatus.PUBLISHED);
+        Review review = save("b2", CUSTOMER, 1, ReviewStatus.PUBLISHED);
+        moderationService.reportReview(PROVIDER, Role.PROVIDER, review.getId(), new ReportReviewRequest(ReportReason.OFFENSIVE, null));
+        ratingStats.recompute(PROVIDER, LISTING);
+
+        ModerationReviewResponse hidden = moderationFacade.hideReview(MODERATOR, review.getId(), RemovalReason.OFFENSIVE,
+                "Reported from the Admin Console", rev(review.getId()));
+        assertEquals(ReviewStatus.REMOVED, hidden.status());
+        assertEquals(new RatingAggregate(PROVIDER, 5.0, 1), ratingFacade.getProviderRating(PROVIDER));
+        assertTrue(reports(review.getId()).stream().allMatch(r -> r.getStatus() == ReportStatus.RESOLVED));
+
+        ModerationReviewResponse restored = moderationFacade.restoreReview(MODERATOR, review.getId(), "Appeal accepted",
+                hidden.moderationRevision());
+
+        Review stored = stored(review.getId());
+        assertEquals(ReviewStatus.PUBLISHED, restored.status());
+        assertEquals(ReviewStatus.PUBLISHED, stored.getStatus());
+        assertNull(stored.getRemovalReason());
+        assertNull(stored.getStatusReason());
+        assertNull(restored.removalReason());
+        assertEquals(hidden.moderationRevision() + 1, stored.getModerationRevision());
+        List<ModerationAction> actions = stored.getModerationHistory().stream().map(e -> e.getAction()).toList();
+        assertEquals(List.of(ModerationAction.REMOVED, ModerationAction.RESTORED), actions);
+        assertEquals(ReviewStatus.REMOVED, stored.getModerationHistory().get(1).getFromStatus());
+        assertEquals("Appeal accepted", stored.getModerationHistory().get(1).getNote());
+        assertEquals(new RatingAggregate(PROVIDER, 3.0, 2), ratingFacade.getProviderRating(PROVIDER));
+        assertNull(reviewService.getMyReviews(CUSTOMER, 0, 10).content().get(0).removalReason());
+    }
+
+    @Test
+    @DisplayName("Restore rules: only removed reviews (409 REVIEW_NOT_REMOVED); stale revision -> 409; revision required -> 400")
+    void restoreRules() {
+        Review published = save("b1", CUSTOMER, 4, ReviewStatus.PUBLISHED);
+        assertCode(assertThrows(ApiException.class, () -> moderationService.restore(MODERATOR, published.getId(),
+                new RestoreReviewRequest(null, rev(published.getId())))), "REVIEW_NOT_REMOVED");
+
+        Review removed = save("b2", "cust-2", 2, ReviewStatus.PUBLISHED);
+        long seen = rev(removed.getId());
+        moderationFacade.hideReview(MODERATOR, removed.getId(), RemovalReason.SPAM, null, seen);
+        // A second moderator still has the old revision from before the removal
+        assertCode(assertThrows(ApiException.class,
+                () -> moderationFacade.restoreReview("mod-2", removed.getId(), null, seen)), "REVIEW_UPDATE_CONFLICT");
+        assertCode(assertThrows(ApiException.class,
+                () -> moderationFacade.restoreReview(MODERATOR, removed.getId(), null, null)), "MODERATION_REVISION_REQUIRED");
+        assertEquals(ReviewStatus.REMOVED, stored(removed.getId()).getStatus());
+    }
+
+    @Test
+    @DisplayName("Facade hide validation: a reason is required and the note is at most 500 characters (400)")
+    void facadeHideValidation() {
+        Review review = save("b1", CUSTOMER, 4, ReviewStatus.PUBLISHED);
+        assertCode(assertThrows(ApiException.class, () -> moderationFacade.hideReview(MODERATOR, review.getId(), null,
+                null, rev(review.getId()))), "VALIDATION_FAILED");
+        assertCode(assertThrows(ApiException.class, () -> moderationFacade.hideReview(MODERATOR, review.getId(),
+                RemovalReason.SPAM, "x".repeat(501), rev(review.getId()))), "VALIDATION_FAILED");
+        assertCode(assertThrows(ApiException.class, () -> moderationFacade.hideReview(MODERATOR, review.getId(),
+                RemovalReason.SPAM, null, rev(review.getId()) + 5)), "REVIEW_UPDATE_CONFLICT");
+        assertEquals(ReviewStatus.PUBLISHED, stored(review.getId()).getStatus());
     }
 }

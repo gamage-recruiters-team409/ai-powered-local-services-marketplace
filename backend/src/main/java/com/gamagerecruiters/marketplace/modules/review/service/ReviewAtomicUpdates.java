@@ -138,6 +138,9 @@ public class ReviewAtomicUpdates {
                 .push("moderationHistory", entry);
         if (removalReason != null) {
             update.set("removalReason", removalReason).set("statusReason", removalReason.getLabel());
+        } else if (expectedStatus == ReviewStatus.REMOVED) {
+            // Restore: the removal reason no longer applies
+            update.unset("removalReason").unset("statusReason");
         }
         return Optional.ofNullable(mongoTemplate.findAndModify(new Query(criteria), update,
                 FindAndModifyOptions.options().returnNew(true), Review.class));

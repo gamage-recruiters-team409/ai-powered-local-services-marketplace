@@ -9,5 +9,7 @@ public enum ModerationAction {
     /** A moderator kept a reported review published and closed its reports. */
     REPORTS_DISMISSED,
     /** A moderator removed the review. */
-    REMOVED
+    REMOVED,
+    /** A moderator restored a removed review (REMOVED -> PUBLISHED). */
+    RESTORED
 }

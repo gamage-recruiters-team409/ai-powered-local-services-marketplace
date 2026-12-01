@@ -2,6 +2,11 @@ package com.gamagerecruiters.marketplace.modules.review.moderation;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.util.List;
 
@@ -65,5 +70,49 @@ class ReviewContentCheckerTest {
                 checker.check("scam! write to a@b.com"));
         assertEquals(List.of(ModerationFlag.CONTACT_DETAILS, ModerationFlag.LINK),
                 checker.check("0771234567 or www.cleanpro.lk"));
+    }
+
+    // ------------------------------------------------------------------ AI-004 hook (WP09 ReviewModerationScorer)
+
+    @Test
+    @DisplayName("AI-004 scorer says hold -> AI_SCORE is added after the rule-based flags")
+    void scorerHoldsReview() {
+        ReviewModerationScorer scorer = mock(ReviewModerationScorer.class);
+        when(scorer.shouldHold(anyString())).thenReturn(true);
+        ReviewContentChecker withScorer = new ReviewContentChecker("", scorer);
+
+        assertEquals(List.of(ModerationFlag.AI_SCORE), withScorer.check("Polite but suspicious text"));
+        assertEquals(List.of(ModerationFlag.CONTACT_DETAILS, ModerationFlag.AI_SCORE),
+                withScorer.check("Call me on 0771234567"));
+    }
+
+    @Test
+    @DisplayName("AI-004 scorer says no -> only the rule-based result; blank text is never sent to the scorer")
+    void scorerDoesNotHold() {
+        ReviewModerationScorer scorer = mock(ReviewModerationScorer.class);
+        when(scorer.shouldHold(anyString())).thenReturn(false);
+        ReviewContentChecker withScorer = new ReviewContentChecker("", scorer);
+
+        assertTrue(withScorer.check("Great job, very careful.").isEmpty());
+        assertTrue(withScorer.check("   ").isEmpty());
+        verify(scorer, never()).shouldHold("   ");
+    }
+
+    @Test
+    @DisplayName("A failing AI-004 scorer never blocks posting: the rule-based result is used")
+    void failingScorerIsIgnored() {
+        ReviewModerationScorer scorer = mock(ReviewModerationScorer.class);
+        when(scorer.shouldHold(anyString())).thenThrow(new IllegalStateException("AI service down"));
+        ReviewContentChecker withScorer = new ReviewContentChecker("", scorer);
+
+        assertTrue(withScorer.check("Great job, very careful.").isEmpty());
+        assertEquals(List.of(ModerationFlag.LINK), withScorer.check("See www.example.com"));
+    }
+
+    @Test
+    @DisplayName("Without a scorer the checks are rule-based only (no AI_SCORE)")
+    void noScorer() {
+        ReviewContentChecker rulesOnly = new ReviewContentChecker("", (ReviewModerationScorer) null);
+        assertTrue(rulesOnly.check("Polite but suspicious text").isEmpty());
     }
 }

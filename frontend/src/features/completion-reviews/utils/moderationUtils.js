@@ -20,12 +20,14 @@ const FLAG_LABELS = {
   CONTACT_DETAILS: 'Contact details',
   LINK: 'Link',
   BLOCKED_WORDS: 'Blocked words',
+  AI_SCORE: 'AI check',
 }
 
 const FLAG_MESSAGES = {
   CONTACT_DETAILS: 'The text contains a phone number or e-mail address.',
   LINK: 'The text contains a web link or domain name.',
   BLOCKED_WORDS: 'The text contains a blocked word or phrase.',
+  AI_SCORE: 'The AI moderation check (AI-004) asked for a manual review.',
 }
 
 const REPORT_REASONS = {
@@ -41,6 +43,7 @@ const ACTION_LABELS = {
   PUBLISHED: 'Published by a moderator',
   REPORTS_DISMISSED: 'Reports dismissed, review kept',
   REMOVED: 'Removed by a moderator',
+  RESTORED: 'Restored by a moderator',
 }
 
 export const flagLabel = (flag) => FLAG_LABELS[flag] ?? flag
