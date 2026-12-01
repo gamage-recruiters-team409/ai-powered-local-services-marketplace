@@ -295,7 +295,7 @@ function RefundDetailsModalContent({ paymentId, onClose }) {
  */
 export function RefundDetailsModal({ isOpen, paymentId, onClose }) {
   if (!isOpen) return null;
-  return <RefundDetailsModalContent paymentId={paymentId} onClose={onClose} />;
+  return <RefundDetailsModalContent key={paymentId} paymentId={paymentId} onClose={onClose} />;
 }
 
 export default RefundDetailsModal;

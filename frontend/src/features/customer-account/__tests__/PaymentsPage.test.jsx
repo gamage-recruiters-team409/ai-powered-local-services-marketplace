@@ -1479,4 +1479,208 @@ describe('PaymentsPage', () => {
       expect(paymentsApi.getRefunds).toHaveBeenNthCalledWith(2, 'pay-2', { page: 0, size: 5 });
     });
   });
+
+  describe('Modal paymentId change isolation (F2-R1)', () => {
+    function deferred() {
+      let resolve;
+      let reject;
+      const promise = new Promise((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    }
+
+    it('ReceiptModal clears previous payment receipt and hides Download PDF when paymentId changes', async () => {
+      const receiptBDeferred = deferred();
+      paymentsApi.getReceipt
+        .mockResolvedValueOnce({
+          receiptReference: 'RCPT-A-001',
+          paymentId: 'pay-A',
+          bookingId: 'bk-A',
+          amount: 1500,
+          currency: 'LKR',
+          paidAt: '2026-10-10T10:00:00Z',
+        })
+        .mockReturnValueOnce(receiptBDeferred.promise);
+      paymentsApi.downloadReceipt.mockResolvedValueOnce(
+        new Blob(['pdf-b'], { type: 'application/pdf' })
+      );
+
+      const originalCreateObjectURL = window.URL.createObjectURL;
+      const originalRevokeObjectURL = window.URL.revokeObjectURL;
+      window.URL.createObjectURL = vi.fn(() => 'blob:http://localhost/pdf-b');
+      window.URL.revokeObjectURL = vi.fn();
+
+      try {
+        const { rerender } = render(
+          <ReceiptModal isOpen paymentId="pay-A" onClose={() => {}} />
+        );
+
+        await waitFor(() => {
+          expect(screen.getByText('RCPT-A-001')).toBeTruthy();
+        });
+
+        // Switch to payment B while B's request is pending
+        rerender(<ReceiptModal isOpen paymentId="pay-B" onClose={() => {}} />);
+
+        expect(screen.queryByText('RCPT-A-001')).toBeNull();
+        expect(screen.queryByText('bk-A')).toBeNull();
+        expect(screen.getByText('Loading receipt...')).toBeTruthy();
+        expect(screen.queryByRole('button', { name: /download pdf/i })).toBeNull();
+
+        receiptBDeferred.resolve({
+          receiptReference: 'RCPT-B-002',
+          paymentId: 'pay-B',
+          bookingId: 'bk-B',
+          amount: 2500,
+          currency: 'LKR',
+          paidAt: '2026-10-12T10:00:00Z',
+        });
+
+        await waitFor(() => {
+          expect(screen.getByText('RCPT-B-002')).toBeTruthy();
+        });
+
+        fireEvent.click(screen.getByRole('button', { name: /download pdf/i }));
+
+        await waitFor(() => {
+          expect(paymentsApi.downloadReceipt).toHaveBeenCalledWith('pay-B');
+        });
+        expect(paymentsApi.downloadReceipt).not.toHaveBeenCalledWith('pay-A');
+      } finally {
+        window.URL.createObjectURL = originalCreateObjectURL;
+        window.URL.revokeObjectURL = originalRevokeObjectURL;
+      }
+    });
+
+    it('RefundDetailsModal resets page, rows, and pagination metadata when paymentId changes', async () => {
+      const refundsBDeferred = deferred();
+      paymentsApi.getRefunds
+        .mockResolvedValueOnce({
+          content: [
+            {
+              refundId: 'ref-A-p0',
+              amount: 1100,
+              currency: 'LKR',
+              status: 'COMPLETED',
+              createdAt: '2026-09-28T10:00:00Z',
+              completedAt: '2026-09-29T10:00:00Z',
+            },
+          ],
+          page: 0,
+          size: 5,
+          totalElements: 12,
+          totalPages: 3,
+        })
+        .mockResolvedValueOnce({
+          content: [
+            {
+              refundId: 'ref-A-p1',
+              amount: 1200,
+              currency: 'LKR',
+              status: 'COMPLETED',
+              createdAt: '2026-09-30T10:00:00Z',
+              completedAt: '2026-10-01T10:00:00Z',
+            },
+          ],
+          page: 1,
+          size: 5,
+          totalElements: 12,
+          totalPages: 3,
+        })
+        .mockReturnValueOnce(refundsBDeferred.promise);
+
+      const { rerender } = render(
+        <RefundDetailsModal isOpen paymentId="pay-A" onClose={() => {}} />
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText('1,100')).toBeTruthy();
+      });
+
+      // Navigate to page 2 (index 1) for payment A
+      fireEvent.click(screen.getByRole('button', { name: /next page/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText('1,200')).toBeTruthy();
+      });
+
+      // Switch to payment B while B's request is pending
+      rerender(<RefundDetailsModal isOpen paymentId="pay-B" onClose={() => {}} />);
+
+      expect(screen.queryByText('1,200')).toBeNull();
+      expect(screen.queryByRole('button', { name: /next page/i })).toBeNull();
+      expect(screen.queryByRole('button', { name: /previous page/i })).toBeNull();
+      expect(screen.getByText('Loading refunds...')).toBeTruthy();
+      expect(paymentsApi.getRefunds).toHaveBeenLastCalledWith('pay-B', { page: 0, size: 5 });
+
+      refundsBDeferred.resolve({
+        content: [
+          {
+            refundId: 'ref-B-p0',
+            amount: 3300,
+            currency: 'LKR',
+            status: 'PROCESSING',
+            createdAt: '2026-10-02T10:00:00Z',
+            completedAt: null,
+          },
+        ],
+        page: 0,
+        size: 5,
+        totalElements: 1,
+        totalPages: 1,
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText('3,300')).toBeTruthy();
+      });
+      expect(screen.queryByRole('button', { name: /next page/i })).toBeNull();
+      expect(screen.queryByRole('button', { name: /previous page/i })).toBeNull();
+    });
+
+    it('ReceiptModal ignores late response from previous paymentId after switching to a new paymentId', async () => {
+      const receiptADeferred = deferred();
+      const receiptBDeferred = deferred();
+      paymentsApi.getReceipt
+        .mockReturnValueOnce(receiptADeferred.promise)
+        .mockReturnValueOnce(receiptBDeferred.promise);
+
+      const { rerender } = render(
+        <ReceiptModal isOpen paymentId="pay-A" onClose={() => {}} />
+      );
+
+      // Switch to payment B before A resolves
+      rerender(<ReceiptModal isOpen paymentId="pay-B" onClose={() => {}} />);
+
+      // A resolves late -> must be ignored
+      receiptADeferred.resolve({
+        receiptReference: 'RCPT-A-LATE',
+        paymentId: 'pay-A',
+        bookingId: 'bk-A',
+        amount: 1500,
+        currency: 'LKR',
+        paidAt: '2026-10-10T10:00:00Z',
+      });
+      await Promise.resolve();
+
+      expect(screen.queryByText('RCPT-A-LATE')).toBeNull();
+      expect(screen.getByText('Loading receipt...')).toBeTruthy();
+
+      // B resolves -> B's receipt appears
+      receiptBDeferred.resolve({
+        receiptReference: 'RCPT-B-VALID',
+        paymentId: 'pay-B',
+        bookingId: 'bk-B',
+        amount: 2500,
+        currency: 'LKR',
+        paidAt: '2026-10-12T10:00:00Z',
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText('RCPT-B-VALID')).toBeTruthy();
+      });
+      expect(screen.queryByText('RCPT-A-LATE')).toBeNull();
+    });
+  });
 });

@@ -262,7 +262,7 @@ function ReceiptModalContent({ paymentId, onClose }) {
  */
 export function ReceiptModal({ isOpen, paymentId, onClose }) {
   if (!isOpen) return null;
-  return <ReceiptModalContent paymentId={paymentId} onClose={onClose} />;
+  return <ReceiptModalContent key={paymentId} paymentId={paymentId} onClose={onClose} />;
 }
 
 export default ReceiptModal;
