@@ -12,7 +12,7 @@ import com.gamagerecruiters.marketplace.common.exception.ApiException;
 import com.gamagerecruiters.marketplace.common.util.ApiPaths;
 import com.gamagerecruiters.marketplace.modules.auth.security.CurrentUser;
 import com.gamagerecruiters.marketplace.modules.moderation.dto.CreateReportRequest;
-import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationCaseDetailResponse;
+import com.gamagerecruiters.marketplace.modules.moderation.dto.ReportAcknowledgementResponse;
 import com.gamagerecruiters.marketplace.modules.moderation.security.ModerationAccess;
 import com.gamagerecruiters.marketplace.modules.moderation.service.ModerationService;
 
@@ -35,8 +35,8 @@ public class ReportController {
     }
 
     @PostMapping
-    public ResponseEntity<ModerationCaseDetailResponse> report(@Valid @RequestBody CreateReportRequest request) {
-        ModerationCaseDetailResponse created = moderationService.report(currentUserId(), request);
+    public ResponseEntity<ReportAcknowledgementResponse> report(@Valid @RequestBody CreateReportRequest request) {
+        ReportAcknowledgementResponse created = moderationService.report(currentUserId(), request);
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 

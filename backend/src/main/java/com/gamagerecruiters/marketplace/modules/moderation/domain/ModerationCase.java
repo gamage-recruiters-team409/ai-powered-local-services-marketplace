@@ -50,6 +50,21 @@ public class ModerationCase {
     private Instant decisionAt;
     private String decisionNote;
 
+    /**
+     * Durable decision-claim (F3). While a decision is in flight the case stays {@link CaseStatus#PENDING} but carries
+     * the claimed action; the claim is taken with an optimistic, version-guarded write <b>before</b> any owning-module
+     * mutation, so only one of several concurrent HIDE/REJECT decisions can proceed and a losing decision never takes
+     * down content. {@code null} when no decision is in progress.
+     */
+    private ModerationActionType pendingAction;
+    private Instant claimedAt;
+    /**
+     * True once the owning-module take-down has actually been applied for a claimed HIDE. Persisted before the case is
+     * finalized to {@link CaseStatus#HIDDEN}, so a crash between the take-down and the finalize is recoverable (the
+     * decision is re-finalized idempotently, never re-applied to the owning module).
+     */
+    private boolean ownerActionApplied;
+
     private Instant createdAt;
 
     @Version
@@ -83,6 +98,40 @@ public class ModerationCase {
         this.decisionBy = decisionBy;
         this.decisionAt = decisionAt;
         this.decisionNote = decisionNote;
+    }
+
+    /**
+     * Records a durable decision-claim (F3): the case stays PENDING but is marked as being decided by {@code decisionBy}
+     * with the given action/note. Persisting this is the version-guarded gate — a concurrent claim loses on save.
+     */
+    public void claim(ModerationActionType action, String decisionBy, String decisionNote, Instant claimedAt) {
+        this.pendingAction = action;
+        this.decisionBy = decisionBy;
+        this.decisionNote = decisionNote;
+        this.claimedAt = claimedAt;
+        this.ownerActionApplied = false;
+    }
+
+    /** Marks that the owning-module take-down for a claimed HIDE has been applied (persist before finalizing). */
+    public void markOwnerActionApplied() {
+        this.ownerActionApplied = true;
+    }
+
+    /** Finalizes a claimed decision to its terminal status and clears the claim. */
+    public void finalizeDecision(CaseStatus status, Instant decisionAt) {
+        this.status = status;
+        this.decisionAt = decisionAt;
+        this.pendingAction = null;
+        this.claimedAt = null;
+    }
+
+    /** Releases a claim without deciding (e.g. the owning-module take-down failed), returning to a clean PENDING case. */
+    public void releaseClaim() {
+        this.pendingAction = null;
+        this.claimedAt = null;
+        this.ownerActionApplied = false;
+        this.decisionBy = null;
+        this.decisionNote = null;
     }
 
     public String getId() {
@@ -139,6 +188,18 @@ public class ModerationCase {
 
     public String getDecisionNote() {
         return decisionNote;
+    }
+
+    public ModerationActionType getPendingAction() {
+        return pendingAction;
+    }
+
+    public Instant getClaimedAt() {
+        return claimedAt;
+    }
+
+    public boolean isOwnerActionApplied() {
+        return ownerActionApplied;
     }
 
     public Instant getCreatedAt() {

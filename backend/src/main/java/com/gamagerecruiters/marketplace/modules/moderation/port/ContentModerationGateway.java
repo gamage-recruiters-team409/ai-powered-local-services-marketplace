@@ -2,8 +2,10 @@ package com.gamagerecruiters.marketplace.modules.moderation.port;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Component;
 
+import com.gamagerecruiters.marketplace.common.exception.ApiException;
 import com.gamagerecruiters.marketplace.modules.listing.dto.ListingModerationRequest;
 import com.gamagerecruiters.marketplace.modules.listing.dto.ListingResponse;
 import com.gamagerecruiters.marketplace.modules.listing.dto.ModerationDecision;
@@ -47,6 +49,46 @@ public class ContentModerationGateway {
         this.messageService = messageService;
         this.reviewModerationService = reviewModerationService;
         this.listingService = listingService;
+    }
+
+    /**
+     * Report-eligibility gate (F1), run <b>before</b> a moderation case is created. Each content type is validated
+     * through its owning module's contract so the caller-supplied {@code contentType}/{@code contentRef} cannot open a
+     * case against content the reporter may not report, content that does not exist, or a type with no ownership
+     * contract. Outcomes are deliberately distinguished:
+     *
+     * <ul>
+     *   <li><b>MESSAGE</b> → {@link MessageService#reportMessage} enforces the WP06 participant rule: a non-participant
+     *       gets {@link org.springframework.security.access.AccessDeniedException} (403) and a missing message/
+     *       conversation gets {@code ResourceNotFoundException} (404). It also records the user report flag.</li>
+     *   <li><b>REVIEW / LISTING</b> → public content; existence is confirmed through the owning read facade
+     *       ({@code ResourceNotFoundException} → 404 for a nonexistent reference).</li>
+     *   <li><b>PROVIDER_PROFILE / COMMENT</b> → no ownership contract wired → {@link
+     *       ReportContentTypeUnsupportedException} (422); no case is created.</li>
+     * </ul>
+     *
+     * Authorization failures ({@link org.springframework.security.access.AccessDeniedException}) and {@link ApiException}
+     * (404 not-found, 422 unsupported) propagate unchanged; any other owning-module failure is a genuine dependency
+     * outage and is surfaced as {@link ContentModerationUnavailableException} (503) rather than a silent case.
+     */
+    public void validateReportEligibility(ContentType contentType, String contentRef) {
+        try {
+            switch (contentType) {
+                case MESSAGE -> messageService.reportMessage(contentRef);
+                case REVIEW -> reviewModerationService.getDetail(contentRef);
+                case LISTING -> listingService.getListingById(contentRef);
+                case PROVIDER_PROFILE, COMMENT -> throw new ReportContentTypeUnsupportedException(
+                        "Reporting is not supported for " + contentType + " content yet");
+            }
+        } catch (AccessDeniedException | ApiException e) {
+            // Authorization (403), not-found (404) and unsupported-type (422) are meaningful reporter-facing outcomes.
+            throw e;
+        } catch (RuntimeException ex) {
+            log.warn("event=MODERATION_REPORT_ELIGIBILITY_FAILED contentType={} cause={} msg={}", contentType,
+                    ex.getClass().getSimpleName(), ex.getMessage());
+            throw new ContentModerationUnavailableException(
+                    "Could not verify this " + contentType + " report right now. Please try again later.");
+        }
     }
 
     /** Read-only excerpt for display and scoring. Never throws; returns {@code unavailable} on any failure. */

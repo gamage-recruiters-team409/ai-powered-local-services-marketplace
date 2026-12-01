@@ -18,10 +18,8 @@ import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
-import com.gamagerecruiters.marketplace.common.exception.ApiException;
 import com.gamagerecruiters.marketplace.common.exception.ResourceConflictException;
 import com.gamagerecruiters.marketplace.common.exception.ResourceNotFoundException;
 import com.gamagerecruiters.marketplace.modules.moderation.ai.AiAssessment;
@@ -41,6 +39,7 @@ import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationCaseRes
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationDashboardResponse;
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationDecisionRequest;
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationPageResponse;
+import com.gamagerecruiters.marketplace.modules.moderation.dto.ReportAcknowledgementResponse;
 import com.gamagerecruiters.marketplace.modules.moderation.port.ContentModerationGateway;
 import com.gamagerecruiters.marketplace.modules.moderation.repository.ModerationCaseRepository;
 
@@ -86,10 +85,20 @@ public class ModerationService {
 
     // ------------------------------------------------------------------ report (any signed-in user)
 
-    /** Opens a PENDING case for reported content, attaches an advisory AI score, and returns the created case detail. */
-    public ModerationCaseDetailResponse report(String reporterId, CreateReportRequest request) {
+    /**
+     * Opens a PENDING case for reported content and attaches an advisory AI score. Returns only a reporter-facing
+     * acknowledgement (F2) — the internal investigation view is never exposed to the reporter.
+     *
+     * <p>Eligibility is validated through the owning module <b>before</b> a case is created (F1): a reporter who may not
+     * report the content gets 403, a nonexistent reference gets 404, an unsupported content type gets 422, and a
+     * transient dependency outage gets 503 — none of which create a case.</p>
+     */
+    public ReportAcknowledgementResponse report(String reporterId, CreateReportRequest request) {
         ContentType contentType = request.contentType();
         String contentRef = request.contentRef().strip();
+
+        // F1: owning-module eligibility gate before any case is created (authorization + existence + supported type).
+        contentGateway.validateReportEligibility(contentType, contentRef);
 
         if (repository.findByContentTypeAndContentRefAndReporterIdAndStatus(
                 contentType, contentRef, reporterId, CaseStatus.PENDING).isPresent()) {
@@ -119,7 +128,7 @@ public class ModerationService {
         }
         log.info("event=MODERATION_REPORTED caseId={} contentType={} reporterId={} aiScored={}",
                 saved.getId(), contentType, reporterId, saved.getAiScore() != null);
-        return toDetail(saved, excerpt);
+        return ReportAcknowledgementResponse.of(saved.getId(), saved.getStatus(), saved.getCreatedAt());
     }
 
     // ------------------------------------------------------------------ queue (MODERATOR / SUPER_ADMIN read)
@@ -169,30 +178,70 @@ public class ModerationService {
 
     // ------------------------------------------------------------------ decision (MODERATOR write)
 
+    /**
+     * Records a moderator's HIDE/REJECT decision (F3 — concurrency-safe). A decision proceeds in three durable steps so
+     * that a losing decision can never take down content and the final case status always matches real content
+     * visibility:
+     *
+     * <ol>
+     *   <li><b>Claim</b> — the case is marked as being decided and saved with an optimistic, version-guarded write.
+     *       Of several concurrent HIDE/REJECT decisions only one wins this save; the rest get 409 <em>before</em> any
+     *       owning-module mutation.</li>
+     *   <li><b>Apply</b> — only the winner mutates the owning module (HIDE); on failure the claim is released and the
+     *       case returns to a clean PENDING (content was not taken down). On success {@code ownerActionApplied} is
+     *       persisted, so a crash before step 3 is recoverable.</li>
+     *   <li><b>Finalize</b> — the case is moved to its terminal HIDDEN/REJECTED status.</li>
+     * </ol>
+     */
     public ModerationCaseDetailResponse decide(String moderatorId, String id, ModerationDecisionRequest request) {
         ModerationCase moderationCase = findCase(id);
         if (moderationCase.getStatus() != CaseStatus.PENDING) {
-            throw new ResourceConflictException("MODERATION_CASE_NOT_PENDING",
-                    "This case has already been decided (" + moderationCase.getStatus() + ")");
+            throw notPending(moderationCase.getStatus());
         }
 
-        CaseStatus before = moderationCase.getStatus();
+        // Idempotent recovery: a prior HIDE applied the take-down but crashed before finalizing — re-finalize only.
+        if (moderationCase.getPendingAction() != null) {
+            if (moderationCase.isOwnerActionApplied()
+                    && moderationCase.getPendingAction() == ModerationActionType.HIDE) {
+                log.info("event=MODERATION_DECISION_RECOVERED caseId={} action=HIDE", moderationCase.getId());
+                return finalize(moderationCase, CaseStatus.HIDDEN, ModerationActionType.HIDE);
+            }
+            throw decisionInProgress();
+        }
+
+        ModerationActionType action = request.action();
         String note = request.note().strip();
-        CaseStatus newStatus;
 
-        if (request.action() == ModerationActionType.HIDE) {
-            // Delegate to the owning module FIRST. If it fails, the case is NOT marked HIDDEN (error surfaces).
-            contentGateway.hide(moderationCase.getContentType(), moderationCase.getContentRef(), moderatorId,
-                    request.reason(), note);
-            newStatus = CaseStatus.HIDDEN;
-        } else {
-            newStatus = CaseStatus.REJECTED;
+        // Step 1 — durable, version-guarded claim. A concurrent claim loses here, before any owning-module mutation.
+        moderationCase.claim(action, moderatorId, note, clock.instant());
+        ModerationCase claimed = claim(moderationCase);
+
+        if (action == ModerationActionType.REJECT) {
+            return finalize(claimed, CaseStatus.REJECTED, ModerationActionType.REJECT);
         }
 
-        moderationCase.decide(newStatus, moderatorId, clock.instant(), note);
-        ModerationCase saved = persist(moderationCase);
+        // Step 2 — HIDE: mutate the owning module. On failure, release the claim so the (un-hidden) case stays PENDING.
+        try {
+            contentGateway.hide(claimed.getContentType(), claimed.getContentRef(), moderatorId, request.reason(), note);
+        } catch (RuntimeException ex) {
+            releaseClaim(claimed);
+            throw ex;
+        }
+        // Durable: record the take-down succeeded before finalizing, so a crash now is recoverable (never re-applied).
+        claimed.markOwnerActionApplied();
+        ModerationCase applied = persist(claimed);
 
-        if (request.action() == ModerationActionType.REJECT) {
+        // Step 3 — finalize.
+        return finalize(applied, CaseStatus.HIDDEN, ModerationActionType.HIDE);
+    }
+
+    /** Terminal finalize + reject side-effect + audit, shared by the happy path and the recovery path. */
+    private ModerationCaseDetailResponse finalize(ModerationCase claimed, CaseStatus newStatus,
+                                                  ModerationActionType action) {
+        claimed.finalizeDecision(newStatus, clock.instant());
+        ModerationCase saved = persist(claimed);
+
+        if (action == ModerationActionType.REJECT) {
             // Content stays visible; clear a WP06 message flag if one exists (best-effort). The reporter is told it was
             // not upheld — recorded here (no WP06 notification type exists yet).
             contentGateway.onReject(saved.getContentType(), saved.getContentRef());
@@ -200,12 +249,31 @@ public class ModerationService {
                     saved.getId(), saved.getReporterId(), saved.getContentType());
         }
 
-        // Audit: actor, before -> after, note is recorded on the case itself and in the structured log (never content).
-        log.info("event=MODERATION_DECISION caseId={} action={} before={} after={} actorId={}",
-                saved.getId(), request.action(), before, newStatus, moderatorId);
+        // Audit: actor, action -> terminal status, recorded on the case itself and in the structured log (never content).
+        log.info("event=MODERATION_DECISION caseId={} action={} after={} actorId={}",
+                saved.getId(), action, newStatus, saved.getDecisionBy());
 
         ContentExcerpt excerpt = contentGateway.fetchExcerpt(saved.getContentType(), saved.getContentRef());
         return toDetail(saved, excerpt);
+    }
+
+    /** Persists a version-guarded claim; a concurrent decision losing the race surfaces as a 409. */
+    private ModerationCase claim(ModerationCase moderationCase) {
+        try {
+            return repository.save(moderationCase);
+        } catch (org.springframework.dao.OptimisticLockingFailureException e) {
+            throw decisionInProgress();
+        }
+    }
+
+    /** Releases a failed HIDE claim so the (un-hidden) case returns to a clean PENDING. Best-effort. */
+    private void releaseClaim(ModerationCase moderationCase) {
+        moderationCase.releaseClaim();
+        try {
+            repository.save(moderationCase);
+        } catch (org.springframework.dao.OptimisticLockingFailureException e) {
+            log.warn("event=MODERATION_CLAIM_RELEASE_CONFLICT caseId={}", moderationCase.getId());
+        }
     }
 
     // ------------------------------------------------------------------ dashboard
@@ -342,6 +410,16 @@ public class ModerationService {
     private static ResourceConflictException alreadyReported() {
         return new ResourceConflictException("MODERATION_ALREADY_REPORTED",
                 "You already have an open report on this content");
+    }
+
+    private static ResourceConflictException notPending(CaseStatus status) {
+        return new ResourceConflictException("MODERATION_CASE_NOT_PENDING",
+                "This case has already been decided (" + status + ")");
+    }
+
+    private static ResourceConflictException decisionInProgress() {
+        return new ResourceConflictException("MODERATION_DECISION_IN_PROGRESS",
+                "This case is being decided by another request. Please reload it and try again");
     }
 
     private static String trimToNull(String value) {

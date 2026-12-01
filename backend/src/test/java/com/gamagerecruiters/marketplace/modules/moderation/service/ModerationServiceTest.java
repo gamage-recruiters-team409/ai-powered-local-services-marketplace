@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -17,7 +19,10 @@ import java.util.List;
 import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.security.access.AccessDeniedException;
 
 import com.gamagerecruiters.marketplace.common.exception.ResourceConflictException;
 import com.gamagerecruiters.marketplace.modules.moderation.ai.AiAssessment;
@@ -32,6 +37,7 @@ import com.gamagerecruiters.marketplace.modules.moderation.dto.ContentExcerpt;
 import com.gamagerecruiters.marketplace.modules.moderation.dto.CreateReportRequest;
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationCaseDetailResponse;
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationDecisionRequest;
+import com.gamagerecruiters.marketplace.modules.moderation.dto.ReportAcknowledgementResponse;
 import com.gamagerecruiters.marketplace.modules.moderation.port.ContentModerationGateway;
 import com.gamagerecruiters.marketplace.modules.moderation.port.ContentModerationUnavailableException;
 import com.gamagerecruiters.marketplace.modules.moderation.repository.ModerationCaseRepository;
@@ -53,26 +59,41 @@ class ModerationServiceTest {
                 "SPAM", "note", clock.instant());
     }
 
+    // ------------------------------------------------------------------ report (F1 eligibility + F2 response)
+
     @Test
-    void reportCreatesPendingCaseAndAttachesAiScore() {
+    void reportValidatesEligibilityThenAcknowledgesWithoutInternalFields() {
         when(repository.findByContentTypeAndContentRefAndReporterIdAndStatus(any(), any(), any(), any()))
                 .thenReturn(Optional.empty());
         when(gateway.fetchExcerpt(ContentType.MESSAGE, "msg-1"))
                 .thenReturn(new ContentExcerpt(true, "MESSAGE", "call me 0771234567", "author-1", "VISIBLE"));
         when(scorer.score(anyString(), eq(ContentType.MESSAGE)))
                 .thenReturn(AiAssessment.of(0.9, new AiSignals("CONTACT_SHARING", 0.9, true, List.of("PHONE"))));
-        when(scorer.thresholds()).thenReturn(new ModerationThresholds(0.6, 0.85));
         when(repository.insert((ModerationCase) any())).thenAnswer(inv -> inv.getArgument(0));
-        when(repository.countByTargetIdAndStatus(any(), any())).thenReturn(0L);
 
         CreateReportRequest request = new CreateReportRequest(ContentType.MESSAGE, "msg-1", "SPAM", "note");
-        ModerationCaseDetailResponse detail = service.report("reporter-1", request);
+        ReportAcknowledgementResponse ack = service.report("reporter-1", request);
 
-        assertThat(detail.status()).isEqualTo(CaseStatus.PENDING);
-        assertThat(detail.aiAssistance().available()).isTrue();
-        assertThat(detail.aiAssistance().score()).isEqualTo(0.9);
-        assertThat(detail.aiAssistance().highRisk()).isTrue();
-        verify(repository).insert((ModerationCase) any());
+        // F1: eligibility is validated before the case is created.
+        InOrder order = inOrder(gateway, repository);
+        order.verify(gateway).validateReportEligibility(ContentType.MESSAGE, "msg-1");
+        order.verify(repository).insert((ModerationCase) any());
+
+        // F2: the reporter sees only reportId + status + createdAt (no AI signals / target / excerpt / history).
+        assertThat(ack.status()).isEqualTo(CaseStatus.PENDING);
+        assertThat(ack.createdAt()).isEqualTo(clock.instant());
+    }
+
+    @Test
+    void reportRejectedWhenNotEligibleCreatesNoCase() {
+        doThrow(new AccessDeniedException("not a participant"))
+                .when(gateway).validateReportEligibility(ContentType.MESSAGE, "msg-1");
+
+        CreateReportRequest request = new CreateReportRequest(ContentType.MESSAGE, "msg-1", "SPAM", "note");
+        assertThatThrownBy(() -> service.report("reporter-1", request))
+                .isInstanceOf(AccessDeniedException.class);
+
+        verify(repository, never()).insert((ModerationCase) any());
     }
 
     @Test
@@ -88,8 +109,10 @@ class ModerationServiceTest {
         verify(repository, never()).insert((ModerationCase) any());
     }
 
+    // ------------------------------------------------------------------ decide (F3 concurrency-safe)
+
     @Test
-    void hideDelegatesToOwningModuleThenMarksHidden() {
+    void hideClaimsBeforeMutatingOwningModuleThenMarksHidden() {
         ModerationCase c = pendingCase();
         when(repository.findById("case-1")).thenReturn(Optional.of(c));
         when(repository.save(any(ModerationCase.class))).thenAnswer(inv -> inv.getArgument(0));
@@ -101,25 +124,80 @@ class ModerationServiceTest {
         ModerationDecisionRequest req = new ModerationDecisionRequest(ModerationActionType.HIDE, "SPAM", "Taken down");
         ModerationCaseDetailResponse detail = service.decide("mod-1", "case-1", req);
 
-        verify(gateway).hide(ContentType.MESSAGE, "msg-1", "mod-1", "SPAM", "Taken down");
-        verify(repository).save(any(ModerationCase.class));
+        // F3: the version-guarded claim (save) must happen BEFORE the owning-module take-down.
+        InOrder order = inOrder(repository, gateway);
+        order.verify(repository).save(any(ModerationCase.class));
+        order.verify(gateway).hide(ContentType.MESSAGE, "msg-1", "mod-1", "SPAM", "Taken down");
+
         assertThat(detail.status()).isEqualTo(CaseStatus.HIDDEN);
         assertThat(c.getStatus()).isEqualTo(CaseStatus.HIDDEN);
+        assertThat(c.getPendingAction()).isNull();
     }
 
     @Test
-    void hideFailureDoesNotMarkHidden() {
+    void hideFailureReleasesClaimAndLeavesCasePending() {
         ModerationCase c = pendingCase();
         when(repository.findById("case-1")).thenReturn(Optional.of(c));
-        org.mockito.Mockito.doThrow(new ContentModerationUnavailableException("owning module down"))
+        when(repository.save(any(ModerationCase.class))).thenAnswer(inv -> inv.getArgument(0));
+        doThrow(new ContentModerationUnavailableException("owning module down"))
                 .when(gateway).hide(any(), any(), any(), any(), any());
 
         ModerationDecisionRequest req = new ModerationDecisionRequest(ModerationActionType.HIDE, null, "Taken down");
         assertThatThrownBy(() -> service.decide("mod-1", "case-1", req))
                 .isInstanceOf(ContentModerationUnavailableException.class);
 
-        verify(repository, never()).save(any());
+        // The take-down failed -> the case is released back to a clean PENDING, never HIDDEN.
         assertThat(c.getStatus()).isEqualTo(CaseStatus.PENDING);
+        assertThat(c.getPendingAction()).isNull();
+        assertThat(c.isOwnerActionApplied()).isFalse();
+    }
+
+    @Test
+    void concurrentDecisionThatLosesTheClaimConflictsBeforeMutating() {
+        ModerationCase c = pendingCase();
+        when(repository.findById("case-1")).thenReturn(Optional.of(c));
+        // The claim save loses the optimistic race (another decision claimed the case first).
+        when(repository.save(any(ModerationCase.class)))
+                .thenThrow(new OptimisticLockingFailureException("claimed by another decision"));
+
+        ModerationDecisionRequest req = new ModerationDecisionRequest(ModerationActionType.HIDE, "SPAM", "Taken down");
+        assertThatThrownBy(() -> service.decide("mod-1", "case-1", req))
+                .isInstanceOf(ResourceConflictException.class)
+                .hasMessageContaining("being decided");
+
+        verify(gateway, never()).hide(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void recoversAppliedHideWithoutReapplyingTheTakeDown() {
+        // A prior HIDE applied the owning-module take-down but crashed before finalizing.
+        ModerationCase c = pendingCase();
+        c.claim(ModerationActionType.HIDE, "mod-1", "Taken down", clock.instant());
+        c.markOwnerActionApplied();
+        when(repository.findById("case-1")).thenReturn(Optional.of(c));
+        when(repository.save(any(ModerationCase.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(gateway.fetchExcerpt(any(), any()))
+                .thenReturn(new ContentExcerpt(true, "MESSAGE", "x", "author-1", "HIDDEN"));
+        when(scorer.thresholds()).thenReturn(new ModerationThresholds(0.6, 0.85));
+        when(repository.countByTargetIdAndStatus(any(), any())).thenReturn(1L);
+
+        ModerationDecisionRequest req = new ModerationDecisionRequest(ModerationActionType.HIDE, "SPAM", "Taken down");
+        ModerationCaseDetailResponse detail = service.decide("mod-2", "case-1", req);
+
+        assertThat(detail.status()).isEqualTo(CaseStatus.HIDDEN);
+        verify(gateway, never()).hide(any(), any(), any(), any(), any()); // idempotent — not re-applied
+    }
+
+    @Test
+    void decisionInProgressByAnotherRequestConflicts() {
+        ModerationCase c = pendingCase();
+        c.claim(ModerationActionType.HIDE, "mod-1", "Taken down", clock.instant()); // claimed, not yet applied
+        when(repository.findById("case-1")).thenReturn(Optional.of(c));
+
+        ModerationDecisionRequest req = new ModerationDecisionRequest(ModerationActionType.REJECT, null, "late");
+        assertThatThrownBy(() -> service.decide("mod-2", "case-1", req))
+                .isInstanceOf(ResourceConflictException.class)
+                .hasMessageContaining("being decided");
     }
 
     @Test
