@@ -104,8 +104,8 @@ public class AdminAccountService {
     private final MongoTemplate mongoTemplate;
 
     @Autowired
-    public AdminAccountService(UserInternalService userInternalService, AdminAuditLogService auditLogService, MongoTemplate mongoTemplate) {
-        this(userInternalService, auditLogService, Clock.systemUTC(), mongoTemplate);
+    public AdminAccountService(UserInternalService userInternalService, AdminAuditLogService auditLogService, java.util.Optional<MongoTemplate> mongoTemplate) {
+        this(userInternalService, auditLogService, Clock.systemUTC(), mongoTemplate.orElse(null));
     }
 
     public AdminAccountService(UserInternalService userInternalService, AdminAuditLogService auditLogService) {

@@ -92,6 +92,15 @@ class AdminAuditLogServiceSecurityTest {
     }
 
     @Test
+    @DisplayName("search() as ADMIN via scoped method runs the query")
+    void adminCanSearchScoped() {
+        authenticateAs(Role.ADMIN);
+
+        assertThat(auditLogService.search(Role.ADMIN, null, null, null, null, null, null, 0, 20).content()).isEmpty();
+        verify(mongoTemplate).find(any(Query.class), eq(AdminAuditLog.class));
+    }
+
+    @Test
     @DisplayName("search() with no authentication at all -> rejected (missing credentials), no query")
     void anonymousCannotSearch() {
         // Spring Security wraps the missing-credentials error raised while evaluating the expression.
