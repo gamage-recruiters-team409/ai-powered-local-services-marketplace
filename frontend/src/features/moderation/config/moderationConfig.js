@@ -1,0 +1,78 @@
+/** Moderation console config (WP09, FR-ADM-005). Labels, options, thresholds and copy live here only. */
+
+export const PAGE_SIZE = 6
+export const SEARCH_MAX = 120
+export const NOTE_MIN = 1
+export const NOTE_MAX = 500
+
+export const ADVISORY_BANNER = 'AI scores are advisory. A Moderator makes the final decision.'
+export const ADVISORY_NOTE =
+  'AI scores are advisory signals. The human moderator holds final authority for enforcement decisions.'
+
+/** AI flag threshold (matches the backend platform setting ai_flag_threshold default). */
+export const FLAG_THRESHOLD = 0.6
+export const HIGH_RISK_THRESHOLD = 0.85
+
+/** The three status tabs — identical switcher, identical position on every tab. */
+export const STATUS_TABS = Object.freeze([
+  { key: 'PENDING', label: 'Pending' },
+  { key: 'HIDDEN', label: 'Hidden' },
+  { key: 'REJECTED', label: 'Rejected' },
+])
+
+export const CONTENT_TYPES = Object.freeze([
+  { value: 'MESSAGE', label: 'Chat message', icon: 'message' },
+  { value: 'REVIEW', label: 'Review', icon: 'star' },
+  { value: 'LISTING', label: 'Service listing', icon: 'grid' },
+  { value: 'PROVIDER_PROFILE', label: 'Provider profile', icon: 'userCircle' },
+  { value: 'COMMENT', label: 'Comment', icon: 'message' },
+])
+
+export const CONTENT_TYPE_LABEL = Object.fromEntries(CONTENT_TYPES.map((t) => [t.value, t.label]))
+export const CONTENT_TYPE_ICON = Object.fromEntries(CONTENT_TYPES.map((t) => [t.value, t.icon]))
+
+export const TYPE_FILTER_OPTIONS = Object.freeze([
+  { value: '', label: 'Type: All Types' },
+  ...CONTENT_TYPES.map((t) => ({ value: t.value, label: t.label })),
+])
+
+export const SCORE_FILTER_OPTIONS = Object.freeze([
+  { value: '', label: 'AI Score: All Scores' },
+  { value: '0.60', label: 'Flagged (≥ 0.60)' },
+  { value: '0.75', label: 'Elevated (≥ 0.75)' },
+  { value: '0.85', label: 'High risk (≥ 0.85)' },
+])
+
+export const STATUS_CHIP = Object.freeze({
+  PENDING: { label: 'Pending', variant: 'warning' },
+  HIDDEN: { label: 'Hidden', variant: 'danger' },
+  REJECTED: { label: 'Rejected', variant: 'success' },
+})
+
+/**
+ * Reason options for the Hide content modal. Sent as the case `reason` string (backend accepts any ≤100 chars; for
+ * REVIEW it maps to a WP08 removal reason server-side). Advisory labels only.
+ */
+export const HIDE_REASON_OPTIONS = Object.freeze([
+  { value: 'ABUSIVE', label: 'Abusive or harassing language' },
+  { value: 'CONTACT_DETAILS', label: 'Shared contact details' },
+  { value: 'OFF_PLATFORM', label: 'Off-platform / payment circumvention' },
+  { value: 'SPAM', label: 'Spam or advertising' },
+  { value: 'FRAUD', label: 'Fraud or scam' },
+  { value: 'OTHER', label: 'Other policy violation' },
+])
+
+/** Administrative-note presets for the decision panel. */
+export const NOTE_PRESETS = Object.freeze([
+  { key: 'violation', label: 'Violation confirmed', text: 'Violation confirmed after review of the reported content and AI signals.' },
+  { key: 'false-positive', label: 'False positive', text: 'Reviewed and found to be a false positive; content is within policy.' },
+  { key: 'warning', label: 'Needs warning', text: 'Borderline content; a warning is warranted but removal is not required.' },
+])
+
+/** Tone for an AI score chip. */
+export function scoreTone(score) {
+  if (score == null) return 'neutral'
+  if (score >= HIGH_RISK_THRESHOLD) return 'danger'
+  if (score >= FLAG_THRESHOLD) return 'warning'
+  return 'neutral'
+}
