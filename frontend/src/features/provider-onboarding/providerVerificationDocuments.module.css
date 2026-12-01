@@ -158,3 +158,57 @@
   .calendarDateInput { font-size: 16px; }
   .removeConfirmActions { justify-content: stretch; }
 }
+
+/* WP02: Pending and previously submitted verification evidence */
+
+.newEvidenceSection {
+  background: #f1faf9;
+  border-color: #9bd8ce;
+}
+
+.pendingBadge,
+.oldExpiredBadge {
+  align-self: center;
+  border-radius: 999px;
+  padding: 6px 10px;
+  white-space: nowrap;
+  font-weight: 750;
+  font-size: 10px;
+  letter-spacing: 0.025em;
+}
+
+.pendingBadge {
+  background: #ccfbf1;
+  color: #065f46;
+}
+
+.oldExpiredBadge {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.evidenceActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.docDateInfo {
+  display: block;
+  color: #475569 !important;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+@media (max-width: 750px) {
+  .evidenceActions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .pendingBadge,
+  .oldExpiredBadge {
+    white-space: normal;
+  }
+}

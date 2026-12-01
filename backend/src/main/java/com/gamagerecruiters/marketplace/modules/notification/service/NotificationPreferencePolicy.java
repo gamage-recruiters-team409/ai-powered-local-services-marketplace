@@ -85,7 +85,8 @@ public final class NotificationPreferencePolicy {
                     CANCELLATION_PENALTY_APPLIED, PROVIDER_PENALTY_RECORDED -> "PAYMENT";
             case DISPUTE_OPENED, DISPUTE_OUTCOME, ISSUE_RAISED, NO_SHOW_REPORTED -> "DISPUTE";
             case VERIFICATION_APPROVED, VERIFICATION_REJECTED,
-                    VERIFICATION_RESUBMISSION_REQUESTED, VERIFICATION_EXPIRED -> "SECURITY";
+                    VERIFICATION_RESUBMISSION_REQUESTED, VERIFICATION_EXPIRED,
+                    ACCOUNT_WARNING -> "SECURITY";
             case BOOKING_RESPONSE_REMINDER, COMPLETION_CONFIRM_REMINDER,
                     PROVIDER_COMPLETE_REMINDER, BOOKING_NOT_STARTED_REMINDER -> "REMINDER";
             case REVIEW_INVITATION, REVIEW_REMOVED, REVIEW_RESTORED,
@@ -95,7 +96,8 @@ public final class NotificationPreferencePolicy {
                     BOOKING_ACCEPTED, BOOKING_DECLINED, BOOKING_EXPIRED,
                     BOOKING_CONFIRMED, BOOKING_CANCELLED, RESCHEDULE_REQUESTED,
                     RESCHEDULE_APPROVED, RESCHEDULE_REJECTED, RESCHEDULE_EXPIRED,
-                    SERVICE_COMPLETED_AWAITING_CONFIRMATION, COMPLETION_CONFIRMED -> "BOOKING";
+                    SERVICE_COMPLETED_AWAITING_CONFIRMATION, COMPLETION_CONFIRMED,
+                    CANCELLATION_WARNING -> "BOOKING";
         };
     }
 
@@ -144,6 +146,8 @@ public final class NotificationPreferencePolicy {
             case NO_SHOW_REPORTED -> "No-show reported";
             case REVIEW_RECEIVED -> "New review received";
             case REVIEW_REPLY_POSTED -> "Review reply posted";
+            case ACCOUNT_WARNING -> "Account warning";
+            case CANCELLATION_WARNING -> "Cancellation warning";
         };
     }
 
@@ -192,6 +196,8 @@ public final class NotificationPreferencePolicy {
             case NO_SHOW_REPORTED -> "Email when a no-show is reported on a booking.";
             case REVIEW_RECEIVED -> "Email when you receive a new review.";
             case REVIEW_REPLY_POSTED -> "Email when a reply is posted to your review.";
+            case ACCOUNT_WARNING -> "Security email when a warning is recorded on your account.";
+            case CANCELLATION_WARNING -> "Warning email regarding repeated booking cancellations.";
         };
     }
 }

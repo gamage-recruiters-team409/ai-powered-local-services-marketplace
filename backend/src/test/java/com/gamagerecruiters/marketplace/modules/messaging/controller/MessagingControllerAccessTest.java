@@ -3,6 +3,7 @@ package com.gamagerecruiters.marketplace.modules.messaging.controller;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.doThrow;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -19,12 +20,14 @@ import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
 import com.gamagerecruiters.marketplace.common.exception.GlobalExceptionHandler;
+import com.gamagerecruiters.marketplace.common.exception.ResourceNotFoundException;
 import com.gamagerecruiters.marketplace.config.SecurityConfig;
 import com.gamagerecruiters.marketplace.modules.admin.service.AdminAccessPolicyService;
 import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
@@ -55,6 +58,7 @@ class MessagingControllerAccessTest {
 
     private static final String MESSAGES = "/api/v1/bookings/booking-1/messages";
     private static final String CONVERSATIONS = "/api/v1/conversations";
+    private static final String REPORT = "/api/v1/messages/message-1/report";
     private static final Instant POLLING_CURSOR = Instant.parse("2026-11-20T08:30:00Z");
 
     @Autowired
@@ -221,6 +225,51 @@ class MessagingControllerAccessTest {
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.status").value(422))
                 .andExpect(jsonPath("$.error").value("MESSAGE_SPAM_REPEATED"));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Role.class, names = {"CUSTOMER", "PROVIDER"})
+    void report1Ok(Role role) throws Exception {
+        mockMvc.perform(post(REPORT).header("Authorization", bearer(role)))
+                .andExpect(status().isNoContent());
+
+        verify(messageService).reportMessage("message-1");
+    }
+
+    @Test
+    void report2Guest() throws Exception {
+        mockMvc.perform(post(REPORT)).andExpect(status().isUnauthorized());
+
+        verifyNoInteractions(messageService);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Role.class, names = {"SUPER_ADMIN", "ADMIN", "SUPPORT_ADMIN", "MODERATOR", "FINANCE_ADMIN"})
+    void report3Admin(Role role) throws Exception {
+        mockMvc.perform(post(REPORT).header("Authorization", bearer(role)))
+                .andExpect(status().isForbidden());
+
+        verifyNoInteractions(messageService);
+    }
+
+    @Test
+    void report4Forbid() throws Exception {
+        doThrow(new AccessDeniedException("Access denied: user is not a participant in this conversation"))
+                .when(messageService).reportMessage("message-1");
+
+        mockMvc.perform(post(REPORT).header("Authorization", bearer(Role.CUSTOMER)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value("ACCESS_DENIED"));
+    }
+
+    @Test
+    void report5Missing() throws Exception {
+        doThrow(new ResourceNotFoundException("MESSAGE_NOT_FOUND", "Message not found"))
+                .when(messageService).reportMessage("message-1");
+
+        mockMvc.perform(post(REPORT).header("Authorization", bearer(Role.PROVIDER)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").value("MESSAGE_NOT_FOUND"));
     }
 
     private static MessagePollingResponse pollingResponse() {

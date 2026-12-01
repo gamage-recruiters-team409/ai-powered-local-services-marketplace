@@ -1,0 +1,197 @@
+import { useEffect, useId, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+
+import { EmptyState, Spinner } from '../../../shared/components/feedback';
+import { CustomerIcon } from '../../../shared/layouts/customer/CustomerIcon';
+import sharedStyles from '../../../shared/layouts/customer/CustomerLayout.module.css';
+import { formatBadgeCount, useUnreadCounts } from '../hooks/useUnreadCounts';
+import {
+  listNotifications,
+  markAllNotificationsRead,
+  markNotificationRead,
+} from '../services/notificationsApi';
+import { formatRelativeTime } from '../utils/formatRelativeTime';
+import { getNotificationTarget } from '../utils/notificationLink';
+import styles from './NotificationBell.module.css';
+
+export function NotificationBell() {
+  const { notificationCount, refresh } = useUnreadCounts();
+  const [open, setOpen] = useState(false);
+  const [notifications, setNotifications] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(false);
+  const [markingAll, setMarkingAll] = useState(false);
+  const rootRef = useRef(null);
+  const buttonRef = useRef(null);
+  const mountedRef = useRef(true);
+  const dialogId = useId();
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const loadNotifications = async () => {
+    setLoading(true);
+    setError(false);
+    try {
+      const page = await listNotifications({ page: 0, size: 5 });
+      if (mountedRef.current) {
+        setNotifications(Array.isArray(page.content) ? page.content : []);
+      }
+    } catch {
+      if (mountedRef.current) {
+        setError(true);
+      }
+    } finally {
+      if (mountedRef.current) {
+        setLoading(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!open) {
+      return undefined;
+    }
+
+    const handlePointerDown = (event) => {
+      if (!rootRef.current?.contains(event.target)) {
+        setOpen(false);
+      }
+    };
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        setOpen(false);
+        buttonRef.current?.focus();
+      }
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [open]);
+
+  const handleNotificationClick = async (notification) => {
+    try {
+      if (!notification.read) {
+        await markNotificationRead(notification.id);
+      }
+    } catch {
+      // Navigation remains available even if marking the preview item read fails.
+    } finally {
+      void refresh();
+      setOpen(false);
+      navigate(getNotificationTarget(notification));
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    setMarkingAll(true);
+    try {
+      await markAllNotificationsRead();
+      await loadNotifications();
+      await refresh();
+    } catch {
+      if (mountedRef.current) {
+        setError(true);
+      }
+    } finally {
+      if (mountedRef.current) {
+        setMarkingAll(false);
+      }
+    }
+  };
+
+  const badgeText = formatBadgeCount(notificationCount, false);
+  const hasUnread = notificationCount > 0 || notifications.some((notification) => !notification.read);
+  const accessibleLabel = `Notifications, ${notificationCount} unread`;
+  const handleBellClick = () => {
+    if (!open) {
+      void loadNotifications();
+    }
+    setOpen((value) => !value);
+  };
+
+  return (
+    <div className={styles.root} ref={rootRef}>
+      <button
+        ref={buttonRef}
+        type="button"
+        className={sharedStyles.headerIconButton}
+        aria-label={accessibleLabel}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={open ? dialogId : undefined}
+        title={accessibleLabel}
+        onClick={handleBellClick}
+      >
+        <CustomerIcon name="notifications" size={20} />
+        {badgeText && (
+          <span className={`${sharedStyles.countBadge} ${sharedStyles.countBadgeCorner}`} aria-hidden="true">
+            {badgeText}
+          </span>
+        )}
+      </button>
+
+      {open && (
+        <section id={dialogId} role="dialog" aria-label="Notifications" className={styles.panel}>
+          <div className={styles.panelHeader}>
+            <h2>Notifications</h2>
+          </div>
+
+          <div className={styles.content}>
+            {loading && <Spinner size={20} label="Loading notifications" />}
+            {!loading && error && (
+              <div className={styles.error} role="alert">
+                Unable to load notifications.
+                <button type="button" onClick={() => void loadNotifications()}>Retry</button>
+              </div>
+            )}
+            {!loading && !error && notifications.length === 0 && (
+              <EmptyState title="No notifications yet" compact />
+            )}
+            {!loading && !error && notifications.length > 0 && (
+              <ul className={styles.list}>
+                {notifications.map((notification) => (
+                  <li key={notification.id}>
+                    <button
+                      type="button"
+                      className={styles.item}
+                      onClick={() => void handleNotificationClick(notification)}
+                    >
+                      <span className={styles.itemText}>
+                        <strong>{notification.title}</strong>
+                        <span>{notification.message}</span>
+                        <time dateTime={notification.createdAt}>{formatRelativeTime(notification.createdAt)}</time>
+                      </span>
+                      {!notification.read && <span className={styles.unreadDot} aria-label="Unread" />}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <div className={styles.footer}>
+            <button
+              type="button"
+              className={styles.markAllButton}
+              disabled={!hasUnread || loading || markingAll}
+              onClick={() => void handleMarkAllRead()}
+            >
+              Mark all as read
+            </button>
+            <Link to="/customer/notifications" onClick={() => setOpen(false)}>View all notifications</Link>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
