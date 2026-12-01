@@ -8,9 +8,12 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.HexFormat;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -106,5 +109,57 @@ class AiModerationScorerTest {
 
         assertThat(thresholds.flag()).isEqualTo(0.5);
         assertThat(thresholds.highRisk()).isEqualTo(0.9);
+    }
+
+    @Test
+    void f5_inputHashMatchesRedactedTextAndNeverRawPiiWhenEnabled() throws Exception {
+        String raw = "call me 0771234567";
+        String redacted = redactor.redact(raw).maskedText();
+        when(port.scoreContent(any(), any()))
+                .thenReturn(new ModerationScore(0.9, "CONTACT_SHARING", true, List.of("PHONE")));
+
+        scorer(true).score(raw, ContentType.MESSAGE);
+
+        ArgumentCaptor<AiInteractionLog> captor = ArgumentCaptor.forClass(AiInteractionLog.class);
+        verify(logRepository).insert(captor.capture());
+        assertThat(captor.getValue().getInputHash()).isEqualTo(sha256(redacted));
+        assertThat(captor.getValue().getInputHash()).isNotEqualTo(sha256(raw));
+    }
+
+    @Test
+    void f5_inputHashMatchesRedactedTextWhenDisabled() throws Exception {
+        String raw = "call me 0771234567";
+        String redacted = redactor.redact(raw).maskedText();
+
+        scorer(false).score(raw, ContentType.MESSAGE);
+
+        ArgumentCaptor<AiInteractionLog> captor = ArgumentCaptor.forClass(AiInteractionLog.class);
+        verify(logRepository).insert(captor.capture());
+        assertThat(captor.getValue().getOutcome()).isEqualTo(AiInteractionLog.Outcome.DISABLED);
+        assertThat(captor.getValue().getInputHash()).isEqualTo(sha256(redacted));
+        assertThat(captor.getValue().getInputHash()).isNotEqualTo(sha256(raw));
+    }
+
+    @Test
+    void f5_redactionFailureLogsFallbackMetadataWithoutHashingRawPii() throws Exception {
+        String raw = "secret 0771234567";
+        PiiRedactor failingRedactor = mock(PiiRedactor.class);
+        when(failingRedactor.redact(raw)).thenThrow(new RuntimeException("redactor boom"));
+
+        AiModerationScorer s = new AiModerationScorer(port, failingRedactor, logRepository, settings,
+                true, 0.60, 0.85, clock);
+        AiAssessment assessment = s.score(raw, ContentType.MESSAGE);
+
+        assertThat(assessment.scored()).isFalse();
+        ArgumentCaptor<AiInteractionLog> captor = ArgumentCaptor.forClass(AiInteractionLog.class);
+        verify(logRepository).insert(captor.capture());
+        assertThat(captor.getValue().getOutcome()).isEqualTo(AiInteractionLog.Outcome.ERROR);
+        assertThat(captor.getValue().getInputHash()).isEqualTo("REDACTION_UNAVAILABLE");
+        assertThat(captor.getValue().getInputHash()).isNotEqualTo(sha256(raw));
+    }
+
+    private static String sha256(String value) throws Exception {
+        byte[] digest = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+        return HexFormat.of().formatHex(digest);
     }
 }

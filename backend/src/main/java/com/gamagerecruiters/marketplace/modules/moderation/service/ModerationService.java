@@ -242,11 +242,16 @@ public class ModerationService {
         ModerationCase saved = persist(claimed);
 
         if (action == ModerationActionType.REJECT) {
-            // Content stays visible; clear a WP06 message flag if one exists (best-effort). The reporter is told it was
-            // not upheld — recorded here (no WP06 notification type exists yet).
-            contentGateway.onReject(saved.getContentType(), saved.getContentRef());
-            log.info("event=MODERATION_REPORT_NOT_UPHELD caseId={} reporterId={} contentType={}",
-                    saved.getId(), saved.getReporterId(), saved.getContentType());
+            // F6: Only clear a WP06 message flag when no other PENDING reports and no HIDDEN decisions remain.
+            long remainingPending = repository.countByContentTypeAndContentRefAndStatus(
+                    saved.getContentType(), saved.getContentRef(), CaseStatus.PENDING);
+            long hiddenDecisions = repository.countByContentTypeAndContentRefAndStatus(
+                    saved.getContentType(), saved.getContentRef(), CaseStatus.HIDDEN);
+            if (remainingPending == 0 && hiddenDecisions == 0) {
+                contentGateway.onReject(saved.getContentType(), saved.getContentRef());
+            }
+            log.info("event=MODERATION_REPORT_NOT_UPHELD caseId={} reporterId={} contentType={} remainingPending={}",
+                    saved.getId(), saved.getReporterId(), saved.getContentType(), remainingPending);
         }
 
         // Audit: actor, action -> terminal status, recorded on the case itself and in the structured log (never content).

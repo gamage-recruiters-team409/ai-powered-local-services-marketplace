@@ -83,14 +83,26 @@ public class AiModerationScorer {
      */
     public AiAssessment score(String rawText, ContentType contentType) {
         long startedAt = System.currentTimeMillis();
-        if (!enabled) {
-            record(FEATURE_ID, hash(rawText), elapsed(startedAt), AiInteractionLog.Outcome.DISABLED, true);
+        String inputHash = "REDACTION_UNAVAILABLE";
+        PiiRedactor.RedactionResult redaction;
+        try {
+            // SEC-024: Always redact PII before generating any persistent input hash or scoring.
+            redaction = redactor.redact(rawText);
+            inputHash = hash(redaction.maskedText());
+        } catch (RuntimeException ex) {
+            log.warn("event=AI_MODERATION_REDACTION_FAILED feature={} contentType={} cause={}", FEATURE_ID, contentType,
+                    ex.getClass().getSimpleName());
+            record(FEATURE_ID, inputHash, elapsed(startedAt),
+                    enabled ? AiInteractionLog.Outcome.ERROR : AiInteractionLog.Outcome.DISABLED, true);
             return AiAssessment.notScored();
         }
 
-        String inputHash = hash(rawText);
+        if (!enabled) {
+            record(FEATURE_ID, inputHash, elapsed(startedAt), AiInteractionLog.Outcome.DISABLED, true);
+            return AiAssessment.notScored();
+        }
+
         try {
-            PiiRedactor.RedactionResult redaction = redactor.redact(rawText);
             ModerationScore score = port.scoreContent(redaction.maskedText(), contentType);
 
             if (score == null || !score.isValid()) {

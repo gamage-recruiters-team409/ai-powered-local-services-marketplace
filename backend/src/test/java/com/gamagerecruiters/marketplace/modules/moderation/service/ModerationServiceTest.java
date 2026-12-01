@@ -229,4 +229,46 @@ class ModerationServiceTest {
                 .isInstanceOf(ResourceConflictException.class)
                 .hasMessageContaining("already been decided");
     }
+
+    @Test
+    void f6_rejectingOneReportWhileAnotherPendingRemainsDoesNotClearFlag() {
+        ModerationCase c = pendingCase();
+        when(repository.findById("case-1")).thenReturn(Optional.of(c));
+        when(repository.save(any(ModerationCase.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(repository.countByContentTypeAndContentRefAndStatus(ContentType.MESSAGE, "msg-1", CaseStatus.PENDING))
+                .thenReturn(1L); // another reporter's case is still pending
+        when(repository.countByContentTypeAndContentRefAndStatus(ContentType.MESSAGE, "msg-1", CaseStatus.HIDDEN))
+                .thenReturn(0L);
+        when(gateway.fetchExcerpt(any(), any()))
+                .thenReturn(new ContentExcerpt(true, "MESSAGE", "x", "author-1", "VISIBLE"));
+        when(scorer.thresholds()).thenReturn(new ModerationThresholds(0.6, 0.85));
+        when(repository.countByTargetIdAndStatus(any(), any())).thenReturn(0L);
+
+        ModerationCaseDetailResponse detail = service.decide("mod-1", "case-1",
+                new ModerationDecisionRequest(ModerationActionType.REJECT, null, "Not upheld"));
+
+        assertThat(detail.status()).isEqualTo(CaseStatus.REJECTED);
+        verify(gateway, never()).onReject(any(), any());
+    }
+
+    @Test
+    void f6_rejectingReportWhenHiddenDecisionExistsDoesNotClearFlag() {
+        ModerationCase c = pendingCase();
+        when(repository.findById("case-1")).thenReturn(Optional.of(c));
+        when(repository.save(any(ModerationCase.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(repository.countByContentTypeAndContentRefAndStatus(ContentType.MESSAGE, "msg-1", CaseStatus.PENDING))
+                .thenReturn(0L);
+        when(repository.countByContentTypeAndContentRefAndStatus(ContentType.MESSAGE, "msg-1", CaseStatus.HIDDEN))
+                .thenReturn(1L); // previously hidden by another case
+        when(gateway.fetchExcerpt(any(), any()))
+                .thenReturn(new ContentExcerpt(true, "MESSAGE", "x", "author-1", "HIDDEN"));
+        when(scorer.thresholds()).thenReturn(new ModerationThresholds(0.6, 0.85));
+        when(repository.countByTargetIdAndStatus(any(), any())).thenReturn(1L);
+
+        ModerationCaseDetailResponse detail = service.decide("mod-1", "case-1",
+                new ModerationDecisionRequest(ModerationActionType.REJECT, null, "Duplicate"));
+
+        assertThat(detail.status()).isEqualTo(CaseStatus.REJECTED);
+        verify(gateway, never()).onReject(any(), any());
+    }
 }
