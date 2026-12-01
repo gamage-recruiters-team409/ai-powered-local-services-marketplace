@@ -126,4 +126,48 @@ describe('AdminReportsPage', () => {
       expect.any(AbortSignal),
     )
   })
+
+  it('R1/F9: clears stale report data, hides exports while loading, and ignores delayed responses from previous selections', async () => {
+    let resolveSecond
+    const secondPromise = new Promise((resolve) => {
+      resolveSecond = resolve
+    })
+
+    let resolveFirstDelayed
+    const firstDelayedPromise = new Promise((resolve) => {
+      resolveFirstDelayed = resolve
+    })
+
+    // 1. Initial load resolves immediately with Dispute report
+    // 2. Focus refresh starts a delayed request for Dispute report
+    // 3. Switching to Category performance starts a pending request
+    getAdminReport
+      .mockResolvedValueOnce(mockDisputeReport)
+      .mockReturnValueOnce(firstDelayedPromise)
+      .mockReturnValueOnce(secondPromise)
+
+    renderAdminConsolePage(AdminReportsPage)
+    expect(await screen.findByText('DSP-1001')).toBeTruthy()
+
+    // Trigger window focus refresh (delayed)
+    fireEvent(window, new Event('focus'))
+
+    // Switch dossier to Category performance before focus refresh resolves
+    fireEvent.click(screen.getByText('Category performance'))
+
+    // While pending: stale DSP-1001 and export buttons must NOT be rendered
+    expect(screen.queryByText('DSP-1001')).toBeNull()
+    expect(screen.queryByRole('button', { name: /Export CSV/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Print \/ Save PDF/ })).toBeNull()
+    expect(screen.getByText(/Loading report/)).toBeTruthy()
+
+    // Delayed response from previous selection resolves — must be ignored
+    resolveFirstDelayed(mockDisputeReport)
+    await Promise.resolve()
+    expect(screen.queryByText('DSP-1001')).toBeNull()
+
+    // Active selection resolves
+    resolveSecond(mockUnavailableReport)
+    expect(await screen.findByText(/is not available yet/)).toBeTruthy()
+  })
 })

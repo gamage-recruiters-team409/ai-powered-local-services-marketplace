@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { PageError } from '../../../shared/components/feedback'
 import { AdminPage, Icon } from '../../../shared/layouts/admin'
@@ -55,11 +55,14 @@ export default function AdminReportsPage() {
   const page = parseInt(params.get('page') || '0', 10)
   const size = 20
 
-  const [result, setResult] = useState({ loading: true, data: null, error: null })
+  const activeSelectionKey = JSON.stringify({ type, from, to, region, aggregation, page, size, reloadKey })
+  const [result, setResult] = useState({ data: null, error: null, selectionKey: null })
   const [reloadKey, setReloadKey] = useState(0)
   const [csvError, setCsvError] = useState(null)
   const [pdfNotice, setPdfNotice] = useState(null)
   const [exportingCsv, setExportingCsv] = useState(false)
+  const requestSeqRef = useRef(0)
+  const focusControllerRef = useRef(null)
 
   const updateParams = useCallback(
     (updates) => {
@@ -77,41 +80,50 @@ export default function AdminReportsPage() {
 
   const loadReport = useCallback(
     (signal) => {
-      setCsvError(null)
-      setPdfNotice(null)
+      const requestId = ++requestSeqRef.current
+      const selectionKey = activeSelectionKey
       getAdminReport(type, { from, to, region, aggregation, page, size, format: 'json' }, signal)
-        .then((data) => setResult({ loading: false, data, error: null }))
+        .then((data) => {
+          if (requestId === requestSeqRef.current) {
+            setCsvError(null)
+            setPdfNotice(null)
+            setResult({ data, error: null, selectionKey })
+          }
+        })
         .catch((err) => {
-          if (!isRequestCancelled(err)) {
+          if (!isRequestCancelled(err) && requestId === requestSeqRef.current) {
             const msg = err?.response?.data?.message || err?.message || 'Failed to generate report'
-            setResult({ loading: false, data: null, error: msg })
+            setResult({ data: null, error: msg, selectionKey })
           }
         })
     },
-    [type, from, to, region, aggregation, page, size],
+    [activeSelectionKey, type, from, to, region, aggregation, page, size],
   )
 
   useEffect(() => {
     const controller = new AbortController()
-    getAdminReport(type, { from, to, region, aggregation, page, size, format: 'json' }, controller.signal)
-      .then((data) => setResult({ loading: false, data, error: null }))
-      .catch((err) => {
-        if (!isRequestCancelled(err)) {
-          const msg = err?.response?.data?.message || err?.message || 'Failed to generate report'
-          setResult({ loading: false, data: null, error: msg })
-        }
-      })
+    loadReport(controller.signal)
     return () => controller.abort()
-  }, [type, from, to, region, aggregation, page, size, reloadKey])
+  }, [loadReport])
 
   // Window focus auto-refresh
   useEffect(() => {
     const onFocus = () => {
+      if (focusControllerRef.current) {
+        focusControllerRef.current.abort()
+      }
       const controller = new AbortController()
+      focusControllerRef.current = controller
       loadReport(controller.signal)
     }
     window.addEventListener('focus', onFocus)
-    return () => window.removeEventListener('focus', onFocus)
+    return () => {
+      window.removeEventListener('focus', onFocus)
+      if (focusControllerRef.current) {
+        focusControllerRef.current.abort()
+        focusControllerRef.current = null
+      }
+    }
   }, [loadReport])
 
   const handleExportCsv = async () => {
@@ -146,8 +158,9 @@ export default function AdminReportsPage() {
     }, 150)
   }
 
-  const report = result.data
-  const isAvailable = report?.available
+  const isLoading = result.selectionKey !== activeSelectionKey
+  const report = !isLoading ? result.data : null
+  const isAvailable = Boolean(report?.available)
   const rows = report?.rows || []
   const summary = report?.summary || {}
   const totalElements = report?.totalElements ?? 0
@@ -311,7 +324,7 @@ export default function AdminReportsPage() {
                   type="button"
                   className={`${styles.btn} ${styles.btnOutline}`}
                   onClick={handleExportCsv}
-                  disabled={exportingCsv}
+                  disabled={exportingCsv || isLoading}
                 >
                   <Icon name="fileText" size={16} />
                   {exportingCsv ? 'Exporting...' : 'Export CSV'}
@@ -321,6 +334,7 @@ export default function AdminReportsPage() {
                   type="button"
                   className={`${styles.btn} ${styles.btnSuccess}`}
                   onClick={handlePrintOrPdf}
+                  disabled={isLoading}
                 >
                   <Icon name="reports" size={16} /> Print / Save PDF
                 </button>
@@ -328,8 +342,12 @@ export default function AdminReportsPage() {
             )}
           </div>
 
-          {/* Conditional Rendering Based on available flag */}
-          {isAvailable ? (
+          {/* Conditional Rendering Based on loading and available flag */}
+          {isLoading ? (
+            <div style={{ padding: '40px 0', textAlign: 'center', color: '#64748b', fontSize: '0.875rem' }}>
+              Loading report...
+            </div>
+          ) : isAvailable ? (
             <div>
               {/* Header metric summary tiles */}
               <div
