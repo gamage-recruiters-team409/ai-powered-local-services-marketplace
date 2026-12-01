@@ -6,7 +6,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.Executor;
 
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.OptimisticLockingFailureException;
@@ -26,6 +29,8 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.bson.types.ObjectId;
 
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
@@ -67,18 +72,38 @@ public class MessageServiceImpl implements MessageService {
     private final AdminAccessPolicyService adminAccessPolicyService;
     private final MongoTemplate mongoTemplate;
     private final NotificationService notificationService;
+    private final MessageSafetyService messageSafetyService;
+    private final ModerationService moderationService;
+    private final Executor moderationExecutor;
 
     public MessageServiceImpl(BookingFacade bookingFacade, ConversationRepository conversationRepository,
                               MessageRepository messageRepository,
                               AdminAccessPolicyService adminAccessPolicyService,
                               MongoTemplate mongoTemplate,
                               NotificationService notificationService) {
+        this(bookingFacade, conversationRepository, messageRepository, adminAccessPolicyService,
+                mongoTemplate, notificationService, MessageSafetyService.createDefault(),
+                new NoOpModerationService(), Runnable::run);
+    }
+
+    @Autowired
+    public MessageServiceImpl(BookingFacade bookingFacade, ConversationRepository conversationRepository,
+                              MessageRepository messageRepository,
+                              AdminAccessPolicyService adminAccessPolicyService,
+                              MongoTemplate mongoTemplate,
+                              NotificationService notificationService,
+                              MessageSafetyService messageSafetyService,
+                              ModerationService moderationService,
+                              @Qualifier("messageModerationExecutor") Executor moderationExecutor) {
         this.bookingFacade = bookingFacade;
         this.conversationRepository = conversationRepository;
         this.messageRepository = messageRepository;
         this.adminAccessPolicyService = adminAccessPolicyService;
         this.mongoTemplate = mongoTemplate;
         this.notificationService = notificationService;
+        this.messageSafetyService = messageSafetyService;
+        this.moderationService = moderationService;
+        this.moderationExecutor = moderationExecutor;
     }
 
     @Override
@@ -87,6 +112,12 @@ public class MessageServiceImpl implements MessageService {
         BookingParticipants participants = bookingFacade.getBookingParticipants(bookingId);
         assertParticipant(userId, participants);
         String originalBody = validateBody(body);
+        messageSafetyService.checkRateLimit(userId);
+        MessageSafetyService.SpamCheckResult spamResult = messageSafetyService.checkAndRecordSpam(userId, originalBody);
+        if (spamResult.verdict() == MessageSafetyService.SpamVerdict.REJECT) {
+            throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, spamResult.errorCode(), spamResult.reason());
+        }
+
         Instant now = Instant.now();
         Conversation conversation = findOrCreateConversation(bookingId, participants, now);
 
@@ -98,7 +129,16 @@ public class MessageServiceImpl implements MessageService {
         message.setFlagged(false);
         message.setCreatedAt(now);
         Message saved = messageRepository.save(message);
+        if (spamResult.verdict() == MessageSafetyService.SpamVerdict.FLAG_BORDERLINE) {
+            try {
+                flagMessage(saved.getId(), FlagSource.SPAM_RULE);
+            } catch (Exception ex) {
+                log.warn("Borderline spam flag failed for messageId={} errorType={}",
+                        saved.getId(), ex.getClass().getSimpleName());
+            }
+        }
         notifyOtherParticipant(saved, participants, bookingId, userId);
+        scheduleModerationScore(saved.getId());
 
         conversation.setLastMessageAt(now);
         conversation.setUpdatedAt(now);
@@ -490,12 +530,46 @@ public class MessageServiceImpl implements MessageService {
         catch (Exception ignored) { }
     }
 
+    private void scheduleModerationScore(String messageId) {
+        if (messageId == null || messageId.isBlank()) {
+            return;
+        }
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    submitModerationScore(messageId);
+                }
+            });
+        } else {
+            submitModerationScore(messageId);
+        }
+    }
+
+    private void submitModerationScore(String messageId) {
+        try {
+            moderationExecutor.execute(() -> runModerationScore(messageId));
+        } catch (Exception ex) {
+            log.warn("Moderation scoring submission failed for messageId={} errorType={}",
+                    messageId, ex.getClass().getSimpleName());
+        }
+    }
+
+    private void runModerationScore(String messageId) {
+        try {
+            moderationService.scoreMessage(messageId);
+        } catch (Exception ex) {
+            log.warn("Moderation scoring failed for messageId={} errorType={}",
+                    messageId, ex.getClass().getSimpleName());
+        }
+    }
+
     private ModerationMessageResponse toModerationResponse(Message message, Conversation conversation) {
         return new ModerationMessageResponse(
                 message.getId(), message.getConversationId(),
                 conversation == null ? null : conversation.getBookingId(),
                 conversation == null ? null : conversation.getListingId(),
-                message.getSenderId(), message.getBody(), message.getStatus(), message.isFlagged(),
+                message.getSenderId(), message.getBody(), message.getBody(), message.getStatus(), message.isFlagged(),
                 message.getFlagSource(), message.getHideReason(), message.getHiddenBy(),
                 message.getHiddenAt(), message.getCreatedAt());
     }

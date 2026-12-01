@@ -1,0 +1,387 @@
+package com.gamagerecruiters.marketplace.modules.messaging.service;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.Iterator;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+
+import com.gamagerecruiters.marketplace.common.exception.ApiException;
+
+/**
+ * Per-user sliding-window send rate limiting and deterministic spam safety checks (FR-MSG-007).
+ * Never logs or exposes message bodies in error messages.
+ */
+@Service
+public class MessageSafetyService {
+
+    private static final int CLEANUP_INTERVAL_OPS = 100;
+    private static final int MAX_RECENT_MESSAGES_PER_USER = 20;
+    private static final Pattern MULTI_WHITESPACE = Pattern.compile("\\s+");
+    private static final Pattern URL_PATTERN = Pattern.compile(
+            "(?i)(?:https?://[^\\s<>\"']+|www\\.[^\\s<>\"']+"
+                    + "|(?<![\\w@.-])[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.(?:com|net|org|io|lk|co|info|biz|xyz|me)(?:/[^\\s<>\"']*)?(?![\\w.-]))");
+
+    public enum SpamVerdict {
+        ALLOW,
+        FLAG_BORDERLINE,
+        REJECT
+    }
+
+    public record SpamCheckResult(SpamVerdict verdict, String errorCode, String reason) {
+        public static SpamCheckResult allow() {
+            return new SpamCheckResult(SpamVerdict.ALLOW, null, null);
+        }
+
+        public static SpamCheckResult flagBorderline(String reason) {
+            return new SpamCheckResult(SpamVerdict.FLAG_BORDERLINE, "MESSAGE_SPAM_BORDERLINE", reason);
+        }
+
+        public static SpamCheckResult reject(String errorCode, String reason) {
+            return new SpamCheckResult(SpamVerdict.REJECT, errorCode, reason);
+        }
+    }
+
+    private final boolean rateLimitEnabled;
+    private final int maxMessagesPerWindow;
+    private final long windowSeconds;
+    private final int maxTrackedUsers;
+
+    private final boolean spamEnabled;
+    private final int spamMaxLength;
+    private final int spamBorderlineLength;
+    private final long repeatWindowSeconds;
+    private final int repeatMessageFlagThreshold;
+    private final int repeatMessageRejectThreshold;
+    private final int maxUrlsFlagThreshold;
+    private final int maxUrlsRejectThreshold;
+    private final int repeatCharFlagThreshold;
+    private final int repeatCharRejectThreshold;
+
+    private final Clock clock;
+    private final ConcurrentMap<String, UserSafetyState> userStates = new ConcurrentHashMap<>();
+    private final AtomicLong operationCounter = new AtomicLong();
+
+    @Autowired
+    public MessageSafetyService(
+            @Value("${app.messaging.rate-limit.enabled:true}") boolean rateLimitEnabled,
+            @Value("${app.messaging.rate-limit.max-messages:20}") int maxMessagesPerWindow,
+            @Value("${app.messaging.rate-limit.window-seconds:60}") long windowSeconds,
+            @Value("${app.messaging.rate-limit.max-tracked-users:10000}") int maxTrackedUsers,
+            @Value("${app.messaging.spam.enabled:true}") boolean spamEnabled,
+            @Value("${app.messaging.spam.max-length:2000}") int spamMaxLength,
+            @Value("${app.messaging.spam.borderline-length:1500}") int spamBorderlineLength,
+            @Value("${app.messaging.spam.repeat-window-seconds:600}") long repeatWindowSeconds,
+            @Value("${app.messaging.spam.repeat-message-flag:3}") int repeatMessageFlagThreshold,
+            @Value("${app.messaging.spam.repeat-message-reject:4}") int repeatMessageRejectThreshold,
+            @Value("${app.messaging.spam.max-urls-flag:3}") int maxUrlsFlagThreshold,
+            @Value("${app.messaging.spam.max-urls-reject:5}") int maxUrlsRejectThreshold,
+            @Value("${app.messaging.spam.repeat-char-flag:8}") int repeatCharFlagThreshold,
+            @Value("${app.messaging.spam.repeat-char-reject:15}") int repeatCharRejectThreshold,
+            Optional<Clock> clock
+    ) {
+        this.rateLimitEnabled = rateLimitEnabled;
+        this.maxMessagesPerWindow = Math.max(1, maxMessagesPerWindow);
+        this.windowSeconds = Math.max(1L, windowSeconds);
+        this.maxTrackedUsers = Math.max(1, maxTrackedUsers);
+        this.spamEnabled = spamEnabled;
+        this.spamMaxLength = Math.max(1, spamMaxLength);
+        this.spamBorderlineLength = Math.max(1, spamBorderlineLength);
+        this.repeatWindowSeconds = Math.max(1L, repeatWindowSeconds);
+        this.repeatMessageFlagThreshold = Math.max(2, repeatMessageFlagThreshold);
+        this.repeatMessageRejectThreshold = Math.max(this.repeatMessageFlagThreshold, repeatMessageRejectThreshold);
+        this.maxUrlsFlagThreshold = Math.max(1, maxUrlsFlagThreshold);
+        this.maxUrlsRejectThreshold = Math.max(this.maxUrlsFlagThreshold, maxUrlsRejectThreshold);
+        this.repeatCharFlagThreshold = Math.max(2, repeatCharFlagThreshold);
+        this.repeatCharRejectThreshold = Math.max(this.repeatCharFlagThreshold, repeatCharRejectThreshold);
+        this.clock = (clock != null && clock.isPresent()) ? clock.get() : Clock.systemUTC();
+    }
+
+    public static MessageSafetyService createDefault() {
+        return createForTest(true, 20, 60L, 10000, true, Clock.systemUTC());
+    }
+
+    public static MessageSafetyService createForTest(
+            boolean rateLimitEnabled,
+            int maxMessagesPerWindow,
+            long windowSeconds,
+            int maxTrackedUsers,
+            boolean spamEnabled,
+            Clock clock
+    ) {
+        return new MessageSafetyService(
+                rateLimitEnabled, maxMessagesPerWindow, windowSeconds, maxTrackedUsers,
+                spamEnabled, 2000, 1500, 600L, 3, 4, 3, 5, 8, 15,
+                Optional.ofNullable(clock)
+        );
+    }
+
+    /**
+     * Enforces a per-user sliding-window rate limit on sending messages.
+     * Throws HTTP 429 with a Retry-After hint in the message when exceeded.
+     */
+    public void checkRateLimit(String userId) {
+        if (!rateLimitEnabled || userId == null || userId.isBlank()) {
+            return;
+        }
+        Instant now = clock.instant();
+        maybePeriodicCleanup(now);
+
+        UserSafetyState state = getOrCreateState(userId, now);
+        synchronized (state) {
+            state.pruneRateLimit(now, windowSeconds);
+            if (state.sendTimestamps.size() >= maxMessagesPerWindow) {
+                Instant oldest = state.sendTimestamps.peekFirst();
+                long retryAfter = computeRetryAfterSeconds(now, oldest);
+                throw new ApiException(
+                        HttpStatus.TOO_MANY_REQUESTS,
+                        "MESSAGE_RATE_LIMITED",
+                        "Too many messages sent. Please retry after " + retryAfter + " seconds."
+                );
+            }
+            state.sendTimestamps.addLast(now);
+            state.lastActivityAt = now;
+        }
+    }
+
+    /**
+     * Evaluates deterministic spam rules on the original (unmasked) trimmed body and records
+     * non-rejected messages for consecutive-duplicate detection.
+     */
+    public SpamCheckResult checkAndRecordSpam(String userId, String body) {
+        if (!spamEnabled || body == null) {
+            return SpamCheckResult.allow();
+        }
+        Instant now = clock.instant();
+        maybePeriodicCleanup(now);
+
+        if (body.length() > spamMaxLength) {
+            return SpamCheckResult.reject(
+                    "MESSAGE_SPAM_TOO_LONG",
+                    "Message rejected by safety rules: message exceeds the allowed length."
+            );
+        }
+
+        int urlCount = countUrls(body);
+        if (urlCount >= maxUrlsRejectThreshold) {
+            return SpamCheckResult.reject(
+                    "MESSAGE_SPAM_EXCESSIVE_LINKS",
+                    "Message rejected by safety rules: message contains too many links."
+            );
+        }
+
+        int maxRepeatedRun = maxRepeatedNonWhitespaceRun(body);
+        if (maxRepeatedRun >= repeatCharRejectThreshold) {
+            return SpamCheckResult.reject(
+                    "MESSAGE_SPAM_REPEATED_CHARS",
+                    "Message rejected by safety rules: excessive repeated characters."
+            );
+        }
+
+        String normalized = normalizeForRepeatCheck(body);
+        UserSafetyState state = (userId == null || userId.isBlank()) ? null : getOrCreateState(userId, now);
+
+        int consecutiveMatches = 1;
+        if (state != null) {
+            synchronized (state) {
+                state.pruneRecentMessages(now, repeatWindowSeconds);
+                consecutiveMatches = 1 + state.countTrailingIdentical(normalized);
+                if (consecutiveMatches >= repeatMessageRejectThreshold) {
+                    state.lastActivityAt = now;
+                    return SpamCheckResult.reject(
+                            "MESSAGE_SPAM_REPEATED",
+                            "Message rejected by safety rules: repeated identical messages are not allowed."
+                    );
+                }
+                state.recordMessage(normalized, now);
+            }
+        }
+
+        if (body.length() > spamBorderlineLength
+                || urlCount >= maxUrlsFlagThreshold
+                || consecutiveMatches >= repeatMessageFlagThreshold
+                || maxRepeatedRun >= repeatCharFlagThreshold) {
+            return SpamCheckResult.flagBorderline("Message flagged by deterministic spam safety rules.");
+        }
+
+        return SpamCheckResult.allow();
+    }
+
+    int trackedUserCount() {
+        return userStates.size();
+    }
+
+    void purgeExpired(Instant now) {
+        long retentionSeconds = Math.max(windowSeconds, repeatWindowSeconds);
+        Instant cutoff = now.minusSeconds(retentionSeconds);
+        Iterator<Map.Entry<String, UserSafetyState>> it = userStates.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<String, UserSafetyState> entry = it.next();
+            UserSafetyState state = entry.getValue();
+            synchronized (state) {
+                state.pruneRateLimit(now, windowSeconds);
+                state.pruneRecentMessages(now, repeatWindowSeconds);
+                if (state.isIdleBefore(cutoff)) {
+                    userStates.remove(entry.getKey(), state);
+                }
+            }
+        }
+    }
+
+    private void maybePeriodicCleanup(Instant now) {
+        if (operationCounter.incrementAndGet() % CLEANUP_INTERVAL_OPS == 0) {
+            purgeExpired(now);
+        }
+    }
+
+    private UserSafetyState getOrCreateState(String userId, Instant now) {
+        UserSafetyState existing = userStates.get(userId);
+        if (existing != null) {
+            return existing;
+        }
+        if (userStates.size() >= maxTrackedUsers) {
+            purgeExpired(now);
+            if (userStates.size() >= maxTrackedUsers) {
+                long retryAfter = earliestRateLimitRetrySeconds(now);
+                throw new ApiException(
+                        HttpStatus.TOO_MANY_REQUESTS,
+                        "MESSAGE_RATE_LIMITED",
+                        "Messaging service is temporarily busy. Please retry after " + retryAfter + " seconds."
+                );
+            }
+        }
+        return userStates.computeIfAbsent(userId, ignored -> new UserSafetyState(now));
+    }
+
+    private long earliestRateLimitRetrySeconds(Instant now) {
+        Instant earliest = null;
+        for (UserSafetyState state : userStates.values()) {
+            synchronized (state) {
+                state.pruneRateLimit(now, windowSeconds);
+                Instant head = state.sendTimestamps.peekFirst();
+                if (head != null && (earliest == null || head.isBefore(earliest))) {
+                    earliest = head;
+                }
+            }
+        }
+        return earliest == null ? windowSeconds : computeRetryAfterSeconds(now, earliest);
+    }
+
+    private long computeRetryAfterSeconds(Instant now, Instant oldestInWindow) {
+        if (oldestInWindow == null) {
+            return windowSeconds;
+        }
+        Duration remaining = Duration.between(now, oldestInWindow.plusSeconds(windowSeconds));
+        long seconds = remaining.toSeconds();
+        if (remaining.toMillisPart() > 0) {
+            seconds += 1;
+        }
+        return Math.max(1L, seconds);
+    }
+
+    private static int countUrls(String text) {
+        Matcher matcher = URL_PATTERN.matcher(text);
+        int count = 0;
+        while (matcher.find()) {
+            count++;
+        }
+        return count;
+    }
+
+    private static int maxRepeatedNonWhitespaceRun(String text) {
+        int maxRun = 0;
+        int currentRun = 0;
+        int prevCodePoint = -1;
+        for (int i = 0; i < text.length(); ) {
+            int cp = text.codePointAt(i);
+            i += Character.charCount(cp);
+            if (Character.isWhitespace(cp)) {
+                currentRun = 0;
+                prevCodePoint = -1;
+                continue;
+            }
+            if (cp == prevCodePoint) {
+                currentRun++;
+            } else {
+                prevCodePoint = cp;
+                currentRun = 1;
+            }
+            if (currentRun > maxRun) {
+                maxRun = currentRun;
+            }
+        }
+        return maxRun;
+    }
+
+    private static String normalizeForRepeatCheck(String body) {
+        return MULTI_WHITESPACE.matcher(body.trim()).replaceAll(" ").toLowerCase(Locale.ROOT);
+    }
+
+    private static final class UserSafetyState {
+        private final Deque<Instant> sendTimestamps = new ArrayDeque<>();
+        private final Deque<RecentMessage> recentMessages = new ArrayDeque<>();
+        private Instant lastActivityAt;
+
+        private UserSafetyState(Instant now) {
+            this.lastActivityAt = now;
+        }
+
+        private void pruneRateLimit(Instant now, long windowSeconds) {
+            Instant cutoff = now.minusSeconds(windowSeconds);
+            while (!sendTimestamps.isEmpty() && !sendTimestamps.peekFirst().isAfter(cutoff)) {
+                sendTimestamps.removeFirst();
+            }
+        }
+
+        private void pruneRecentMessages(Instant now, long repeatWindowSeconds) {
+            Instant cutoff = now.minusSeconds(repeatWindowSeconds);
+            while (!recentMessages.isEmpty() && !recentMessages.peekFirst().sentAt().isAfter(cutoff)) {
+                recentMessages.removeFirst();
+            }
+        }
+
+        private int countTrailingIdentical(String normalizedBody) {
+            int matches = 0;
+            Iterator<RecentMessage> descending = recentMessages.descendingIterator();
+            while (descending.hasNext()) {
+                if (descending.next().normalizedBody().equals(normalizedBody)) {
+                    matches++;
+                } else {
+                    break;
+                }
+            }
+            return matches;
+        }
+
+        private void recordMessage(String normalizedBody, Instant now) {
+            while (recentMessages.size() >= MAX_RECENT_MESSAGES_PER_USER) {
+                recentMessages.removeFirst();
+            }
+            recentMessages.addLast(new RecentMessage(normalizedBody, now));
+            lastActivityAt = now;
+        }
+
+        private boolean isIdleBefore(Instant cutoff) {
+            return sendTimestamps.isEmpty()
+                    && recentMessages.isEmpty()
+                    && !lastActivityAt.isAfter(cutoff);
+        }
+    }
+
+    private record RecentMessage(String normalizedBody, Instant sentAt) {
+    }
+}

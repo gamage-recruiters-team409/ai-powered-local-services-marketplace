@@ -17,11 +17,13 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
+import com.gamagerecruiters.marketplace.common.exception.ApiException;
 import com.gamagerecruiters.marketplace.common.exception.GlobalExceptionHandler;
 import com.gamagerecruiters.marketplace.config.SecurityConfig;
 import com.gamagerecruiters.marketplace.modules.admin.service.AdminAccessPolicyService;
@@ -194,6 +196,31 @@ class MessagingControllerAccessTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error").value("INVALID_PAGINATION"));
         verifyNoInteractions(messageService);
+    }
+
+    @Test
+    void rateLimitAndSpamExceptionsReturn429And422StandardErrorBodies() throws Exception {
+        String auth = bearer(Role.CUSTOMER);
+        when(messageService.sendMessage("booking-1", "Hello"))
+                .thenThrow(new ApiException(HttpStatus.TOO_MANY_REQUESTS,
+                        "MESSAGE_RATE_LIMITED", "Too many messages sent. Please retry after 42 seconds."))
+                .thenThrow(new ApiException(HttpStatus.UNPROCESSABLE_ENTITY,
+                        "MESSAGE_SPAM_REPEATED", "Message rejected by safety rules."));
+
+        mockMvc.perform(post(MESSAGES).header("Authorization", auth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"body\":\"Hello\"}"))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.status").value(429))
+                .andExpect(jsonPath("$.error").value("MESSAGE_RATE_LIMITED"))
+                .andExpect(jsonPath("$.message").value("Too many messages sent. Please retry after 42 seconds."));
+
+        mockMvc.perform(post(MESSAGES).header("Authorization", auth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"body\":\"Hello\"}"))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.status").value(422))
+                .andExpect(jsonPath("$.error").value("MESSAGE_SPAM_REPEATED"));
     }
 
     private static MessagePollingResponse pollingResponse() {
