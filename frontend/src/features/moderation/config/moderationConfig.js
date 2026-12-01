@@ -36,12 +36,25 @@ export const TYPE_FILTER_OPTIONS = Object.freeze([
   ...CONTENT_TYPES.map((t) => ({ value: t.value, label: t.label })),
 ])
 
-export const SCORE_FILTER_OPTIONS = Object.freeze([
-  { value: '', label: 'AI Score: All Scores' },
-  { value: '0.60', label: 'Flagged (≥ 0.60)' },
-  { value: '0.75', label: 'Elevated (≥ 0.75)' },
-  { value: '0.85', label: 'High risk (≥ 0.85)' },
-])
+/**
+ * AI-score filter options, derived from the effective backend thresholds (F8) so the labels and cut-off values match
+ * the configured policy. Falls back to the config defaults before the thresholds have loaded.
+ */
+export function scoreFilterOptions(thresholds) {
+  const flag = thresholds?.flag ?? FLAG_THRESHOLD
+  const highRisk = thresholds?.highRisk ?? HIGH_RISK_THRESHOLD
+  const elevated = Math.round(((flag + highRisk) / 2) * 100) / 100
+  const fmt = (n) => n.toFixed(2)
+  return Object.freeze([
+    { value: '', label: 'AI Score: All Scores' },
+    { value: fmt(flag), label: `Flagged (≥ ${fmt(flag)})` },
+    { value: fmt(elevated), label: `Elevated (≥ ${fmt(elevated)})` },
+    { value: fmt(highRisk), label: `High risk (≥ ${fmt(highRisk)})` },
+  ])
+}
+
+/** Default filter options (used before thresholds load / by callers without them). */
+export const SCORE_FILTER_OPTIONS = scoreFilterOptions()
 
 export const STATUS_CHIP = Object.freeze({
   PENDING: { label: 'Pending', variant: 'warning' },

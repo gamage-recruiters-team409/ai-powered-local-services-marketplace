@@ -88,6 +88,22 @@ describe('Reported content tabs', () => {
     expect(await screen.findByText(/A Moderator makes the final decision/)).toBeTruthy()
   })
 
+  it('F8: classifies scores and labels filters using the backend thresholds, not hardcoded defaults', async () => {
+    // Non-default policy: flag lowered to 0.50, high-risk raised to 0.90.
+    getQueue.mockResolvedValue(
+      queuePage([caseRow({ aiScore: 0.55 })], { totalElements: 1, thresholds: { flag: 0.5, highRisk: 0.9 } }),
+    )
+    renderModeration(ReportedContentPage, { path: BASE })
+
+    // 0.55 is below the default 0.60 flag but above the configured 0.50 flag -> must render as flagged (warning tone).
+    const chip = await screen.findByText('0.55')
+    expect(chip.className).toMatch(/warning|danger/)
+
+    // The score filter labels reflect the configured thresholds.
+    expect(screen.getByRole('option', { name: /Flagged \(≥ 0.50\)/ })).toBeTruthy()
+    expect(screen.getByRole('option', { name: /High risk \(≥ 0.90\)/ })).toBeTruthy()
+  })
+
   it('exports a CSV log', async () => {
     renderModeration(ReportedContentPage, { path: BASE })
     await screen.findByRole('tablist')

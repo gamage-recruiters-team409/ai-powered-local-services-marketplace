@@ -12,7 +12,7 @@ import { ExcerptCell, UnavailableSection } from '../components/Placeholder'
 import {
   ADVISORY_BANNER,
   PAGE_SIZE,
-  SCORE_FILTER_OPTIONS,
+  scoreFilterOptions,
   SEARCH_MAX,
   STATUS_TABS,
   TYPE_FILTER_OPTIONS,
@@ -30,13 +30,16 @@ import styles from '../moderation.module.css'
 
 const TAB_KEYS = new Set(STATUS_TABS.map((t) => t.key))
 const TYPE_VALUES = new Set(TYPE_FILTER_OPTIONS.map((o) => o.value))
-const SCORE_VALUES = new Set(SCORE_FILTER_OPTIONS.map((o) => o.value))
 const UNAVAILABLE_AGG = 'Per-status breakdown charts are not provided by the moderation API yet.'
 
 function readParams(params) {
   const status = TAB_KEYS.has(params.get('status') ?? '') ? params.get('status') : 'PENDING'
   const type = TYPE_VALUES.has(params.get('type') ?? '') ? params.get('type') ?? '' : ''
-  const score = SCORE_VALUES.has(params.get('score') ?? '') ? params.get('score') ?? '' : ''
+  // The score cut-off is a minScore in (0, 1] — validate the number, not a fixed set, since the thresholds-derived
+  // options depend on the configured policy (F8).
+  const rawScore = params.get('score') ?? ''
+  const scoreNum = Number.parseFloat(rawScore)
+  const score = Number.isFinite(scoreNum) && scoreNum > 0 && scoreNum <= 1 ? rawScore : ''
   const page = Math.max(1, Number.parseInt(params.get('page') ?? '1', 10) || 1)
   return { status, type, score, page, q: (params.get('q') ?? '').slice(0, SEARCH_MAX) }
 }
@@ -122,6 +125,8 @@ export default function ReportedContentPage() {
   }, [refresh])
 
   const data = loading ? null : result.data
+  const thresholds = result.data?.thresholds // authoritative AI thresholds from the backend (F8)
+  const scoreOptions = scoreFilterOptions(thresholds)
   const total = data?.totalElements ?? 0
   const from = total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1
   const to = Math.min(page * PAGE_SIZE, total)
@@ -162,7 +167,7 @@ export default function ReportedContentPage() {
     if (status === 'PENDING') {
       return [
         ...base,
-        { key: 'aiScore', header: 'AI score', render: (v) => <AiScoreChip score={v} /> },
+        { key: 'aiScore', header: 'AI score', render: (v) => <AiScoreChip score={v} thresholds={thresholds} /> },
         { key: 'status', header: 'Status', render: (v) => <StatusChip status={v} /> },
         {
           key: 'id',
@@ -287,7 +292,7 @@ export default function ReportedContentPage() {
             value={score}
             onChange={(event) => update({ score: event.target.value, page: 1 })}
           >
-            {SCORE_FILTER_OPTIONS.map((o) => (
+            {scoreOptions.map((o) => (
               <option key={o.value || 'all'} value={o.value}>
                 {o.label}
               </option>

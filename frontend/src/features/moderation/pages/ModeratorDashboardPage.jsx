@@ -70,6 +70,7 @@ export default function ModeratorDashboardPage() {
     [d],
   )
 
+  const thresholds = d?.thresholds // authoritative AI thresholds from the backend (F8)
   const columns = useMemo(
     () => [
       { key: 'contentType', header: 'Content type', render: (v) => <ContentTypeCell type={v} /> },
@@ -79,7 +80,7 @@ export default function ModeratorDashboardPage() {
         render: (_, r) => <ExcerptCell content={r.content} max={64} />,
       },
       { key: 'reason', header: 'Reason', render: (v) => reasonLabel(v) },
-      { key: 'aiScore', header: 'AI risk', render: (v) => <AiScoreChip score={v} /> },
+      { key: 'aiScore', header: 'AI risk', render: (v) => <AiScoreChip score={v} thresholds={thresholds} /> },
       { key: 'status', header: 'Status', render: (v) => <StatusChip status={v} /> },
       { key: 'createdAt', header: 'Reported', render: (v) => formatDate(v) },
       {
@@ -92,7 +93,7 @@ export default function ModeratorDashboardPage() {
         ),
       },
     ],
-    [basePath],
+    [basePath, thresholds],
   )
 
   const lastUpdated = result.at

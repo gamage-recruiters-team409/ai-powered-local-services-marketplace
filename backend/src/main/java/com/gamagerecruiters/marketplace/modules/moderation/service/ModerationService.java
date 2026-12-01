@@ -10,12 +10,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.bson.Document;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.aggregation.Aggregation;
+import org.springframework.data.mongodb.core.aggregation.DateOperators;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.stereotype.Service;
@@ -39,6 +42,7 @@ import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationCaseRes
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationDashboardResponse;
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationDecisionRequest;
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationPageResponse;
+import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationThresholdsView;
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ReportAcknowledgementResponse;
 import com.gamagerecruiters.marketplace.modules.moderation.port.ContentModerationGateway;
 import com.gamagerecruiters.marketplace.modules.moderation.repository.ModerationCaseRepository;
@@ -164,7 +168,13 @@ public class ModerationService {
 
         List<ModerationCaseResponse> content = cases.stream().map(this::toRow).toList();
         int totalPages = (int) Math.ceil((double) total / safeSize);
-        return new ModerationPageResponse(content, safePage, safeSize, total, totalPages);
+        return new ModerationPageResponse(content, safePage, safeSize, total, totalPages, thresholdsView());
+    }
+
+    /** The effective AI thresholds, exposed so every moderation screen classifies scores with the same policy (F8). */
+    private ModerationThresholdsView thresholdsView() {
+        ModerationThresholds t = scorer.thresholds();
+        return new ModerationThresholdsView(t.flag(), t.highRisk());
     }
 
     // ------------------------------------------------------------------ detail
@@ -306,44 +316,62 @@ public class ModerationService {
                 .map(this::toRow).toList();
 
         return new ModerationDashboardResponse(pendingCount, flaggedByAi, hiddenThisWeek, rejectedThisWeek,
-                reportsPerDay, reportsByReason, latestPending);
+                reportsPerDay, reportsByReason, latestPending,
+                new ModerationThresholdsView(thresholds.flag(), thresholds.highRisk()));
     }
 
+    /**
+     * Daily report counts for the last {@link #DASHBOARD_DAYS} days (R1 — aggregated in MongoDB). The day bucket is
+     * computed server-side in the Asia/Colombo zone via {@code $dateToString} so boundaries match the rest of the
+     * dashboard, then the window is zero-filled in app so empty days still appear.
+     */
     private List<ModerationDashboardResponse.DayCount> reportsPerDay(Instant now) {
         LocalDate today = now.atZone(ZONE).toLocalDate();
         LocalDate firstDay = today.minusDays(DASHBOARD_DAYS - 1L);
         Instant from = firstDay.atStartOfDay(ZONE).toInstant();
 
-        Query query = new Query(Criteria.where("createdAt").gte(from));
-        List<ModerationCase> recent = mongoTemplate.find(query, ModerationCase.class);
+        Aggregation aggregation = Aggregation.newAggregation(
+                Aggregation.match(Criteria.where("createdAt").gte(from)),
+                Aggregation.project().and(
+                        DateOperators.DateToString.dateOf("createdAt").toString("%Y-%m-%d")
+                                .withTimezone(DateOperators.Timezone.valueOf(ZONE.getId()))).as("day"),
+                Aggregation.group("day").count().as("count"));
 
         Map<LocalDate, Long> counts = new LinkedHashMap<>();
         for (int i = 0; i < DASHBOARD_DAYS; i++) {
             counts.put(firstDay.plusDays(i), 0L);
         }
-        for (ModerationCase c : recent) {
-            if (c.getCreatedAt() == null) {
-                continue;
+        for (Document doc : mongoTemplate.aggregate(aggregation, ModerationCase.COLLECTION, Document.class)
+                .getMappedResults()) {
+            Object day = doc.get("_id");
+            if (day == null) {
+                continue; // documents with no createdAt
             }
-            LocalDate day = c.getCreatedAt().atZone(ZONE).toLocalDate();
-            counts.computeIfPresent(day, (k, v) -> v + 1);
+            counts.computeIfPresent(LocalDate.parse(day.toString()), (k, v) -> v + count(doc));
         }
         List<ModerationDashboardResponse.DayCount> result = new ArrayList<>();
         counts.forEach((day, count) -> result.add(new ModerationDashboardResponse.DayCount(day, count)));
         return result;
     }
 
+    /** Case counts grouped by reason (R1 — aggregated in MongoDB, not in app memory), most-cited first. */
     private List<ModerationDashboardResponse.ReasonCount> reportsByReason() {
-        List<ModerationCase> all = mongoTemplate.findAll(ModerationCase.class);
-        Map<String, Long> byReason = new LinkedHashMap<>();
-        for (ModerationCase c : all) {
-            String reason = c.getReason() == null ? "UNSPECIFIED" : c.getReason();
-            byReason.merge(reason, 1L, Long::sum);
+        Aggregation aggregation = Aggregation.newAggregation(
+                Aggregation.group("reason").count().as("count"),
+                Aggregation.sort(Sort.by(Sort.Order.desc("count"))));
+        List<ModerationDashboardResponse.ReasonCount> result = new ArrayList<>();
+        for (Document doc : mongoTemplate.aggregate(aggregation, ModerationCase.COLLECTION, Document.class)
+                .getMappedResults()) {
+            Object reason = doc.get("_id");
+            result.add(new ModerationDashboardResponse.ReasonCount(
+                    reason == null ? "UNSPECIFIED" : reason.toString(), count(doc)));
         }
-        return byReason.entrySet().stream()
-                .sorted(Map.Entry.<String, Long>comparingByValue().reversed())
-                .map(e -> new ModerationDashboardResponse.ReasonCount(e.getKey(), e.getValue()))
-                .toList();
+        return result;
+    }
+
+    private static long count(Document doc) {
+        Object value = doc.get("count");
+        return value instanceof Number n ? n.longValue() : 0L;
     }
 
     // ------------------------------------------------------------------ mapping

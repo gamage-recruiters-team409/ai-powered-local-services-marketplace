@@ -15,11 +15,11 @@ export function StatusChip({ status }) {
 }
 
 /** AI risk chip: warning triangle for flagged/high-risk scores, muted for low or absent scores. */
-export function AiScoreChip({ score }) {
+export function AiScoreChip({ score, thresholds }) {
   if (score == null) {
     return <span className={styles.subtle}>—</span>
   }
-  const tone = scoreTone(score)
+  const tone = scoreTone(score, thresholds)
   const danger = tone === 'danger' || tone === 'warning'
   return (
     <Chip variant={tone} plain>

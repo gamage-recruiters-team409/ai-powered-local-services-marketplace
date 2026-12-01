@@ -83,8 +83,18 @@ export function caseRow(overrides = {}) {
   }
 }
 
-export function queuePage(rows = [caseRow()], { totalElements = rows.length, page = 0, size = 6 } = {}) {
-  return { content: rows, page, size, totalElements, totalPages: Math.max(1, Math.ceil(totalElements / size)) }
+export function queuePage(
+  rows = [caseRow()],
+  { totalElements = rows.length, page = 0, size = 6, thresholds = { flag: 0.6, highRisk: 0.85 } } = {},
+) {
+  return {
+    content: rows,
+    page,
+    size,
+    totalElements,
+    totalPages: Math.max(1, Math.ceil(totalElements / size)),
+    thresholds,
+  }
 }
 
 export function caseDetail(overrides = {}) {
@@ -133,6 +143,7 @@ export function dashboardData(overrides = {}) {
       { reason: 'OTHER', count: 5 },
     ],
     latestPending: [caseRow()],
+    thresholds: { flag: 0.6, highRisk: 0.85 },
     ...overrides,
   }
 }

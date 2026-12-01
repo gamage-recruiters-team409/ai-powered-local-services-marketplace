@@ -14,7 +14,8 @@ public record ModerationDashboardResponse(
         long rejectedThisWeek,
         List<DayCount> reportsPerDay,
         List<ReasonCount> reportsByReason,
-        List<ModerationCaseResponse> latestPending
+        List<ModerationCaseResponse> latestPending,
+        ModerationThresholdsView thresholds
 ) {
     /** One Asia/Colombo day and the number of cases opened that day. */
     public record DayCount(LocalDate day, long count) {
