@@ -3,6 +3,7 @@ package com.gamagerecruiters.marketplace.modules.notification.service;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -95,5 +96,16 @@ class NotificationDataSanitizerTest {
                 "Provider is unavailable", "provider_unavailable", "OTHER near the temple", "", " ")) {
             assertTrue(sanitizer.sanitize(Map.of("reason", reason), key -> { }).isEmpty());
         }
+    }
+
+    @Test
+    void warn3Keys() {
+        Map<String, String> data = new LinkedHashMap<>();
+        data.put("count", "3");
+        data.put("windowDays", "30");
+        List<String> dropped = new ArrayList<>();
+
+        assertTrue(sanitizer.sanitize(data, dropped::add).isEmpty());
+        assertEquals(List.of("count", "windowDays"), dropped);
     }
 }

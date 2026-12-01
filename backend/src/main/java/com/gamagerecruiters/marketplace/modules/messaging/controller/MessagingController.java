@@ -86,6 +86,17 @@ public class MessagingController {
                 .body(messageService.sendMessage(bookingId, request.body()));
     }
 
+    /**
+     * Flags a message for moderator review. Returns 204 when it was already reported; this stands
+     * in for the SRS POST /reports endpoint until WP09 provides a unified endpoint.
+     */
+    @PostMapping("/messages/{messageId}/report")
+    @PreAuthorize("hasAnyRole('CUSTOMER', 'PROVIDER')")
+    public ResponseEntity<Void> reportMessage(@PathVariable String messageId) {
+        messageService.reportMessage(messageId);
+        return ResponseEntity.noContent().build();
+    }
+
     private int parsePage(String value) {
         try {
             int page = Integer.parseInt(value);

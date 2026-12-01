@@ -1,6 +1,7 @@
 package com.gamagerecruiters.marketplace.modules.notification.service;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Map;
@@ -51,6 +52,25 @@ class NotificationTextBuilderTest {
 
         assertTrue(text.message().contains(NotificationReason.PROVIDER_UNAVAILABLE.label()));
         assertFalse(text.message().contains("PROVIDER_UNAVAILABLE"));
+    }
+
+    @Test
+    void accountWarningUsesFixedTextAndAppendsValidReasonLabel() {
+        NotificationText text = builder.build(NotificationType.ACCOUNT_WARNING,
+                Map.of("reason", "POLICY_VIOLATION"));
+
+        assertFalse(text.title().isBlank());
+        assertFalse(text.message().isBlank());
+        assertTrue(text.message().contains(NotificationReason.POLICY_VIOLATION.label()));
+        assertFalse(text.message().contains("POLICY_VIOLATION"));
+    }
+
+    @Test
+    void warn1Text() {
+        NotificationText text = builder.build(NotificationType.CANCELLATION_WARNING, Map.of());
+
+        assertEquals("Cancellation warning", text.title());
+        assertEquals("You have cancelled several bookings recently. Repeated cancellations can lead to penalties or limits on your account.", text.message());
     }
 
     @Test
