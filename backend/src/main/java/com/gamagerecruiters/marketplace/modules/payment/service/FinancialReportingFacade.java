@@ -93,7 +93,7 @@ public class FinancialReportingFacade {
      * Returns daily captured payment summaries for the requested
      * rolling reporting window, including the current calendar day.
      *
-     * Supported windows: 7d, 30d and 90d.
+     * Supported windows: 7d, 14d, 30d and 90d.
      */
     public Map<LocalDate, GrossPaymentSummary> getPaymentsPerDay(
             String window) {
@@ -105,10 +105,11 @@ public class FinancialReportingFacade {
 
         int days = switch (window) {
             case "7d" -> 7;
+            case "14d" -> 14;
             case "30d" -> 30;
             case "90d" -> 90;
             default -> throw new IllegalArgumentException(
-                    "Reporting window must be 7d, 30d or 90d");
+                    "Reporting window must be 7d, 14d, 30d or 90d");
         };
 
         LocalDate today = LocalDate.now(
@@ -236,4 +237,85 @@ public class FinancialReportingFacade {
 
         return transactionReportService.getReport(from, to, page, size);
     }
+
+    /**
+     * Returns gross captured payment counts and volumes grouped by
+     * historical service category for the requested reporting interval.
+     *
+     * A null category ID in a summary represents payments without
+     * a verified historical category snapshot.
+     *
+     * The interval is inclusive of from and exclusive of to.
+     * Callers must enforce finance administrator authorization.
+     */
+    public List<AdminFinancialReportingService.CategoryGrossPaymentSummary>
+            getCategoryGrossPaymentSummaries(
+                    Instant from,
+                    Instant to) {
+
+        return reportingService.getCategoryGrossPaymentSummaries(
+                from, to);
+    }
+
+    /**
+     * Returns a paginated transaction report filtered by historical
+     * service category.
+     *
+     * A null category ID includes all categories and legacy payments.
+     * Callers must enforce finance administrator authorization.
+     */
+    public AdminTransactionReportResponse getTransactionReport(
+            Instant from,
+            Instant to,
+            int page,
+            int size,
+            String categoryId) {
+
+        return transactionReportService.getReport(
+                from, to, page, size, categoryId);
+    }
+
+    /**
+     * Streams a transaction CSV report filtered by historical
+     * service category.
+     *
+     * A null category ID includes all categories and legacy payments.
+     * The caller retains ownership of the supplied writer.
+     * Callers must enforce finance administrator authorization.
+     */
+    public void exportTransactionReportCsv(
+            Instant from,
+            Instant to,
+            String categoryId,
+            Writer writer) throws IOException {
+
+        transactionReportService.exportCsv(
+                from, to, categoryId, writer);
+    }
+
+
+    /**
+     * Returns financial performance grouped by historical service
+     * category for the requested payment capture interval.
+     *
+     * The interval is inclusive of from and exclusive of to.
+     *
+     * Refund totals represent cumulative successful refunds against
+     * the captured payment cohort. Captured commission represents
+     * the original commission snapshot, not retained commission.
+     *
+     * A null category ID identifies legacy payments without a
+     * historical category snapshot.
+     *
+     * Callers must enforce finance administrator authorization.
+     */
+    public List<AdminFinancialReportingService.CategoryFinancialPerformanceSummary>
+            getCategoryFinancialPerformanceSummaries(
+                    Instant from,
+                    Instant to) {
+
+        return reportingService
+                .getCategoryFinancialPerformanceSummaries(from, to);
+    }
+
 }

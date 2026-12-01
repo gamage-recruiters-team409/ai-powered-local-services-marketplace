@@ -22,6 +22,8 @@ import com.gamagerecruiters.marketplace.modules.payment.domain.PaymentStatus;
 import com.gamagerecruiters.marketplace.modules.payment.dto.AdminTransactionResponse;
 import com.gamagerecruiters.marketplace.modules.payment.dto.AdminTransactionReportResponse;
 import com.gamagerecruiters.marketplace.modules.payment.service.AdminCommissionReportingService.CommissionSummary;
+import com.gamagerecruiters.marketplace.modules.payment.service.AdminFinancialReportingService.CategoryFinancialPerformanceSummary;
+import com.gamagerecruiters.marketplace.modules.payment.service.AdminFinancialReportingService.CategoryGrossPaymentSummary;
 import com.gamagerecruiters.marketplace.modules.payment.service.AdminFinancialReportingService.GrossPaymentSummary;
 import com.gamagerecruiters.marketplace.modules.payment.service.AdminFinancialReportingService.PendingRefundSummary;
 
@@ -86,6 +88,12 @@ class FinancialReportingFacadeTest {
     }
 
     @Test
+    void fourteenDayWindowIncludesCurrentCalendarDay() {
+
+        assertReportingWindow("14d", 14);
+    }
+
+    @Test
     void thirtyDayWindowIncludesCurrentCalendarDay() {
 
         assertReportingWindow("30d", 30);
@@ -101,7 +109,7 @@ class FinancialReportingFacadeTest {
     void rejectsUnsupportedReportingWindows() {
 
         for (String window : List.of(
-                "", "14d", "quarter", "365d", "invalid")) {
+                "", "15d", "quarter", "365d", "invalid")) {
 
             assertThrows(
                     IllegalArgumentException.class,
@@ -543,6 +551,331 @@ class FinancialReportingFacadeTest {
         assertThrows(
                 IllegalStateException.class,
                 facade::getMonthToDateRecognizedCommission);
+    }
+
+    @Test
+    void categoryGrossSummariesDelegateWithoutRecalculation() {
+
+        Instant from = Instant.parse("2026-11-01T00:00:00Z");
+        Instant to = Instant.parse("2026-12-01T00:00:00Z");
+
+        List<CategoryGrossPaymentSummary> expected = List.of(
+                new CategoryGrossPaymentSummary(
+                        "category-001", 3L, money("4500.25"), "LKR"),
+                new CategoryGrossPaymentSummary(
+                        null, 2L, money("1500.50"), "LKR"));
+
+        when(reportingService.getCategoryGrossPaymentSummaries(from, to))
+                .thenReturn(expected);
+
+        assertSame(
+                expected,
+                facade.getCategoryGrossPaymentSummaries(from, to));
+
+        verify(reportingService)
+                .getCategoryGrossPaymentSummaries(from, to);
+
+        verifyNoMoreInteractions(reportingService);
+
+        verifyNoInteractions(
+                transactionReportService, commissionReportingService);
+    }
+
+    @Test
+    void categoryGrossSummariesPreserveEmptyResults() {
+
+        Instant from = Instant.parse("2026-11-01T00:00:00Z");
+        Instant to = Instant.parse("2026-12-01T00:00:00Z");
+
+        when(reportingService.getCategoryGrossPaymentSummaries(from, to))
+                .thenReturn(List.of());
+
+        assertTrue(
+                facade.getCategoryGrossPaymentSummaries(from, to)
+                        .isEmpty());
+
+        verify(reportingService)
+                .getCategoryGrossPaymentSummaries(from, to);
+    }
+
+    @Test
+    void categoryGrossSummariesPropagateReportingFailure() {
+
+        Instant from = Instant.parse("2026-11-01T00:00:00Z");
+        Instant to = Instant.parse("2026-12-01T00:00:00Z");
+
+        IllegalStateException expected =
+                new IllegalStateException("Category reporting unavailable");
+
+        when(reportingService.getCategoryGrossPaymentSummaries(from, to))
+                .thenThrow(expected);
+
+        assertSame(
+                expected,
+                assertThrows(
+                        IllegalStateException.class,
+                        () -> facade.getCategoryGrossPaymentSummaries(
+                                from, to)));
+    }
+
+    @Test
+    void categoryTransactionReportDelegatesWithoutChangingArguments() {
+
+        Instant from = Instant.parse("2026-11-01T00:00:00Z");
+        Instant to = Instant.parse("2026-12-01T00:00:00Z");
+
+        AdminTransactionReportResponse expected =
+                mock(AdminTransactionReportResponse.class);
+
+        when(transactionReportService.getReport(
+                from, to, 2, 20, "category-001"))
+                .thenReturn(expected);
+
+        assertSame(
+                expected,
+                facade.getTransactionReport(
+                        from, to, 2, 20, "category-001"));
+
+        verify(transactionReportService)
+                .getReport(from, to, 2, 20, "category-001");
+
+        verifyNoMoreInteractions(transactionReportService);
+
+        verifyNoInteractions(
+                reportingService, commissionReportingService);
+    }
+
+    @Test
+    void categoryTransactionReportPreservesNullFilter() {
+
+        Instant from = Instant.parse("2026-11-01T00:00:00Z");
+        Instant to = Instant.parse("2026-12-01T00:00:00Z");
+
+        AdminTransactionReportResponse expected =
+                mock(AdminTransactionReportResponse.class);
+
+        when(transactionReportService.getReport(
+                from, to, 0, 10, null))
+                .thenReturn(expected);
+
+        assertSame(
+                expected,
+                facade.getTransactionReport(from, to, 0, 10, null));
+
+        verify(transactionReportService)
+                .getReport(from, to, 0, 10, null);
+    }
+
+    @Test
+    void categoryTransactionReportPropagatesInvalidCategory() {
+
+        Instant from = Instant.parse("2026-11-01T00:00:00Z");
+        Instant to = Instant.parse("2026-12-01T00:00:00Z");
+
+        IllegalArgumentException expected =
+                new IllegalArgumentException(
+                        "Category ID must not be blank");
+
+        when(transactionReportService.getReport(
+                from, to, 0, 10, " "))
+                .thenThrow(expected);
+
+        assertSame(
+                expected,
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> facade.getTransactionReport(
+                                from, to, 0, 10, " ")));
+    }
+
+    @Test
+    void categoryCsvExportDelegatesWithoutChangingArguments()
+            throws IOException {
+
+        Instant from = Instant.parse("2026-11-01T00:00:00Z");
+        Instant to = Instant.parse("2026-12-01T00:00:00Z");
+
+        StringWriter writer = new StringWriter();
+
+        facade.exportTransactionReportCsv(
+                from, to, "category-001", writer);
+
+        verify(transactionReportService)
+                .exportCsv(from, to, "category-001", writer);
+
+        verifyNoMoreInteractions(transactionReportService);
+
+        verifyNoInteractions(
+                reportingService, commissionReportingService);
+    }
+
+    @Test
+    void categoryCsvExportPreservesNullFilter()
+            throws IOException {
+
+        Instant from = Instant.parse("2026-11-01T00:00:00Z");
+        Instant to = Instant.parse("2026-12-01T00:00:00Z");
+
+        StringWriter writer = new StringWriter();
+
+        facade.exportTransactionReportCsv(
+                from, to, null, writer);
+
+        verify(transactionReportService)
+                .exportCsv(from, to, null, writer);
+    }
+
+    @Test
+    void categoryCsvExportPropagatesWriterFailure()
+            throws IOException {
+
+        Instant from = Instant.parse("2026-11-01T00:00:00Z");
+        Instant to = Instant.parse("2026-12-01T00:00:00Z");
+
+        StringWriter writer = new StringWriter();
+
+        IOException expected =
+                new IOException("CSV writer unavailable");
+
+        doThrow(expected)
+                .when(transactionReportService)
+                .exportCsv(from, to, "category-001", writer);
+
+        assertSame(
+                expected,
+                assertThrows(
+                        IOException.class,
+                        () -> facade.exportTransactionReportCsv(
+                                from, to, "category-001", writer)));
+    }
+
+    @Test
+    void categoryPerformanceDelegatesWithoutRecalculation() {
+
+        Instant from = Instant.parse("2026-11-01T00:00:00Z");
+        Instant to = Instant.parse("2026-12-01T00:00:00Z");
+
+        List<CategoryFinancialPerformanceSummary> expected = List.of(
+                new CategoryFinancialPerformanceSummary(
+                        "category-001",
+                        3L,
+                        money("10000.00"),
+                        2L,
+                        money("3000.00"),
+                        money("7000.00"),
+                        money("1000.00"),
+                        "LKR"),
+                new CategoryFinancialPerformanceSummary(
+                        null,
+                        1L,
+                        money("500.00"),
+                        0L,
+                        money("0.00"),
+                        money("500.00"),
+                        money("50.00"),
+                        "LKR"));
+
+        when(reportingService.getCategoryFinancialPerformanceSummaries(
+                from, to))
+                .thenReturn(expected);
+
+        assertSame(
+                expected,
+                facade.getCategoryFinancialPerformanceSummaries(
+                        from, to));
+
+        verify(reportingService)
+                .getCategoryFinancialPerformanceSummaries(from, to);
+
+        verifyNoMoreInteractions(reportingService);
+
+        verifyNoInteractions(
+                transactionReportService, commissionReportingService);
+    }
+
+    @Test
+    void categoryPerformancePreservesEmptyResults() {
+
+        Instant from = Instant.parse("2026-11-01T00:00:00Z");
+        Instant to = Instant.parse("2026-12-01T00:00:00Z");
+
+        when(reportingService.getCategoryFinancialPerformanceSummaries(
+                from, to))
+                .thenReturn(List.of());
+
+        assertTrue(
+                facade.getCategoryFinancialPerformanceSummaries(
+                        from, to).isEmpty());
+
+        verify(reportingService)
+                .getCategoryFinancialPerformanceSummaries(from, to);
+
+        verifyNoMoreInteractions(reportingService);
+
+        verifyNoInteractions(
+                transactionReportService, commissionReportingService);
+    }
+
+    @Test
+    void categoryPerformancePropagatesInvalidReportingInterval() {
+
+        Instant from = Instant.parse("2026-12-01T00:00:00Z");
+        Instant to = Instant.parse("2026-11-01T00:00:00Z");
+
+        IllegalArgumentException expected =
+                new IllegalArgumentException(
+                        "From timestamp must be before to timestamp");
+
+        when(reportingService.getCategoryFinancialPerformanceSummaries(
+                from, to))
+                .thenThrow(expected);
+
+        assertSame(
+                expected,
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> facade
+                                .getCategoryFinancialPerformanceSummaries(
+                                        from, to)));
+
+        verify(reportingService)
+                .getCategoryFinancialPerformanceSummaries(from, to);
+
+        verifyNoMoreInteractions(reportingService);
+
+        verifyNoInteractions(
+                transactionReportService, commissionReportingService);
+    }
+
+    @Test
+    void categoryPerformancePropagatesFinancialIntegrityFailure() {
+
+        Instant from = Instant.parse("2026-11-01T00:00:00Z");
+        Instant to = Instant.parse("2026-12-01T00:00:00Z");
+
+        IllegalStateException expected =
+                new IllegalStateException(
+                        "Invalid category payment financial snapshot");
+
+        when(reportingService.getCategoryFinancialPerformanceSummaries(
+                from, to))
+                .thenThrow(expected);
+
+        assertSame(
+                expected,
+                assertThrows(
+                        IllegalStateException.class,
+                        () -> facade
+                                .getCategoryFinancialPerformanceSummaries(
+                                        from, to)));
+
+        verify(reportingService)
+                .getCategoryFinancialPerformanceSummaries(from, to);
+
+        verifyNoMoreInteractions(reportingService);
+
+        verifyNoInteractions(
+                transactionReportService, commissionReportingService);
     }
 
     private void assertReportingWindow(
