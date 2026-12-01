@@ -20,6 +20,8 @@ import com.gamagerecruiters.marketplace.modules.review.domain.Review;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReviewRatingStats;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReviewRatingStats.SubjectType;
 import com.gamagerecruiters.marketplace.modules.review.dto.RatingAggregate;
+import com.gamagerecruiters.marketplace.modules.review.moderation.ModerationQueueFilter;
+import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewModerationService;
 
 /**
  * Keeps the stored rating aggregates (FR-REV-004) for providers and listings.
@@ -45,6 +47,9 @@ public class ReviewRatingStatsService implements ReviewRatingFacade {
 
     /** A review change this close to (or after) the stored computedAt makes the aggregate stale. */
     static final Duration RECENT_CHANGE_MARGIN = Duration.ofMinutes(1);
+
+    /** subjectId of the marketplace-wide rating returned by {@link #getMarketplaceAverageRating()}. */
+    public static final String MARKETPLACE_SUBJECT_ID = "MARKETPLACE";
 
     private final MongoTemplate mongoTemplate;
     private final ReviewRatingQuery ratingQuery;
@@ -79,6 +84,25 @@ public class ReviewRatingStatsService implements ReviewRatingFacade {
     @Override
     public RatingAggregate getListingRating(String listingId) {
         return read(SubjectType.LISTING, listingId);
+    }
+
+    @Override
+    public RatingAggregate getMarketplaceAverageRating() {
+        long total = 0;
+        long sum = 0;
+        for (Map.Entry<Integer, Long> entry : ratingQuery.countAllPublishedByRating().entrySet()) {
+            int stars = entry.getKey();
+            if (stars >= 1 && stars <= 5) {
+                total += entry.getValue();
+                sum += entry.getValue() * stars;
+            }
+        }
+        return new RatingAggregate(MARKETPLACE_SUBJECT_ID, roundedAverage(sum, total), total);
+    }
+
+    @Override
+    public long countReportedReviews() {
+        return mongoTemplate.count(new Query(ReviewModerationService.queueCriteria(ModerationQueueFilter.ALL)), Review.class);
     }
 
     private RatingAggregate read(SubjectType type, String subjectId) {
@@ -161,9 +185,14 @@ public class ReviewRatingStatsService implements ReviewRatingFacade {
         stats.setSubjectType(type);
         stats.setSubjectId(subjectId);
         stats.setRatingCount(total);
-        stats.setRatingAvg(total == 0 ? 0.0 : Math.round((double) sum / total * 10.0) / 10.0);
+        stats.setRatingAvg(roundedAverage(sum, total));
         stats.setRatingCounts(counts);
         stats.setComputedAt(at);
         return stats;
+    }
+
+    /** Average rounded to one decimal; 0.0 when there are no reviews. */
+    static double roundedAverage(long sum, long total) {
+        return total == 0 ? 0.0 : Math.round((double) sum / total * 10.0) / 10.0;
     }
 }

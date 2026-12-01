@@ -237,7 +237,8 @@ public class ReviewModerationService {
 
     // ------------------------------------------------------------------ helpers
 
-    static Criteria queueCriteria(ModerationQueueFilter filter) {
+    /** Reviews in the moderation queue for the filter; also used for the Admin Console "Reported Content" count. */
+    public static Criteria queueCriteria(ModerationQueueFilter filter) {
         Criteria flagged = Criteria.where("status").is(ReviewStatus.AWAITING_MODERATION.name());
         Criteria reported = Criteria.where("status").is(ReviewStatus.PUBLISHED.name()).and("openReportCount").gt(0);
         return switch (filter) {
