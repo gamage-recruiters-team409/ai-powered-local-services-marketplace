@@ -208,6 +208,30 @@ describe('useUnreadCounts', () => {
     expect(result.current.notificationCount).toBe(2);
     expect(result.current.messageCount).toBe(1);
   });
+
+  it('ignores a refresh callback captured by a previous customer session', async () => {
+    apiClient.get
+      .mockResolvedValueOnce(notificationPage(1, [{ type: 'NEW_MESSAGE' }]))
+      .mockResolvedValueOnce(notificationPage(2, [{ type: 'NEW_MESSAGE' }]));
+    const { result, rerender } = renderHook(() => useUnreadCounts());
+    await waitFor(() => expect(result.current.notificationCount).toBe(1));
+    const staleRefresh = result.current.refresh;
+
+    await act(async () => {
+      auth.user = { id: 'customer-b' };
+      rerender();
+    });
+    await waitFor(() => expect(result.current.notificationCount).toBe(2));
+    const requestCount = apiClient.get.mock.calls.length;
+
+    await act(async () => {
+      await staleRefresh();
+    });
+
+    expect(apiClient.get).toHaveBeenCalledTimes(requestCount);
+    expect(result.current.notificationCount).toBe(2);
+    expect(result.current.messageCount).toBe(1);
+  });
 });
 
 describe('formatBadgeCount', () => {

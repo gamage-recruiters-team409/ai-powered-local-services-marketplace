@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 
 import { useAuth } from '../../auth';
 import tokenStore from '../../../shared/services/tokenStore';
@@ -143,14 +143,18 @@ export function useUnreadCounts() {
   const { user } = useAuth();
   const sessionId = user?.id || null;
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const lifecycleSessionRef = useRef(sessionId);
 
   useEffect(() => {
+    lifecycleSessionRef.current = sessionId;
     activateSession(sessionId);
     if (sessionId) void pollUnreadCounts(sessionId);
   }, [sessionId]);
 
   const refresh = useCallback(() => {
-    activateSession(sessionId);
+    if (lifecycleSessionRef.current !== sessionId || activeSessionId !== sessionId) {
+      return Promise.resolve(state);
+    }
     return pollUnreadCounts(sessionId);
   }, [sessionId]);
 

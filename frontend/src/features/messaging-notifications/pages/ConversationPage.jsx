@@ -39,6 +39,7 @@ function ConversationPageContent({ bookingId }) {
   const notificationSweepIncomingIdRef = useRef(null);
   const notificationSweepInFlightRef = useRef(false);
   const notificationSweepRetryRef = useRef({ incomingId: null, count: 0 });
+  const notificationSweepPendingRef = useRef(false);
   const initialScrollRef = useRef(true);
 
   useEffect(() => {
@@ -53,6 +54,7 @@ function ConversationPageContent({ bookingId }) {
     notificationSweepIncomingIdRef.current = null;
     notificationSweepInFlightRef.current = false;
     notificationSweepRetryRef.current = { incomingId: null, count: 0 };
+    notificationSweepPendingRef.current = false;
     initialScrollRef.current = true;
   }, [bookingId]);
 
@@ -64,6 +66,7 @@ function ConversationPageContent({ bookingId }) {
 
     const scheduleRetry = () => {
       if (notificationSweepRetryRef.current.count >= MAX_SWEEP_RETRIES || timer) return;
+      notificationSweepPendingRef.current = true;
       notificationSweepRetryRef.current.count += 1;
       timer = setTimeout(runScheduledSweep, SWEEP_DELAY_MS);
     };
@@ -72,7 +75,7 @@ function ConversationPageContent({ bookingId }) {
       if (cancelled || notificationSweepInFlightRef.current) return;
       const isFirstRun = !notificationSweepFirstRunRef.current;
       const hasNewIncoming = latestIncomingId !== notificationSweepIncomingIdRef.current;
-      if (!isFirstRun && !hasNewIncoming) return;
+      if (!isFirstRun && !hasNewIncoming && !notificationSweepPendingRef.current) return;
 
       notificationSweepInFlightRef.current = true;
       try {
@@ -105,6 +108,7 @@ function ConversationPageContent({ bookingId }) {
         if (complete) {
           notificationSweepIncomingIdRef.current = latestIncomingId;
           notificationSweepRetryRef.current = { incomingId: latestIncomingId, count: 0 };
+          notificationSweepPendingRef.current = false;
         } else {
           scheduleRetry();
         }

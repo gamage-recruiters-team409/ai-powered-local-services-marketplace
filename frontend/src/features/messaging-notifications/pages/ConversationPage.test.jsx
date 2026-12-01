@@ -229,6 +229,22 @@ describe('ConversationPage', () => {
     expect(markNotificationRead).toHaveBeenCalledTimes(2);
     expect(unread.refresh).toHaveBeenCalledTimes(2);
   });
+  it('retries outgoing-only cleanup after a transient read failure', async () => {
+    vi.useFakeTimers();
+    listMessages.mockResolvedValue(messagePage([{
+      id: 'outgoing', conversationId: 'c1', senderId: 'me', body: 'Sent', status: 'VISIBLE', createdAt: '2026-01-01T10:00:00Z',
+    }]));
+    listNotifications.mockResolvedValue({ content: [{ id: 'older-incoming', type: 'NEW_MESSAGE', data: { conversationId: 'c1' } }], totalPages: 1 });
+    markNotificationRead.mockRejectedValueOnce(new Error('temporary')).mockResolvedValueOnce({});
+    renderPage();
+    await flushPromises();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(markNotificationRead).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(markNotificationRead).toHaveBeenCalledTimes(2);
+    expect(markNotificationRead).toHaveBeenLastCalledWith('older-incoming');
+  });
   it('retries cleanup when the matching notification is created after the message', async () => {
     vi.useFakeTimers();
     listMessages.mockResolvedValue(messagePage([incomingMessage('first', '2026-01-01T10:00:00Z')]));
