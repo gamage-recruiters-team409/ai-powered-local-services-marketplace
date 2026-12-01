@@ -137,11 +137,11 @@ class SuperAdminEndpointsAccessTest {
         verifyNoInteractions(adminAccountService, adminAuditLogService);
     }
 
-    // ---------- 403 for every role except SUPER_ADMIN ----------
+    // ---------- 403 for roles without access ----------
 
     @ParameterizedTest
-    @EnumSource(value = Role.class, names = {"ADMIN", "SUPPORT_ADMIN", "MODERATOR", "FINANCE_ADMIN", "CUSTOMER", "PROVIDER"})
-    @DisplayName("Every role except SUPER_ADMIN -> 403 ACCESS_DENIED on every endpoint")
+    @EnumSource(value = Role.class, names = {"SUPPORT_ADMIN", "MODERATOR", "FINANCE_ADMIN", "CUSTOMER", "PROVIDER"})
+    @DisplayName("Roles without access -> 403 ACCESS_DENIED on every endpoint")
     void forbiddenForOtherRoles(Role role) throws Exception {
         String auth = bearer(role);
         for (var endpoint : endpoints().entrySet()) {
@@ -150,6 +150,25 @@ class SuperAdminEndpointsAccessTest {
                     .andExpect(jsonPath("$.error").value("ACCESS_DENIED"));
         }
         verifyNoInteractions(adminAccountService, adminAuditLogService);
+    }
+
+    @Test
+    @DisplayName("ADMIN role receives 403 on Super Admin account management, but can access audit logs")
+    void adminRoleAccess() throws Exception {
+        String auth = bearer(Role.ADMIN);
+        mockMvc.perform(post(ACCOUNTS_URL).header("Authorization", auth).contentType(MediaType.APPLICATION_JSON).content(CREATE_BODY))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get(ACCOUNTS_URL).header("Authorization", auth))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get(SUMMARY_URL).header("Authorization", auth))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(patch(STATUS_URL).header("Authorization", auth).contentType(MediaType.APPLICATION_JSON).content(STATUS_BODY))
+                .andExpect(status().isForbidden());
+
+        when(adminAuditLogService.search(any(), any(), any(), any(), any(), any(), any(), anyInt(), anyInt()))
+                .thenReturn(AdminPageResponse.from(org.springframework.data.domain.Page.empty()));
+        mockMvc.perform(get(AUDIT_URL).header("Authorization", auth))
+                .andExpect(status().isOk());
     }
 
     // ---------- SUPER_ADMIN allowed ----------

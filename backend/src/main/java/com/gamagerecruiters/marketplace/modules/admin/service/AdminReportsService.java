@@ -66,7 +66,7 @@ public class AdminReportsService {
     public AdminReportResponse generateReport(String type, LocalDate from, LocalDate to, int page, int size) {
         String normalizedType = normalizeType(type);
 
-        if ("disputes".equals(normalizedType)) {
+        if ("disputes".equals(normalizedType) || "dispute".equals(normalizedType)) {
             return generateDisputesReport(from, to, page, size);
         } else if ("bookings".equals(normalizedType) || "bookings-summary".equals(normalizedType) || "bookings_summary".equals(normalizedType)) {
             return generateBookingsSummaryReport(from, to, page, size);
@@ -78,7 +78,7 @@ public class AdminReportsService {
     public CsvExport exportReportCsv(String actorId, String type, LocalDate from, LocalDate to) {
         String normalizedType = normalizeType(type);
 
-        if ("disputes".equals(normalizedType)) {
+        if ("disputes".equals(normalizedType) || "dispute".equals(normalizedType)) {
             return exportDisputesCsv(actorId, from, to);
         } else if ("bookings".equals(normalizedType) || "bookings-summary".equals(normalizedType) || "bookings_summary".equals(normalizedType)) {
             return exportBookingsSummaryCsv(actorId, from, to);
@@ -349,16 +349,20 @@ public class AdminReportsService {
 
     private static AdminReportResponse getUnavailableReportResponse(String type) {
         return switch (type) {
-            case "bookings-summary" -> AdminReportResponse.unavailable(
+            case "bookings-summary", "bookings" -> AdminReportResponse.unavailable(
                     "bookings-summary", "WP05 Booking System", "Bookings summary report connects once WP05 Booking integration is available");
             case "transactions" -> AdminReportResponse.unavailable(
                     "transactions", "WP07 Payment Gateway", "Transactions report connects once WP07 Payments integration is available");
             case "payouts" -> AdminReportResponse.unavailable(
                     "payouts", "WP07 Payment Gateway", "Payouts report connects once WP07 Payments integration is available");
-            case "categories" -> AdminReportResponse.unavailable(
-                    "categories", "WP03 Catalog Module", "Category analytics report connects once WP03 Catalog integration is available");
+            case "categories", "category-performance" -> AdminReportResponse.unavailable(
+                    "category-performance", "WP03 Catalog Module / WP07 Payment Gateway", "Category performance report connects once WP03 Catalog and WP07 Payments integrations are available");
             case "provider-performance" -> AdminReportResponse.unavailable(
-                    "provider-performance", "WP05 Booking System", "Provider performance report connects once WP05 Booking integration is available");
+                    "provider-performance", "WP05 Booking System / WP08 Reviews", "Provider performance report connects once WP05 Booking and WP08 Reviews integrations are available");
+            case "moderation" -> AdminReportResponse.unavailable(
+                    "moderation", "WP06 Messaging / WP08 Reviews", "Moderation report connects once WP06 Messaging and WP08 Reviews integrations are available");
+            case "search-and-ai", "search-ai", "search_and_ai" -> AdminReportResponse.unavailable(
+                    "search-and-ai", "WP04 Search and AI Module", "Search and AI report connects once WP04 Search integration is available");
             default -> throw new ApiException(HttpStatus.BAD_REQUEST, "UNKNOWN_REPORT_TYPE", "Unknown report type: " + type);
         };
     }

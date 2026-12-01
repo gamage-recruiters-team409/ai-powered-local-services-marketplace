@@ -23,11 +23,12 @@ import com.gamagerecruiters.marketplace.modules.admin.service.AdminReportsServic
 import com.gamagerecruiters.marketplace.modules.auth.security.CurrentUser;
 
 /**
- * Super Admin Reports controller (SRS 13.3 / 13.5).
+ * Reports controller (SRS 13.3 / 13.5).
+ * Accessible to ADMIN and SUPER_ADMIN (read-only view).
  */
 @RestController
 @RequestMapping(ApiPaths.API_V1 + "/admin/reports")
-@PreAuthorize(SuperAdminAccess.SUPER_ADMIN_AREA_EDIT)
+@PreAuthorize("@adminAccessPolicyService.canViewArea(authentication, T(com.gamagerecruiters.marketplace.modules.auth.domain.Role).ADMIN)")
 public class AdminReportsController {
 
     private static final MediaType CSV = new MediaType("text", "csv", StandardCharsets.UTF_8);
@@ -54,6 +55,11 @@ public class AdminReportsController {
                     .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + export.filename() + "\"")
                     .header("X-Export-Rows", String.valueOf(export.rows()))
                     .body(export.bytes());
+        }
+
+        if ("pdf".equalsIgnoreCase(format)) {
+            throw new ApiException(HttpStatus.NOT_IMPLEMENTED, "PDF_REPORT_PRINT_VIEW_ONLY",
+                    "PDF reports are compiled via frontend print view");
         }
 
         return ResponseEntity.ok(reportsService.generateReport(type, from, to, page, size));
