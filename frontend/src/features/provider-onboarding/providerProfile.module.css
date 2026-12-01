@@ -273,3 +273,12 @@
 @media (max-width: 650px) {
   .pageContent { max-width: 100%; }
 }
+
+
+/* WP02: Ensure destructive confirmation titles remain readable.
+   ConfirmDialog renders in a portal outside the Provider page. */
+:global(body):has(.pageShell)
+  :global(.fb-dialog.fb-v-error .fb-dialog-title) {
+  color: #0f172a !important;
+  opacity: 1;
+}

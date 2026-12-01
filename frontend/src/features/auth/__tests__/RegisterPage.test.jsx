@@ -147,4 +147,23 @@ describe('RegisterPage', () => {
       );
     });
   });
+
+  it('displays validation error when full name exceeds 100 characters instead of silently truncating', async () => {
+    render(
+      <MemoryRouter>
+        <RegisterPage />
+      </MemoryRouter>
+    );
+
+    const nameInput = screen.getByPlaceholderText(/enter your full name/i);
+    expect(nameInput.getAttribute('maxlength')).toBeNull();
+
+    const longName = 'Kasun ' + 'A'.repeat(96); // 102 chars
+    fireEvent.change(nameInput, { target: { value: longName } });
+    fireEvent.blur(nameInput);
+
+    await waitFor(() => {
+      expect(screen.getByText(/full name must be 100 characters or fewer/i)).toBeTruthy();
+    });
+  });
 });

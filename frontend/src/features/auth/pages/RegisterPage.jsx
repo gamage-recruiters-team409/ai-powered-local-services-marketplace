@@ -175,7 +175,6 @@ export default function RegisterPage({ previewState } = {}) {
             value={name}
             onChange={(e) => setName(e.target.value)}
             onBlur={handleNameBlur}
-            maxLength={100}
             error={errors.name}
             autoComplete="name"
             disabled={loading}

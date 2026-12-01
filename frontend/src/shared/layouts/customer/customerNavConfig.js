@@ -54,6 +54,12 @@ export const CUSTOMER_NAV_SECTIONS = Object.freeze([
         icon: 'payments',
       },
       {
+        id: 'reviews',
+        label: 'My Reviews',
+        to: '/customer/reviews',
+        icon: 'reviews',
+      },
+      {
         id: 'disputes',
         label: 'My Disputes',
         to: '/customer/disputes',
