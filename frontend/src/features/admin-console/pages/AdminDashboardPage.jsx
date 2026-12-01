@@ -245,7 +245,7 @@ export default function AdminDashboardPage() {
                     <span style={{ color: '#64748b' }}>
                       Highest friction: <strong>{d.disputesByReason.highestFrictionCategory}</strong>
                     </span>
-                    <Link to="/admin/disputes" style={{ color: '#0f766e', textDecoration: 'none', fontWeight: 600 }}>
+                    <Link to={areaPath(ADMIN_ROLES.ADMIN, 'disputes')} style={{ color: '#0f766e', textDecoration: 'none', fontWeight: 600 }}>
                       Categorization rules &rarr;
                     </Link>
                   </div>
@@ -269,7 +269,7 @@ export default function AdminDashboardPage() {
                 <h2 className={styles.panelTitle}>Recent disputes</h2>
                 <p className={styles.panelSubtitle}>Latest active dispute tickets submitted across regions</p>
               </div>
-              <Link to="/admin/disputes" style={{ color: '#0f766e', textDecoration: 'none', fontWeight: 600, fontSize: '0.8125rem' }}>
+              <Link to={areaPath(ADMIN_ROLES.ADMIN, 'disputes')} style={{ color: '#0f766e', textDecoration: 'none', fontWeight: 600, fontSize: '0.8125rem' }}>
                 View all disputes &rarr;
               </Link>
             </div>
