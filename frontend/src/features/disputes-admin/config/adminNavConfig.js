@@ -3,6 +3,10 @@ import { lazy } from 'react'
 import { ADMIN_ROLES } from './adminAreas'
 
 const AdminCategoriesPage = lazy(() => import('../../listings/pages/AdminCategoriesPage'))
+const AdminDashboardPage = lazy(() => import('../../admin-console/pages/AdminDashboardPage'))
+const AdminAuditLogPage = lazy(() => import('../../admin-console/pages/AdminAuditLogPage'))
+const AdminProviderAnalyticsPage = lazy(() => import('../../admin-console/pages/AdminProviderAnalyticsPage'))
+const AdminReportsPage = lazy(() => import('../../admin-console/pages/AdminReportsPage'))
 
 /**
  * THE single source for admin sidebar links AND admin routes.
@@ -37,7 +41,7 @@ export const ADMIN_NAV_ENTRIES = Object.freeze([
   { id: 'super-admin.audit-log', area: SUPER_ADMIN, section: 'System', label: 'Audit log', path: 'audit-log', icon: 'fileText', description: 'Record of administrative actions', page: lazy(() => import('../../super-admin/pages/AuditLogPage')) },
 
   // ---------- Admin ----------
-  { id: 'admin.dashboard', area: ADMIN, section: null, label: 'Dashboard', path: '', icon: 'dashboard', description: 'Overview of admin operations' },
+  { id: 'admin.dashboard', area: ADMIN, section: null, label: 'Dashboard', path: '', icon: 'dashboard', description: 'Overview of admin operations', page: AdminDashboardPage },
   { id: 'admin.disputes', area: ADMIN, section: 'Operations', label: 'Disputes', path: 'disputes', icon: 'alertCircle', description: 'Dispute console and appeals', nested: true, page: lazy(() => import('../../admin-disputes/pages/DisputesSection')) },
   { id: 'admin.users', area: ADMIN, section: 'Operations', label: 'Users', path: 'users', icon: 'users', description: 'Customer and provider accounts', nested: true, page: lazy(() => import('../../admin-users/pages/UsersSection')) },
   { id: 'admin.provider-verification', area: ADMIN, section: 'Operations', label: 'Provider verification', path: 'provider-verification', icon: 'shield', description: 'Review provider verification requests', nested: true, page: lazy(() => import('../../provider-onboarding/admin/routes/AdminVerificationSection')) },
@@ -46,9 +50,9 @@ export const ADMIN_NAV_ENTRIES = Object.freeze([
   { id: 'admin.repeat-cancellations', area: ADMIN, section: 'Operations', label: 'Repeat cancellations', path: 'repeat-cancellations', icon: 'xCircle', description: 'Warnings and suspensions for repeat cancellations', page: lazy(() => import('../../support-operations/pages/RepeatCancellationsPage')) },
   { id: 'admin.categories', area: ADMIN, section: 'Management', label: 'Categories', path: 'categories', icon: 'grid', description: 'Service categories and commission', page: AdminCategoriesPage },
   { id: 'admin.announcements', area: ADMIN, section: 'Management', label: 'Announcements', path: 'announcements', icon: 'message', description: 'Platform announcements', nested: true, page: lazy(() => import('../../admin-announcements/pages/AnnouncementsSection')) },
-  { id: 'admin.audit-log', area: ADMIN, section: 'Management', label: 'Audit log', path: 'audit-log', icon: 'fileText', description: 'Record of administrative actions' },
-  { id: 'admin.provider-analytics', area: ADMIN, section: 'Insights', label: 'Provider analytics', path: 'provider-analytics', icon: 'barChart', description: 'Provider performance' },
-  { id: 'admin.reports', area: ADMIN, section: 'Insights', label: 'Reports', path: 'reports', icon: 'reports', description: 'Operational reports' },
+  { id: 'admin.audit-log', area: ADMIN, section: 'Management', label: 'Audit log', path: 'audit-log', icon: 'fileText', description: 'Record of administrative actions', page: AdminAuditLogPage },
+  { id: 'admin.provider-analytics', area: ADMIN, section: 'Insights', label: 'Provider analytics', path: 'provider-analytics', icon: 'barChart', description: 'Provider performance', page: AdminProviderAnalyticsPage },
+  { id: 'admin.reports', area: ADMIN, section: 'Insights', label: 'Reports', path: 'reports', icon: 'reports', description: 'Operational reports', page: AdminReportsPage },
 
   // ---------- Support Admin ----------
   { id: 'support.dashboard', area: SUPPORT_ADMIN, section: null, label: 'Dashboard', path: '', icon: 'dashboard', description: 'Overview of support cases', page: lazy(() => import('../../support-operations/pages/SupportDashboardPage')) },
@@ -61,7 +65,7 @@ export const ADMIN_NAV_ENTRIES = Object.freeze([
   // has no Moderation group. SUPER_ADMIN opens this area read-only (decided by /api/v1/admin/access).
   { id: 'moderator.dashboard', area: MODERATOR, section: null, label: 'Dashboard', path: '', icon: 'dashboard', description: 'Overview of the moderation queue' },
   { id: 'moderator.moderation.reported-content', area: MODERATOR, section: 'Operations', group: MODERATION_GROUP, label: 'Reported content', path: 'moderation/reported-content', description: 'Reported messages and content' },
-  { id: 'moderator.moderation.reviews', area: MODERATOR, section: 'Operations', group: MODERATION_GROUP, label: 'Review moderation', path: 'moderation/reviews', description: 'Reported reviews' },
+  { id: 'moderator.moderation.reviews', area: MODERATOR, section: 'Operations', group: MODERATION_GROUP, label: 'Review moderation', path: 'moderation/reviews', description: 'Reported reviews', nested: true, page: lazy(() => import('../../completion-reviews/pages/admin/ReviewModerationSection')) },
 
   // ---------- Finance Admin ----------
   { id: 'finance.dashboard', area: FINANCE_ADMIN, section: null, label: 'Dashboard', path: '', icon: 'dashboard', description: 'Overview of platform finances', page: lazy(() => import('../../finance-admin/pages/FinancialDashboardPage')) },

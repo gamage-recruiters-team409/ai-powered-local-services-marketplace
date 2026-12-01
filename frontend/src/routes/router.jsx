@@ -2,6 +2,7 @@ import { createBrowserRouter } from 'react-router-dom'
 
 import { disputeRoutes } from '../features/disputes/routes/disputeRoutes'
 import { adminRoutes } from '../features/disputes-admin/routes/adminRoutes'
+import { completionRoutes } from '../features/completion-reviews/routes/completionRoutes'
 import { authRoutes } from '../features/auth'
 import PublicLandingPage from '../features/listings/landing/pages/PublicLandingPage'
 import { listingRoutes } from '../features/listings/routes/listingRoutes'
@@ -29,6 +30,8 @@ export const router = createBrowserRouter([
   { path: '/providers/:providerId', element: <ProviderProfilePage /> },
   // WP09 – Dispute screens for customers and providers
   ...disputeRoutes,
+  // WP08 – Service completion preview (development only)
+  ...completionRoutes,
   // WP07 - Provider earnings and payouts
   ...paymentsEarningsRoutes,
   // WP05 – Customer area (Customer Common Layout + customer guards)

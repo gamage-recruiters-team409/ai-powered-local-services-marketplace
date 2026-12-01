@@ -119,9 +119,28 @@ class SuperAdminNewEndpointsAccessTest {
 
         mockMvc.perform(get(ANALYTICS_URL).header("Authorization", auth))
                 .andExpect(status().isForbidden());
+    }
 
+    @ParameterizedTest
+    @EnumSource(value = Role.class, names = {"SUPPORT_ADMIN", "MODERATOR", "FINANCE_ADMIN", "CUSTOMER", "PROVIDER"})
+    @DisplayName("Roles without ADMIN area view receive 403 on reports endpoint")
+    void nonAdminRolesReceive403OnReports(Role role) throws Exception {
+        String auth = bearer(role);
         mockMvc.perform(get(REPORTS_URL).header("Authorization", auth))
                 .andExpect(status().isForbidden());
+    }
+
+    @Test
+    @DisplayName("ADMIN role can access reports (200)")
+    void adminCanAccessReports() throws Exception {
+        String auth = bearer(Role.ADMIN);
+        AdminReportResponse reportRes = AdminReportResponse.available("disputes", "DisputeService",
+                List.of(Map.of("date", "2026-11-20", "opened", 1)), Map.of("totalOpened", 1), 0, 20, 1, 1);
+        when(reportsService.generateReport(eq("disputes"), any(), any(), anyInt(), anyInt())).thenReturn(reportRes);
+
+        mockMvc.perform(get(REPORTS_URL).header("Authorization", auth))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.type").value("disputes"));
     }
 
     @Test
