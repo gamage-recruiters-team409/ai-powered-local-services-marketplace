@@ -7,6 +7,9 @@ import PaymentsPage from '../../features/customer-account/pages/PaymentsPage'
 import ProfilePage from '../../features/customer-account/pages/ProfilePage'
 import SavedAddressesPage from '../../features/customer-account/pages/SavedAddressesPage'
 import SettingsPage from '../../features/customer-account/pages/SettingsPage'
+import NotificationsPage from '../../features/messaging-notifications/pages/NotificationsPage'
+import ConversationsPage from '../../features/messaging-notifications/pages/ConversationsPage'
+import ConversationPage from '../../features/messaging-notifications/pages/ConversationPage'
 import { BOOKING_ACCOUNT_ROUTES, BOOKING_PAGE_ROUTES } from '../../features/booking-scheduling/routes/bookingRoutes'
 import { CustomerDisputePage } from '../../features/disputes/pages/CustomerDisputePage'
 import { MyDisputesPage } from '../../features/disputes/pages/MyDisputesPage'
@@ -40,6 +43,9 @@ export const CUSTOMER_ACCOUNT_ROUTES = [
   { path: '/customer/account/deactivate', element: <DeactivatePage /> },
   { path: '/customer/account/payments', element: <PaymentsPage /> },
   { path: '/customer/account/favorites', element: <FavoritesPage /> },
+  { path: '/customer/notifications', element: <NotificationsPage /> },
+  { path: '/customer/messages', element: <ConversationsPage /> },
+  { path: '/customer/messages/:bookingId', element: <ConversationPage /> },
   // WP09 – My Disputes (sidebar item "My Disputes", active on the list and on each dispute)
   { path: '/customer/disputes', element: <MyDisputesPage role="CUSTOMER" /> },
   { path: '/customer/disputes/:disputeId', element: <CustomerDisputePage /> },

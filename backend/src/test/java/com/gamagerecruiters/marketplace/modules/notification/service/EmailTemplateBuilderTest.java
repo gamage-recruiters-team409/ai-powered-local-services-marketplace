@@ -68,4 +68,133 @@ class EmailTemplateBuilderTest {
                 " "))
                 .isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    void label1Verify() {
+        EmailTemplateBuilder.EmailTemplate template = builder.build(EmailType.ACCOUNT_VERIFICATION,
+                Map.of("name", "Person", "verificationLink", "https://app.example/verify", "expiresInMinutes", 10),
+                "https://app.example");
+
+        assertThat(template.htmlContent()).contains("Verify email").doesNotContain("Open marketplace");
+        assertThat(template.textContent()).contains("Verify email").doesNotContain("Open marketplace");
+    }
+
+    @Test
+    void label2Reset() {
+        EmailTemplateBuilder.EmailTemplate template = builder.build(EmailType.PASSWORD_RESET,
+                Map.of("name", "Person", "resetLink", "https://app.example/reset", "expiresInMinutes", 10),
+                "https://app.example");
+
+        assertThat(template.htmlContent()).contains("Reset password").doesNotContain("Open marketplace");
+        assertThat(template.textContent()).contains("Reset password").doesNotContain("Open marketplace");
+    }
+
+    @Test
+    void label3Notif() {
+        EmailTemplateBuilder.EmailTemplate template = builder.build(EmailType.NOTIFICATION,
+                Map.of("name", "Person", "title", "Title", "message", "Message"), "https://app.example");
+
+        assertThat(template.htmlContent()).contains("Open LocalServe").doesNotContain("Open marketplace");
+        assertThat(template.textContent()).contains("Open LocalServe").doesNotContain("Open marketplace");
+    }
+
+    @Test
+    void expiry1Day() {
+        EmailTemplateBuilder.EmailTemplate day = builder.build(EmailType.ACCOUNT_VERIFICATION,
+                Map.of("name", "Person", "verificationLink", "https://app.example/verify", "expiresInMinutes", 1440),
+                "https://app.example");
+        EmailTemplateBuilder.EmailTemplate hour = builder.build(EmailType.ACCOUNT_VERIFICATION,
+                Map.of("name", "Person", "verificationLink", "https://app.example/verify", "expiresInMinutes", 60),
+                "https://app.example");
+        EmailTemplateBuilder.EmailTemplate minute = builder.build(EmailType.ACCOUNT_VERIFICATION,
+                Map.of("name", "Person", "verificationLink", "https://app.example/verify", "expiresInMinutes", 1),
+                "https://app.example");
+        EmailTemplateBuilder.EmailTemplate stringMinutes = builder.build(EmailType.ACCOUNT_VERIFICATION,
+                Map.of("name", "Person", "verificationLink", "https://app.example/verify", "expiresInMinutes", "30"),
+                "https://app.example");
+
+        assertThat(day.textContent()).contains("This link expires in 24 hours.");
+        assertThat(hour.textContent()).contains("This link expires in 1 hour.");
+        assertThat(minute.textContent()).contains("This link expires in 1 minute.");
+        assertThat(stringMinutes.textContent()).contains("This link expires in 30 minutes.");
+    }
+
+    @Test
+    void expiry2Min() {
+        EmailTemplateBuilder.EmailTemplate template = builder.build(EmailType.PASSWORD_RESET,
+                Map.of("name", "Person", "resetLink", "https://app.example/reset", "expiresInMinutes", 30),
+                "https://app.example");
+
+        assertThat(template.htmlContent()).contains("This link expires in 30 minutes.");
+        assertThat(template.textContent()).contains("This link expires in 30 minutes.");
+    }
+
+    @Test
+    void expiry3None() {
+        EmailTemplateBuilder.EmailTemplate missing = builder.build(EmailType.ACCOUNT_VERIFICATION,
+                Map.of("name", "Person", "verificationLink", "https://app.example/verify"), "https://app.example");
+        EmailTemplateBuilder.EmailTemplate zero = builder.build(EmailType.ACCOUNT_VERIFICATION,
+                Map.of("name", "Person", "verificationLink", "https://app.example/verify", "expiresInMinutes", 0),
+                "https://app.example");
+        EmailTemplateBuilder.EmailTemplate negative = builder.build(EmailType.ACCOUNT_VERIFICATION,
+                Map.of("name", "Person", "verificationLink", "https://app.example/verify", "expiresInMinutes", -1),
+                "https://app.example");
+        EmailTemplateBuilder.EmailTemplate invalid = builder.build(EmailType.ACCOUNT_VERIFICATION,
+                Map.of("name", "Person", "verificationLink", "https://app.example/verify", "expiresInMinutes", "abc"),
+                "https://app.example");
+
+        assertThat(missing.textContent()).doesNotContain("expires in", "null");
+        assertThat(zero.textContent()).doesNotContain("expires in", "null");
+        assertThat(negative.textContent()).doesNotContain("expires in", "null");
+        assertThat(invalid.textContent()).doesNotContain("expires in", "null");
+    }
+
+    @Test
+    void ignore1Yes() {
+        EmailTemplateBuilder.EmailTemplate verification = builder.build(EmailType.ACCOUNT_VERIFICATION,
+                Map.of("name", "Person", "verificationLink", "https://app.example/verify", "expiresInMinutes", 10),
+                "https://app.example");
+        EmailTemplateBuilder.EmailTemplate reset = builder.build(EmailType.PASSWORD_RESET,
+                Map.of("name", "Person", "resetLink", "https://app.example/reset", "expiresInMinutes", 10),
+                "https://app.example");
+
+        assertThat(verification.htmlContent()).contains("If you did not request this, you can safely ignore this email.");
+        assertThat(reset.htmlContent()).contains("If you did not request this, you can safely ignore this email.");
+    }
+
+    @Test
+    void ignore2No() {
+        EmailTemplateBuilder.EmailTemplate template = builder.build(EmailType.NOTIFICATION,
+                Map.of("name", "Person", "title", "Title", "message", "Message"), "https://app.example");
+
+        assertThat(template.htmlContent()).doesNotContain("If you did not request this, you can safely ignore this email.");
+        assertThat(template.textContent()).doesNotContain("If you did not request this, you can safely ignore this email.");
+    }
+
+    @Test
+    void brand1Head() {
+        EmailTemplateBuilder.EmailTemplate template = builder.build(EmailType.NOTIFICATION,
+                Map.of("name", "Person", "title", "Title", "message", "Message"), "https://app.example");
+
+        assertThat(template.htmlContent()).contains("#0F766E", "LocalServe");
+    }
+
+    @Test
+    void text1Parts() {
+        EmailTemplateBuilder.EmailTemplate template = builder.build(EmailType.PASSWORD_RESET,
+                Map.of("name", "Person", "resetLink", "https://app.example/reset?token=abc", "expiresInMinutes", 30),
+                "https://app.example");
+
+        assertThat(template.textContent()).contains("Reset password", "https://app.example/reset?token=abc",
+                "If you did not request this, you can safely ignore this email.");
+    }
+
+    @Test
+    void esc1Name() {
+        EmailTemplateBuilder.EmailTemplate template = builder.build(EmailType.ACCOUNT_VERIFICATION,
+                Map.of("name", "<b>x</b>", "verificationLink", "https://app.example/verify", "expiresInMinutes", 10),
+                "https://app.example");
+
+        assertThat(template.htmlContent()).contains("Hello &lt;b&gt;x&lt;/b&gt;,").doesNotContain("Hello <b>x</b>,");
+    }
 }
