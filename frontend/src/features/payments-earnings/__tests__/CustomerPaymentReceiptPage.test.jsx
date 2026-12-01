@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -8,7 +9,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -59,6 +60,38 @@ function renderPage() {
         <Route
           path="/customer/account/payments/:paymentId/receipt"
           element={<CustomerPaymentReceiptPage />}
+        />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+function ReceiptNavigationTest() {
+  const navigate = useNavigate();
+
+  return (
+    <>
+      <button
+        onClick={() =>
+          navigate("/customer/account/payments/payment-456/receipt")
+        }
+      >
+        Switch Payment
+      </button>
+      <CustomerPaymentReceiptPage />
+    </>
+  );
+}
+
+function renderNavigationPage() {
+  return render(
+    <MemoryRouter
+      initialEntries={[`/customer/account/payments/${PAYMENT_ID}/receipt`]}
+    >
+      <Routes>
+        <Route
+          path="/customer/account/payments/:paymentId/receipt"
+          element={<ReceiptNavigationTest />}
         />
       </Routes>
     </MemoryRouter>,
@@ -147,6 +180,31 @@ describe("CustomerPaymentReceiptPage", () => {
     ).toBeNull();
   });
 
+  it.each(["RECEIPT_NOT_FOUND", "PAYMENT_NOT_FOUND"])(
+    "handles receipt retrieval error %s safely",
+    async (code) => {
+      getCustomerPaymentReceiptDetails.mockRejectedValue({
+        status: 404,
+        code,
+        message: "Internal backend error details",
+      });
+
+      renderPage();
+
+      expect(
+        await screen.findByText(
+          "No receipt is available for this payment yet.",
+        ),
+      ).toBeTruthy();
+
+      expect(screen.queryByText("Internal backend error details")).toBeNull();
+
+      expect(
+        screen.queryByRole("button", { name: "Download PDF Receipt" }),
+      ).toBeNull();
+    },
+  );
+
   it("allows retry after a receipt retrieval failure", async () => {
     getCustomerPaymentReceiptDetails
       .mockRejectedValueOnce(new Error("Temporary error"))
@@ -192,6 +250,82 @@ describe("CustomerPaymentReceiptPage", () => {
     renderPage();
 
     expect(await screen.findByText("Unable to Load Receipt")).toBeTruthy();
+  });
+
+  it("ignores a superseded receipt response after navigation", async () => {
+    let resolveOldReceipt;
+
+    getCustomerPaymentReceiptDetails
+      .mockReturnValueOnce(new Promise((resolve) => {
+        resolveOldReceipt = resolve;
+      }))
+      .mockResolvedValueOnce({
+        ...RECEIPT_DETAILS,
+        receipt: {
+          ...RECEIPT_DETAILS.receipt,
+          paymentId: "payment-456",
+          receiptReference: "RCPT-2026-002",
+        },
+      });
+
+    renderNavigationPage();
+
+    fireEvent.click(screen.getByRole("button", {
+      name: "Switch Payment",
+    }));
+
+    await screen.findByText("RCPT-2026-002");
+
+    await act(async () => {
+      resolveOldReceipt(RECEIPT_DETAILS);
+    });
+
+    expect(screen.getByText("RCPT-2026-002")).toBeTruthy();
+    expect(screen.queryByText("RCPT-2026-001")).toBeNull();
+  });
+
+  it("clears previous receipt data when the payment identifier changes", async () => {
+    let resolveNextReceipt;
+
+    const nextReceipt = {
+      ...RECEIPT_DETAILS,
+      receipt: {
+        ...RECEIPT_DETAILS.receipt,
+        paymentId: "payment-456",
+        receiptReference: "RCPT-2026-002",
+      },
+    };
+
+    getCustomerPaymentReceiptDetails
+      .mockResolvedValueOnce(RECEIPT_DETAILS)
+      .mockReturnValueOnce(new Promise((resolve) => {
+        resolveNextReceipt = resolve;
+      }));
+
+    renderNavigationPage();
+
+    await screen.findByText("RCPT-2026-001");
+
+    fireEvent.click(screen.getByRole("button", {
+      name: "Switch Payment",
+    }));
+
+    expect(screen.queryByText("RCPT-2026-001")).toBeNull();
+    expect(screen.getByText("Loading payment receipt...")).toBeTruthy();
+    expect(screen.queryByRole("button", {
+      name: "Download PDF Receipt",
+    })).toBeNull();
+
+    await act(async () => {
+      resolveNextReceipt(nextReceipt);
+    });
+
+    expect(await screen.findByText("RCPT-2026-002")).toBeTruthy();
+    expect(screen.queryByText("RCPT-2026-001")).toBeNull();
+    expect(getCustomerPaymentReceiptDetails).toHaveBeenLastCalledWith("payment-456");
+    expect(screen.getByRole("button", {
+      name: "Download PDF Receipt",
+    }).disabled).toBe(false);
   });
 
   it("provides navigation back to payment history", async () => {
@@ -320,6 +454,32 @@ describe("CustomerPaymentReceiptPage", () => {
         "Unable to download the PDF receipt. Please try again.",
       ),
     ).toBeTruthy();
+  });
+
+  it.each([
+    [409, "PRICE_SNAPSHOT_MISSING", "The PDF for this receipt isn't available yet."],
+    [404, "RECEIPT_NOT_FOUND", "No receipt is available for this payment yet."],
+    [404, "PAYMENT_NOT_FOUND", "No receipt is available for this payment yet."],
+  ])("handles PDF download error %s %s safely", async (status, code, message) => {
+    downloadCustomerPaymentReceipt.mockRejectedValue({
+      status,
+      code,
+      message: "Internal backend error details",
+    });
+
+    renderPage();
+
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Download PDF Receipt",
+      }),
+    );
+
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(screen.queryByText("Internal backend error details")).toBeNull();
+    expect(screen.getByRole("button", {
+      name: "Download PDF Receipt",
+    }).disabled).toBe(false);
   });
 
   it("prevents duplicate download requests while downloading", async () => {

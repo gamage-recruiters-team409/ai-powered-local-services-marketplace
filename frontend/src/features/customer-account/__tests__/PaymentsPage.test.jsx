@@ -185,6 +185,69 @@ describe('PaymentsPage', () => {
     expect(screen.getByText(/showing 1-5 of 14 payments/i)).toBeTruthy();
   });
 
+  it('enforces backend receipt eligibility before enabling navigation', async () => {
+    const base = mockPaymentsResponse.content[0];
+
+    const validStatuses = [
+      'CAPTURED',
+      'RELEASED',
+      'REFUND_PENDING',
+      'PARTIALLY_REFUNDED',
+      'REFUNDED',
+    ];
+
+    const invalidCases = [
+      { status: 'FAILED' },
+      { status: 'INITIATED' },
+      { receiptReference: ' ' },
+      { paidAt: null },
+      { paidAt: 'invalid-date' },
+      { amount: 0 },
+      { currency: ' ' },
+    ];
+
+    const content = [
+      ...validStatuses.map((status) => ({ ...base, status })),
+      ...invalidCases.map((fields) => ({ ...base, ...fields })),
+    ].map((payment, index) => ({
+      ...payment,
+      paymentId: `receipt-test-${index}`,
+      bookingId: `booking-test-${index}`,
+    }));
+
+    paymentsApi.getMyPayments.mockResolvedValueOnce({
+      content,
+      page: 0,
+      size: content.length,
+      totalElements: content.length,
+      totalPages: 1,
+    });
+
+    render(
+      <MemoryRouter>
+        <PaymentsPage />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId('Link_ViewReceipt')).toHaveLength(12);
+    });
+
+    const controls = screen.getAllByTestId('Link_ViewReceipt');
+
+    validStatuses.forEach((_, index) => {
+      expect(controls[index].getAttribute('href')).toBe(
+        `/customer/account/payments/receipt-test-${index}/receipt`,
+      );
+    });
+
+    invalidCases.forEach((_, index) => {
+      const control = controls[validStatuses.length + index];
+      expect(control.hasAttribute('disabled')).toBe(true);
+      expect(control.getAttribute('href')).toBeNull();
+    });
+  });
+
   it('navigates to next page on pagination click', async () => {
     paymentsApi.getMyPayments.mockResolvedValue(mockPaymentsResponse);
 

@@ -37,6 +37,30 @@ function formatBookingId(bookingId) {
   return `#BK-${bookingId.slice(-4).toUpperCase()}`;
 }
 
+const RECEIPT_ELIGIBLE_STATUSES = new Set([
+  'CAPTURED',
+  'RELEASED',
+  'REFUND_PENDING',
+  'PARTIALLY_REFUNDED',
+  'REFUNDED',
+]);
+
+function isReceiptEligible(payment) {
+  return (
+    RECEIPT_ELIGIBLE_STATUSES.has(payment.status) &&
+    typeof payment.paymentId === 'string' &&
+    payment.paymentId.trim().length > 0 &&
+    typeof payment.receiptReference === 'string' &&
+    payment.receiptReference.trim().length > 0 &&
+    Boolean(payment.paidAt) &&
+    Number.isFinite(Date.parse(payment.paidAt)) &&
+    Number.isFinite(Number(payment.amount)) &&
+    Number(payment.amount) > 0 &&
+    typeof payment.currency === 'string' &&
+    payment.currency.trim().length > 0
+  );
+}
+
 export function PaymentsPage() {
   const [page, setPage] = useState(0);
   const pageSize = 10;
@@ -211,7 +235,7 @@ export function PaymentsPage() {
                             {p.receiptReference || '—'}
                           </div>
                           <div>
-                            {p.receiptReference && p.paymentId ? (
+                            {isReceiptEligible(p) ? (
                               <Link
                                 to={`/customer/account/payments/${encodeURIComponent(p.paymentId)}/receipt`}
                                 data-testid="Link_ViewReceipt"

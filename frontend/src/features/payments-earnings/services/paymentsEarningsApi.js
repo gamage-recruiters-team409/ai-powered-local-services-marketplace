@@ -1,4 +1,9 @@
 import apiClient from '../../../shared/services/apiClient';
+import {
+  getReceipt,
+  downloadReceipt,
+  getRefunds,
+} from '../../customer-account/services/paymentsApi';
 
 const EARNINGS_PATH = '/provider/earnings';
 const PROVIDER_PAYOUTS_PATH = '/provider/payouts';
@@ -234,26 +239,14 @@ export async function getCustomerPaymentReceiptDetails(paymentId) {
  * Retrieves the verified customer payment receipt.
  */
 export async function getCustomerPaymentReceipt(paymentId) {
-  const { data } = await apiClient.get(
-    `/payments/${encodeURIComponent(paymentId)}/receipt`,
-  );
-  return data;
+  return getReceipt(paymentId);
 }
 
 /**
  * Downloads the verified payment receipt as a PDF blob.
  */
 export async function downloadCustomerPaymentReceipt(paymentId) {
-  const { data } = await apiClient.get(
-    `/payments/${encodeURIComponent(paymentId)}/receipt/download`,
-    {
-      responseType: 'blob',
-      headers: {
-        Accept: 'application/pdf',
-      },
-    },
-  );
-  return data;
+  return downloadReceipt(paymentId);
 }
 
 /**
@@ -264,13 +257,7 @@ export async function getCustomerPaymentRefunds(
   page = 0,
   size = 10,
 ) {
-  const { data } = await apiClient.get(
-    `/payments/${encodeURIComponent(paymentId)}/refunds`,
-    {
-      params: { page, size },
-    },
-  );
-  return data;
+  return getRefunds(paymentId, { page, size });
 }
 
 /**

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -8,7 +9,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -363,6 +364,64 @@ describe("CustomerRefundDetailsPage", () => {
     ).toBe(true);
   });
 
+  it("handles structured payment not found errors safely", async () => {
+    getCustomerPaymentDetails.mockRejectedValue({
+      status: 404,
+      code: "PAYMENT_NOT_FOUND",
+      message: "Internal backend error details",
+    });
+
+    renderPage();
+
+    expect(await screen.findByText("Payment not found.")).toBeTruthy();
+    expect(screen.queryByText("Internal backend error details")).toBeNull();
+  });
+
+  it.each(["Try Again", "Previous"])(
+    "recovers failed refund pagination using %s",
+    async (action) => {
+      const firstPage = createPage([createRefund()], {
+        totalElements: 11,
+        totalPages: 2,
+      });
+
+      const secondPage = createPage(
+        [createRefund({ refundId: "refund-page-two" })],
+        { page: 1, totalElements: 11, totalPages: 2 },
+      );
+
+      getCustomerPaymentRefunds
+        .mockResolvedValueOnce(firstPage)
+        .mockRejectedValueOnce(new Error("Temporary failure"))
+        .mockResolvedValueOnce(
+          action === "Try Again" ? secondPage : firstPage,
+        );
+
+      renderPage();
+      await screen.findByText("refund-123");
+
+      fireEvent.click(screen.getByRole("button", { name: "Next" }));
+
+      await screen.findByText("Unable to Load Refund Details");
+
+      expect(screen.getByText("Page 2 of 2")).toBeTruthy();
+      expect(screen.queryByText("refund-123")).toBeNull();
+      expect(screen.getByRole("button", { name: "Previous" }).disabled).toBe(false);
+
+      fireEvent.click(screen.getByRole("button", { name: action }));
+
+      const retry = action === "Try Again";
+
+      expect(await screen.findByText(
+        retry ? "refund-page-two" : "refund-123",
+      )).toBeTruthy();
+
+      expect(getCustomerPaymentRefunds).toHaveBeenLastCalledWith(
+        PAYMENT_ID, retry ? 1 : 0, 10,
+      );
+    },
+  );
+
   it("refreshes the refund status using backend information", async () => {
     getCustomerPaymentRefunds
       .mockResolvedValueOnce(
@@ -392,6 +451,98 @@ describe("CustomerRefundDetailsPage", () => {
     });
 
     expect(getCustomerPaymentRefunds).toHaveBeenCalledTimes(2);
+  });
+
+  it("resets pagination and ignores stale refunds after payment navigation", async () => {
+    let resolveOldPage;
+    const nextId = "payment-456";
+
+    getCustomerPaymentDetails.mockImplementation(async (id) => ({
+      ...PAYMENT,
+      paymentId: id,
+    }));
+
+    getCustomerPaymentRefunds.mockImplementation((id, page) => {
+      if (id === nextId) {
+        return Promise.resolve(createPage([
+          createRefund({
+            paymentId: nextId,
+            refundId: "refund-new-payment",
+          }),
+        ]));
+      }
+
+      if (page === 1) {
+        return new Promise((resolve) => {
+          resolveOldPage = resolve;
+        });
+      }
+
+      return Promise.resolve(createPage([createRefund()], {
+        totalElements: 11,
+        totalPages: 2,
+      }));
+    });
+
+    function NavigationTest() {
+      const navigate = useNavigate();
+
+      return (
+        <>
+          <button onClick={() => navigate(
+            `/customer/account/payments/${nextId}/refunds`
+          )}>
+            Switch Payment
+          </button>
+          <CustomerRefundDetailsPage />
+        </>
+      );
+    }
+
+    render(
+      <MemoryRouter
+        initialEntries={[`/customer/account/payments/${PAYMENT_ID}/refunds`]}
+      >
+        <Routes>
+          <Route
+            path="/customer/account/payments/:paymentId/refunds"
+            element={<NavigationTest />}
+          />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    await screen.findByText("refund-123");
+
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+
+    await waitFor(() => {
+      expect(getCustomerPaymentRefunds).toHaveBeenLastCalledWith(
+        PAYMENT_ID, 1, 10,
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", {
+      name: "Switch Payment",
+    }));
+
+    expect(await screen.findByText("refund-new-payment")).toBeTruthy();
+
+    expect(getCustomerPaymentRefunds).toHaveBeenLastCalledWith(
+      nextId, 0, 10,
+    );
+
+    await act(async () => {
+      resolveOldPage(createPage(
+        [createRefund({ refundId: "refund-stale-page" })],
+        { page: 1, totalElements: 11, totalPages: 2 },
+      ));
+    });
+
+    expect(screen.getByText("refund-new-payment")).toBeTruthy();
+    expect(screen.queryByText("refund-stale-page")).toBeNull();
+    expect(screen.queryByText("refund-123")).toBeNull();
+    expect(screen.queryByText("Page 2 of 2")).toBeNull();
   });
 
   it("provides navigation back to payment history", async () => {

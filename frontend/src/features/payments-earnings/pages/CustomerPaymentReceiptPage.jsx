@@ -57,11 +57,11 @@ function Detail({ label, value }) {
 function ReceiptContent({ paymentId }) {
   const [details, setDetails] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
 
   const [downloading, setDownloading] = useState(false);
-  const [downloadError, setDownloadError] = useState(false);
+  const [downloadError, setDownloadError] = useState("");
 
   const downloadLock = useRef(false);
 
@@ -84,12 +84,17 @@ function ReceiptContent({ paymentId }) {
 
         if (active) {
           setDetails(response);
-          setError(false);
+          setError("");
         }
-      } catch {
+      } catch (error) {
         if (active) {
           setDetails(null);
-          setError(true);
+          setError(
+            error?.status === 404 &&
+              ["RECEIPT_NOT_FOUND", "PAYMENT_NOT_FOUND"].includes(error?.code)
+              ? "No receipt is available for this payment yet."
+              : "We could not retrieve your verified payment receipt. Please try again.",
+          );
         }
       } finally {
         if (active) {
@@ -107,7 +112,7 @@ function ReceiptContent({ paymentId }) {
 
   function retry() {
     setLoading(true);
-    setError(false);
+    setError("");
     setRefreshKey((value) => value + 1);
   }
 
@@ -118,7 +123,7 @@ function ReceiptContent({ paymentId }) {
 
     downloadLock.current = true;
     setDownloading(true);
-    setDownloadError(false);
+    setDownloadError("");
 
     let objectUrl;
     let anchor;
@@ -142,8 +147,17 @@ function ReceiptContent({ paymentId }) {
 
       document.body.appendChild(anchor);
       anchor.click();
-    } catch {
-      setDownloadError(true);
+    } catch (error) {
+      if (error?.status === 409 && error?.code === "PRICE_SNAPSHOT_MISSING") {
+        setDownloadError("The PDF for this receipt isn't available yet.");
+      } else if (
+        error?.status === 404 &&
+        ["RECEIPT_NOT_FOUND", "PAYMENT_NOT_FOUND"].includes(error?.code)
+      ) {
+        setDownloadError("No receipt is available for this payment yet.");
+      } else {
+        setDownloadError("Unable to download the PDF receipt. Please try again.");
+      }
     } finally {
       anchor?.remove();
 
@@ -175,8 +189,7 @@ function ReceiptContent({ paymentId }) {
           <h2>Unable to Load Receipt</h2>
 
           <p>
-            We could not retrieve your verified payment receipt. Please try
-            again.
+            {error || "We could not retrieve your verified payment receipt. Please try again."}
           </p>
 
           <div className={styles.actions}>
@@ -302,7 +315,7 @@ function ReceiptContent({ paymentId }) {
 
         {downloadError && (
           <div className={styles.errorNotice} role="alert">
-            Unable to download the PDF receipt. Please try again.
+            {downloadError}
           </div>
         )}
 

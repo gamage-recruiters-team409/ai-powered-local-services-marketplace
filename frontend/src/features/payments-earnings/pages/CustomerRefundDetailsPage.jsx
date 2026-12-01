@@ -237,12 +237,13 @@ function RefundCard({ refund, payment }) {
 function RefundContent({ paymentId }) {
   const [payment, setPayment] = useState(null);
   const [refundPage, setRefundPage] = useState(null);
+  const [lastKnownTotalPages, setLastKnownTotalPages] = useState(0);
 
   const [page, setPage] = useState(0);
   const [refreshKey, setRefreshKey] = useState(0);
 
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -282,13 +283,18 @@ function RefundContent({ paymentId }) {
         if (active) {
           setPayment(paymentResponse);
           setRefundPage(refundResponse);
-          setError(false);
+          setLastKnownTotalPages(refundResponse.totalPages);
+          setError("");
         }
-      } catch {
+      } catch (error) {
         if (active) {
           setPayment(null);
           setRefundPage(null);
-          setError(true);
+          setError(
+            error?.status === 404 && error?.code === "PAYMENT_NOT_FOUND"
+              ? "Payment not found."
+              : "We could not retrieve your refund information. Please try again.",
+          );
         }
       } finally {
         if (active) {
@@ -306,18 +312,53 @@ function RefundContent({ paymentId }) {
 
   function refresh() {
     setLoading(true);
-    setError(false);
+    setError("");
     setRefreshKey((value) => value + 1);
   }
 
   function changePage(nextPage) {
-    if (loading || nextPage < 0 || nextPage >= (refundPage?.totalPages ?? 0)) {
+    if (loading || nextPage < 0 || nextPage >= lastKnownTotalPages) {
       return;
     }
 
     setLoading(true);
-    setError(false);
+    setError("");
     setPage(nextPage);
+  }
+
+  function renderPagination() {
+    return (
+      <>
+      {lastKnownTotalPages > 1 && (
+        <nav
+          className={styles.pagination}
+          aria-label="Refund history pagination"
+        >
+          <button
+            type="button"
+            className={styles.secondaryButton}
+            disabled={loading || page === 0}
+            onClick={() => changePage(page - 1)}
+          >
+            Previous
+          </button>
+
+          <span>
+            Page {page + 1} of {lastKnownTotalPages}
+          </span>
+
+          <button
+            type="button"
+            className={styles.secondaryButton}
+            disabled={loading || page + 1 >= lastKnownTotalPages}
+            onClick={() => changePage(page + 1)}
+          >
+            Next
+          </button>
+        </nav>
+      )}
+      </>
+    );
   }
 
   if (loading) {
@@ -326,6 +367,7 @@ function RefundContent({ paymentId }) {
         <div className={styles.loading} role="status">
           Loading refund details...
         </div>
+        {renderPagination()}
       </section>
     );
   }
@@ -335,9 +377,10 @@ function RefundContent({ paymentId }) {
       <section className={styles.card}>
         <div className={styles.errorState} role="alert">
           <h2>Unable to Load Refund Details</h2>
+          {renderPagination()}
 
           <p>
-            We could not retrieve your refund information. Please try again.
+            {error || "We could not retrieve your refund information. Please try again."}
           </p>
 
           <div className={styles.actions}>
@@ -376,34 +419,7 @@ function RefundContent({ paymentId }) {
         ))
       )}
 
-      {refundPage.totalPages > 1 && (
-        <nav
-          className={styles.pagination}
-          aria-label="Refund history pagination"
-        >
-          <button
-            type="button"
-            className={styles.secondaryButton}
-            disabled={page === 0}
-            onClick={() => changePage(page - 1)}
-          >
-            Previous
-          </button>
-
-          <span>
-            Page {page + 1} of {refundPage.totalPages}
-          </span>
-
-          <button
-            type="button"
-            className={styles.secondaryButton}
-            disabled={page + 1 >= refundPage.totalPages}
-            onClick={() => changePage(page + 1)}
-          >
-            Next
-          </button>
-        </nav>
-      )}
+      {renderPagination()}
 
       <div className={styles.actions}>
         <button
