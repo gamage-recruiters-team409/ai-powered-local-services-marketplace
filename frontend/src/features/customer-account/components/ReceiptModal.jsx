@@ -34,6 +34,17 @@ function ReceiptModalContent({ paymentId, onClose }) {
   const dialogRef = useRef(null);
   const openerRef = useRef(null);
   const activeRequestIdRef = useRef(0);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    return () => {
+      activeRequestIdRef.current += 1;
+    };
+  }, []);
 
   // Lock body scroll while modal is mounted
   useEffect(() => {
@@ -52,7 +63,7 @@ function ReceiptModalContent({ paymentId, onClose }) {
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        onCloseRef.current?.();
         return;
       }
       if (e.key === 'Tab' && dialogRef.current) {
@@ -83,12 +94,11 @@ function ReceiptModalContent({ paymentId, onClose }) {
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
       clearTimeout(timer);
-      activeRequestIdRef.current += 1;
       if (openerRef.current && typeof openerRef.current.focus === 'function') {
         openerRef.current.focus();
       }
     };
-  }, [onClose]);
+  }, []);
 
   // Load receipt data
   useEffect(() => {

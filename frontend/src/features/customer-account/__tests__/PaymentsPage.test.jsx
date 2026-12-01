@@ -4,6 +4,8 @@ import { AxiosError } from 'axios';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import apiClient from '../../../shared/services/apiClient';
+import { ReceiptModal } from '../components/ReceiptModal';
+import { RefundDetailsModal } from '../components/RefundDetailsModal';
 import { PaymentsPage } from '../pages/PaymentsPage';
 import * as paymentsApi from '../services/paymentsApi';
 
@@ -991,6 +993,490 @@ describe('PaymentsPage', () => {
       const refundBtns = screen.getAllByTestId('Link_ViewRefundDetails');
       // RELEASED is NOT in REFUND_ELIGIBLE but refundedAmount > 0 -> enabled
       expect(refundBtns[0].hasAttribute('disabled')).toBe(false);
+    });
+  });
+
+  describe('Modal lifecycle and pending-request preservation (F2)', () => {
+    function deferred() {
+      let resolve;
+      let reject;
+      const promise = new Promise((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    }
+
+    it('ReceiptModal renders receipt when rerendered with a new inline onClose while request is pending', async () => {
+      const pending = deferred();
+      paymentsApi.getReceipt.mockReturnValueOnce(pending.promise);
+
+      const { rerender } = render(
+        <ReceiptModal isOpen paymentId="pay-1" onClose={() => {}} />
+      );
+
+      expect(screen.getByText('Loading receipt...')).toBeTruthy();
+
+      rerender(<ReceiptModal isOpen paymentId="pay-1" onClose={() => {}} />);
+
+      pending.resolve({
+        receiptReference: 'RCPT-RERENDER-1',
+        paymentId: 'pay-1',
+        bookingId: 'bk-1042',
+        amount: 6500,
+        currency: 'LKR',
+        paidAt: '2026-10-12T10:00:00Z',
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText('RCPT-RERENDER-1')).toBeTruthy();
+      });
+      expect(screen.queryByText('Loading receipt...')).toBeNull();
+    });
+
+    it('RefundDetailsModal renders initial page and page 2 when rerendered with new inline onClose while pending', async () => {
+      const page0Deferred = deferred();
+      const page1Deferred = deferred();
+      paymentsApi.getRefunds
+        .mockReturnValueOnce(page0Deferred.promise)
+        .mockReturnValueOnce(page1Deferred.promise);
+
+      const { rerender } = render(
+        <RefundDetailsModal isOpen paymentId="pay-2" onClose={() => {}} />
+      );
+
+      expect(screen.getByText('Loading refunds...')).toBeTruthy();
+
+      // Rerender with new inline onClose while page 0 is pending
+      rerender(<RefundDetailsModal isOpen paymentId="pay-2" onClose={() => {}} />);
+
+      page0Deferred.resolve({
+        content: [
+          {
+            refundId: 'ref-p0',
+            amount: 1111,
+            currency: 'LKR',
+            status: 'COMPLETED',
+            createdAt: '2026-09-28T10:00:00Z',
+            completedAt: '2026-09-29T10:00:00Z',
+          },
+        ],
+        page: 0,
+        size: 5,
+        totalElements: 8,
+        totalPages: 2,
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText('1,111')).toBeTruthy();
+      });
+
+      // Navigate to page 2 (index 1)
+      fireEvent.click(screen.getByRole('button', { name: /next page/i }));
+      expect(paymentsApi.getRefunds).toHaveBeenLastCalledWith('pay-2', { page: 1, size: 5 });
+
+      // Rerender with new inline onClose while page 1 is pending
+      rerender(<RefundDetailsModal isOpen paymentId="pay-2" onClose={() => {}} />);
+
+      page1Deferred.resolve({
+        content: [
+          {
+            refundId: 'ref-p1',
+            amount: 2222,
+            currency: 'LKR',
+            status: 'PROCESSING',
+            createdAt: '2026-09-30T10:00:00Z',
+            completedAt: null,
+          },
+        ],
+        page: 1,
+        size: 5,
+        totalElements: 8,
+        totalPages: 2,
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText('2,222')).toBeTruthy();
+      });
+    });
+
+    it('PaymentsPage parent rerender while receipt request is pending still shows the receipt', async () => {
+      const pendingReceipt = deferred();
+      paymentsApi.getMyPayments.mockResolvedValueOnce(mockPaymentsResponse);
+      paymentsApi.getReceipt.mockReturnValueOnce(pendingReceipt.promise);
+
+      const { rerender } = render(
+        <MemoryRouter>
+          <PaymentsPage />
+        </MemoryRouter>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText(/#BK-1042/i)).toBeTruthy();
+      });
+
+      fireEvent.click(screen.getAllByTestId('Link_ViewReceipt')[0]);
+
+      await waitFor(() => {
+        expect(screen.getByRole('dialog', { name: /payment receipt/i })).toBeTruthy();
+      });
+      expect(screen.getByText('Loading receipt...')).toBeTruthy();
+
+      // Trigger parent re-render while getReceipt is still pending
+      rerender(
+        <MemoryRouter>
+          <PaymentsPage />
+        </MemoryRouter>
+      );
+
+      pendingReceipt.resolve({
+        receiptReference: 'RCPT-PARENT-RERENDER',
+        paymentId: 'pay-1',
+        bookingId: 'bk-1042',
+        amount: 6500,
+        currency: 'LKR',
+        paidAt: '2026-10-12T10:00:00Z',
+      });
+
+      await waitFor(() => {
+        const dialog = screen.getByRole('dialog', { name: /payment receipt/i });
+        expect(within(dialog).getByText('RCPT-PARENT-RERENDER')).toBeTruthy();
+      });
+    });
+
+    it('ignores stale receipt response if modal is closed before request resolves', async () => {
+      const stale = deferred();
+      const fresh = deferred();
+      paymentsApi.getReceipt
+        .mockReturnValueOnce(stale.promise)
+        .mockReturnValueOnce(fresh.promise);
+
+      const { rerender } = render(
+        <ReceiptModal isOpen paymentId="pay-1" onClose={() => {}} />
+      );
+
+      // Close modal before stale resolves
+      rerender(<ReceiptModal isOpen={false} paymentId="pay-1" onClose={() => {}} />);
+
+      stale.resolve({
+        receiptReference: 'RCPT-STALE',
+        paymentId: 'pay-1',
+        bookingId: 'bk-1042',
+        amount: 9999,
+        currency: 'LKR',
+        paidAt: '2026-10-12T10:00:00Z',
+      });
+      await Promise.resolve();
+
+      // Reopen modal: must show loading, never stale data
+      rerender(<ReceiptModal isOpen paymentId="pay-1" onClose={() => {}} />);
+      expect(screen.getByText('Loading receipt...')).toBeTruthy();
+      expect(screen.queryByText('RCPT-STALE')).toBeNull();
+
+      fresh.resolve({
+        receiptReference: 'RCPT-FRESH',
+        paymentId: 'pay-1',
+        bookingId: 'bk-1042',
+        amount: 6500,
+        currency: 'LKR',
+        paidAt: '2026-10-12T10:00:00Z',
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText('RCPT-FRESH')).toBeTruthy();
+      });
+      expect(screen.queryByText('RCPT-STALE')).toBeNull();
+    });
+
+    it('ignores superseded refund response when a newer request starts before the older one settles', async () => {
+      const olderRequest = deferred();
+      const newerRequest = deferred();
+
+      paymentsApi.getRefunds
+        .mockReturnValueOnce(olderRequest.promise)
+        .mockReturnValueOnce(newerRequest.promise);
+
+      const { rerender } = render(
+        <RefundDetailsModal isOpen paymentId="pay-old" onClose={() => {}} />
+      );
+
+      // Supersede with a new paymentId before the first request settles
+      rerender(<RefundDetailsModal isOpen paymentId="pay-new" onClose={() => {}} />);
+
+      newerRequest.resolve({
+        content: [
+          {
+            refundId: 'ref-new',
+            amount: 8888,
+            currency: 'LKR',
+            status: 'COMPLETED',
+            createdAt: '2026-09-29T10:00:00Z',
+            completedAt: '2026-09-30T10:00:00Z',
+          },
+        ],
+        page: 0,
+        size: 5,
+        totalElements: 1,
+        totalPages: 1,
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText('8,888')).toBeTruthy();
+      });
+
+      // Now the superseded older request resolves with different data
+      olderRequest.resolve({
+        content: [
+          {
+            refundId: 'ref-old',
+            amount: 7777,
+            currency: 'LKR',
+            status: 'PROCESSING',
+            createdAt: '2026-09-28T10:00:00Z',
+            completedAt: null,
+          },
+        ],
+        page: 0,
+        size: 5,
+        totalElements: 1,
+        totalPages: 1,
+      });
+      await Promise.resolve();
+
+      expect(screen.getByText('8,888')).toBeTruthy();
+      expect(screen.queryByText('7,777')).toBeNull();
+    });
+  });
+
+  describe('RefundDetailsModal pagination and recovery (F3)', () => {
+    it('supports multi-page navigation next -> page 1 and previous -> page 0', async () => {
+      paymentsApi.getRefunds
+        .mockResolvedValueOnce({
+          content: [
+            {
+              refundId: 'ref-p0',
+              amount: 4100,
+              currency: 'LKR',
+              status: 'COMPLETED',
+              createdAt: '2026-09-28T10:00:00Z',
+              completedAt: '2026-09-29T10:00:00Z',
+            },
+          ],
+          page: 0,
+          size: 5,
+          totalElements: 8,
+          totalPages: 2,
+        })
+        .mockResolvedValueOnce({
+          content: [
+            {
+              refundId: 'ref-p1',
+              amount: 4200,
+              currency: 'LKR',
+              status: 'PROCESSING',
+              createdAt: '2026-09-30T10:00:00Z',
+              completedAt: null,
+            },
+          ],
+          page: 1,
+          size: 5,
+          totalElements: 8,
+          totalPages: 2,
+        })
+        .mockResolvedValueOnce({
+          content: [
+            {
+              refundId: 'ref-p0-again',
+              amount: 4300,
+              currency: 'LKR',
+              status: 'COMPLETED',
+              createdAt: '2026-09-28T10:00:00Z',
+              completedAt: '2026-09-29T10:00:00Z',
+            },
+          ],
+          page: 0,
+          size: 5,
+          totalElements: 8,
+          totalPages: 2,
+        });
+
+      render(<RefundDetailsModal isOpen paymentId="pay-2" onClose={() => {}} />);
+
+      await waitFor(() => {
+        expect(screen.getByText('4,100')).toBeTruthy();
+      });
+      expect(paymentsApi.getRefunds).toHaveBeenCalledWith('pay-2', { page: 0, size: 5 });
+
+      fireEvent.click(screen.getByRole('button', { name: /next page/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText('4,200')).toBeTruthy();
+      });
+      expect(paymentsApi.getRefunds).toHaveBeenCalledWith('pay-2', { page: 1, size: 5 });
+
+      fireEvent.click(screen.getByRole('button', { name: /previous page/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText('4,300')).toBeTruthy();
+      });
+      expect(paymentsApi.getRefunds).toHaveBeenLastCalledWith('pay-2', { page: 0, size: 5 });
+    });
+
+    it('keeps pagination controls and Try again on page 1 failure, and recovers via Try again or Previous', async () => {
+      paymentsApi.getRefunds
+        .mockResolvedValueOnce({
+          content: [
+            {
+              refundId: 'ref-p0',
+              amount: 5100,
+              currency: 'LKR',
+              status: 'COMPLETED',
+              createdAt: '2026-09-28T10:00:00Z',
+              completedAt: '2026-09-29T10:00:00Z',
+            },
+          ],
+          page: 0,
+          size: 5,
+          totalElements: 8,
+          totalPages: 2,
+        })
+        .mockRejectedValueOnce(new Error('Temporary failure'))
+        .mockResolvedValueOnce({
+          content: [
+            {
+              refundId: 'ref-p1-recovered',
+              amount: 5200,
+              currency: 'LKR',
+              status: 'COMPLETED',
+              createdAt: '2026-09-30T10:00:00Z',
+              completedAt: '2026-10-01T10:00:00Z',
+            },
+          ],
+          page: 1,
+          size: 5,
+          totalElements: 8,
+          totalPages: 2,
+        });
+
+      render(<RefundDetailsModal isOpen paymentId="pay-2" onClose={() => {}} />);
+
+      await waitFor(() => {
+        expect(screen.getByText('5,100')).toBeTruthy();
+      });
+
+      // Navigate to page 1 (fails)
+      fireEvent.click(screen.getByRole('button', { name: /next page/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText('Temporary failure')).toBeTruthy();
+      });
+
+      // Pagination controls and Try again remain visible and usable
+      expect(screen.getByRole('button', { name: /previous page/i }).hasAttribute('disabled')).toBe(false);
+      expect(screen.getByRole('button', { name: /next page/i })).toBeTruthy();
+      const retryBtn = screen.getByRole('button', { name: /try again/i });
+      expect(retryBtn).toBeTruthy();
+
+      // Click Try again -> re-requests page 1 and renders its rows
+      fireEvent.click(retryBtn);
+
+      await waitFor(() => {
+        expect(screen.getByText('5,200')).toBeTruthy();
+      });
+      expect(paymentsApi.getRefunds).toHaveBeenNthCalledWith(2, 'pay-2', { page: 1, size: 5 });
+      expect(paymentsApi.getRefunds).toHaveBeenNthCalledWith(3, 'pay-2', { page: 1, size: 5 });
+    });
+
+    it('allows navigating to Previous page after page 1 fails', async () => {
+      paymentsApi.getRefunds
+        .mockResolvedValueOnce({
+          content: [
+            {
+              refundId: 'ref-p0',
+              amount: 6100,
+              currency: 'LKR',
+              status: 'COMPLETED',
+              createdAt: '2026-09-28T10:00:00Z',
+              completedAt: '2026-09-29T10:00:00Z',
+            },
+          ],
+          page: 0,
+          size: 5,
+          totalElements: 8,
+          totalPages: 2,
+        })
+        .mockRejectedValueOnce(new Error('Page 1 error'))
+        .mockResolvedValueOnce({
+          content: [
+            {
+              refundId: 'ref-p0-back',
+              amount: 6200,
+              currency: 'LKR',
+              status: 'COMPLETED',
+              createdAt: '2026-09-28T10:00:00Z',
+              completedAt: '2026-09-29T10:00:00Z',
+            },
+          ],
+          page: 0,
+          size: 5,
+          totalElements: 8,
+          totalPages: 2,
+        });
+
+      render(<RefundDetailsModal isOpen paymentId="pay-2" onClose={() => {}} />);
+
+      await waitFor(() => {
+        expect(screen.getByText('6,100')).toBeTruthy();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: /next page/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText('Page 1 error')).toBeTruthy();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: /previous page/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText('6,200')).toBeTruthy();
+      });
+      expect(paymentsApi.getRefunds).toHaveBeenLastCalledWith('pay-2', { page: 0, size: 5 });
+    });
+
+    it('shows Try again on first-page failure and succeeds on retry', async () => {
+      paymentsApi.getRefunds
+        .mockRejectedValueOnce(new Error('Initial failure'))
+        .mockResolvedValueOnce({
+          content: [
+            {
+              refundId: 'ref-p0-retry',
+              amount: 7100,
+              currency: 'LKR',
+              status: 'COMPLETED',
+              createdAt: '2026-09-28T10:00:00Z',
+              completedAt: '2026-09-29T10:00:00Z',
+            },
+          ],
+          page: 0,
+          size: 5,
+          totalElements: 1,
+          totalPages: 1,
+        });
+
+      render(<RefundDetailsModal isOpen paymentId="pay-2" onClose={() => {}} />);
+
+      await waitFor(() => {
+        expect(screen.getByText('Initial failure')).toBeTruthy();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: /try again/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText('7,100')).toBeTruthy();
+      });
+      expect(paymentsApi.getRefunds).toHaveBeenCalledTimes(2);
+      expect(paymentsApi.getRefunds).toHaveBeenNthCalledWith(1, 'pay-2', { page: 0, size: 5 });
+      expect(paymentsApi.getRefunds).toHaveBeenNthCalledWith(2, 'pay-2', { page: 0, size: 5 });
     });
   });
 });

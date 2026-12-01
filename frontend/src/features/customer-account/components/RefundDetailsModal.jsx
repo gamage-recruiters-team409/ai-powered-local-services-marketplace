@@ -30,16 +30,33 @@ function formatAmount(amount) {
 
 function RefundDetailsModalContent({ paymentId, onClose }) {
   const [page, setPage] = useState(0);
+  const [retryCount, setRetryCount] = useState(0);
   const pageSize = 5;
   const [result, setResult] = useState({
     page: null,
+    retryCount: 0,
     data: null,
     error: null,
+  });
+  const [lastKnownMeta, setLastKnownMeta] = useState({
+    totalPages: 0,
+    totalElements: 0,
   });
 
   const dialogRef = useRef(null);
   const openerRef = useRef(null);
   const activeRequestIdRef = useRef(0);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    return () => {
+      activeRequestIdRef.current += 1;
+    };
+  }, []);
 
   // Lock body scroll while modal is mounted
   useEffect(() => {
@@ -58,7 +75,7 @@ function RefundDetailsModalContent({ paymentId, onClose }) {
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        onCloseRef.current?.();
         return;
       }
       if (e.key === 'Tab' && dialogRef.current) {
@@ -89,12 +106,11 @@ function RefundDetailsModalContent({ paymentId, onClose }) {
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
       clearTimeout(timer);
-      activeRequestIdRef.current += 1;
       if (openerRef.current && typeof openerRef.current.focus === 'function') {
         openerRef.current.focus();
       }
     };
-  }, [onClose]);
+  }, []);
 
   // Load refunds per page
   useEffect(() => {
@@ -106,7 +122,11 @@ function RefundDetailsModalContent({ paymentId, onClose }) {
     getRefunds(paymentId, { page, size: pageSize })
       .then((data) => {
         if (!cancelled && requestId === activeRequestIdRef.current) {
-          setResult({ page, data, error: null });
+          setResult({ page, retryCount, data, error: null });
+          setLastKnownMeta({
+            totalPages: data?.totalPages ?? 0,
+            totalElements: data?.totalElements ?? 0,
+          });
         }
       })
       .catch((err) => {
@@ -116,6 +136,7 @@ function RefundDetailsModalContent({ paymentId, onClose }) {
           if (errorCode === 'PAYMENT_NOT_FOUND' || errorCode === 'Payment not found' || status === 404) {
             setResult({
               page,
+              retryCount,
               data: null,
               error: "We couldn't find refund details for this payment.",
             });
@@ -123,6 +144,7 @@ function RefundDetailsModalContent({ paymentId, onClose }) {
             const serverMsg = err.response?.data?.message || err.message;
             setResult({
               page,
+              retryCount,
               data: null,
               error: serverMsg || 'Failed to load refund details.',
             });
@@ -133,17 +155,19 @@ function RefundDetailsModalContent({ paymentId, onClose }) {
     return () => {
       cancelled = true;
     };
-  }, [paymentId, page]);
+  }, [paymentId, page, retryCount]);
 
-  const loading = result.page !== page;
+  const loading = result.page !== page || result.retryCount !== retryCount;
   const refundData = result.data;
-  const error = result.error;
+  const error = !loading ? result.error : null;
 
   const refunds = refundData?.content || [];
-  const totalPages = refundData?.totalPages ?? 0;
-  const totalElements = refundData?.totalElements ?? 0;
+  const totalPages = refundData?.totalPages ?? lastKnownMeta.totalPages;
+  const totalElements = refundData?.totalElements ?? lastKnownMeta.totalElements;
   const start = totalElements === 0 ? 0 : page * pageSize + 1;
-  const end = Math.min(page * pageSize + refunds.length, totalElements);
+  const end = refunds.length > 0
+    ? Math.min(page * pageSize + refunds.length, totalElements)
+    : Math.min((page + 1) * pageSize, totalElements);
 
   if (typeof document === 'undefined') return null;
 
@@ -187,7 +211,15 @@ function RefundDetailsModalContent({ paymentId, onClose }) {
 
         {error && (
           <div className={styles.modalError} role="alert">
-            {error}
+            <p style={{ margin: 0 }}>{error}</p>
+            <button
+              type="button"
+              className={baseStyles.btnSecondary}
+              onClick={() => setRetryCount((c) => c + 1)}
+              style={{ marginTop: '10px' }}
+            >
+              Try again
+            </button>
           </div>
         )}
 
@@ -230,20 +262,21 @@ function RefundDetailsModalContent({ paymentId, onClose }) {
                 })}
               </tbody>
             </table>
-
-            {totalPages > 1 && (
-              <Pagination
-                currentPage={page}
-                totalPages={totalPages}
-                totalElements={totalElements}
-                pageSize={pageSize}
-                start={start}
-                end={end}
-                itemLabel="refunds"
-                onPageChange={(newPage) => setPage(newPage)}
-              />
-            )}
           </div>
+        )}
+
+        {totalPages > 1 && (
+          <Pagination
+            currentPage={page}
+            totalPages={totalPages}
+            totalElements={totalElements}
+            pageSize={pageSize}
+            start={start}
+            end={end}
+            itemLabel="refunds"
+            disabled={loading}
+            onPageChange={(newPage) => setPage(newPage)}
+          />
         )}
 
         <div className={styles.modalFooterActions}>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { CustomerPage } from '../../../shared/layouts/customer/CustomerPage';
 import { getMyPayments } from '../services/paymentsApi';
 import { getPaymentStatusInfo } from '../config/paymentStatus';
@@ -50,6 +50,10 @@ export function PaymentsPage() {
     error: null,
   });
   const [activeModal, setActiveModal] = useState(null);
+
+  const handleCloseModal = useCallback(() => {
+    setActiveModal(null);
+  }, []);
 
   const loading = result.key !== page;
   const payments = result.data?.content || [];
@@ -303,12 +307,12 @@ export function PaymentsPage() {
       <ReceiptModal
         isOpen={activeModal?.type === 'receipt'}
         paymentId={activeModal?.type === 'receipt' ? activeModal.paymentId : null}
-        onClose={() => setActiveModal(null)}
+        onClose={handleCloseModal}
       />
       <RefundDetailsModal
         isOpen={activeModal?.type === 'refunds'}
         paymentId={activeModal?.type === 'refunds' ? activeModal.paymentId : null}
-        onClose={() => setActiveModal(null)}
+        onClose={handleCloseModal}
       />
     </CustomerPage>
   );
