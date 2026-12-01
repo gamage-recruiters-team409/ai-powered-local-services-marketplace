@@ -69,6 +69,7 @@ public class ModerationService {
     private final AiModerationScorer scorer;
     private final Clock clock;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public ModerationService(ModerationCaseRepository repository, MongoTemplate mongoTemplate,
                              ContentModerationGateway contentGateway, AiModerationScorer scorer) {
         this(repository, mongoTemplate, contentGateway, scorer, Clock.systemUTC());
