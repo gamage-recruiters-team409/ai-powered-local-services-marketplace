@@ -20,6 +20,7 @@ import com.gamagerecruiters.marketplace.modules.booking.domain.Booking;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingCancelReason;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingParty;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
+import com.gamagerecruiters.marketplace.modules.booking.domain.CancellationFinancialSnapshot;
 import com.gamagerecruiters.marketplace.modules.booking.dto.CancelBookingRequest;
 import com.gamagerecruiters.marketplace.modules.booking.dto.CancelBookingResponse;
 import com.gamagerecruiters.marketplace.modules.booking.dto.CancellationPreviewResponse;
@@ -32,9 +33,13 @@ import com.gamagerecruiters.marketplace.modules.booking.repository.BookingReposi
  *       → CANCELLED_BY_CUSTOMER; no refund needed.</li>
  *   <li>Provider cancels before payment (AWAITING_PAYMENT) → CANCELLED_BY_PROVIDER; no penalty, not counted.
  *       A pending request is declined instead (POST /decline).</li>
- *   <li>Paid bookings (CONFIRMED / IN_PROGRESS) need the WP07 refund and penalty contracts, so they are refused
- *       with 409 PAID_CANCELLATION_UNAVAILABLE until that integration is added.</li>
+ *   <li>Paid bookings (CONFIRMED / IN_PROGRESS), by the customer or the provider: the refund / penalty
+ *       ({@link PaidCancellationPolicy}, BR-006) is saved on the booking together with the status change, in
+ *       settlement status PENDING; {@link CancellationSettlementJob} then hands it to WP07. A provider's paid
+ *       cancellation counts for the repeated-cancellation rules.</li>
  * </ul>
+ * When a counted cancellation reaches the warning threshold, the user who cancelled gets the WP06
+ * CANCELLATION_WARNING notification (UC-06 A5).
  * The slot is released by the status itself (cancelled statuses hold no slot). The save uses the booking's
  * version, so a cancellation and a payment confirmation at the same moment cannot both succeed; WP07 handles an
  * open checkout of a cancelled booking (expire the session, refund a late capture).
@@ -48,31 +53,38 @@ public class BookingCancellationServiceImpl implements BookingCancellationServic
     private final CancellationTracker cancellationTracker;
     private final CancellationPolicy policy;
     private final BookingNotifier notifier;
+    private final PaidCancellationPolicy paidPolicy;
     private final Clock clock;
 
     @Autowired
     public BookingCancellationServiceImpl(BookingRepository bookingRepository, CancellationTracker cancellationTracker,
-                                          CancellationPolicy policy, BookingNotifier notifier) {
-        this(bookingRepository, cancellationTracker, policy, notifier, Clock.systemUTC());
+                                          CancellationPolicy policy, BookingNotifier notifier,
+                                          PaidCancellationPolicy paidPolicy) {
+        this(bookingRepository, cancellationTracker, policy, notifier, paidPolicy, Clock.systemUTC());
     }
 
     BookingCancellationServiceImpl(BookingRepository bookingRepository, CancellationTracker cancellationTracker,
-                                   CancellationPolicy policy, BookingNotifier notifier, Clock clock) {
+                                   CancellationPolicy policy, BookingNotifier notifier,
+                                   PaidCancellationPolicy paidPolicy, Clock clock) {
         this.bookingRepository = bookingRepository;
         this.cancellationTracker = cancellationTracker;
         this.policy = policy;
         this.notifier = notifier;
+        this.paidPolicy = paidPolicy;
         this.clock = clock;
     }
 
     @Override
     public CancellationPreviewResponse preview(String bookingId) {
         String userId = currentUserId();
+        Instant now = Instant.now(clock);
         Booking booking = loadForParticipant(bookingId, userId);
         BookingParty party = partyOf(booking, userId);
         ApiException refusal = refusal(booking, party);
         boolean counts = CancellationTracker.wouldCount(party, booking.getStatus());
-        long count = cancellationTracker.count(userId, party, Instant.now(clock));
+        long count = cancellationTracker.count(userId, party, now);
+        CancellationPreviewResponse.PaidCancellation paid = refusal == null && isPaid(booking)
+                ? toView(paidPolicy.calculate(booking, party, now), booking, now) : null;
 
         List<CancellationPreviewResponse.ReasonOption> reasons = BookingCancelReason.forParty(party).stream()
                 .map(r -> new CancellationPreviewResponse.ReasonOption(r.name(), r.getLabel(),
@@ -80,7 +92,8 @@ public class BookingCancellationServiceImpl implements BookingCancellationServic
                 .toList();
         return new CancellationPreviewResponse(booking.getId(), booking.getRef(), booking.getStatus(), party,
                 refusal == null, refusal == null ? null : refusal.getErrorCode(), isWithdrawal(booking, party),
-                counts, count, policy.windowDays(), policy.warningThreshold(), policy.reviewThreshold(), reasons);
+                counts, count, policy.windowDays(), policy.warningThreshold(), policy.reviewThreshold(), reasons,
+                paid);
     }
 
     @Override
@@ -105,10 +118,17 @@ public class BookingCancellationServiceImpl implements BookingCancellationServic
         BookingStatus target = party == BookingParty.CUSTOMER ? BookingStatus.CANCELLED_BY_CUSTOMER
                 : BookingStatus.CANCELLED_BY_PROVIDER;
 
+        // Paid booking: the money result is saved in the same document write as the status change (outbox for
+        // the WP07 hand-over), so a cancellation can never exist without its settlement record or the other way.
+        CancellationFinancialSnapshot settlement = isPaid(booking) ? paidPolicy.calculate(booking, party, now) : null;
         booking.changeStatus(target, userId, action + label, now);
+        if (settlement != null) {
+            booking.setCancellationSettlement(settlement);
+        }
         Booking saved = save(booking);
-        log.info("event=BOOKING_CANCELLED ref={} by={} from={} reason={}", saved.getRef(), party, from,
-                request.reason());
+        log.info("event=BOOKING_CANCELLED ref={} by={} from={} reason={} refund={} penalty={}", saved.getRef(), party,
+                from, request.reason(), settlement == null ? null : settlement.refundAmount(),
+                settlement == null ? null : settlement.penaltyAmount());
 
         if (withdrawal) {
             notifier.withdrawn(saved);
@@ -118,12 +138,24 @@ public class BookingCancellationServiceImpl implements BookingCancellationServic
 
         long count = cancellationTracker.count(userId, party, now);
         if (counts && count == policy.warningThreshold()) {
-            // UC-06 A5: the warning notification is sent once WP06 adds CANCELLATION_WARNING (agreed with WP06).
-            log.info("event=CANCELLATION_WARNING_DUE party={} count={} windowDays={}", party, count,
+            // UC-06 A5: once, when the count reaches the threshold (agreed with WP06: no count in the event).
+            notifier.cancellationWarning(userId, saved);
+            log.info("event=CANCELLATION_WARNING_SENT party={} count={} windowDays={}", party, count,
                     policy.windowDays());
         }
         return new CancelBookingResponse(saved.getId(), saved.getRef(), saved.getStatus(), now, counts, count,
-                policy.windowDays());
+                policy.windowDays(), settlement == null ? null : toView(settlement, saved, now));
+    }
+
+    private static boolean isPaid(Booking booking) {
+        return booking.getStatus() == BookingStatus.CONFIRMED || booking.getStatus() == BookingStatus.IN_PROGRESS;
+    }
+
+    private static CancellationPreviewResponse.PaidCancellation toView(CancellationFinancialSnapshot snapshot,
+                                                                         Booking booking, Instant now) {
+        return new CancellationPreviewResponse.PaidCancellation(snapshot.basisAmount(), snapshot.currency(),
+                snapshot.refundPercent(), snapshot.refundAmount(), snapshot.penaltyPercent(),
+                snapshot.penaltyAmount(), booking.getSlotStart() != null && !now.isBefore(booking.getSlotStart()));
     }
 
     /**
@@ -162,8 +194,7 @@ public class BookingCancellationServiceImpl implements BookingCancellationServic
                     "This is a pending request. Please decline it instead of cancelling.");
         }
         if (status == BookingStatus.CONFIRMED || status == BookingStatus.IN_PROGRESS) {
-            return new ResourceConflictException("PAID_CANCELLATION_UNAVAILABLE",
-                    "Cancelling a paid booking is not available yet. Please contact support.");
+            return null; // paid cancellation (BR-006): refund / penalty saved for WP07
         }
         return new ResourceConflictException("BOOKING_NOT_CANCELLABLE", "This booking can no longer be cancelled");
     }

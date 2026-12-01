@@ -5,7 +5,7 @@ import { Alert } from '../../../shared/components/feedback'
 import { Button, Modal, Select, Textarea } from '../../../shared/components/forms'
 import { BOOKING_LIMITS } from '../config/bookingStatus'
 import { cancelBooking, getCancellationPreview, isRequestCancelled, parseBookingError } from '../services/bookingApi'
-import { formatClock, formatDay, hoursUntil } from '../utils/format'
+import { formatClock, formatDay, formatMoney, hoursUntil } from '../utils/format'
 import styles from '../booking.module.css'
 import { CancellationPolicyList } from './BookingParts'
 
@@ -26,6 +26,63 @@ const UNAVAILABLE_TEXT = {
   PAID_CANCELLATION_UNAVAILABLE:
     'Cancelling a paid booking online is not available yet. Please contact Help & Support and we will cancel it for you under the refund rules below.',
   BOOKING_NOT_CANCELLABLE: 'This booking can no longer be cancelled.',
+  PRICE_SNAPSHOT_MISSING: 'This booking cannot be cancelled online. Please contact Help & Support.',
+}
+
+/**
+ * Money result of cancelling a paid booking now, as worked out by the server (I-01: shown before confirming).
+ * The server works it out again on confirm; that saved value is the one WP07 refunds / deducts.
+ */
+function PaidCancellationSummary({ paid, provider }) {
+  const money = (amount) => formatMoney(amount, paid.currency)
+  if (provider) {
+    return (
+      <div className={styles.stack}>
+        <dl className={styles.rows}>
+          <div className={styles.row}>
+            <dt>Refund to the customer</dt>
+            <dd>
+              {money(paid.refundAmount)} ({paid.refundPercent}%)
+            </dd>
+          </div>
+          <div className={styles.row}>
+            <dt>Penalty for you</dt>
+            <dd>
+              {money(paid.penaltyAmount)} ({paid.penaltyPercent}%)
+            </dd>
+          </div>
+        </dl>
+        <Alert variant="warning">
+          The customer gets a full refund. The penalty is deducted from your earnings, and this cancellation counts
+          towards your cancellation record.
+        </Alert>
+      </div>
+    )
+  }
+  return (
+    <div className={styles.stack}>
+      <dl className={styles.rows}>
+        <div className={styles.row}>
+          <dt>Your refund</dt>
+          <dd>
+            {money(paid.refundAmount)} ({paid.refundPercent}%)
+          </dd>
+        </div>
+      </dl>
+      {paid.afterStart ? (
+        <Alert variant="warning" title="The service time has already started">
+          There is no refund now. If the provider did not come, report a no-show in the Service Completion section
+          instead of cancelling.
+        </Alert>
+      ) : (
+        paid.refundPercent < 100 && (
+          <p className={styles.muted} style={{ margin: 0 }}>
+            The refund depends on how long before the start you cancel.
+          </p>
+        )
+      )}
+    </div>
+  )
 }
 
 function submitErrorText(error) {
@@ -175,7 +232,8 @@ export function CancelBookingModal({ booking, isOpen, onClose, onCancelled }) {
               </p>
             )}
             {withdrawWording && <p className={styles.muted}>You haven&apos;t paid yet, so there&apos;s no charge.</p>}
-            {!withdraw && (
+            {!withdraw && data.paid && <PaidCancellationSummary paid={data.paid} provider={provider} />}
+            {!withdraw && !provider && (
               <CancellationPolicyList highlight={policyRowFor(booking?.slotStart)} short />
             )}
 

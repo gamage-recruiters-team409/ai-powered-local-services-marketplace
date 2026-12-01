@@ -1,0 +1,166 @@
+package com.gamagerecruiters.marketplace.modules.booking.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
+
+import com.gamagerecruiters.marketplace.modules.booking.domain.Booking;
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingParty;
+import com.gamagerecruiters.marketplace.modules.booking.domain.CancellationFinancialSnapshot;
+import com.gamagerecruiters.marketplace.modules.booking.domain.CancellationPolicySnapshot;
+import com.gamagerecruiters.marketplace.modules.booking.domain.CancellationSettlementStatus;
+import com.gamagerecruiters.marketplace.modules.booking.port.CancellationSettlementPort;
+import com.mongodb.client.result.UpdateResult;
+
+/** Hand-over rules of the WP05 → WP07 settlement job (real MongoDB: CancellationSettlementMongoIntegrationTest). */
+@ExtendWith(MockitoExtension.class)
+class CancellationSettlementJobTest {
+
+    private static final Instant NOW = Instant.parse("2026-12-02T04:30:00Z");
+
+    @Mock
+    private MongoTemplate mongoTemplate;
+
+    /** Records each call; fails the first {@code failures} calls. */
+    static final class RecordingPort implements CancellationSettlementPort {
+        final List<String> calls = new ArrayList<>();
+        int failures;
+
+        @Override
+        public void settleBookingCancellation(String bookingId, BigDecimal refundAmount, BigDecimal penaltyAmount,
+                                              String idempotencyKey) {
+            calls.add(bookingId + "|" + refundAmount.toPlainString() + "|" + penaltyAmount.toPlainString() + "|"
+                    + idempotencyKey);
+            if (failures > 0) {
+                failures--;
+                throw new IllegalStateException("WP07 temporarily unavailable");
+            }
+        }
+    }
+
+    private CancellationSettlementJob job(CancellationSettlementPort port) {
+        StaticListableBeanFactory beans = new StaticListableBeanFactory();
+        if (port != null) {
+            beans.addBean("cancellationSettlementPort", port);
+        }
+        return new CancellationSettlementJob(mongoTemplate, beans.getBeanProvider(CancellationSettlementPort.class),
+                Clock.fixed(NOW, ZoneOffset.UTC), true);
+    }
+
+    static Booking pending(String id, String refund, String penalty) {
+        Booking booking = new Booking();
+        booking.setId(id);
+        booking.setCancellationSettlement(new CancellationFinancialSnapshot(BookingParty.CUSTOMER, NOW,
+                new BigDecimal("30.00"), new BigDecimal("6500.00"), "LKR", 100, new BigDecimal(refund), 0,
+                new BigDecimal(penalty), new CancellationPolicySnapshot(24, 6, 50, 30),
+                CancellationSettlementStatus.PENDING, null));
+        return booking;
+    }
+
+    private void givenPending(Booking... bookings) {
+        when(mongoTemplate.find(any(Query.class), eq(Booking.class))).thenReturn(List.of(bookings));
+    }
+
+    private void givenMarkAccepted(long modified) {
+        when(mongoTemplate.updateFirst(any(Query.class), any(Update.class), eq(Booking.class)))
+                .thenReturn(UpdateResult.acknowledged(1, modified, null));
+    }
+
+    @Test
+    @DisplayName("Calls WP07 with the saved amounts and the fixed key cancel-<id>, then marks ACCEPTED")
+    void handsOver() {
+        RecordingPort port = new RecordingPort();
+        givenPending(pending("b-1", "6500.00", "0.00"));
+        givenMarkAccepted(1);
+
+        CancellationSettlementJob.Result result = job(port).run();
+
+        assertThat(port.calls).containsExactly("b-1|6500.00|0.00|cancel-b-1");
+        assertThat(result.accepted()).isEqualTo(1);
+        assertThat(result.failed()).isZero();
+        verify(mongoTemplate).updateFirst(any(Query.class), any(Update.class), eq(Booking.class));
+    }
+
+    @Test
+    @DisplayName("WP07 failure → stays PENDING (not marked), the other bookings still go through")
+    void failureKeepsPending() {
+        RecordingPort port = new RecordingPort();
+        port.failures = 1;
+        givenPending(pending("b-1", "6500.00", "0.00"), pending("b-2", "6500.00", "1950.00"));
+        givenMarkAccepted(1);
+
+        CancellationSettlementJob.Result result = job(port).run();
+
+        assertThat(result.failed()).isEqualTo(1);
+        assertThat(result.accepted()).isEqualTo(1);
+        assertThat(port.calls).containsExactly("b-1|6500.00|0.00|cancel-b-1", "b-2|6500.00|1950.00|cancel-b-2");
+        verify(mongoTemplate, times(1)).updateFirst(any(Query.class), any(Update.class), eq(Booking.class));
+    }
+
+    @Test
+    @DisplayName("Already marked by another run (0 modified) → not counted twice")
+    void alreadyAcceptedElsewhere() {
+        givenPending(pending("b-1", "6500.00", "0.00"));
+        givenMarkAccepted(0);
+
+        assertThat(job(new RecordingPort()).run().accepted()).isZero();
+    }
+
+    @Test
+    @DisplayName("WP07 not connected yet → nothing called or changed, the bookings wait as PENDING")
+    void notConnected() {
+        givenPending(pending("b-1", "6500.00", "0.00"));
+
+        CancellationSettlementJob.Result result = job(null).run();
+
+        assertThat(result.waiting()).isEqualTo(1);
+        verify(mongoTemplate, never()).updateFirst(any(Query.class), any(Update.class), eq(Booking.class));
+    }
+
+    @Test
+    @DisplayName("Nothing pending → no WP07 call; switched off → scheduled run does nothing")
+    void nothingPending() {
+        RecordingPort port = new RecordingPort();
+        givenPending();
+
+        assertThat(job(port).run()).isEqualTo(new CancellationSettlementJob.Result(0, 0, 0));
+        assertThat(port.calls).isEmpty();
+
+        StaticListableBeanFactory beans = new StaticListableBeanFactory();
+        new CancellationSettlementJob(mongoTemplate, beans.getBeanProvider(CancellationSettlementPort.class),
+                Clock.fixed(NOW, ZoneOffset.UTC), false).scheduledRun();
+        verify(mongoTemplate, times(1)).find(any(Query.class), eq(Booking.class));
+    }
+
+    @Test
+    @DisplayName("Pending query: only PENDING snapshots, oldest cancellation first, at most 50")
+    void pendingQuery() {
+        Query query = CancellationSettlementJob.pendingQuery();
+
+        assertThat(query.getQueryObject().get("cancellationSettlement.settlementStatus"))
+                .isEqualTo(CancellationSettlementStatus.PENDING);
+        assertThat(query.getLimit()).isEqualTo(50);
+        assertThat(query.getSortObject().keySet()).containsExactly("cancellationSettlement.cancelledAt", "id");
+    }
+}

@@ -187,7 +187,14 @@ export function BookingDetailsPage() {
 
   const onCancelled = (result, { withdraw }) => {
     setCancelOpen(false)
-    toast.success(withdraw ? 'Request withdrawn. There is no charge.' : 'Booking cancelled.')
+    const refund = Number(result?.paid?.refundAmount)
+    toast.success(
+      withdraw
+        ? 'Request withdrawn. There is no charge.'
+        : refund > 0
+          ? `Booking cancelled. ${formatMoney(refund, result.paid.currency)} will be refunded to you.`
+          : 'Booking cancelled.',
+    )
     reload()
   }
 
