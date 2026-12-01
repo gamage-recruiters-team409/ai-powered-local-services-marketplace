@@ -133,7 +133,7 @@ class AdminTransactionReportServiceTest {
 
         assertEquals(0L, query.getSkip());
 
-        assertFalse(query.isLimited());
+        assertEquals(ReconciliationExportBudget.MAX_RECORDS + 1, query.getLimit());
 
         verifyNoMoreInteractions(mongoTemplate);
     }
@@ -808,6 +808,33 @@ class AdminTransactionReportServiceTest {
         assertThrows(NullPointerException.class,
                 () -> new AdminTransactionReportService(
                         mongoTemplate, null));
+    }
+
+    @Test
+    void rejectsExcessivePaginationOffsetBeforeQuerying() {
+        assertThrows(IllegalArgumentException.class,
+                () -> service.getReport(FROM, TO, 1001, 100));
+
+        assertThrows(IllegalArgumentException.class,
+                () -> service.getReport(FROM, TO, Integer.MAX_VALUE, 100));
+
+        verifyNoInteractions(mongoTemplate, bookingFacade);
+    }
+
+    @Test
+    void acceptsMaximumPaginationOffset() {
+        stubPage(0L, List.of());
+        stubAggregation(null);
+
+        service.getReport(FROM, TO, 1000, 100);
+
+        ArgumentCaptor<Query> captor =
+                ArgumentCaptor.forClass(Query.class);
+
+        verify(mongoTemplate).find(
+                captor.capture(), eq(Payment.class));
+
+        assertEquals(100_000L, captor.getValue().getSkip());
     }
 
     private void stubPage(

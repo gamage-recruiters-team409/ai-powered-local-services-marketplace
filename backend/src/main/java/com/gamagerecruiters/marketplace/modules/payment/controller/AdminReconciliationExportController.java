@@ -55,6 +55,8 @@ public class AdminReconciliationExportController {
                     "From timestamp must be before to timestamp");
         }
 
+        AdminReconciliationExportService.validateExportInterval(from, to);
+
         Path archive = Files.createTempFile(
                 "wp07-reconciliation-", ".zip");
 

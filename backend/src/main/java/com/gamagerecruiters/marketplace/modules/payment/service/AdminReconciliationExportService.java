@@ -41,6 +41,21 @@ public class AdminReconciliationExportService {
 
     private static final String CURRENCY = "LKR";
     private static final int BATCH_SIZE = 100;
+    private static final long MAX_EXPORT_DAYS = 90;
+
+    /**
+     * Validates the maximum synchronous reconciliation export interval.
+     */
+    public static void validateExportInterval(Instant from, Instant to) {
+        if (from == null || to == null || !from.isBefore(to)
+                || java.time.Duration.between(from, to)
+                        .compareTo(java.time.Duration.ofDays(MAX_EXPORT_DAYS)) > 0) {
+            throw new com.gamagerecruiters.marketplace.common.exception.ApiException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST,
+                    "INVALID_REPORTING_INTERVAL",
+                    "Reconciliation export requires a valid interval of at most 90 days");
+        }
+    }
 
     private final MongoTemplate mongoTemplate;
     private final AdminTransactionReportService transactionReportService;
@@ -70,21 +85,24 @@ public class AdminReconciliationExportService {
                     "A valid reporting interval is required");
         }
 
+        validateExportInterval(from, to);
         Objects.requireNonNull(output, "Output stream is required");
 
+        ReconciliationExportBudget budget = new ReconciliationExportBudget();
+
         try (ZipOutputStream zip = new ZipOutputStream(
-                new NonClosingOutputStream(output),
+                new NonClosingOutputStream(ReconciliationExportBudget.limitArchive(output)),
                 StandardCharsets.UTF_8)) {
 
             writeEntry(zip, "transactions.csv",
                     writer -> transactionReportService.exportCsv(
-                            from, to, writer));
+                            from, to, writer, budget));
 
             writeEntry(zip, "refunds.csv",
-                    writer -> writeRefunds(from, to, writer));
+                    writer -> writeRefunds(from, to, writer, budget));
 
             writeEntry(zip, "payouts.csv",
-                    writer -> writePayouts(from, to, writer));
+                    writer -> writePayouts(from, to, writer, budget));
 
             zip.finish();
         }
@@ -93,7 +111,8 @@ public class AdminReconciliationExportService {
     private void writeRefunds(
             Instant from,
             Instant to,
-            Writer writer) throws IOException {
+            Writer writer,
+            ReconciliationExportBudget budget) throws IOException {
 
         writer.write(
                 "refundId,paymentId,bookingId,disputeId,"
@@ -101,11 +120,12 @@ public class AdminReconciliationExportService {
                         + "createdAt,updatedAt,completedAt\r\n");
 
         try (Stream<RefundOperation> records = mongoTemplate.stream(
-                reportingQuery(from, to), RefundOperation.class)) {
+                reportingQuery(from, to).limit(budget.queryLimit()), RefundOperation.class)) {
 
             var iterator = records.iterator();
 
             while (iterator.hasNext()) {
+                budget.consumeRecord();
                 RefundOperation refund = iterator.next();
 
                 validateRefund(refund);
@@ -129,18 +149,20 @@ public class AdminReconciliationExportService {
     private void writePayouts(
             Instant from,
             Instant to,
-            Writer writer) throws IOException {
+            Writer writer,
+            ReconciliationExportBudget budget) throws IOException {
 
         writer.write(
                 "payoutId,providerId,amount,currency,status,"
                         + "transferReference,createdAt,updatedAt,paidAt\r\n");
 
         try (Stream<Payout> records = mongoTemplate.stream(
-                reportingQuery(from, to), Payout.class)) {
+                reportingQuery(from, to).limit(budget.queryLimit()), Payout.class)) {
 
             var iterator = records.iterator();
 
             while (iterator.hasNext()) {
+                budget.consumeRecord();
                 Payout payout = iterator.next();
 
                 validatePayout(payout);

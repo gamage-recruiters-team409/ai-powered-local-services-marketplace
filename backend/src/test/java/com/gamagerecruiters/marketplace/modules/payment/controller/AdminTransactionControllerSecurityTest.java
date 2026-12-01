@@ -198,6 +198,8 @@ class AdminTransactionControllerSecurityTest {
             "-1,10",
             "0,0",
             "0,101",
+            "1001,100",
+            "2147483647,100",
             "abc,10",
             "0,abc"
     })

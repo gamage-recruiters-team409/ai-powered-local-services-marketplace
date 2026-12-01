@@ -41,6 +41,7 @@ public class AdminTransactionReportService {
     private static final String CURRENCY = "LKR";
 
     private static final int MAX_PAGE_SIZE = 100;
+    private static final long MAX_PAGE_OFFSET = 100_000L;
 
     private static final BigDecimal ZERO = BigDecimal.ZERO.setScale(2);
 
@@ -131,6 +132,15 @@ public class AdminTransactionReportService {
             Instant to,
             Writer writer) throws IOException {
 
+        exportCsv(from, to, writer, new ReconciliationExportBudget());
+    }
+
+    void exportCsv(
+            Instant from,
+            Instant to,
+            Writer writer,
+            ReconciliationExportBudget budget) throws IOException {
+
         validateRequest(from, to, 0, MAX_PAGE_SIZE);
         Objects.requireNonNull(writer, "CSV writer is required");
 
@@ -138,7 +148,8 @@ public class AdminTransactionReportService {
                 .with(Sort.by(
                         Sort.Order.desc("createdAt"),
                         Sort.Order.desc("id")))
-                .cursorBatchSize(MAX_PAGE_SIZE);
+                .cursorBatchSize(MAX_PAGE_SIZE)
+                .limit(budget.queryLimit());
 
         writer.write(
                 "transactionId,bookingId,customerId,providerId,"
@@ -153,6 +164,7 @@ public class AdminTransactionReportService {
             var iterator = payments.iterator();
 
             while (iterator.hasNext()) {
+                budget.consumeRecord();
 
                 if (bookingCache.size() >= MAX_PAGE_SIZE) {
                     bookingCache.clear();
@@ -377,9 +389,9 @@ public class AdminTransactionReportService {
                     "From timestamp must be before to timestamp");
         }
 
-        if (page < 0) {
+        if (page < 0 || (long) page * size > MAX_PAGE_OFFSET) {
             throw new IllegalArgumentException(
-                    "Page must not be negative");
+                    "Page must not be negative and offset must not exceed 100000");
         }
 
         if (size < 1 || size > MAX_PAGE_SIZE) {

@@ -207,9 +207,6 @@ public interface PaymentRepository extends MongoRepository<Payment, String> {
                         'paidAt': { '$ne': null },
                         'checkoutReservationToken': null,
                         'refundReservationToken': null,
-                        'earningsRecognitionWriteToken': {
-                            '$ne': null
-                        },
                         'earningsReleaseWriteToken': null
                     }
                     """,
@@ -241,9 +238,6 @@ public interface PaymentRepository extends MongoRepository<Payment, String> {
                         'paidAt': { '$ne': null },
                         'checkoutReservationToken': null,
                         'refundReservationToken': null,
-                        'earningsRecognitionWriteToken': {
-                            '$ne': null
-                        },
                         'earningsReleaseWriteToken': null
                     }
                     """,

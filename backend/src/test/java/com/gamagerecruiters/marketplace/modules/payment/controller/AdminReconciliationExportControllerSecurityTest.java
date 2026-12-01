@@ -210,6 +210,18 @@ class AdminReconciliationExportControllerSecurityTest {
         verifyNoInteractions(exportService);
     }
 
+    @Test
+    void rejectsExcessiveIntervalBeforeExporting() throws Exception {
+        mockMvc.perform(get(EXPORT)
+                .param("from", FROM.toString())
+                .param("to", FROM.plusSeconds(90L * 86400 + 1).toString())
+                .header("Authorization", bearer(Role.FINANCE_ADMIN)))
+                .andExpect(status().isBadRequest())
+                .andExpect(header().doesNotExist("Content-Disposition"));
+
+        verifyNoInteractions(exportService);
+    }
+
     private String bearer(Role role) {
 
         String token = "token-" + role.name();

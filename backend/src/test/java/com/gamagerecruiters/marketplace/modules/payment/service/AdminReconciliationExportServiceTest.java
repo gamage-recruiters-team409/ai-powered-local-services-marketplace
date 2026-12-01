@@ -95,7 +95,7 @@ class AdminReconciliationExportServiceTest {
         assertEquals(1, entries.get("payouts.csv").lines().count());
 
         verify(transactionReportService)
-                .exportCsv(eq(FROM), eq(TO), any(Writer.class));
+                .exportCsv(eq(FROM), eq(TO), any(Writer.class), any(ReconciliationExportBudget.class));
     }
 
     @Test
@@ -170,7 +170,7 @@ class AdminReconciliationExportServiceTest {
             assertEquals(FROM, interval.get("$gte"));
             assertEquals(TO, interval.get("$lt"));
 
-            assertEquals(0, query.getLimit());
+            assertEquals(ReconciliationExportBudget.MAX_RECORDS + 1, query.getLimit());
             assertEquals(0L, query.getSkip());
 
             assertEquals(-1,
@@ -318,7 +318,7 @@ class AdminReconciliationExportServiceTest {
 
         doThrow(new IOException("Export failed"))
                 .when(transactionReportService)
-                .exportCsv(eq(FROM), eq(TO), any(Writer.class));
+                .exportCsv(eq(FROM), eq(TO), any(Writer.class), any(ReconciliationExportBudget.class));
 
         assertThrows(IOException.class,
                 () -> service.export(
@@ -350,6 +350,73 @@ class AdminReconciliationExportServiceTest {
         assertTrue(output.size() > 0);
     }
 
+    @Test
+    void acceptsMaximumExportInterval() {
+        assertDoesNotThrow(() ->
+                AdminReconciliationExportService.validateExportInterval(
+                        FROM, FROM.plusSeconds(90L * 86400)));
+    }
+
+    @Test
+    void rejectsExcessiveIntervalWithoutQueriesOrOutput() {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+
+        assertThrows(
+                com.gamagerecruiters.marketplace.common.exception.ApiException.class,
+                () -> service.export(
+                        FROM, FROM.plusSeconds(90L * 86400 + 1), output));
+
+        assertEquals(0, output.size());
+        verifyNoInteractions(mongoTemplate, transactionReportService);
+    }
+
+    @Test
+    void rejectsCombinedRecordLimitAndClosesStream() throws Exception {
+        doAnswer(invocation -> {
+            ReconciliationExportBudget budget = invocation.getArgument(3);
+
+            for (int i = 0; i < ReconciliationExportBudget.MAX_RECORDS; i++) {
+                budget.consumeRecord();
+            }
+
+            return null;
+        }).when(transactionReportService)
+                .exportCsv(eq(FROM), eq(TO), any(Writer.class),
+                        any(ReconciliationExportBudget.class));
+
+        Runnable onClose = mock(Runnable.class);
+
+        when(mongoTemplate.stream(
+                any(Query.class), eq(RefundOperation.class)))
+                .thenReturn(Stream.of(mock(RefundOperation.class))
+                        .onClose(onClose));
+
+        assertThrows(
+                com.gamagerecruiters.marketplace.common.exception.ApiException.class,
+                () -> service.export(
+                        FROM, TO, new ByteArrayOutputStream()));
+
+        verify(onClose).run();
+        verify(mongoTemplate, never())
+                .stream(any(Query.class), eq(Payout.class));
+    }
+
+    @Test
+    void rejectsArchiveBytesBeyondMaximum() throws IOException {
+        var delegate = java.io.OutputStream.nullOutputStream();
+        var limited = ReconciliationExportBudget.limitArchive(delegate);
+
+        byte[] chunk = new byte[1024 * 1024];
+
+        for (int i = 0; i < 25; i++) {
+            limited.write(chunk);
+        }
+
+        assertThrows(
+                com.gamagerecruiters.marketplace.common.exception.ApiException.class,
+                () -> limited.write(1));
+    }
+
     private void stubTransactionExport() throws IOException {
 
         doAnswer(invocation -> {
@@ -361,7 +428,7 @@ class AdminReconciliationExportServiceTest {
             return null;
 
         }).when(transactionReportService)
-                .exportCsv(eq(FROM), eq(TO), any(Writer.class));
+                .exportCsv(eq(FROM), eq(TO), any(Writer.class), any(ReconciliationExportBudget.class));
     }
 
     private RefundOperation refundRecord() {
