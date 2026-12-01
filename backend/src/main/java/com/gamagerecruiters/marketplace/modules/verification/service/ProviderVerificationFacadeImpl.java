@@ -44,7 +44,7 @@ public class ProviderVerificationFacadeImpl
                 .map(ProviderProfile::getId)
 
                 // Find the verification record using the profile ID.
-                .filter(profileId -> !profileId.isBlank())
+                .filter(profileId -> profileId != null && !profileId.isBlank())
                 .flatMap(providerVerificationRepository::findByProviderId)
 
                 // Only APPROVED is eligible.
@@ -54,5 +54,20 @@ public class ProviderVerificationFacadeImpl
 
                 // Unknown provider or missing verification record.
                 .orElse(false);
+    }
+
+    /**
+     * Counts approved verification records across the marketplace.
+     *
+     * Uses a repository count query instead of loading all
+     * verification documents into memory.
+     *
+     * This is read-only and does not modify provider statuses.
+     */
+    @Override
+    public long countApprovedProviders() {
+        return providerVerificationRepository.countByStatus(
+                ProviderVerificationStatus.APPROVED
+        );
     }
 }
