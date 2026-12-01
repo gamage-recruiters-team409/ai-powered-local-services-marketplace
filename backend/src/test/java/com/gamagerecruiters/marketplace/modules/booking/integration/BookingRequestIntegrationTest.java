@@ -6,11 +6,13 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
 import java.time.DayOfWeek;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
@@ -64,7 +66,23 @@ import com.gamagerecruiters.marketplace.modules.booking.dto.BookingResponse;
 import com.gamagerecruiters.marketplace.modules.booking.dto.CreateBookingRequest;
 import com.gamagerecruiters.marketplace.modules.availability.service.AvailabilityFacade;
 import com.gamagerecruiters.marketplace.modules.booking.service.BookingBlockDateService;
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingCancelReason;
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatusChange;
+import com.gamagerecruiters.marketplace.modules.booking.dto.CancelBookingRequest;
+import com.gamagerecruiters.marketplace.modules.booking.service.BookingCancellationService;
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingSeries;
+import com.gamagerecruiters.marketplace.modules.booking.domain.SeriesFrequency;
+import com.gamagerecruiters.marketplace.modules.booking.dto.CreateSeriesRequest;
+import com.gamagerecruiters.marketplace.modules.booking.dto.SeriesDecisionResponse;
+import com.gamagerecruiters.marketplace.modules.booking.dto.SeriesPreviewRequest;
+import com.gamagerecruiters.marketplace.modules.booking.dto.SeriesPreviewResponse;
+import com.gamagerecruiters.marketplace.modules.booking.dto.SeriesResponse;
 import com.gamagerecruiters.marketplace.modules.booking.service.BookingRequestService;
+import com.gamagerecruiters.marketplace.modules.booking.service.BookingSeriesService;
+import com.gamagerecruiters.marketplace.modules.booking.service.CancellationTracker;
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingParty;
+import com.gamagerecruiters.marketplace.modules.booking.dto.CancelSeriesResponse;
+import com.gamagerecruiters.marketplace.modules.booking.dto.SeriesDetailsResponse;
 import com.gamagerecruiters.marketplace.modules.listing.domain.PricingModel;
 import com.gamagerecruiters.marketplace.modules.listing.dto.PriceSnapshotResponse;
 import com.gamagerecruiters.marketplace.modules.listing.service.ListingService;
@@ -140,6 +158,7 @@ class BookingRequestIntegrationTest {
     @BeforeEach
     void setUp() {
         mongoTemplate.remove(new Query(), Booking.class);
+        mongoTemplate.remove(new Query(), BookingSeries.class);
         mongoTemplate.remove(Query.query(Criteria.where("providerId").is(PROVIDER)), "blocked_dates");
         // Provider works every day 08:00–20:00 Colombo, 30 minutes buffer.
         List<WeeklyHoursRequest> week = new ArrayList<>();
@@ -394,6 +413,342 @@ class BookingRequestIntegrationTest {
                 assertThat(block).isIn("BLOCKED", "BOOKINGS_ON_DATE", "BOOKING_BUSY");
                 assertThat(blocked).isEqualTo("BLOCKED".equals(block));
             }
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    // ---------- Cancellation before payment (C-01) and the customer limit (UC-05 E5) ----------
+
+    @Autowired
+    private BookingCancellationService cancellationService;
+
+    @Test
+    @DisplayName("Real MongoDB: customer withdraws a request → CANCELLED_BY_CUSTOMER and the slot is free again")
+    void withdrawReleasesSlot() {
+        Instant slot = nextWeekAt("12:00");
+        loginAs("customer-w1");
+        BookingResponse first = bookingRequestService.createBookingRequest(request(slot));
+
+        cancellationService.cancel(first.id(), new CancelBookingRequest(BookingCancelReason.CHANGE_OF_PLANS, null));
+
+        Booking stored = mongoTemplate.findById(first.id(), Booking.class);
+        assertThat(stored.getStatus()).isEqualTo(BookingStatus.CANCELLED_BY_CUSTOMER);
+        assertThat(stored.getTimeline()).last().satisfies(c -> {
+            assertThat(c.getFromStatus()).isEqualTo(BookingStatus.PENDING_PROVIDER);
+            assertThat(c.getReason()).isEqualTo("Withdrawn by customer: Change of plans");
+        });
+
+        loginAs("customer-w2");
+        BookingResponse second = bookingRequestService.createBookingRequest(request(slot));
+        assertThat(second.status()).isEqualTo(BookingStatus.PENDING_PROVIDER);
+        assertThat(storedOpenBookings()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("Real MongoDB: 5 cancellations in 30 days + 1 pending request → new request refused (BOOKING_LIMIT_REACHED)")
+    void customerLimitAfterFiveCancellations() {
+        String customer = "customer-limit";
+        Instant now = Instant.now();
+        for (int i = 0; i < 5; i++) {
+            Booking cancelled = new Booking();
+            cancelled.setRef("BK-LIMIT-" + i);
+            cancelled.setCustomerId(customer);
+            cancelled.setProviderId("other-provider");
+            cancelled.setListingId("listing-x");
+            cancelled.setSlotStart(now.plus(Duration.ofDays(3)));
+            cancelled.setSlotEnd(now.plus(Duration.ofDays(3)).plus(Duration.ofHours(1)));
+            cancelled.setDurationMinutes(60);
+            cancelled.setStatus(BookingStatus.CANCELLED_BY_CUSTOMER);
+            cancelled.setCreatedAt(now.minus(Duration.ofDays(3)));
+            cancelled.setTimeline(new ArrayList<>(List.of(new BookingStatusChange(BookingStatus.PENDING_PROVIDER,
+                    BookingStatus.CANCELLED_BY_CUSTOMER, now.minus(Duration.ofHours(10 - i)), customer, "test"))));
+            mongoTemplate.insert(cancelled);
+        }
+        loginAs(customer);
+        bookingRequestService.createBookingRequest(request(nextWeekAt("09:00")));   // the 1 allowed pending request
+
+        assertThatThrownBy(() -> bookingRequestService.createBookingRequest(request(nextWeekAt("17:00"))))
+                .isInstanceOf(ApiException.class)
+                .satisfies(e -> assertThat(((ApiException) e).getErrorCode()).isEqualTo("BOOKING_LIMIT_REACHED"));
+        assertThat(storedOpenBookings()).isEqualTo(1);
+    }
+
+    // ---------- Recurring bookings (C-10, UC-13) ----------
+
+    @Autowired
+    private BookingSeriesService seriesService;
+
+    private static Instant daysAheadAt(int days, String localTime) {
+        LocalDate date = LocalDate.now(SlotServiceImpl.BUSINESS_ZONE).plusDays(days);
+        return date.atTime(LocalTime.parse(localTime)).atZone(SlotServiceImpl.BUSINESS_ZONE).toInstant();
+    }
+
+    private static CreateSeriesRequest seriesRequest(List<Instant> starts) {
+        return new CreateSeriesRequest(PROVIDER, "listing-1", List.of(), SeriesFrequency.WEEKLY, starts,
+                new BookingAddressRequest("12 Temple Road", null, "Nugegoda", "Colombo", "10250"), null);
+    }
+
+    @Test
+    @DisplayName("Real MongoDB: weekly series of 3 → 1 series + 3 PENDING visits; provider accepts once → all AWAITING_PAYMENT, one deadline")
+    void seriesCreateAndAccept() {
+        List<Instant> starts = List.of(daysAheadAt(7, "10:00"), daysAheadAt(14, "10:00"), daysAheadAt(21, "10:00"));
+        loginAs("customer-s1");
+        SeriesPreviewResponse preview = seriesService.preview(new SeriesPreviewRequest(PROVIDER, "listing-1",
+                List.of(), starts.get(0), SeriesFrequency.WEEKLY, 3));
+        assertThat(preview.visits()).extracting(SeriesPreviewResponse.Visit::slotStart).containsExactlyElementsOf(starts);
+        assertThat(preview.availableCount()).isEqualTo(3);
+
+        SeriesResponse created = seriesService.create(seriesRequest(starts));
+
+        List<Booking> visits = mongoTemplate.find(Query.query(Criteria.where("seriesId").is(created.seriesId())),
+                Booking.class);
+        assertThat(visits).hasSize(3).allSatisfy(b -> {
+            assertThat(b.getStatus()).isEqualTo(BookingStatus.PENDING_PROVIDER);
+            assertThat(b.getResponseDeadline()).isEqualTo(created.responseDeadline());
+        });
+        assertThat(mongoTemplate.findById(created.seriesId(), BookingSeries.class).getRef()).startsWith("SR-");
+
+        SecurityContextHolder.clearContext();
+        loginAsProvider();
+        SeriesDecisionResponse accepted = seriesService.accept(created.seriesId());
+
+        List<Booking> after = mongoTemplate.find(Query.query(Criteria.where("seriesId").is(created.seriesId())),
+                Booking.class);
+        assertThat(accepted.bookingIds()).hasSize(3);
+        assertThat(after).allSatisfy(b -> {
+            assertThat(b.getStatus()).isEqualTo(BookingStatus.AWAITING_PAYMENT);
+            assertThat(b.getPaymentDueAt()).isEqualTo(accepted.paymentDueAt());
+        });
+    }
+
+    @Test
+    @DisplayName("Real MongoDB: one visit's slot already booked → series refused, nothing of it saved (all or nothing)")
+    void seriesAllOrNothing() {
+        List<Instant> starts = List.of(daysAheadAt(8, "11:00"), daysAheadAt(15, "11:00"), daysAheadAt(22, "11:00"));
+        loginAs("customer-other");
+        bookingRequestService.createBookingRequest(request(starts.get(1)));
+
+        loginAs("customer-s2");
+        assertThatThrownBy(() -> seriesService.create(seriesRequest(starts)))
+                .isInstanceOf(ApiException.class)
+                .satisfies(e -> assertThat(((ApiException) e).getErrorCode()).isEqualTo("SERIES_SLOT_UNAVAILABLE"));
+
+        assertThat(mongoTemplate.count(new Query(), BookingSeries.class)).isZero();
+        assertThat(storedOpenBookings()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("Real MongoDB: a series and single requests for the same slot at the same moment → that slot is booked once")
+    void seriesAndSingleRequestsAtOnce() throws Exception {
+        Instant contested = daysAheadAt(9, "14:00");
+        List<Instant> starts = List.of(contested, daysAheadAt(16, "14:00"), daysAheadAt(23, "14:00"));
+        int singles = 5;
+        ExecutorService executor = Executors.newFixedThreadPool(singles + 1);
+        CountDownLatch ready = new CountDownLatch(singles + 1);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            Future<String> series = executor.submit(() -> {
+                loginAs("customer-series");
+                ready.countDown();
+                start.await();
+                try {
+                    seriesService.create(seriesRequest(starts));
+                    return "CREATED";
+                } catch (ApiException e) {
+                    return e.getErrorCode();
+                } finally {
+                    SecurityContextHolder.clearContext();
+                }
+            });
+            List<Future<String>> others = new ArrayList<>();
+            for (int i = 0; i < singles; i++) {
+                String customer = "customer-single-" + i;
+                others.add(executor.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    return attempt(customer, contested);
+                }));
+            }
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+
+            String seriesOutcome = series.get(60, TimeUnit.SECONDS);
+            List<String> outcomes = new ArrayList<>();
+            for (Future<String> f : others) {
+                outcomes.add(f.get(60, TimeUnit.SECONDS));
+            }
+            long onContested = mongoTemplate.count(Query.query(Criteria.where("providerId").is(PROVIDER)
+                    .and("slotStart").is(contested).and("status").in(BookingStatus.OPEN_STATUSES)), Booking.class);
+            log.info("Series vs single requests: series={}, singles={}, bookings on contested slot={}",
+                    seriesOutcome, outcomes, onContested);
+
+            assertThat(onContested).isEqualTo(1);
+            assertThat(seriesOutcome).isIn("CREATED", "SERIES_SLOT_UNAVAILABLE", "BOOKING_BUSY");
+            long singleCreated = outcomes.stream().filter("CREATED"::equals).count();
+            assertThat(singleCreated + ("CREATED".equals(seriesOutcome) ? 1 : 0)).isEqualTo(1);
+            // All or nothing: either the whole series exists or none of it.
+            assertThat(mongoTemplate.count(Query.query(Criteria.where("seriesId").exists(true)), Booking.class))
+                    .isIn(0L, 3L);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Autowired
+    private CancellationTracker cancellationTracker;
+
+    @Test
+    @DisplayName("Real MongoDB: cancel all future visits → all cancelled in one action, counted ONCE, slots free again")
+    void seriesCancelAllFutureVisits() {
+        List<Instant> starts = List.of(daysAheadAt(10, "15:00"), daysAheadAt(17, "15:00"), daysAheadAt(24, "15:00"));
+        loginAs("customer-s3");
+        SeriesResponse created = seriesService.create(seriesRequest(starts));
+
+        CancelSeriesResponse cancelled = seriesService.cancelFutureVisits(created.seriesId(),
+                new CancelBookingRequest(BookingCancelReason.FOUND_ANOTHER_PROVIDER, null));
+
+        assertThat(cancelled.cancelledBookingIds()).hasSize(3);
+        assertThat(cancelled.cancellationsInWindow()).isEqualTo(1);
+        assertThat(cancellationTracker.count("customer-s3", BookingParty.CUSTOMER, Instant.now())).isEqualTo(1);
+        SeriesDetailsResponse details = seriesService.details(created.seriesId());
+        assertThat(details.status()).isEqualTo("CANCELLED");
+        assertThat(details.cancelled()).isEqualTo(3);
+
+        loginAs("customer-after");
+        assertThat(bookingRequestService.createBookingRequest(request(starts.get(1))).status())
+                .isEqualTo(BookingStatus.PENDING_PROVIDER);
+    }
+
+    // ---------- PR #73 review F1: customer limit under concurrent creation ----------
+
+    private static final String PROVIDER_2 = "provider-r2";
+
+    private void insertCancellations(String customer, int count) {
+        Instant now = Instant.now();
+        for (int i = 0; i < count; i++) {
+            Booking cancelled = new Booking();
+            cancelled.setRef("BK-F1-" + customer + "-" + i);
+            cancelled.setCustomerId(customer);
+            cancelled.setProviderId("other-provider");
+            cancelled.setListingId("listing-x");
+            cancelled.setSlotStart(now.plus(Duration.ofDays(3)));
+            cancelled.setSlotEnd(now.plus(Duration.ofDays(3)).plus(Duration.ofHours(1)));
+            cancelled.setDurationMinutes(60);
+            cancelled.setStatus(BookingStatus.CANCELLED_BY_CUSTOMER);
+            cancelled.setCreatedAt(now.minus(Duration.ofDays(3)));
+            cancelled.setTimeline(new ArrayList<>(List.of(new BookingStatusChange(BookingStatus.PENDING_PROVIDER,
+                    BookingStatus.CANCELLED_BY_CUSTOMER, now.minus(Duration.ofHours(10 - i)), customer, "test"))));
+            mongoTemplate.insert(cancelled);
+        }
+    }
+
+    @Test
+    @DisplayName("Real MongoDB (F1): a restricted customer sends 8 simultaneous requests to 2 providers → exactly 1 "
+            + "pending request stored, the rest refused, no partial writes")
+    void restrictedCustomerConcurrentRequests() throws Exception {
+        String customer = "customer-restricted";
+        insertCancellations(customer, 5);
+        // A second provider with its own listing, so the provider guard does NOT serialise the requests.
+        List<WeeklyHoursRequest> week = new ArrayList<>();
+        for (DayOfWeek day : DayOfWeek.values()) {
+            week.add(new WeeklyHoursRequest(day, true, "08:00", "20:00"));
+        }
+        availabilityService.updateAvailability(PROVIDER_2, new UpdateAvailabilityRequest(week, 30));
+        when(listingService.getListingPriceSnapshot(eq("listing-2"), anyList())).thenReturn(new PriceSnapshotResponse(
+                "listing-2", PROVIDER_2, "cat-1", "Garden Care", PricingModel.FIXED, new BigDecimal("4000.00"), 60,
+                new BigDecimal("0.10"), List.of(), new BigDecimal("4000.00"), 60, Instant.now()));
+        when(providerVerification.isApprovedProvider(PROVIDER_2)).thenReturn(true);
+
+        int parallel = 8;
+        ExecutorService executor = Executors.newFixedThreadPool(parallel);
+        CountDownLatch ready = new CountDownLatch(parallel);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<String>> results = new ArrayList<>();
+        try {
+            for (int i = 0; i < parallel; i++) {
+                boolean second = i % 2 == 1;
+                // Different providers and different, non-overlapping times.
+                Instant slot = daysAheadAt(30 + i, "10:00");
+                CreateBookingRequest body = second
+                        ? new CreateBookingRequest(PROVIDER_2, "listing-2", slot, List.of(),
+                                new BookingAddressRequest("12 Temple Road", null, "Nugegoda", "Colombo", "10250"), null)
+                        : request(slot);
+                results.add(executor.submit(() -> {
+                    loginAs(customer);
+                    ready.countDown();
+                    start.await();
+                    try {
+                        bookingRequestService.createBookingRequest(body);
+                        return "CREATED";
+                    } catch (ApiException e) {
+                        return e.getErrorCode();
+                    } finally {
+                        SecurityContextHolder.clearContext();
+                    }
+                }));
+            }
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+
+            List<String> outcomes = new ArrayList<>();
+            for (Future<String> result : results) {
+                outcomes.add(result.get(60, TimeUnit.SECONDS));
+            }
+            long pending = mongoTemplate.count(Query.query(Criteria.where("customerId").is(customer)
+                    .and("status").is(BookingStatus.PENDING_PROVIDER)), Booking.class);
+            log.info("Restricted customer, simultaneous requests: outcomes={}, pending stored={}", outcomes, pending);
+
+            assertThat(pending).isEqualTo(1);
+            assertThat(outcomes).filteredOn("CREATED"::equals).hasSize(1);
+            assertThat(outcomes).filteredOn(o -> !"CREATED".equals(o))
+                    .allMatch(o -> o.equals("BOOKING_LIMIT_REACHED") || o.equals("BOOKING_BUSY"));
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("Real MongoDB (F1): a restricted customer's series and single request at the same moment → never more "
+            + "than the 1 allowed pending request")
+    void restrictedCustomerSeriesAndSingleAtOnce() throws Exception {
+        String customer = "customer-restricted-2";
+        insertCancellations(customer, 5);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            Future<String> series = executor.submit(() -> {
+                loginAs(customer);
+                ready.countDown();
+                start.await();
+                try {
+                    seriesService.create(seriesRequest(List.of(daysAheadAt(40, "10:00"), daysAheadAt(47, "10:00"))));
+                    return "CREATED";
+                } catch (ApiException e) {
+                    return e.getErrorCode();
+                } finally {
+                    SecurityContextHolder.clearContext();
+                }
+            });
+            Future<String> single = executor.submit(() -> {
+                ready.countDown();
+                start.await();
+                return attempt(customer, daysAheadAt(41, "10:00"));
+            });
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+
+            String seriesOutcome = series.get(60, TimeUnit.SECONDS);
+            String singleOutcome = single.get(60, TimeUnit.SECONDS);
+            long pending = mongoTemplate.count(Query.query(Criteria.where("customerId").is(customer)
+                    .and("status").is(BookingStatus.PENDING_PROVIDER)), Booking.class);
+
+            // A 2-visit series never fits the limit of 1; the single request may.
+            assertThat(seriesOutcome).isEqualTo("BOOKING_LIMIT_REACHED");
+            assertThat(pending).isLessThanOrEqualTo(1);
+            assertThat(mongoTemplate.count(new Query(), BookingSeries.class)).isZero();
+            assertThat(singleOutcome).isIn("CREATED", "BOOKING_LIMIT_REACHED", "BOOKING_BUSY");
         } finally {
             executor.shutdownNow();
         }

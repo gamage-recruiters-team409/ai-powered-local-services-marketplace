@@ -72,9 +72,16 @@ public class ProviderBookingDecisionServiceImpl implements ProviderBookingDecisi
                     "Your provider account cannot accept bookings right now");
         }
 
+        Instant paymentDueAt = paymentPolicy.paymentDueAt(now, booking.getSlotStart());
+        if (!paymentDueAt.isAfter(now)) {
+            // Defensive: the response deadline (1 hour before the start) normally prevents this.
+            throw new ResourceConflictException("TOO_LATE_TO_ACCEPT",
+                    "This booking starts too soon for the customer to pay in time");
+        }
+
         booking.changeStatus(BookingStatus.AWAITING_PAYMENT, providerId, "Accepted by provider", now);
         booking.setAcceptedAt(now);
-        booking.setPaymentDueAt(paymentPolicy.paymentDueAt(now));
+        booking.setPaymentDueAt(paymentDueAt);
         Booking saved = save(booking);
         log.info("Booking accepted: ref={}, paymentDueAt={}", saved.getRef(), saved.getPaymentDueAt());
         notifier.accepted(saved);
@@ -116,6 +123,11 @@ public class ProviderBookingDecisionServiceImpl implements ProviderBookingDecisi
         Booking booking = bookingRepository.findById(bookingId)
                 .orElseThrow(() -> new ResourceNotFoundException("BOOKING_NOT_FOUND", "Booking not found"));
         OwnershipChecker.assertOwner(providerId, booking.getProviderId());
+        if (booking.getSeriesId() != null) {
+            // A recurring booking is answered once for all visits (UC-13), never visit by visit.
+            throw new ResourceConflictException("USE_SERIES_DECISION",
+                    "This visit is part of a recurring booking. Please accept or decline the whole series.");
+        }
         if (booking.getStatus() != BookingStatus.PENDING_PROVIDER) {
             throw new ResourceConflictException("INVALID_STATUS_TRANSITION",
                     "Only a pending booking request can be accepted or declined");

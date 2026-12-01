@@ -90,6 +90,12 @@ class BookingFacadePaymentTest {
     }
 
     private Booking awaitingPayment() {
+        Booking booking = awaitingBooking();
+        when(bookingRepository.findById("b-1")).thenReturn(Optional.of(booking));
+        return booking;
+    }
+
+    private static Booking awaitingBooking() {
         Booking booking = new Booking();
         booking.setId("b-1");
         booking.setRef("BK-20261120-ABCDEF");
@@ -102,7 +108,6 @@ class BookingFacadePaymentTest {
         booking.setPriceSnapshot(new BookingPriceSnapshot("Home Cleaning", "cat-1", "FIXED",
                 new BigDecimal("5000.00"), List.of(), new BigDecimal("6500.00"), "LKR", new BigDecimal("0.10"),
                 90, Instant.parse("2026-11-19T10:00:00Z")));
-        when(bookingRepository.findById("b-1")).thenReturn(Optional.of(booking));
         return booking;
     }
 
@@ -187,6 +192,94 @@ class BookingFacadePaymentTest {
         assertThatThrownBy(() -> facade.getPaymentSnapshot("b-1"))
                 .isInstanceOf(ResourceConflictException.class)
                 .satisfies(e -> assertErrorCode(e, "PRICE_SNAPSHOT_MISSING"));
+    }
+
+    // ---- getSeriesPaymentSnapshots (one checkout for a recurring booking) ----
+
+    private List<Booking> seriesVisits(BookingStatus... statuses) {
+        List<Booking> visits = new java.util.ArrayList<>();
+        for (int i = 0; i < statuses.length; i++) {
+            Booking b = awaitingBooking();
+            b.setId("v-" + (i + 1));
+            b.setSeriesId("series-1");
+            b.setStatus(statuses[i]);
+            visits.add(b);
+        }
+        when(bookingRepository.findBySeriesIdOrderBySlotStartAsc("series-1")).thenReturn(visits);
+        return visits;
+    }
+
+    @Test
+    @DisplayName("Series snapshots: only visits AWAITING_PAYMENT, earliest first, each with its own amount; WP07 trusted call")
+    void seriesSnapshots() {
+        seriesVisits(BookingStatus.AWAITING_PAYMENT, BookingStatus.CANCELLED_BY_CUSTOMER, BookingStatus.AWAITING_PAYMENT);
+
+        List<BookingPaymentSnapshot> snapshots = asPaymentModule(() -> facade.getSeriesPaymentSnapshots("series-1"));
+
+        assertThat(snapshots).extracting(BookingPaymentSnapshot::bookingId).containsExactly("v-1", "v-3");
+        assertThat(snapshots).allSatisfy(snap -> {
+            assertThat(snap.amount()).isEqualByComparingTo("6500.00");
+            assertThat(snap.paymentDueAt()).isEqualTo(DUE);
+        });
+    }
+
+    @Test
+    @DisplayName("Series snapshots: the series' customer may read; another customer → 403; unknown series → 404")
+    void seriesSnapshotsAccess() {
+        seriesVisits(BookingStatus.AWAITING_PAYMENT, BookingStatus.AWAITING_PAYMENT);
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        assertThat(facade.getSeriesPaymentSnapshots("series-1")).hasSize(2);
+
+        loginAs("c-other", Role.CUSTOMER);
+        assertThatThrownBy(() -> facade.getSeriesPaymentSnapshots("series-1")).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> facade.getSeriesPaymentSnapshots("missing"))
+                .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    // ---- getCancellationInfo (WP07 refund of late captures) ----
+
+    @Test
+    @DisplayName("Cancellation info: cancelled from AWAITING_PAYMENT, never confirmed → unpaidCancellation true")
+    void unpaidCancellationInfo() {
+        Booking booking = withLastChange(awaitingPayment(), BookingStatus.AWAITING_PAYMENT,
+                BookingStatus.CANCELLED_BY_CUSTOMER, null);
+
+        var info = asPaymentModule(() -> facade.getCancellationInfo("b-1"));
+
+        assertThat(info.cancelled()).isTrue();
+        assertThat(info.cancelledBy()).isEqualTo(com.gamagerecruiters.marketplace.modules.booking.domain.BookingParty.CUSTOMER);
+        assertThat(info.cancelledFrom()).isEqualTo(BookingStatus.AWAITING_PAYMENT);
+        assertThat(info.cancelledAt()).isEqualTo(booking.getTimeline().get(0).getChangedAt());
+        assertThat(info.everConfirmed()).isFalse();
+        assertThat(info.unpaidCancellation()).isTrue();
+    }
+
+    @Test
+    @DisplayName("Cancellation info: confirmed (paid) before it was cancelled → unpaidCancellation false")
+    void paidCancellationInfo() {
+        Booking booking = withLastChange(awaitingPayment(), BookingStatus.AWAITING_PAYMENT, BookingStatus.CONFIRMED,
+                PAY_REF);
+        withLastChange(booking, BookingStatus.CONFIRMED, BookingStatus.CANCELLED_BY_PROVIDER, null);
+
+        var info = asPaymentModule(() -> facade.getCancellationInfo("b-1"));
+
+        assertThat(info.cancelledBy()).isEqualTo(com.gamagerecruiters.marketplace.modules.booking.domain.BookingParty.PROVIDER);
+        assertThat(info.cancelledFrom()).isEqualTo(BookingStatus.CONFIRMED);
+        assertThat(info.everConfirmed()).isTrue();
+        assertThat(info.unpaidCancellation()).isFalse();
+    }
+
+    @Test
+    @DisplayName("Cancellation info: not cancelled → cancelled false, no cancel fields; not logged in → 401")
+    void notCancelledInfo() {
+        awaitingPayment();
+
+        var info = asPaymentModule(() -> facade.getCancellationInfo("b-1"));
+
+        assertThat(info.cancelled()).isFalse();
+        assertThat(info.cancelledBy()).isNull();
+        assertThat(info.unpaidCancellation()).isFalse();
+        assertThatThrownBy(() -> facade.getCancellationInfo("b-1")).isInstanceOf(ApiException.class);
     }
 
     // ---- markPaymentConfirmed ----
