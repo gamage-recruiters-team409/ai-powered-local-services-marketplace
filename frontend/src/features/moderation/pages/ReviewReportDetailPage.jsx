@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 
 import { PageError, PageLoader, useToast } from '../../../shared/components/feedback'
@@ -25,22 +25,39 @@ export default function ReviewReportDetailPage() {
   const listPath = areaPath(area ?? 'MODERATOR', 'moderation/reported-content')
 
   const [reloadKey, setReloadKey] = useState(0)
+  const activeKey = `${id}:${reloadKey}`
   const [state, setState] = useState({ key: null, data: null, error: null })
+  const [prevId, setPrevId] = useState(id)
   const [note, setNote] = useState('')
   const [modal, setModal] = useState(null) // 'HIDE' | 'REJECT' | null
+  const requestSeqRef = useRef(0)
 
-  const loading = state.key !== reloadKey
+  if (prevId !== id) {
+    setPrevId(id)
+    setNote('')
+    setModal(null)
+  }
+
+  const loading = state.key !== activeKey
   const refresh = useCallback(() => setReloadKey((k) => k + 1), [])
 
   useEffect(() => {
+    const requestId = ++requestSeqRef.current
+    const key = activeKey
     const controller = new AbortController()
     getCase(id, controller.signal)
-      .then((data) => setState({ key: reloadKey, data, error: null }))
+      .then((data) => {
+        if (requestId === requestSeqRef.current) {
+          setState({ key, data, error: null })
+        }
+      })
       .catch((error) => {
-        if (!isRequestCancelled(error)) setState({ key: reloadKey, data: null, error: parseApiError(error) })
+        if (!isRequestCancelled(error) && requestId === requestSeqRef.current) {
+          setState({ key, data: null, error: parseApiError(error) })
+        }
       })
     return () => controller.abort()
-  }, [id, reloadKey])
+  }, [id, activeKey])
 
   const data = loading ? null : state.data
   const ai = data?.aiAssistance

@@ -69,10 +69,12 @@ export const NOTE_PRESETS = Object.freeze([
   { key: 'warning', label: 'Needs warning', text: 'Borderline content; a warning is warranted but removal is not required.' },
 ])
 
-/** Tone for an AI score chip. */
-export function scoreTone(score) {
+/** Tone for an AI score chip. Uses authoritative backend thresholds when provided. */
+export function scoreTone(score, thresholds) {
   if (score == null) return 'neutral'
-  if (score >= HIGH_RISK_THRESHOLD) return 'danger'
-  if (score >= FLAG_THRESHOLD) return 'warning'
+  const highRisk = thresholds?.highRisk ?? HIGH_RISK_THRESHOLD
+  const flag = thresholds?.flag ?? FLAG_THRESHOLD
+  if (score >= highRisk) return 'danger'
+  if (score >= flag) return 'warning'
   return 'neutral'
 }

@@ -254,12 +254,12 @@ export default function ReportedContentPage() {
         <div className={styles.filterBar}>
           <label className={styles.searchBox}>
             <Icon name="eye" size={15} />
-            <span className="fb-sr-only">Search excerpts, reporter, or reason</span>
+            <span className="fb-sr-only">Search content reference, reporter ID, or reason</span>
             <input
               type="search"
               value={search}
               maxLength={SEARCH_MAX}
-              placeholder="Search excerpts, reporter, or reason…"
+              placeholder="Search content ref, reporter ID, or reason…"
               onChange={(event) => setSearch(event.target.value)}
             />
           </label>

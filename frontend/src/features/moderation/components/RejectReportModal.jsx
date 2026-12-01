@@ -56,7 +56,9 @@ export function RejectReportModal({ isOpen, onClose, initialNote = '', onSubmit 
         </p>
       )}
 
-      <p className={styles.modalLede}>The content stays visible. The reporter will be told the report was not upheld.</p>
+      <p className={styles.modalLede}>
+        The content stays visible and the case will be closed as rejected (reporter notification is pending WP06 integration).
+      </p>
 
       <div className={styles.field}>
         <Textarea

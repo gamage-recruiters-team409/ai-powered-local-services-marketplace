@@ -91,4 +91,46 @@ describe('Review report detail', () => {
     expect(screen.queryByRole('button', { name: /Reject report/ })).toBeNull()
     expect(screen.getByText(/read-only access/i)).toBeTruthy()
   })
+
+  it('F7: clears stale case, closes open modal, and ignores delayed responses when navigating to another case', async () => {
+    let resolveCaseB
+    const caseBPromise = new Promise((resolve) => {
+      resolveCaseB = resolve
+    })
+
+    let resolveCaseADelayed
+    const caseADelayedPromise = new Promise((resolve) => {
+      resolveCaseADelayed = resolve
+    })
+
+    getCase
+      .mockResolvedValueOnce(caseDetail({ id: 'case-1', aiScore: 0.88 }))
+      .mockReturnValueOnce(caseBPromise)
+      .mockReturnValueOnce(caseADelayedPromise)
+
+    const rendered = renderDetail()
+    const router = rendered.router ?? rendered
+    expect(await screen.findByText('0.88')).toBeTruthy()
+
+    // Open decision modal on case-1
+    await userEvent.click(screen.getByRole('button', { name: /Reject report/ }))
+    expect(screen.getByRole('dialog')).toBeTruthy()
+
+    // Navigate to case-B while modal is open
+    await router.navigate('/admin/moderator/moderation/reported-content/case-B')
+
+    // While case-B is pending: modal must be closed, stale 0.88 & decision buttons must NOT be exposed
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(screen.queryByText('0.88')).toBeNull()
+    expect(screen.queryByRole('button', { name: /Hide content/ })).toBeNull()
+
+    // Delayed response from superseded request resolves — must be ignored
+    resolveCaseADelayed(caseDetail({ id: 'case-1', aiScore: 0.88 }))
+    await Promise.resolve()
+    expect(screen.queryByText('0.88')).toBeNull()
+
+    // Case-B resolves
+    resolveCaseB(caseDetail({ id: 'case-B' }))
+    expect(await screen.findByText(/case-B/)).toBeTruthy()
+  })
 })
