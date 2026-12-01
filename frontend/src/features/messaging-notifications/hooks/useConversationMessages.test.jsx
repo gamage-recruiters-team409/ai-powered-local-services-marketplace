@@ -58,5 +58,60 @@ describe('useConversationMessages', () => {
     expect(result.current.hasOlder).toBe(true);
   });
   it('rejects failed sends without clearing caller text', async () => { listMessages.mockResolvedValue(history([])); sendMessage.mockRejectedValue(new Error('offline')); const { result } = renderHook(() => useConversationMessages('booking')); await waitFor(() => expect(result.current.status).toBe('ready')); await expect(result.current.send('Keep this')).rejects.toThrow('offline'); });
+  it('ignores a stale poll response after switching conversations', async () => {
+    let resolveStalePoll;
+    listMessages
+      .mockResolvedValueOnce(history([{ id: 'a-history', createdAt: '2026-01-01T10:00:00Z' }]))
+      .mockResolvedValueOnce(history([{ id: 'b-history', createdAt: '2026-01-02T10:00:00Z' }]));
+    pollMessages
+      .mockResolvedValueOnce(poll([]))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveStalePoll = resolve; }))
+      .mockResolvedValueOnce(poll([]));
+    const { result, rerender } = renderHook(({ bookingId }) => useConversationMessages(bookingId), {
+      initialProps: { bookingId: 'booking-a' },
+    });
+    await waitFor(() => expect(result.current.messages.map((message) => message.id)).toEqual(['a-history']));
+    await act(async () => { vi.advanceTimersByTime(5000); });
+    rerender({ bookingId: 'booking-b' });
+    await waitFor(() => expect(result.current.messages.map((message) => message.id)).toEqual(['b-history']));
+    await act(async () => {
+      resolveStalePoll(poll([{ id: 'a-late', createdAt: '2026-01-01T11:00:00Z' }], {
+        nextSince: '2026-01-01T11:00:00Z', nextMessageId: 'a-late',
+      }));
+    });
+    expect(result.current.messages.map((message) => message.id)).toEqual(['b-history']);
+    await act(async () => { vi.advanceTimersByTime(5000); });
+    expect(pollMessages).toHaveBeenLastCalledWith('booking-b', {
+      since: '2026-01-02T10:00:00Z', afterId: 'b-history',
+    });
+  });
+  it('ignores stale history and send results after switching conversations', async () => {
+    let resolveOlder;
+    let resolveSend;
+    listMessages
+      .mockResolvedValueOnce(history([{ id: 'a-new', createdAt: '2026-01-01T11:00:00Z' }], { totalPages: 2 }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveOlder = resolve; }))
+      .mockResolvedValueOnce(history([{ id: 'b-only', createdAt: '2026-01-02T10:00:00Z' }]));
+    sendMessage.mockImplementationOnce(() => new Promise((resolve) => { resolveSend = resolve; }));
+    const { result, rerender } = renderHook(({ bookingId }) => useConversationMessages(bookingId), {
+      initialProps: { bookingId: 'booking-a' },
+    });
+    await waitFor(() => expect(result.current.hasOlder).toBe(true));
+    let olderPromise;
+    let sendPromise;
+    await act(async () => {
+      olderPromise = result.current.loadOlder();
+      sendPromise = result.current.send('A message');
+    });
+    rerender({ bookingId: 'booking-b' });
+    await waitFor(() => expect(result.current.messages.map((message) => message.id)).toEqual(['b-only']));
+    await act(async () => {
+      resolveOlder(history([{ id: 'a-old', createdAt: '2026-01-01T10:00:00Z' }], { page: 1, totalPages: 2 }));
+      resolveSend({ id: 'a-sent', createdAt: '2026-01-01T12:00:00Z' });
+      await Promise.all([olderPromise, sendPromise]);
+    });
+    expect(result.current.messages.map((message) => message.id)).toEqual(['b-only']);
+    expect(result.current.sending).toBe(false);
+  });
   it.each([403, 404])('returns unavailable for initial %s errors and does not poll', async (status) => { listMessages.mockRejectedValue({ status }); const { result } = renderHook(() => useConversationMessages('booking')); await waitFor(() => expect(result.current.status).toBe('unavailable')); expect(pollMessages).not.toHaveBeenCalled(); });
 });

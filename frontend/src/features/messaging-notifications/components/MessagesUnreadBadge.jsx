@@ -9,7 +9,7 @@ export function MessagesUnreadBadge() {
     return null;
   }
 
-  const label = `${messageCount} unread conversations`;
+  const label = `${messageCount} unread message notifications`;
   const text = formatBadgeCount(messageCount, messageCountCapped);
 
   // CustomerCountBadge accepts numeric counts only, so preserve the shared badge styling for capped text.

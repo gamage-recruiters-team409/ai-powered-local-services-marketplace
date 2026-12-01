@@ -27,17 +27,19 @@ export function useConversationMessages(bookingId) {
   const [result, setResult] = useState({ key: null, messages: [], data: null, error: null });
   const [retryVersion, setRetryVersion] = useState(0);
   const [olderPage, setOlderPage] = useState(0);
-  const [sending, setSending] = useState(false);
-  const [newMessagesWaiting, setNewMessagesWaiting] = useState(false);
+  const [sendingKey, setSendingKey] = useState(null);
+  const [newMessagesWaitingState, setNewMessagesWaitingState] = useState({ key: null, value: false });
   const cursorRef = useRef({ since: EPOCH, afterId: null });
   const messagesRef = useRef([]);
   const pollRef = useRef(null);
   const activeRef = useRef(false);
-  const pollingEnabledRef = useRef(false);
+  const generationRef = useRef(0);
   const key = `${bookingId}:${retryVersion}`;
   const status = result.key !== key ? 'loading' : result.error ? (unavailable(result.error) ? 'unavailable' : 'error') : 'ready';
   const messages = result.key === key ? result.messages : [];
   const hasOlder = status === 'ready' && (result.data?.totalPages ?? 0) > olderPage + 1;
+  const sending = sendingKey === key;
+  const newMessagesWaiting = newMessagesWaitingState.key === key && newMessagesWaitingState.value;
 
   const updateCursor = useCallback((message) => {
     if (!message?.createdAt || !message?.id) return;
@@ -47,41 +49,59 @@ export function useConversationMessages(bookingId) {
     if (newer) cursorRef.current = { since: message.createdAt, afterId: message.id };
   }, []);
 
+  const clearNewMessagesWaiting = useCallback(() => {
+    setNewMessagesWaitingState((current) => (
+      current.key === key && !current.value ? current : { key, value: false }
+    ));
+  }, [key]);
+
+  const retry = useCallback(() => {
+    setRetryVersion((value) => value + 1);
+  }, []);
+
   useEffect(() => {
-    let cancelled = false;
+    const generation = generationRef.current + 1;
+    generationRef.current = generation;
     activeRef.current = true;
     cursorRef.current = { since: EPOCH, afterId: null };
     messagesRef.current = [];
+    const isCurrent = () => activeRef.current && generationRef.current === generation;
+
     listMessages(bookingId, { page: 0, size: HISTORY_SIZE })
       .then((data) => {
-        if (cancelled) return;
+        if (!isCurrent()) return;
         const ordered = oldestFirst(uniqueMessages(data.content || []));
         ordered.forEach(updateCursor);
         messagesRef.current = ordered;
         setOlderPage(0);
-        setNewMessagesWaiting(false);
+        setNewMessagesWaitingState((current) => (
+          current.key === key && !current.value ? current : { key, value: false }
+        ));
         setResult({ key, messages: ordered, data, error: null });
       })
       .catch((error) => {
-        if (!cancelled) setResult({ key, messages: [], data: null, error });
+        if (isCurrent()) setResult({ key, messages: [], data: null, error });
       });
+
     return () => {
-      cancelled = true;
-      activeRef.current = false;
-      pollingEnabledRef.current = false;
+      if (generationRef.current === generation) activeRef.current = false;
     };
   }, [bookingId, key, updateCursor]);
 
   const poll = useCallback(async () => {
-    if (!activeRef.current || pollRef.current || document.visibilityState === 'hidden') return;
+    const generation = generationRef.current;
+    const isCurrent = () => activeRef.current && generationRef.current === generation;
+    if (!isCurrent() || document.visibilityState === 'hidden' || pollRef.current?.generation === generation) return;
+
     const requestAllPages = async () => {
       let hasMore;
       do {
+        if (!isCurrent()) return;
         const cursor = cursorRef.current;
         const response = await pollMessages(bookingId, cursor.afterId
           ? { since: cursor.since, afterId: cursor.afterId }
           : { since: cursor.since });
-        if (!activeRef.current) return;
+        if (!isCurrent()) return;
         const incoming = uniqueMessages(response.content || []);
         if (incoming.length > 0) {
           incoming.forEach(updateCursor);
@@ -92,29 +112,27 @@ export function useConversationMessages(bookingId) {
           const newIncoming = incoming.filter((message) => !knownIds.has(message.id));
           if (newIncoming.length > 0) {
             messagesRef.current = oldestFirst(uniqueMessages([...messagesRef.current, ...newIncoming]));
-            setResult((current) => current.key === key
-              ? { ...current, messages: messagesRef.current }
-              : current);
-            setNewMessagesWaiting(true);
+            setResult((current) => current.key === key ? { ...current, messages: messagesRef.current } : current);
+            setNewMessagesWaitingState({ key, value: true });
           }
         }
         hasMore = response.hasMore;
-      } while (hasMore && activeRef.current);
+      } while (hasMore && isCurrent());
     };
-    pollRef.current = requestAllPages()
-      .catch(() => {
-        // Polling is best-effort; the next interval retries silently.
-      });
+
+    const request = requestAllPages().catch(() => {
+      // Polling is best-effort; the next interval retries silently.
+    });
+    pollRef.current = { generation, request };
     try {
-      await pollRef.current;
+      await request;
     } finally {
-      pollRef.current = null;
+      if (pollRef.current?.generation === generation && pollRef.current.request === request) pollRef.current = null;
     }
   }, [bookingId, key, updateCursor]);
 
   useEffect(() => {
     if (status !== 'ready') return undefined;
-    pollingEnabledRef.current = true;
     void poll();
     const timer = setInterval(() => void poll(), POLL_INTERVAL_MS);
     const visible = () => {
@@ -122,7 +140,6 @@ export function useConversationMessages(bookingId) {
     };
     document.addEventListener('visibilitychange', visible);
     return () => {
-      pollingEnabledRef.current = false;
       clearInterval(timer);
       document.removeEventListener('visibilitychange', visible);
     };
@@ -130,15 +147,15 @@ export function useConversationMessages(bookingId) {
 
   const loadOlder = useCallback(async () => {
     if (!hasOlder) return { ok: true };
+    const generation = generationRef.current;
+    const isCurrent = () => activeRef.current && generationRef.current === generation;
     const nextPage = olderPage + 1;
     try {
       const data = await listMessages(bookingId, { page: nextPage, size: HISTORY_SIZE });
-      if (!activeRef.current) return { ok: false };
+      if (!isCurrent()) return { ok: false };
       const older = oldestFirst(uniqueMessages(data.content || []));
       messagesRef.current = oldestFirst(uniqueMessages([...older, ...messagesRef.current]));
-      setResult((current) => current.key === key
-        ? { ...current, messages: messagesRef.current, data }
-        : current);
+      setResult((current) => current.key === key ? { ...current, messages: messagesRef.current, data } : current);
       setOlderPage(nextPage);
       return { ok: true };
     } catch {
@@ -147,18 +164,18 @@ export function useConversationMessages(bookingId) {
   }, [bookingId, hasOlder, key, olderPage]);
 
   const send = useCallback(async (body) => {
-    setSending(true);
+    const generation = generationRef.current;
+    const isCurrent = () => activeRef.current && generationRef.current === generation;
+    setSendingKey(key);
     try {
       const message = await sendMessage(bookingId, body);
-      if (activeRef.current) {
+      if (isCurrent()) {
         messagesRef.current = oldestFirst(uniqueMessages([...messagesRef.current, message]));
-        setResult((current) => current.key === key
-          ? { ...current, messages: messagesRef.current }
-          : current);
+        setResult((current) => current.key === key ? { ...current, messages: messagesRef.current } : current);
       }
       return message;
     } finally {
-      if (activeRef.current) setSending(false);
+      if (isCurrent()) setSendingKey(null);
     }
   }, [bookingId, key]);
 
@@ -170,8 +187,8 @@ export function useConversationMessages(bookingId) {
     loadOlder,
     send,
     sending,
-    retry: () => setRetryVersion((value) => value + 1),
+    retry,
     newMessagesWaiting,
-    clearNewMessagesWaiting: () => setNewMessagesWaiting(false),
+    clearNewMessagesWaiting,
   };
 }

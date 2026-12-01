@@ -3,10 +3,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const unread = vi.hoisted(() => ({ refresh: vi.fn() }));
+const unread = vi.hoisted(() => ({ notificationCount: 0, refresh: vi.fn() }));
 
 vi.mock('../hooks/useUnreadCounts', () => ({
-  useUnreadCounts: () => ({ refresh: unread.refresh }),
+  useUnreadCounts: () => ({ notificationCount: unread.notificationCount, refresh: unread.refresh }),
 }));
 
 vi.mock('../services/notificationsApi', () => ({
@@ -44,6 +44,7 @@ function renderPage() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  unread.notificationCount = 0;
 });
 
 afterEach(() => {
@@ -103,9 +104,13 @@ describe('NotificationsPage', () => {
   });
 
   it('updates an All-filter row after marking it read and refreshes unread counts', async () => {
-    listNotifications.mockResolvedValue(notificationPage([
-      { id: 'notice-1', title: 'Booking accepted', message: 'Confirmed', read: false },
-    ]));
+    listNotifications
+      .mockResolvedValueOnce(notificationPage([
+        { id: 'notice-1', title: 'Booking accepted', message: 'Confirmed', read: false },
+      ]))
+      .mockResolvedValueOnce(notificationPage([
+        { id: 'notice-1', title: 'Booking accepted', message: 'Confirmed', read: true },
+      ]));
     markNotificationRead.mockResolvedValue({ read: true });
     renderPage();
     await screen.findByText('Booking accepted');
@@ -122,7 +127,8 @@ describe('NotificationsPage', () => {
       .mockResolvedValueOnce(notificationPage([]))
       .mockResolvedValueOnce(notificationPage([
         { id: 'notice-1', title: 'Unread booking', message: 'Confirmed', read: false },
-      ]));
+      ]))
+      .mockResolvedValueOnce(notificationPage([]));
     markNotificationRead.mockResolvedValue({ read: true });
     renderPage();
     await screen.findByText('No notifications yet');
@@ -168,6 +174,8 @@ describe('NotificationsPage', () => {
       .mockResolvedValueOnce(notificationPage([{ id: 'notice-1', title: 'First', message: 'New', read: false }]))
       .mockResolvedValueOnce(notificationPage([{ id: 'notice-1', title: 'First', message: 'New', read: true }]));
     markAllNotificationsRead.mockResolvedValue({ updated: 1 });
+    unread.notificationCount = 1;
+    unread.refresh.mockImplementation(async () => { unread.notificationCount = 0; });
     renderPage();
     await screen.findByText('First');
 
@@ -197,6 +205,57 @@ describe('NotificationsPage', () => {
 
     expect(await screen.findByText('Second page')).toBeTruthy();
     expect(listNotifications).toHaveBeenLastCalledWith({ page: 1, size: 10, unread: false });
+  });
+
+  it('returns to a valid unread page after reading its final row', async () => {
+    listNotifications
+      .mockResolvedValueOnce(notificationPage([], { totalElements: 11, totalPages: 2 }))
+      .mockResolvedValueOnce(notificationPage([{ id: 'last', title: 'Last unread', message: 'Message', read: false }], {
+        page: 1, totalElements: 11, totalPages: 2,
+      }))
+      .mockResolvedValueOnce(notificationPage([], { page: 1, totalElements: 10, totalPages: 1 }))
+      .mockResolvedValueOnce(notificationPage([{ id: 'first', title: 'First unread', message: 'Message', read: false }], {
+        page: 0, totalElements: 10, totalPages: 1,
+      }));
+    unread.notificationCount = 11;
+    markNotificationRead.mockResolvedValue({ read: true });
+    renderPage();
+    await screen.findByText('No notifications yet');
+    fireEvent.click(screen.getByRole('button', { name: 'Unread' }));
+    await screen.findByRole('button', { name: '2' });
+    fireEvent.click(screen.getByRole('button', { name: '2' }));
+    await screen.findByText('Last unread');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Mark as read' }));
+
+    expect(await screen.findByText('First unread')).toBeTruthy();
+    expect(screen.queryByText('You are all caught up')).toBeNull();
+  });
+
+  it('marks all unread notifications from a later page and returns to page one', async () => {
+    listNotifications
+      .mockResolvedValueOnce(notificationPage([], { totalElements: 11, totalPages: 2 }))
+      .mockResolvedValueOnce(notificationPage([{ id: 'first', title: 'First unread', message: 'Message', read: false }], {
+        totalElements: 11, totalPages: 2,
+      }))
+      .mockResolvedValueOnce(notificationPage([{ id: 'last', title: 'Last unread', message: 'Message', read: false }], {
+        page: 1, totalElements: 11, totalPages: 2,
+      }))
+      .mockResolvedValueOnce(notificationPage([], { page: 0, totalElements: 0, totalPages: 0 }));
+    unread.notificationCount = 11;
+    unread.refresh.mockImplementation(async () => { unread.notificationCount = 0; });
+    markAllNotificationsRead.mockResolvedValue({ updated: 11 });
+    renderPage();
+    await screen.findByText('No notifications yet');
+    fireEvent.click(screen.getByRole('button', { name: 'Unread' }));
+    await screen.findByRole('button', { name: '2' });
+    fireEvent.click(screen.getByRole('button', { name: '2' }));
+    await screen.findByText('Last unread');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Mark all as read' }));
+
+    expect(await screen.findByText('You are all caught up')).toBeTruthy();
+    expect(listNotifications).toHaveBeenLastCalledWith({ page: 0, size: 10, unread: true });
   });
 
   it('renders notification titles as text rather than markup', async () => {

@@ -2,6 +2,8 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const auth = vi.hoisted(() => ({ user: { id: 'customer-a' } }));
+
 vi.mock('../../../shared/services/apiClient', () => ({
   default: { get: vi.fn() },
 }));
@@ -9,6 +11,8 @@ vi.mock('../../../shared/services/apiClient', () => ({
 vi.mock('../../../shared/services/tokenStore', () => ({
   default: { getAccessToken: vi.fn() },
 }));
+
+vi.mock('../../auth', () => ({ useAuth: () => auth }));
 
 import apiClient from '../../../shared/services/apiClient';
 import tokenStore from '../../../shared/services/tokenStore';
@@ -33,6 +37,7 @@ describe('useUnreadCounts', () => {
     __resetUnreadStoreForTests();
     setVisibilityState('visible');
     tokenStore.getAccessToken.mockReturnValue('access-token');
+    auth.user = { id: 'customer-a' };
   });
 
   afterEach(() => {
@@ -173,6 +178,35 @@ describe('useUnreadCounts', () => {
     });
 
     expect(apiClient.get).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops a previous customer response after logout and account switch', async () => {
+    let resolvePrevious;
+    let resolveCurrent;
+    apiClient.get
+      .mockImplementationOnce(() => new Promise((resolve) => { resolvePrevious = resolve; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveCurrent = resolve; }));
+    const { result, rerender } = renderHook(() => useUnreadCounts());
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledTimes(1));
+
+    await act(async () => {
+      auth.user = null;
+      rerender();
+      auth.user = { id: 'customer-b' };
+      rerender();
+    });
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      resolveCurrent(notificationPage(2, [{ type: 'NEW_MESSAGE' }]));
+    });
+    expect(result.current.notificationCount).toBe(2);
+    expect(result.current.messageCount).toBe(1);
+
+    await act(async () => {
+      resolvePrevious(notificationPage(99, Array.from({ length: 50 }, () => ({ type: 'NEW_MESSAGE' }))));
+    });
+    expect(result.current.notificationCount).toBe(2);
+    expect(result.current.messageCount).toBe(1);
   });
 });
 

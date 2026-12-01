@@ -35,7 +35,7 @@ export function NotificationsPage() {
   const [result, setResult] = useState({ key: null, data: null, error: null });
   const navigate = useNavigate();
   const toast = useToast();
-  const { refresh } = useUnreadCounts();
+  const { notificationCount, refresh } = useUnreadCounts();
   const requestKey = `${page}:${unread}:${requestVersion}`;
 
   const loading = result.key !== requestKey;
@@ -43,7 +43,7 @@ export function NotificationsPage() {
   const totalPages = result.data?.totalPages ?? 0;
   const totalElements = result.data?.totalElements ?? 0;
   const errorMessage = result.error?.message || '';
-  const hasUnreadRows = notifications.some((notification) => !notification.read);
+  const hasUnreadNotifications = notificationCount > 0 || notifications.some((notification) => !notification.read);
   const start = totalElements === 0 ? 0 : page * PAGE_SIZE + 1;
   const end = Math.min(page * PAGE_SIZE + notifications.length, totalElements);
 
@@ -52,6 +52,10 @@ export function NotificationsPage() {
     listNotifications({ page, size: PAGE_SIZE, unread })
       .then((data) => {
         if (!cancelled) {
+          if (unread && page > 0 && (data.totalPages === 0 || page >= data.totalPages)) {
+            setPage(Math.max(0, data.totalPages - 1));
+            return;
+          }
           setResult({ key: requestKey, data, error: null });
         }
       })
@@ -71,31 +75,6 @@ export function NotificationsPage() {
     setPage(0);
   };
 
-  const updateReadRow = (notification) => {
-    setResult((current) => {
-      if (current.key !== requestKey || !current.data) {
-        return current;
-      }
-
-      const readNotification = {
-        ...notification,
-        read: true,
-        readAt: new Date().toISOString(),
-      };
-      const content = unread
-        ? current.data.content.filter((item) => item.id !== notification.id)
-        : current.data.content.map((item) => (item.id === notification.id ? readNotification : item));
-      return {
-        ...current,
-        data: {
-          ...current.data,
-          content,
-          totalElements: unread ? Math.max(0, current.data.totalElements - 1) : current.data.totalElements,
-        },
-      };
-    });
-  };
-
   const markRead = async (notification, navigateAfter) => {
     if (notification.read || workingId) {
       if (navigateAfter) {
@@ -107,8 +86,8 @@ export function NotificationsPage() {
     setWorkingId(notification.id);
     try {
       await markNotificationRead(notification.id);
-      updateReadRow(notification);
       await refresh();
+      setRequestVersion((value) => value + 1);
       if (navigateAfter) {
         navigate(getNotificationTarget(notification));
       }
@@ -124,6 +103,7 @@ export function NotificationsPage() {
     try {
       await markAllNotificationsRead();
       toast.success('All notifications marked as read');
+      setPage(0);
       setRequestVersion((value) => value + 1);
       await refresh();
     } catch {
@@ -158,7 +138,7 @@ export function NotificationsPage() {
           <button
             type="button"
             className={accountStyles.btnSecondary}
-            disabled={!hasUnreadRows || loading || markingAll}
+            disabled={!hasUnreadNotifications || loading || markingAll}
             onClick={() => void markAllRead()}
           >
             Mark all as read

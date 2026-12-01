@@ -4,7 +4,10 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const auth = vi.hoisted(() => ({ user: { id: 'me' } }));
-const unread = vi.hoisted(() => ({ refresh: vi.fn() }));
+const unread = vi.hoisted(() => {
+  const refresh = vi.fn();
+  return { refresh };
+});
 vi.mock('../../auth', () => ({ useAuth: () => auth }));
 vi.mock('../hooks/useUnreadCounts', () => ({ useUnreadCounts: () => unread }));
 vi.mock('../services/messagingApi', () => ({ listMessages: vi.fn(), pollMessages: vi.fn(), reportMessage: vi.fn(), sendMessage: vi.fn() }));
@@ -141,7 +144,8 @@ describe('ConversationPage', () => {
   it('does not schedule another sweep for my own sent message', async () => {
     vi.useFakeTimers();
     listMessages.mockResolvedValue(messagePage([incomingMessage('first', '2026-01-01T10:00:00Z')]));
-    listNotifications.mockResolvedValue({ content: [] });
+    listNotifications.mockResolvedValue({ content: [{ id: 'n1', type: 'NEW_MESSAGE', data: { conversationId: 'c1' } }], totalPages: 1 });
+    markNotificationRead.mockResolvedValue({});
     sendMessage.mockResolvedValue({ id: 'mine', conversationId: 'c1', senderId: 'me', body: 'Mine', status: 'VISIBLE', createdAt: '2026-01-01T11:00:00Z' });
     renderPage();
     await flushPromises();
@@ -155,7 +159,7 @@ describe('ConversationPage', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
     expect(listNotifications).toHaveBeenCalledTimes(1);
   });
-  it('does not repeat the sweep when polling adds no new incoming message', async () => {
+  it('stops retrying cleanup after no matching notification appears', async () => {
     vi.useFakeTimers();
     listMessages.mockResolvedValue(messagePage([incomingMessage('first', '2026-01-01T10:00:00Z')]));
     listNotifications.mockResolvedValue({ content: [] });
@@ -164,9 +168,10 @@ describe('ConversationPage', () => {
     expect(screen.getByText('first')).toBeTruthy();
     await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
     expect(listNotifications).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(4500); });
+    expect(listNotifications).toHaveBeenCalledTimes(4);
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
-    expect(listNotifications).toHaveBeenCalledTimes(1);
+    expect(listNotifications).toHaveBeenCalledTimes(4);
   });
   it('waits for a hidden tab to become visible before scheduling the sweep', async () => {
     vi.useFakeTimers();
@@ -192,5 +197,51 @@ describe('ConversationPage', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
     expect(listNotifications).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+  it('reads matching notifications beyond the first unread page only', async () => {
+    vi.useFakeTimers();
+    listMessages.mockResolvedValue(messagePage([incomingMessage('first', '2026-01-01T10:00:00Z')]));
+    listNotifications
+      .mockResolvedValueOnce({ content: [{ id: 'other-page-one', type: 'NEW_MESSAGE', data: { conversationId: 'other' } }], totalPages: 2 })
+      .mockResolvedValueOnce({ content: [{ id: 'match-page-two', type: 'NEW_MESSAGE', data: { conversationId: 'c1' } }], totalPages: 2 });
+    markNotificationRead.mockResolvedValue({});
+    renderPage();
+    await flushPromises();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+
+    expect(listNotifications).toHaveBeenCalledWith({ page: 0, size: 50, unread: true });
+    expect(listNotifications).toHaveBeenCalledWith({ page: 1, size: 50, unread: true });
+    expect(markNotificationRead).toHaveBeenCalledWith('match-page-two');
+    expect(markNotificationRead).not.toHaveBeenCalledWith('other-page-one');
+  });
+  it('retries a transient notification read failure without another incoming message', async () => {
+    vi.useFakeTimers();
+    listMessages.mockResolvedValue(messagePage([incomingMessage('first', '2026-01-01T10:00:00Z')]));
+    listNotifications.mockResolvedValue({ content: [{ id: 'retry-me', type: 'NEW_MESSAGE', data: { conversationId: 'c1' } }], totalPages: 1 });
+    markNotificationRead.mockRejectedValueOnce(new Error('temporary')).mockResolvedValueOnce({});
+    renderPage();
+    await flushPromises();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(markNotificationRead).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(markNotificationRead).toHaveBeenCalledTimes(2);
+    expect(unread.refresh).toHaveBeenCalledTimes(2);
+  });
+  it('retries cleanup when the matching notification is created after the message', async () => {
+    vi.useFakeTimers();
+    listMessages.mockResolvedValue(messagePage([incomingMessage('first', '2026-01-01T10:00:00Z')]));
+    listNotifications
+      .mockResolvedValueOnce({ content: [], totalPages: 0 })
+      .mockResolvedValueOnce({ content: [{ id: 'late', type: 'NEW_MESSAGE', data: { conversationId: 'c1' } }], totalPages: 1 });
+    markNotificationRead.mockResolvedValue({});
+    renderPage();
+    await flushPromises();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(markNotificationRead).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(markNotificationRead).toHaveBeenCalledWith('late');
   });
 });

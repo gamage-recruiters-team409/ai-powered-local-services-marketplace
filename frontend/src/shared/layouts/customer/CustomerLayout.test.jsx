@@ -4,6 +4,16 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+const authValue = vi.hoisted(() => ({ user: { id: 'customer-1' } }))
+
+vi.mock('../../../features/auth', () => ({
+  useAuth: () => authValue,
+}))
+
+vi.mock('../../../features/messaging-notifications/services/notificationsApi', () => ({
+  listNotifications: vi.fn().mockResolvedValue({ content: [], totalPages: 0, totalElements: 0 }),
+}))
+
 import { CustomerLayout } from './CustomerLayout'
 import { CustomerHeaderIconLink } from './CustomerHeaderIconLink'
 import { CustomerCountBadge } from './CustomerCountBadge'

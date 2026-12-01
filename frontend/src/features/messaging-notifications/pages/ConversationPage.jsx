@@ -12,12 +12,16 @@ import { formatBookingReference } from '../utils/formatBookingReference';
 import { formatRelativeTime } from '../utils/formatRelativeTime';
 import styles from './ConversationPage.module.css';
 
+const NOTIFICATION_PAGE_SIZE = 50;
+const MAX_NOTIFICATION_PAGES = 10;
+const SWEEP_DELAY_MS = 1500;
+const MAX_SWEEP_RETRIES = 3;
+
 function fullDate(isoString) {
   return isoString && !Number.isNaN(Date.parse(isoString)) ? new Date(isoString).toLocaleString() : '';
 }
 
-export function ConversationPage() {
-  const { bookingId } = useParams();
+function ConversationPageContent({ bookingId }) {
   const { user } = useAuth();
   const toast = useToast();
   const { refresh } = useUnreadCounts();
@@ -34,6 +38,7 @@ export function ConversationPage() {
   const notificationSweepFirstRunRef = useRef(false);
   const notificationSweepIncomingIdRef = useRef(null);
   const notificationSweepInFlightRef = useRef(false);
+  const notificationSweepRetryRef = useRef({ incomingId: null, count: 0 });
   const initialScrollRef = useRef(true);
 
   useEffect(() => {
@@ -47,6 +52,7 @@ export function ConversationPage() {
     notificationSweepFirstRunRef.current = false;
     notificationSweepIncomingIdRef.current = null;
     notificationSweepInFlightRef.current = false;
+    notificationSweepRetryRef.current = { incomingId: null, count: 0 };
     initialScrollRef.current = true;
   }, [bookingId]);
 
@@ -56,6 +62,12 @@ export function ConversationPage() {
     let cancelled = false;
     let timer = null;
 
+    const scheduleRetry = () => {
+      if (notificationSweepRetryRef.current.count >= MAX_SWEEP_RETRIES || timer) return;
+      notificationSweepRetryRef.current.count += 1;
+      timer = setTimeout(runScheduledSweep, SWEEP_DELAY_MS);
+    };
+
     const sweep = async () => {
       if (cancelled || notificationSweepInFlightRef.current) return;
       const isFirstRun = !notificationSweepFirstRunRef.current;
@@ -64,21 +76,40 @@ export function ConversationPage() {
 
       notificationSweepInFlightRef.current = true;
       try {
-        const page = await listNotifications({ page: 0, size: 50, unread: true });
-        if (cancelled) return;
-        const matching = (page.content || []).filter(
-          (item) => item.type === 'NEW_MESSAGE' && item.data?.conversationId === conversationId,
-        );
-        await Promise.all(matching.map((item) => markNotificationRead(item.id).catch(() => undefined)));
-        if (!cancelled && (matching.length > 0 || isFirstRun)) {
-          await refresh();
+        if (notificationSweepRetryRef.current.incomingId !== latestIncomingId) {
+          notificationSweepRetryRef.current = { incomingId: latestIncomingId, count: 0 };
         }
-        if (!cancelled) {
-          notificationSweepFirstRunRef.current = true;
+
+        const matching = [];
+        for (let page = 0; page < MAX_NOTIFICATION_PAGES; page += 1) {
+          const unreadPage = await listNotifications({ page, size: NOTIFICATION_PAGE_SIZE, unread: true });
+          if (cancelled) return;
+          matching.push(...(unreadPage.content || []).filter(
+            (item) => item.type === 'NEW_MESSAGE' && item.data?.conversationId === conversationId,
+          ));
+          if (page + 1 >= (unreadPage.totalPages || 0)) break;
+        }
+
+        const results = await Promise.all(matching.map(async (item) => {
+          try {
+            await markNotificationRead(item.id);
+            return true;
+          } catch {
+            return false;
+          }
+        }));
+        if (cancelled) return;
+        const complete = matching.length > 0 && results.every(Boolean);
+        if (matching.length > 0 || isFirstRun) await refresh();
+        notificationSweepFirstRunRef.current = true;
+        if (complete) {
           notificationSweepIncomingIdRef.current = latestIncomingId;
+          notificationSweepRetryRef.current = { incomingId: latestIncomingId, count: 0 };
+        } else {
+          scheduleRetry();
         }
       } catch {
-        // Notification cleanup is best-effort and must never interrupt the conversation.
+        if (!cancelled) scheduleRetry();
       } finally {
         notificationSweepInFlightRef.current = false;
       }
@@ -88,7 +119,7 @@ export function ConversationPage() {
       timer = null;
       if (document.visibilityState !== 'visible') return;
       if (notificationSweepInFlightRef.current) {
-        timer = setTimeout(runScheduledSweep, 1500);
+        timer = setTimeout(runScheduledSweep, SWEEP_DELAY_MS);
         return;
       }
       void sweep();
@@ -98,7 +129,7 @@ export function ConversationPage() {
       if (timer || document.visibilityState !== 'visible') return;
       timer = setTimeout(() => {
         runScheduledSweep();
-      }, 1500);
+      }, SWEEP_DELAY_MS);
     };
 
     const handleVisibilityChange = () => {
@@ -134,8 +165,10 @@ export function ConversationPage() {
     if (!trimmed || trimmed.length > 2000 || sending) return;
     try {
       await send(trimmed);
-      setBody('');
-      inputRef.current?.focus();
+      if (mountedRef.current) {
+        setBody('');
+        inputRef.current?.focus();
+      }
     } catch {
       toast.error('Could not send message');
     }
@@ -186,7 +219,7 @@ export function ConversationPage() {
       return;
     }
     requestAnimationFrame(() => {
-      if (list) list.scrollTop = previousTop + list.scrollHeight - previousHeight;
+      if (mountedRef.current && list) list.scrollTop = previousTop + list.scrollHeight - previousHeight;
     });
   };
 
@@ -240,6 +273,11 @@ export function ConversationPage() {
       />
     </CustomerPage>
   );
+}
+
+export function ConversationPage() {
+  const { bookingId } = useParams();
+  return <ConversationPageContent key={bookingId} bookingId={bookingId} />;
 }
 
 export default ConversationPage;

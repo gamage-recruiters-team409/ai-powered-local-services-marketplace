@@ -30,24 +30,24 @@ describe('MessagesUnreadBadge', () => {
     expect(container.textContent).toBe('');
   });
 
-  it('shows the unread conversation count', () => {
+  it('shows the unread message notification count', () => {
     unread.state = { ready: true, messageCount: 3, messageCountCapped: false };
     render(<MessagesUnreadBadge />);
 
-    expect(screen.getByLabelText('3 unread conversations').textContent).toBe('3');
+    expect(screen.getByLabelText('3 unread message notifications').textContent).toBe('3');
   });
 
   it('shows a capped count with a plus suffix', () => {
     unread.state = { ready: true, messageCount: 5, messageCountCapped: true };
     render(<MessagesUnreadBadge />);
 
-    expect(screen.getByLabelText('5 unread conversations').textContent).toBe('5+');
+    expect(screen.getByLabelText('5 unread message notifications').textContent).toBe('5+');
   });
 
   it('caps counts above ninety-nine', () => {
     unread.state = { ready: true, messageCount: 100, messageCountCapped: true };
     render(<MessagesUnreadBadge />);
 
-    expect(screen.getByLabelText('100 unread conversations').textContent).toBe('99+');
+    expect(screen.getByLabelText('100 unread message notifications').textContent).toBe('99+');
   });
 });

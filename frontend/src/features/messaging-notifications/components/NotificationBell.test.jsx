@@ -139,6 +139,18 @@ describe('NotificationBell', () => {
     expect(unread.refresh).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps mark all available when the preview has no unread rows but unread totals remain', async () => {
+    unread.state = { notificationCount: 4 };
+    listNotifications.mockResolvedValue(notificationPage([
+      { id: 'notice-1', title: 'Read preview', message: 'Old', read: true },
+    ]));
+    renderBell();
+    openBell();
+    await screen.findByText('Read preview');
+
+    expect(screen.getByRole('button', { name: 'Mark all as read' }).disabled).toBe(false);
+  });
+
   it('closes on Escape and returns focus to the bell button', async () => {
     listNotifications.mockResolvedValue(notificationPage([]));
     renderBell();

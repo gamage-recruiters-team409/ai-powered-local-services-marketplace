@@ -110,7 +110,7 @@ export function NotificationBell() {
   };
 
   const badgeText = formatBadgeCount(notificationCount, false);
-  const hasUnread = notifications.some((notification) => !notification.read);
+  const hasUnread = notificationCount > 0 || notifications.some((notification) => !notification.read);
   const accessibleLabel = `Notifications, ${notificationCount} unread`;
   const handleBellClick = () => {
     if (!open) {
