@@ -14,9 +14,11 @@ import org.junit.jupiter.api.Test;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 
-import com.gamagerecruiters.marketplace.modules.admin.service.PlatformSettingsService;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingParty;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
+import com.gamagerecruiters.marketplace.modules.booking.domain.CancellationFinancialSnapshot;
+import com.gamagerecruiters.marketplace.modules.booking.domain.CancellationPolicySnapshot;
+import com.gamagerecruiters.marketplace.modules.booking.domain.CancellationSettlementStatus;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingCancellationInfo;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingParticipants;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingPaymentSnapshot;
@@ -42,8 +44,6 @@ class BookingCancellationValidationServiceTest {
 
     private BookingFinancialSnapshotService financialSnapshotService;
 
-    private PlatformSettingsService settingsService;
-
     private BookingCancellationValidationService service;
 
     @BeforeEach
@@ -55,16 +55,10 @@ class BookingCancellationValidationServiceTest {
 
         financialSnapshotService = mock(BookingFinancialSnapshotService.class);
 
-        settingsService = mock(PlatformSettingsService.class);
-
         service = new BookingCancellationValidationService(
                 bookingFacade,
                 financialSnapshotService,
-                new CancellationRefundCalculator(),
-                settingsService);
-
-        when(settingsService.getInt("provider_penalty_pct", 30))
-                .thenReturn(30);
+                new CancellationRefundCalculator());
 
         configureCancellation(BookingParty.CUSTOMER, 24);
 
@@ -95,8 +89,6 @@ class BookingCancellationValidationServiceTest {
         assertEquals(
                 BookingCancellationSettlementStatus.PENDING,
                 result.getStatus());
-
-        verifyNoInteractions(settingsService);
     }
 
     @Test
@@ -144,18 +136,12 @@ class BookingCancellationValidationServiceTest {
         assertEquals(AMOUNT, result.getRefundAmount());
         assertEquals(30, result.getPenaltyPercent());
         assertEquals(money("3000"), result.getPenaltyAmount());
-
-        verify(settingsService)
-                .getInt("provider_penalty_pct", 30);
     }
 
     @Test
     void usesConfiguredProviderPenaltyPercentage() {
 
-        configureCancellation(BookingParty.PROVIDER, 24);
-
-        when(settingsService.getInt("provider_penalty_pct", 30))
-                .thenReturn(20);
+        configureCancellation(BookingParty.PROVIDER, 24, 20);
 
         BookingCancellationSettlement result = submit(AMOUNT, money("2000"));
 
@@ -166,10 +152,7 @@ class BookingCancellationValidationServiceTest {
     @Test
     void supportsConfiguredZeroProviderPenalty() {
 
-        configureCancellation(BookingParty.PROVIDER, 24);
-
-        when(settingsService.getInt("provider_penalty_pct", 30))
-                .thenReturn(0);
+        configureCancellation(BookingParty.PROVIDER, 24, 0);
 
         assertEquals(
                 ZERO,
@@ -179,10 +162,7 @@ class BookingCancellationValidationServiceTest {
     @Test
     void supportsConfiguredMaximumProviderPenalty() {
 
-        configureCancellation(BookingParty.PROVIDER, 24);
-
-        when(settingsService.getInt("provider_penalty_pct", 30))
-                .thenReturn(100);
+        configureCancellation(BookingParty.PROVIDER, 24, 100);
 
         assertEquals(
                 AMOUNT,
@@ -228,10 +208,7 @@ class BookingCancellationValidationServiceTest {
     @Test
     void rejectsNegativeConfiguredPenalty() {
 
-        configureCancellation(BookingParty.PROVIDER, 24);
-
-        when(settingsService.getInt("provider_penalty_pct", 30))
-                .thenReturn(-1);
+        configureCancellation(BookingParty.PROVIDER, 24, -1);
 
         assertThrows(
                 IllegalStateException.class,
@@ -241,10 +218,7 @@ class BookingCancellationValidationServiceTest {
     @Test
     void rejectsConfiguredPenaltyAboveOneHundred() {
 
-        configureCancellation(BookingParty.PROVIDER, 24);
-
-        when(settingsService.getInt("provider_penalty_pct", 30))
-                .thenReturn(101);
+        configureCancellation(BookingParty.PROVIDER, 24, 101);
 
         assertThrows(
                 IllegalStateException.class,
@@ -508,6 +482,135 @@ class BookingCancellationValidationServiceTest {
                         .getAuthentication());
     }
 
+    @Test
+    void acceptsCapturedCustomPartialRefundPolicy() {
+
+        configureCancellation(BookingParty.CUSTOMER, 12);
+
+        configureSnapshot(new CancellationFinancialSnapshot(
+                BookingParty.CUSTOMER, CANCELLED_AT,
+                money("12"), AMOUNT, "LKR",
+                35, money("3500"), 0, ZERO,
+                new CancellationPolicySnapshot(24, 6, 35, 30),
+                CancellationSettlementStatus.PENDING, null));
+
+        BookingCancellationSettlement result =
+                submit(money("3500"), ZERO);
+
+        assertEquals(35, result.getRefundPercent());
+        assertEquals(money("3500"), result.getRefundAmount());
+    }
+
+    @Test
+    void rejectsMissingFinancialSnapshot() {
+
+        configureSnapshot(null);
+
+        assertThrows(IllegalStateException.class,
+                () -> submit(AMOUNT, ZERO));
+    }
+
+    @Test
+    void rejectsSnapshotBasisMismatch() {
+
+        configureSnapshot(new CancellationFinancialSnapshot(
+                BookingParty.CUSTOMER, CANCELLED_AT,
+                money("24"), money("9000"), "LKR",
+                100, money("9000"), 0, ZERO,
+                new CancellationPolicySnapshot(24, 6, 50, 30),
+                CancellationSettlementStatus.PENDING, null));
+
+        assertThrows(IllegalStateException.class,
+                () -> submit(AMOUNT, ZERO));
+    }
+
+    @Test
+    void rejectsSnapshotCurrencyMismatch() {
+
+        configureSnapshot(new CancellationFinancialSnapshot(
+                BookingParty.CUSTOMER, CANCELLED_AT,
+                money("24"), AMOUNT, "USD",
+                100, AMOUNT, 0, ZERO,
+                new CancellationPolicySnapshot(24, 6, 50, 30),
+                CancellationSettlementStatus.PENDING, null));
+
+        assertThrows(IllegalStateException.class,
+                () -> submit(AMOUNT, ZERO));
+    }
+
+    @Test
+    void rejectsSnapshotNoticePeriodMismatch() {
+
+        configureSnapshot(new CancellationFinancialSnapshot(
+                BookingParty.CUSTOMER, CANCELLED_AT,
+                money("25"), AMOUNT, "LKR",
+                100, AMOUNT, 0, ZERO,
+                new CancellationPolicySnapshot(24, 6, 50, 30),
+                CancellationSettlementStatus.PENDING, null));
+
+        assertThrows(IllegalStateException.class,
+                () -> submit(AMOUNT, ZERO));
+    }
+
+    @Test
+    void rejectsSnapshotRefundAmountMismatch() {
+
+        configureSnapshot(new CancellationFinancialSnapshot(
+                BookingParty.CUSTOMER, CANCELLED_AT,
+                money("24"), AMOUNT, "LKR",
+                100, money("9000"), 0, ZERO,
+                new CancellationPolicySnapshot(24, 6, 50, 30),
+                CancellationSettlementStatus.PENDING, null));
+
+        assertThrows(IllegalStateException.class,
+                () -> submit(AMOUNT, ZERO));
+    }
+
+    @Test
+    void rejectsSnapshotRefundPercentageMismatch() {
+
+        configureSnapshot(new CancellationFinancialSnapshot(
+                BookingParty.CUSTOMER, CANCELLED_AT,
+                money("24"), AMOUNT, "LKR",
+                50, money("5000"), 0, ZERO,
+                new CancellationPolicySnapshot(24, 6, 50, 30),
+                CancellationSettlementStatus.PENDING, null));
+
+        assertThrows(IllegalStateException.class,
+                () -> submit(money("5000"), ZERO));
+    }
+
+    @Test
+    void rejectsAcceptedSnapshotForNewSettlement() {
+
+        configureSnapshot(new CancellationFinancialSnapshot(
+                BookingParty.CUSTOMER, CANCELLED_AT,
+                money("24"), AMOUNT, "LKR",
+                100, AMOUNT, 0, ZERO,
+                new CancellationPolicySnapshot(24, 6, 50, 30),
+                CancellationSettlementStatus.ACCEPTED,
+                CANCELLED_AT.plusSeconds(30)));
+
+        assertThrows(IllegalStateException.class,
+                () -> submit(AMOUNT, ZERO));
+    }
+
+    private void configureSnapshot(
+            CancellationFinancialSnapshot snapshot) {
+
+        when(bookingFacade.getCancellationInfo(BOOKING_ID))
+                .thenReturn(new BookingCancellationInfo(
+                        BOOKING_ID,
+                        BookingStatus.CANCELLED_BY_CUSTOMER,
+                        true,
+                        BookingParty.CUSTOMER,
+                        BookingStatus.CONFIRMED,
+                        CANCELLED_AT,
+                        true,
+                        false,
+                        snapshot));
+    }
+
     private BookingCancellationSettlement submit(
             BigDecimal refund,
             BigDecimal penalty) {
@@ -523,12 +626,46 @@ class BookingCancellationValidationServiceTest {
             BookingParty party,
             long hoursBeforeStart) {
 
+        configureCancellation(party, hoursBeforeStart, 30);
+    }
+
+    private void configureCancellation(
+            BookingParty party,
+            long hoursBeforeStart,
+            int providerPenaltyPercent) {
+
         BookingStatus status = party == BookingParty.CUSTOMER
                 ? BookingStatus.CANCELLED_BY_CUSTOMER
                 : BookingStatus.CANCELLED_BY_PROVIDER;
 
         Instant slotStart = CANCELLED_AT.plus(
                 hoursBeforeStart, ChronoUnit.HOURS);
+
+        int refundPercent = party == BookingParty.PROVIDER
+                || hoursBeforeStart >= 24
+                ? 100
+                : hoursBeforeStart >= 6 ? 50 : 0;
+
+        int penaltyPercent = party == BookingParty.PROVIDER
+                ? providerPenaltyPercent : 0;
+
+        CancellationFinancialSnapshot snapshot =
+                new CancellationFinancialSnapshot(
+                        party,
+                        CANCELLED_AT,
+                        BigDecimal.valueOf(hoursBeforeStart).setScale(2),
+                        AMOUNT,
+                        "LKR",
+                        refundPercent,
+                        AMOUNT.multiply(BigDecimal.valueOf(refundPercent))
+                                .movePointLeft(2).setScale(2),
+                        penaltyPercent,
+                        AMOUNT.multiply(BigDecimal.valueOf(penaltyPercent))
+                                .movePointLeft(2).setScale(2),
+                        new CancellationPolicySnapshot(
+                                24, 6, 50, providerPenaltyPercent),
+                        CancellationSettlementStatus.PENDING,
+                        null);
 
         when(bookingFacade.getCancellationInfo(BOOKING_ID))
                 .thenReturn(new BookingCancellationInfo(
@@ -539,7 +676,8 @@ class BookingCancellationValidationServiceTest {
                         BookingStatus.CONFIRMED,
                         CANCELLED_AT,
                         true,
-                        false));
+                        false,
+                        snapshot));
 
         when(bookingFacade.getBookingParticipants(BOOKING_ID))
                 .thenReturn(new BookingParticipants(

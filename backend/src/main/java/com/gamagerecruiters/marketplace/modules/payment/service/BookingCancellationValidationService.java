@@ -2,14 +2,17 @@ package com.gamagerecruiters.marketplace.modules.payment.service;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
 
 import org.springframework.stereotype.Service;
 
-import com.gamagerecruiters.marketplace.modules.admin.service.PlatformSettingsService;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingParty;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
+import com.gamagerecruiters.marketplace.modules.booking.domain.CancellationFinancialSnapshot;
+import com.gamagerecruiters.marketplace.modules.booking.domain.CancellationPolicySnapshot;
+import com.gamagerecruiters.marketplace.modules.booking.domain.CancellationSettlementStatus;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingCancellationInfo;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingParticipants;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingPaymentSnapshot;
@@ -30,31 +33,22 @@ public class BookingCancellationValidationService {
 
     private static final String CURRENCY = "LKR";
 
-    private static final String PENALTY_SETTING = "provider_penalty_pct";
-
-    private static final int DEFAULT_PENALTY_PERCENT = 30;
-
     private final BookingFacade bookingFacade;
 
     private final BookingFinancialSnapshotService financialSnapshotService;
 
     private final CancellationRefundCalculator refundCalculator;
 
-    private final PlatformSettingsService platformSettingsService;
-
     public BookingCancellationValidationService(
             BookingFacade bookingFacade,
             BookingFinancialSnapshotService financialSnapshotService,
-            CancellationRefundCalculator refundCalculator,
-            PlatformSettingsService platformSettingsService) {
+            CancellationRefundCalculator refundCalculator) {
 
         this.bookingFacade = Objects.requireNonNull(bookingFacade);
 
         this.financialSnapshotService = Objects.requireNonNull(financialSnapshotService);
 
         this.refundCalculator = Objects.requireNonNull(refundCalculator);
-
-        this.platformSettingsService = Objects.requireNonNull(platformSettingsService);
     }
 
     /**
@@ -125,14 +119,24 @@ public class BookingCancellationValidationService {
                 bookingSnapshot,
                 financial);
 
-        CancellationRefundCalculator.CancellationRefundDecision decision = refundCalculator.calculate(
-                financial.capturedAmount().setScale(2),
-                cancellation.cancelledBy(),
-                cancellation.cancelledAt(),
-                participants.slotStart());
+        CancellationFinancialSnapshot cancellationSnapshot =
+                cancellation.financialSnapshot();
+
+        CancellationPolicySnapshot policy = validateCancellationSnapshot(
+                cancellation, participants, financial, cancellationSnapshot);
+
+        CancellationRefundCalculator.CancellationRefundDecision decision =
+                refundCalculator.calculate(
+                        cancellationSnapshot.basisAmount().setScale(2),
+                        cancellation.cancelledBy(),
+                        cancellation.cancelledAt(),
+                        participants.slotStart(),
+                        policy.fullRefundBeforeHours(),
+                        policy.partialRefundBeforeHours(),
+                        policy.partialRefundPercent());
 
         int penaltyPercent = decision.providerPenaltyTrackingRequired()
-                ? resolvePenaltyPercent()
+                ? policy.providerPenaltyPercent()
                 : 0;
 
         BigDecimal penaltyAmount = financial.capturedAmount()
@@ -141,6 +145,17 @@ public class BookingCancellationValidationService {
                         BigDecimal.valueOf(100),
                         2,
                         RoundingMode.HALF_UP);
+
+        if (cancellationSnapshot.refundPercent() != decision.refundPercent()
+                || cancellationSnapshot.penaltyPercent() != penaltyPercent
+                || requireMoney(cancellationSnapshot.refundAmount(),
+                        "Snapshot refund amount").compareTo(decision.refundAmount()) != 0
+                || requireMoney(cancellationSnapshot.penaltyAmount(),
+                        "Snapshot penalty amount").compareTo(penaltyAmount) != 0) {
+
+            throw new IllegalStateException(
+                    "Cancellation snapshot amounts do not match captured policy");
+        }
 
         if (requestedRefund.compareTo(decision.refundAmount()) != 0) {
             throw new IllegalArgumentException(
@@ -294,19 +309,73 @@ public class BookingCancellationValidationService {
         }
     }
 
-    private int resolvePenaltyPercent() {
+    /**
+     * Validates the immutable WP05 snapshot against trusted booking
+     * and payment facts without reading current platform settings.
+     */
+    private CancellationPolicySnapshot validateCancellationSnapshot(
+            BookingCancellationInfo cancellation,
+            BookingParticipants participants,
+            BookingFinancialSnapshotService.FinancialSnapshot financial,
+            CancellationFinancialSnapshot snapshot) {
 
-        int percentage = platformSettingsService.getInt(
-                PENALTY_SETTING,
-                DEFAULT_PENALTY_PERCENT);
-
-        if (percentage < 0 || percentage > 100) {
-
+        if (snapshot == null || snapshot.policy() == null) {
             throw new IllegalStateException(
-                    "Invalid configured provider penalty percentage");
+                    "Paid cancellation financial snapshot is required");
         }
 
-        return percentage;
+        if (snapshot.cancelledBy() != cancellation.cancelledBy()
+                || !Objects.equals(snapshot.cancelledAt(), cancellation.cancelledAt())
+                || !Objects.equals(snapshot.currency(), financial.currency())) {
+
+            throw new IllegalStateException(
+                    "Cancellation snapshot identity mismatch");
+        }
+
+        if (snapshot.settlementStatus() != CancellationSettlementStatus.PENDING
+                || snapshot.settlementAcceptedAt() != null) {
+
+            throw new IllegalStateException(
+                    "New cancellation settlement requires a pending snapshot");
+        }
+
+        BigDecimal basis = requireMoney(
+                snapshot.basisAmount(), "Cancellation basis amount");
+
+        if (basis.signum() <= 0
+                || basis.compareTo(financial.capturedAmount()) != 0) {
+
+            throw new IllegalStateException(
+                    "Cancellation basis does not match captured payment");
+        }
+
+        Duration notice = Duration.between(
+                cancellation.cancelledAt(), participants.slotStart());
+
+        BigDecimal expectedHours = BigDecimal.valueOf(notice.toMinutes())
+                .divide(BigDecimal.valueOf(60), 2, RoundingMode.HALF_UP);
+
+        if (snapshot.hoursBeforeStart() == null
+                || snapshot.hoursBeforeStart().compareTo(expectedHours) != 0) {
+
+            throw new IllegalStateException(
+                    "Cancellation snapshot notice period mismatch");
+        }
+
+        CancellationPolicySnapshot policy = snapshot.policy();
+
+        if (policy.partialRefundBeforeHours() < 0
+                || policy.fullRefundBeforeHours() < policy.partialRefundBeforeHours()
+                || policy.partialRefundPercent() < 0
+                || policy.partialRefundPercent() > 100
+                || policy.providerPenaltyPercent() < 0
+                || policy.providerPenaltyPercent() > 100) {
+
+            throw new IllegalStateException(
+                    "Invalid captured cancellation policy");
+        }
+
+        return policy;
     }
 
     private static String requireText(String value, String field) {
