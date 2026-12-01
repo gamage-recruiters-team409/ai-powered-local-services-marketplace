@@ -1,5 +1,6 @@
 package com.gamagerecruiters.marketplace.modules.completion.service;
 
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -61,17 +62,30 @@ public class CompletionNotifier {
         send(NotificationType.NO_SHOW_REPORTED, otherParty, booking, BookingStatus.DISPUTED);
     }
 
+    /** A scheduled WP08 reminder (CompletionReminderService), with the booking's current status. */
+    public void reminder(NotificationType type, String recipientId, String bookingId, BookingStatus status,
+                         Instant slotStart) {
+        send(type, recipientId, bookingId, status, slotStart);
+    }
+
     private void send(NotificationType type, String recipientId, BookingParticipants booking, BookingStatus status) {
+        send(type, recipientId, booking.bookingId(), status, booking.slotStart());
+    }
+
+    private void send(NotificationType type, String recipientId, String bookingId, BookingStatus status,
+                      Instant slotStart) {
         try {
             Map<String, String> data = new LinkedHashMap<>();
-            data.put("bookingStatus", status.name());
-            if (booking.slotStart() != null) {
-                data.put("slotStart", booking.slotStart().toString());
+            if (status != null) {
+                data.put("bookingStatus", status.name());
             }
-            notifications.notify(new NotificationEvent(type, recipientId, booking.bookingId(), data));
+            if (slotStart != null) {
+                data.put("slotStart", slotStart.toString());
+            }
+            notifications.notify(new NotificationEvent(type, recipientId, bookingId, data));
         } catch (RuntimeException ex) {
             log.warn("event=COMPLETION_NOTIFICATION_FAILED type={} bookingId={} cause={}",
-                    type, booking.bookingId(), ex.getClass().getSimpleName());
+                    type, bookingId, ex.getClass().getSimpleName());
         }
     }
 }
