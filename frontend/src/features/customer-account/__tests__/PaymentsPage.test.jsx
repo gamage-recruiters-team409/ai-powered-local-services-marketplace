@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { AxiosError } from 'axios';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import apiClient from '../../../shared/services/apiClient';
 import { PaymentsPage } from '../pages/PaymentsPage';
 import * as paymentsApi from '../services/paymentsApi';
 
@@ -379,6 +381,127 @@ describe('PaymentsPage', () => {
       });
 
       document.createElement.mockRestore();
+    });
+
+    async function runRealDownloadFailureTest({
+      status,
+      statusText,
+      contentType,
+      body,
+      expectedMessage,
+      absentPattern,
+    }) {
+      const textBody = typeof body === 'string' ? body : JSON.stringify(body);
+      const errorBlob = new Blob([textBody], { type: contentType });
+      if (typeof errorBlob.text !== 'function') {
+        errorBlob.text = async () => textBody;
+      }
+
+      const { downloadReceipt: realDownloadReceipt } = await vi.importActual('../services/paymentsApi');
+      paymentsApi.downloadReceipt.mockImplementationOnce(realDownloadReceipt);
+
+      const previousAdapter = apiClient.defaults.adapter;
+      apiClient.defaults.adapter = (config) =>
+        Promise.reject(
+          new AxiosError(
+            `Request failed with status code ${status}`,
+            status >= 400 && status < 500 ? AxiosError.ERR_BAD_REQUEST : AxiosError.ERR_BAD_RESPONSE,
+            config,
+            {},
+            {
+              status,
+              statusText,
+              headers: { 'content-type': contentType },
+              data: errorBlob,
+              config,
+            }
+          )
+        );
+
+      try {
+        paymentsApi.getMyPayments.mockResolvedValueOnce(mockPaymentsResponse);
+        paymentsApi.getReceipt.mockResolvedValueOnce({
+          receiptReference: 'RCPT-2026-001',
+          paymentId: 'pay-1',
+          bookingId: 'bk-1042',
+          amount: 6500,
+          currency: 'LKR',
+          paidAt: '2026-10-12T10:00:00Z',
+        });
+
+        render(
+          <MemoryRouter>
+            <PaymentsPage />
+          </MemoryRouter>
+        );
+
+        await waitFor(() => {
+          expect(screen.getByText(/#BK-1042/i)).toBeTruthy();
+        });
+
+        fireEvent.click(screen.getAllByTestId('Link_ViewReceipt')[0]);
+
+        await waitFor(() => {
+          expect(screen.getByRole('dialog', { name: /payment receipt/i })).toBeTruthy();
+        });
+
+        const dialog = screen.getByRole('dialog', { name: /payment receipt/i });
+        await waitFor(() => {
+          expect(within(dialog).getByText('RCPT-2026-001')).toBeTruthy();
+        });
+
+        fireEvent.click(within(dialog).getByRole('button', { name: /download pdf/i }));
+
+        await waitFor(() => {
+          expect(within(dialog).getByText(expectedMessage)).toBeTruthy();
+        });
+        if (absentPattern) {
+          expect(within(dialog).queryByText(absentPattern)).toBeNull();
+        }
+      } finally {
+        apiClient.defaults.adapter = previousAdapter;
+      }
+    }
+
+    it('shows friendly message when receipt download returns 409 PRICE_SNAPSHOT_MISSING blob through real apiClient', async () => {
+      await runRealDownloadFailureTest({
+        status: 409,
+        statusText: 'Conflict',
+        contentType: 'application/json',
+        body: {
+          status: 409,
+          error: 'PRICE_SNAPSHOT_MISSING',
+          message: 'This booking has no captured price and cannot be paid',
+        },
+        expectedMessage: "The PDF for this receipt isn't available yet.",
+        absentPattern: /captured price/i,
+      });
+    });
+
+    it('shows friendly message when receipt download returns 404 RECEIPT_NOT_FOUND blob through real apiClient', async () => {
+      await runRealDownloadFailureTest({
+        status: 404,
+        statusText: 'Not Found',
+        contentType: 'application/json',
+        body: {
+          status: 404,
+          error: 'RECEIPT_NOT_FOUND',
+          message: 'Payment receipt is not available',
+        },
+        expectedMessage: 'No receipt is available for this payment yet.',
+        absentPattern: /Payment receipt is not available/i,
+      });
+    });
+
+    it('shows generic message when receipt download returns 500 non-JSON blob through real apiClient', async () => {
+      await runRealDownloadFailureTest({
+        status: 500,
+        statusText: 'Internal Server Error',
+        contentType: 'text/html',
+        body: '<html>500 Internal Server Error</html>',
+        expectedMessage: 'Failed to download receipt. Please try again.',
+        absentPattern: /Internal Server Error/i,
+      });
     });
 
     it('closes receipt modal when Close is clicked', async () => {

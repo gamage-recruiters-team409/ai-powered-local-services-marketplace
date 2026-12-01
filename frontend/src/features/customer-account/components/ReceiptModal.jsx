@@ -126,6 +126,7 @@ function ReceiptModalContent({ paymentId, onClose }) {
   const handleDownload = useCallback(async () => {
     if (!paymentId || downloading) return;
     setDownloading(true);
+    setError(null);
     try {
       const blob = await downloadReceipt(paymentId);
       const url = window.URL.createObjectURL(blob);
@@ -138,20 +139,14 @@ function ReceiptModalContent({ paymentId, onClose }) {
       document.body.removeChild(a);
       window.URL.revokeObjectURL(url);
     } catch (err) {
-      let message = 'Failed to download receipt.';
-      if (err.response?.data instanceof Blob) {
-        try {
-          const text = await err.response.data.text();
-          const json = JSON.parse(text);
-          if (json.error || json.message) {
-            message = json.error || json.message;
-          }
-        } catch {
-          // keep generic message
-        }
-      } else if (err.response?.data?.error) {
-        message = err.response.data.error;
+      const errorCode = err?.code;
+      let message = 'Failed to download receipt. Please try again.';
+      if (errorCode === 'PRICE_SNAPSHOT_MISSING') {
+        message = "The PDF for this receipt isn't available yet.";
+      } else if (errorCode === 'PAYMENT_NOT_FOUND' || errorCode === 'RECEIPT_NOT_FOUND') {
+        message = 'No receipt is available for this payment yet.';
       }
+
       setError(message);
     } finally {
       setDownloading(false);

@@ -39,13 +39,41 @@ export async function getReceipt(paymentId) {
  */
 export async function downloadReceipt(paymentId) {
   if (!paymentId) throw new Error('paymentId is required');
-  const response = await apiClient.get(`/payments/${encodeURIComponent(paymentId)}/receipt/download`, {
-    headers: {
-      Accept: 'application/pdf',
-    },
-    responseType: 'blob',
-  });
-  return response.data;
+  try {
+    const response = await apiClient.get(`/payments/${encodeURIComponent(paymentId)}/receipt/download`, {
+      headers: {
+        Accept: 'application/pdf',
+      },
+      responseType: 'blob',
+    });
+    return response.data;
+  } catch (error) {
+    // apiClient's response interceptor passes AxiosError through normalizeError(),
+    // which puts the raw AxiosError on error.originalError (not error.response).
+    const rawResponse = error?.originalError?.response ?? error?.response;
+    const data = rawResponse?.data;
+    const status = error?.status ?? rawResponse?.status ?? null;
+    let code = error?.code || 'HTTP_ERROR';
+
+    if (data && typeof data.text === 'function') {
+      try {
+        const text = await data.text();
+        const json = JSON.parse(text);
+        if (json && typeof json === 'object') {
+          code = json.code || json.error || code;
+        }
+      } catch {
+        // Non-JSON blob; preserve fallback status and code
+      }
+    } else if (data && typeof data === 'object') {
+      code = data.code || data.error || code;
+    }
+
+    const normalized = new Error('Failed to download receipt');
+    normalized.status = status;
+    normalized.code = code;
+    throw normalized;
+  }
 }
 
 /**
