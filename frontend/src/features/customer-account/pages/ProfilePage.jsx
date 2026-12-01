@@ -325,7 +325,6 @@ export function ProfilePage() {
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
                 onBlur={handleNameBlur}
-                maxLength={100}
                 disabled={saving}
               />
               {nameError && <span className={styles.inputError}>{nameError}</span>}

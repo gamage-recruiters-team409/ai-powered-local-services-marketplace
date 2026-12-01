@@ -9,6 +9,7 @@ export function Pagination({
   onPageChange,
   start: propStart,
   end: propEnd,
+  disabled = false,
 }) {
   if (totalElements === 0) return null;
 
@@ -31,7 +32,7 @@ export function Pagination({
         <button
           type="button"
           className={styles.paginationBtn}
-          disabled={currentPage === 0}
+          disabled={disabled || currentPage === 0}
           onClick={() => onPageChange(currentPage - 1)}
           aria-label="Previous page"
         >
@@ -43,6 +44,7 @@ export function Pagination({
             key={num}
             type="button"
             className={`${styles.paginationBtn} ${num === currentPage ? styles.paginationBtnActive : ''}`}
+            disabled={disabled}
             onClick={() => onPageChange(num)}
             aria-current={num === currentPage ? 'page' : undefined}
           >
@@ -53,7 +55,7 @@ export function Pagination({
         <button
           type="button"
           className={styles.paginationBtn}
-          disabled={currentPage >= totalPages - 1}
+          disabled={disabled || currentPage >= totalPages - 1}
           onClick={() => onPageChange(currentPage + 1)}
           aria-label="Next page"
         >
