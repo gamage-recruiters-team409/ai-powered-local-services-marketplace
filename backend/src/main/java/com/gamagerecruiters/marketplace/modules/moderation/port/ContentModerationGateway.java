@@ -1,0 +1,128 @@
+package com.gamagerecruiters.marketplace.modules.moderation.port;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+
+import com.gamagerecruiters.marketplace.modules.listing.dto.ListingModerationRequest;
+import com.gamagerecruiters.marketplace.modules.listing.dto.ListingResponse;
+import com.gamagerecruiters.marketplace.modules.listing.dto.ModerationDecision;
+import com.gamagerecruiters.marketplace.modules.listing.service.ListingService;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.ModerationMessageResponse;
+import com.gamagerecruiters.marketplace.modules.messaging.service.MessageService;
+import com.gamagerecruiters.marketplace.modules.moderation.domain.ContentType;
+import com.gamagerecruiters.marketplace.modules.moderation.dto.ContentExcerpt;
+import com.gamagerecruiters.marketplace.modules.review.domain.RemovalReason;
+import com.gamagerecruiters.marketplace.modules.review.dto.ModerationReviewDetailResponse;
+import com.gamagerecruiters.marketplace.modules.review.dto.ModerationReviewResponse;
+import com.gamagerecruiters.marketplace.modules.review.dto.RemoveReviewRequest;
+import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewModerationService;
+
+/**
+ * The single seam between the moderation module and the content-owning modules (WP06 messaging, WP08 reviews,
+ * WP03 listings). It only ever calls their <b>public service facades</b> — never their repositories — so each module
+ * keeps ownership of its own rules (WP09 boundary, SRS 13.x). Three jobs:
+ *
+ * <ul>
+ *   <li>{@link #fetchExcerpt} — read-only content for the queue / detail and for AI scoring. Best-effort: if the owning
+ *       module is unavailable, the content is gone, or the caller lacks rights to read it (e.g. a reporter cannot read
+ *       a moderation-only message view), it returns {@link ContentExcerpt#unavailable} rather than failing the flow.</li>
+ *   <li>{@link #hide} — apply a HIDE decision through the owning module; throws
+ *       {@link ContentModerationUnavailableException} if the type has no wired action or the call fails, so the case is
+ *       not marked HIDDEN on a failed take-down.</li>
+ *   <li>{@link #onReject} — optional side-effect when a report is dismissed (clears a WP06 message flag).</li>
+ * </ul>
+ */
+@Component
+public class ContentModerationGateway {
+
+    private static final Logger log = LoggerFactory.getLogger(ContentModerationGateway.class);
+
+    private final MessageService messageService;
+    private final ReviewModerationService reviewModerationService;
+    private final ListingService listingService;
+
+    public ContentModerationGateway(MessageService messageService, ReviewModerationService reviewModerationService,
+                                    ListingService listingService) {
+        this.messageService = messageService;
+        this.reviewModerationService = reviewModerationService;
+        this.listingService = listingService;
+    }
+
+    /** Read-only excerpt for display and scoring. Never throws; returns {@code unavailable} on any failure. */
+    public ContentExcerpt fetchExcerpt(ContentType contentType, String contentRef) {
+        try {
+            return switch (contentType) {
+                case MESSAGE -> {
+                    ModerationMessageResponse m = messageService.getMessageForModeration(contentRef);
+                    yield new ContentExcerpt(true, contentType.name(), m.body(), m.senderId(),
+                            m.status() == null ? null : m.status().name());
+                }
+                case REVIEW -> {
+                    ModerationReviewDetailResponse d = reviewModerationService.getDetail(contentRef);
+                    ModerationReviewResponse r = d.review();
+                    yield new ContentExcerpt(true, contentType.name(), r.comment(), r.customerId(),
+                            r.status() == null ? null : r.status().name());
+                }
+                case LISTING -> {
+                    ListingResponse l = listingService.getListingForModeration(contentRef);
+                    String text = l.title() == null ? "" : l.title();
+                    if (l.description() != null && !l.description().isBlank()) {
+                        text = text.isBlank() ? l.description() : text + "\n\n" + l.description();
+                    }
+                    yield new ContentExcerpt(true, contentType.name(), text, l.providerId(),
+                            l.status() == null ? null : l.status().name());
+                }
+                case PROVIDER_PROFILE, COMMENT -> ContentExcerpt.unavailable(contentType.name());
+            };
+        } catch (RuntimeException ex) {
+            log.info("event=MODERATION_EXCERPT_UNAVAILABLE contentType={} cause={}", contentType,
+                    ex.getClass().getSimpleName());
+            return ContentExcerpt.unavailable(contentType.name());
+        }
+    }
+
+    /**
+     * Applies a take-down via the owning module. The moderator's id and note are passed through. On unsupported type or
+     * any owning-module failure, throws {@link ContentModerationUnavailableException} so the case stays un-hidden.
+     */
+    public void hide(ContentType contentType, String contentRef, String moderatorId, String reason, String note) {
+        String effectiveReason = reason != null && !reason.isBlank() ? reason : note;
+        try {
+            switch (contentType) {
+                case MESSAGE -> messageService.hideMessage(contentRef, moderatorId, effectiveReason);
+                case REVIEW -> {
+                    // WP08 remove is a conditional update on the review's current moderationRevision, which we read now.
+                    ModerationReviewDetailResponse detail = reviewModerationService.getDetail(contentRef);
+                    long revision = detail.review().moderationRevision();
+                    reviewModerationService.remove(moderatorId, contentRef,
+                            new RemoveReviewRequest(RemovalReason.OTHER, note, revision));
+                }
+                case LISTING -> listingService.moderateListing(moderatorId, contentRef,
+                        new ListingModerationRequest(ModerationDecision.REJECT, effectiveReason));
+                case PROVIDER_PROFILE, COMMENT -> throw new ContentModerationUnavailableException(
+                        "No take-down action is wired for " + contentType + " content yet");
+            }
+        } catch (ContentModerationUnavailableException e) {
+            throw e;
+        } catch (RuntimeException ex) {
+            log.warn("event=MODERATION_HIDE_DELEGATION_FAILED contentType={} cause={} msg={}", contentType,
+                    ex.getClass().getSimpleName(), ex.getMessage());
+            throw new ContentModerationUnavailableException(
+                    "The owning module could not take down this " + contentType + " content: " + ex.getMessage());
+        }
+    }
+
+    /** Optional side-effect when a report is dismissed. Best-effort — a failure here never fails the decision. */
+    public void onReject(ContentType contentType, String contentRef) {
+        if (contentType != ContentType.MESSAGE) {
+            return;
+        }
+        try {
+            messageService.clearFlag(contentRef);
+        } catch (RuntimeException ex) {
+            log.info("event=MODERATION_CLEAR_FLAG_SKIPPED contentRef={} cause={}", contentRef,
+                    ex.getClass().getSimpleName());
+        }
+    }
+}

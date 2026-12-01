@@ -1,0 +1,154 @@
+package com.gamagerecruiters.marketplace.modules.moderation.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Optional;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.data.mongodb.core.MongoTemplate;
+
+import com.gamagerecruiters.marketplace.common.exception.ResourceConflictException;
+import com.gamagerecruiters.marketplace.modules.moderation.ai.AiAssessment;
+import com.gamagerecruiters.marketplace.modules.moderation.ai.AiModerationScorer;
+import com.gamagerecruiters.marketplace.modules.moderation.ai.ModerationThresholds;
+import com.gamagerecruiters.marketplace.modules.moderation.domain.AiSignals;
+import com.gamagerecruiters.marketplace.modules.moderation.domain.CaseStatus;
+import com.gamagerecruiters.marketplace.modules.moderation.domain.ContentType;
+import com.gamagerecruiters.marketplace.modules.moderation.domain.ModerationActionType;
+import com.gamagerecruiters.marketplace.modules.moderation.domain.ModerationCase;
+import com.gamagerecruiters.marketplace.modules.moderation.dto.ContentExcerpt;
+import com.gamagerecruiters.marketplace.modules.moderation.dto.CreateReportRequest;
+import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationCaseDetailResponse;
+import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationDecisionRequest;
+import com.gamagerecruiters.marketplace.modules.moderation.port.ContentModerationGateway;
+import com.gamagerecruiters.marketplace.modules.moderation.port.ContentModerationUnavailableException;
+import com.gamagerecruiters.marketplace.modules.moderation.repository.ModerationCaseRepository;
+
+class ModerationServiceTest {
+
+    private final ModerationCaseRepository repository = mock(ModerationCaseRepository.class);
+    private final MongoTemplate mongoTemplate = mock(MongoTemplate.class);
+    private final ContentModerationGateway gateway = mock(ContentModerationGateway.class);
+    private final AiModerationScorer scorer = mock(AiModerationScorer.class);
+    private final Clock clock = Clock.fixed(Instant.parse("2026-12-01T10:00:00Z"), ZoneOffset.UTC);
+
+    private final ModerationService service =
+            new ModerationService(repository, mongoTemplate, gateway, scorer, clock);
+
+    private ModerationCase pendingCase() {
+        return ModerationCase.open(ContentType.MESSAGE, "msg-1", "author-1", "reporter-1",
+                com.gamagerecruiters.marketplace.modules.moderation.domain.FlagSource.USER_REPORT,
+                "SPAM", "note", clock.instant());
+    }
+
+    @Test
+    void reportCreatesPendingCaseAndAttachesAiScore() {
+        when(repository.findByContentTypeAndContentRefAndReporterIdAndStatus(any(), any(), any(), any()))
+                .thenReturn(Optional.empty());
+        when(gateway.fetchExcerpt(ContentType.MESSAGE, "msg-1"))
+                .thenReturn(new ContentExcerpt(true, "MESSAGE", "call me 0771234567", "author-1", "VISIBLE"));
+        when(scorer.score(anyString(), eq(ContentType.MESSAGE)))
+                .thenReturn(AiAssessment.of(0.9, new AiSignals("CONTACT_SHARING", 0.9, true, List.of("PHONE"))));
+        when(scorer.thresholds()).thenReturn(new ModerationThresholds(0.6, 0.85));
+        when(repository.insert((ModerationCase) any())).thenAnswer(inv -> inv.getArgument(0));
+        when(repository.countByTargetIdAndStatus(any(), any())).thenReturn(0L);
+
+        CreateReportRequest request = new CreateReportRequest(ContentType.MESSAGE, "msg-1", "SPAM", "note");
+        ModerationCaseDetailResponse detail = service.report("reporter-1", request);
+
+        assertThat(detail.status()).isEqualTo(CaseStatus.PENDING);
+        assertThat(detail.aiAssistance().available()).isTrue();
+        assertThat(detail.aiAssistance().score()).isEqualTo(0.9);
+        assertThat(detail.aiAssistance().highRisk()).isTrue();
+        verify(repository).insert((ModerationCase) any());
+    }
+
+    @Test
+    void reportIsDeduplicatedPerContentAndReporter() {
+        when(repository.findByContentTypeAndContentRefAndReporterIdAndStatus(
+                ContentType.MESSAGE, "msg-1", "reporter-1", CaseStatus.PENDING))
+                .thenReturn(Optional.of(pendingCase()));
+
+        CreateReportRequest request = new CreateReportRequest(ContentType.MESSAGE, "msg-1", "SPAM", null);
+        assertThatThrownBy(() -> service.report("reporter-1", request))
+                .isInstanceOf(ResourceConflictException.class)
+                .hasMessageContaining("already have an open report");
+        verify(repository, never()).insert((ModerationCase) any());
+    }
+
+    @Test
+    void hideDelegatesToOwningModuleThenMarksHidden() {
+        ModerationCase c = pendingCase();
+        when(repository.findById("case-1")).thenReturn(Optional.of(c));
+        when(repository.save(any(ModerationCase.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(gateway.fetchExcerpt(any(), any()))
+                .thenReturn(new ContentExcerpt(true, "MESSAGE", "x", "author-1", "HIDDEN"));
+        when(scorer.thresholds()).thenReturn(new ModerationThresholds(0.6, 0.85));
+        when(repository.countByTargetIdAndStatus(any(), any())).thenReturn(1L);
+
+        ModerationDecisionRequest req = new ModerationDecisionRequest(ModerationActionType.HIDE, "SPAM", "Taken down");
+        ModerationCaseDetailResponse detail = service.decide("mod-1", "case-1", req);
+
+        verify(gateway).hide(ContentType.MESSAGE, "msg-1", "mod-1", "SPAM", "Taken down");
+        verify(repository).save(any(ModerationCase.class));
+        assertThat(detail.status()).isEqualTo(CaseStatus.HIDDEN);
+        assertThat(c.getStatus()).isEqualTo(CaseStatus.HIDDEN);
+    }
+
+    @Test
+    void hideFailureDoesNotMarkHidden() {
+        ModerationCase c = pendingCase();
+        when(repository.findById("case-1")).thenReturn(Optional.of(c));
+        org.mockito.Mockito.doThrow(new ContentModerationUnavailableException("owning module down"))
+                .when(gateway).hide(any(), any(), any(), any(), any());
+
+        ModerationDecisionRequest req = new ModerationDecisionRequest(ModerationActionType.HIDE, null, "Taken down");
+        assertThatThrownBy(() -> service.decide("mod-1", "case-1", req))
+                .isInstanceOf(ContentModerationUnavailableException.class);
+
+        verify(repository, never()).save(any());
+        assertThat(c.getStatus()).isEqualTo(CaseStatus.PENDING);
+    }
+
+    @Test
+    void rejectMarksRejectedAndTriggersClearFlag() {
+        ModerationCase c = pendingCase();
+        when(repository.findById("case-1")).thenReturn(Optional.of(c));
+        when(repository.save(any(ModerationCase.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(gateway.fetchExcerpt(any(), any()))
+                .thenReturn(new ContentExcerpt(true, "MESSAGE", "x", "author-1", "VISIBLE"));
+        when(scorer.thresholds()).thenReturn(new ModerationThresholds(0.6, 0.85));
+        when(repository.countByTargetIdAndStatus(any(), any())).thenReturn(0L);
+
+        ModerationDecisionRequest req = new ModerationDecisionRequest(ModerationActionType.REJECT, null, "Not upheld");
+        ModerationCaseDetailResponse detail = service.decide("mod-1", "case-1", req);
+
+        assertThat(detail.status()).isEqualTo(CaseStatus.REJECTED);
+        verify(gateway).onReject(ContentType.MESSAGE, "msg-1");
+        verify(gateway, never()).hide(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void decidingAnAlreadyDecidedCaseConflicts() {
+        ModerationCase c = pendingCase();
+        c.decide(CaseStatus.HIDDEN, "mod-0", clock.instant(), "already");
+        when(repository.findById("case-1")).thenReturn(Optional.of(c));
+
+        ModerationDecisionRequest req = new ModerationDecisionRequest(ModerationActionType.REJECT, null, "late");
+        assertThatThrownBy(() -> service.decide("mod-1", "case-1", req))
+                .isInstanceOf(ResourceConflictException.class)
+                .hasMessageContaining("already been decided");
+    }
+}
