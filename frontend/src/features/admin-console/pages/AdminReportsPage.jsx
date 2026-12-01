@@ -55,9 +55,9 @@ export default function AdminReportsPage() {
   const page = parseInt(params.get('page') || '0', 10)
   const size = 20
 
+  const [reloadKey, setReloadKey] = useState(0)
   const activeSelectionKey = JSON.stringify({ type, from, to, region, aggregation, page, size, reloadKey })
   const [result, setResult] = useState({ data: null, error: null, selectionKey: null })
-  const [reloadKey, setReloadKey] = useState(0)
   const [csvError, setCsvError] = useState(null)
   const [pdfNotice, setPdfNotice] = useState(null)
   const [exportingCsv, setExportingCsv] = useState(false)
