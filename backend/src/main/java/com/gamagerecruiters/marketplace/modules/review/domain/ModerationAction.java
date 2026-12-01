@@ -11,5 +11,9 @@ public enum ModerationAction {
     /** A moderator removed the review. */
     REMOVED,
     /** A moderator restored a removed review (REMOVED -> PUBLISHED). */
-    RESTORED
+    RESTORED,
+    /** A moderator hid the provider's reply (the review itself is unchanged). */
+    REPLY_HIDDEN,
+    /** A moderator showed a hidden provider reply again. */
+    REPLY_RESTORED
 }

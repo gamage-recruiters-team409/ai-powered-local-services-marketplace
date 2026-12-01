@@ -44,6 +44,8 @@ const ACTION_LABELS = {
   REPORTS_DISMISSED: 'Reports dismissed, review kept',
   REMOVED: 'Removed by a moderator',
   RESTORED: 'Restored by a moderator',
+  REPLY_HIDDEN: "Provider's reply hidden by a moderator",
+  REPLY_RESTORED: "Provider's reply shown again by a moderator",
 }
 
 export const flagLabel = (flag) => FLAG_LABELS[flag] ?? flag

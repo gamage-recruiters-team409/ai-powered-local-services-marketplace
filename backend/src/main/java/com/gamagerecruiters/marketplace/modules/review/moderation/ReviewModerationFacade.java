@@ -1,6 +1,7 @@
 package com.gamagerecruiters.marketplace.modules.review.moderation;
 
 import com.gamagerecruiters.marketplace.modules.review.domain.RemovalReason;
+import com.gamagerecruiters.marketplace.modules.review.dto.ModerationReplyResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ModerationReviewDetailResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ModerationReviewResponse;
 
@@ -45,4 +46,37 @@ public interface ReviewModerationFacade {
      *         409 REVIEW_UPDATE_CONFLICT (decided meanwhile) or REVIEW_NOT_REMOVED
      */
     ModerationReviewResponse restoreReview(String moderatorId, String reviewId, String note, Long revision);
+
+    // ------------------------------------------------------------------ provider replies ("comments")
+    // A review has at most one provider reply, so the reply is identified by its review id (commentId = reviewId).
+    // Hiding a reply does not change the review, its status or the ratings; it uses the same moderationRevision.
+    // No notification is sent for reply decisions.
+
+    /**
+     * The provider's reply with its review context and {@code moderationRevision}.
+     * 404 REVIEW_NOT_FOUND for an unknown id, 404 REPLY_NOT_FOUND when the review has no reply.
+     */
+    ModerationReplyResponse getReplyForModeration(String reviewId);
+
+    /**
+     * Hides the provider's reply: customers and public pages no longer see it and the provider cannot change it.
+     * The text is kept for the moderation history.
+     *
+     * @param note     optional internal note (max 500 characters)
+     * @param revision the {@code moderationRevision} the moderator saw; required (400 MODERATION_REVISION_REQUIRED)
+     * @throws com.gamagerecruiters.marketplace.common.exception.ResourceConflictException
+     *         409 REVIEW_UPDATE_CONFLICT (changed meanwhile) or REPLY_ALREADY_HIDDEN
+     */
+    ModerationReplyResponse hideReply(String moderatorId, String reviewId, RemovalReason reasonCode, String note,
+                                      Long revision);
+
+    /**
+     * Shows a hidden reply again.
+     *
+     * @param note     optional internal note (max 500 characters)
+     * @param revision the {@code moderationRevision} the moderator saw; required (400 MODERATION_REVISION_REQUIRED)
+     * @throws com.gamagerecruiters.marketplace.common.exception.ResourceConflictException
+     *         409 REVIEW_UPDATE_CONFLICT (changed meanwhile) or REPLY_NOT_HIDDEN
+     */
+    ModerationReplyResponse restoreReply(String moderatorId, String reviewId, String note, Long revision);
 }

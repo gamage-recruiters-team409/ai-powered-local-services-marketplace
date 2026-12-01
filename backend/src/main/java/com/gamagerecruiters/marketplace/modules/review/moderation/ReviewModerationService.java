@@ -3,6 +3,7 @@ package com.gamagerecruiters.marketplace.modules.review.moderation;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -24,12 +25,14 @@ import com.gamagerecruiters.marketplace.common.exception.ResourceNotFoundExcepti
 import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
 import com.gamagerecruiters.marketplace.modules.review.domain.ModerationAction;
 import com.gamagerecruiters.marketplace.modules.review.domain.ModerationEntry;
+import com.gamagerecruiters.marketplace.modules.review.domain.ProviderReply;
 import com.gamagerecruiters.marketplace.modules.review.domain.RemovalReason;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReportStatus;
 import com.gamagerecruiters.marketplace.modules.review.domain.Review;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReviewReport;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReviewStatus;
 import com.gamagerecruiters.marketplace.modules.review.dto.ModerationPageResponse;
+import com.gamagerecruiters.marketplace.modules.review.dto.ModerationReplyResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ModerationReviewDetailResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ModerationReviewResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.PublishReviewRequest;
@@ -61,6 +64,8 @@ import com.gamagerecruiters.marketplace.modules.review.service.ReviewTransaction
  *       review's moderation history (BR-014), closes the open reports in the same transaction, and recalculates
  *       the stored ratings (FR-REV-004). Providers can never delete reviews (BR-012).</li>
  *   <li>Restore: a moderator can put a removed review back (REMOVED -> PUBLISHED), with the same revision rule.</li>
+ *   <li>Provider replies: a moderator can hide a provider's reply and show it again (same revision rule). The
+ *       review, its status and the ratings do not change; the decision is recorded in the review's history.</li>
  *   <li>Other modules (WP09 Admin Console) use the same rules through {@link ReviewModerationFacade}.</li>
  * </ul>
  */
@@ -265,6 +270,84 @@ public class ReviewModerationService implements ReviewModerationFacade {
     @Override
     public ModerationReviewResponse restoreReview(String moderatorId, String reviewId, String note, Long revision) {
         return restore(moderatorId, reviewId, new RestoreReviewRequest(requireNoteLength(note), revision));
+    }
+
+    @Override
+    public ModerationReplyResponse getReplyForModeration(String reviewId) {
+        Review review = findReview(reviewId);
+        requireReply(review);
+        return toReplyModerationResponse(review);
+    }
+
+    @Override
+    public ModerationReplyResponse hideReply(String moderatorId, String reviewId, RemovalReason reasonCode,
+                                             String note, Long revision) {
+        if (reasonCode == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Please choose a reason");
+        }
+        return decideReply(moderatorId, reviewId, true, reasonCode, requireNoteLength(note), revision);
+    }
+
+    @Override
+    public ModerationReplyResponse restoreReply(String moderatorId, String reviewId, String note, Long revision) {
+        return decideReply(moderatorId, reviewId, false, null, requireNoteLength(note), revision);
+    }
+
+    private ModerationReplyResponse decideReply(String moderatorId, String reviewId, boolean hide,
+                                                RemovalReason reasonCode, String note, Long revision) {
+        long expectedRevision = requireRevision(revision);
+        Review review = findReview(reviewId);
+        ProviderReply reply = requireReply(review);
+        if (hide && reply.isHidden()) {
+            throw new ResourceConflictException("REPLY_ALREADY_HIDDEN", "This reply has already been hidden");
+        }
+        if (!hide && !reply.isHidden()) {
+            throw new ResourceConflictException("REPLY_NOT_HIDDEN", "Only a hidden reply can be restored");
+        }
+        if (review.getModerationRevision() != expectedRevision) {
+            throw staleRevision();
+        }
+
+        Instant now = clock.instant();
+        ModerationAction action = hide ? ModerationAction.REPLY_HIDDEN : ModerationAction.REPLY_RESTORED;
+        // The review's status does not change: from and to are the current status
+        ModerationEntry entry = ModerationEntry.of(action, review.getStatus(), review.getStatus(), moderatorId, now);
+        entry.setReasonCode(reasonCode);
+        entry.setNote(trimToNull(note));
+
+        Review decided = reviewUpdates.applyReplyModeration(reviewId, expectedRevision, hide, reasonCode, moderatorId,
+                        entry, now)
+                .orElseThrow(ReviewModerationService::staleRevision);
+        log.info("event=REVIEW_REPLY_MODERATED reviewId={} action={} moderatorId={}", reviewId, action, moderatorId);
+        return toReplyModerationResponse(decided);
+    }
+
+    private static ProviderReply requireReply(Review review) {
+        ProviderReply reply = review.getProviderReply();
+        if (reply == null) {
+            throw new ResourceNotFoundException("REPLY_NOT_FOUND", "This review has no provider reply");
+        }
+        return reply;
+    }
+
+    private ModerationReplyResponse toReplyModerationResponse(Review review) {
+        Map<String, String> names = people.namesOf(Arrays.asList(review.getProviderId(), review.getCustomerId()));
+        ProviderReply reply = review.getProviderReply();
+        return new ModerationReplyResponse(
+                review.getId(),
+                review.getProviderId(),
+                names.get(review.getProviderId()),
+                review.getCustomerId(),
+                names.get(review.getCustomerId()),
+                review.getStatus(),
+                review.getComment(),
+                reply.getText(),
+                reply.getRepliedAt(),
+                reply.isHidden(),
+                reply.getHiddenAt(),
+                reply.getHiddenBy(),
+                reply.getHiddenReason(),
+                review.getModerationRevision());
     }
 
     private static String requireNoteLength(String note) {

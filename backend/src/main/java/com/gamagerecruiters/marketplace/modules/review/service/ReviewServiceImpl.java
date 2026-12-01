@@ -234,6 +234,9 @@ public class ReviewServiceImpl implements ReviewService {
         if (review.getStatus() != ReviewStatus.PUBLISHED) {
             throw new ResourceConflictException("REVIEW_NOT_PUBLISHED", "You can only reply to a published review");
         }
+        if (review.getProviderReply() != null && review.getProviderReply().isHidden()) {
+            throw replyHidden();
+        }
 
         Instant now = clock.instant();
         ProviderReply reply = new ProviderReply();
@@ -242,7 +245,7 @@ public class ReviewServiceImpl implements ReviewService {
 
         // Writes only the reply fields, and only while the review is still PUBLISHED
         Review replied = reviewUpdates.applyProviderReply(reviewId, providerId, reply, now)
-                .orElseThrow(ReviewServiceImpl::concurrentUpdateConflict);
+                .orElseThrow(() -> replyRejectedByConcurrentChange(reviewId));
         notifier.replyPosted(replied);
         return ReviewMapper.toResponse(replied);
     }
@@ -309,6 +312,20 @@ public class ReviewServiceImpl implements ReviewService {
                     "This review cannot be edited because the provider has already replied");
         }
         return concurrentUpdateConflict();
+    }
+
+    /** The atomic reply matched nothing: a moderator may have hidden the reply meanwhile. */
+    private ResourceConflictException replyRejectedByConcurrentChange(String reviewId) {
+        Optional<Review> latest = reviewRepository.findById(reviewId);
+        if (latest.isPresent() && latest.get().getProviderReply() != null && latest.get().getProviderReply().isHidden()) {
+            return replyHidden();
+        }
+        return concurrentUpdateConflict();
+    }
+
+    private static ResourceConflictException replyHidden() {
+        return new ResourceConflictException("REPLY_HIDDEN",
+                "Your reply was hidden by a moderator, so it cannot be changed");
     }
 
     private static ResourceConflictException concurrentUpdateConflict() {

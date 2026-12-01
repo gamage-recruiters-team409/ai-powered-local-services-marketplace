@@ -57,6 +57,8 @@ import com.gamagerecruiters.marketplace.modules.review.domain.ReviewRatingStats;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReviewReport;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReviewStatus;
 import com.gamagerecruiters.marketplace.modules.review.dto.ModerationPageResponse;
+import com.gamagerecruiters.marketplace.modules.review.dto.ModerationReplyResponse;
+import com.gamagerecruiters.marketplace.modules.review.dto.ProviderReplyRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.PublishReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.RatingAggregate;
 import com.gamagerecruiters.marketplace.modules.review.dto.ModerationReviewDetailResponse;
@@ -747,5 +749,117 @@ class ReviewModerationIntegrationTest {
         long stale = rev(held.getId()) - 1;
         assertThrows(ApiException.class, () -> moderationFacade.hideReview(MODERATOR, held.getId(), RemovalReason.SPAM, null, stale));
         verify(reviewNotifier, never()).removed(org.mockito.ArgumentMatchers.any());
+    }
+
+    // ------------------------------------------------------------------ WP09 facade: provider replies ("comments")
+
+    private Review replied(String bookingId, String customerId) {
+        Review review = save(bookingId, customerId, 2, ReviewStatus.PUBLISHED);
+        reviewService.replyToReview(PROVIDER, review.getId(), new ProviderReplyRequest("Rude reply " + bookingId));
+        return stored(review.getId());
+    }
+
+    @Test
+    @DisplayName("Reply read: text, review context and the revision; 404 REPLY_NOT_FOUND without a reply")
+    void facadeReadsReplyForModeration() {
+        Review review = replied("b1", CUSTOMER);
+
+        ModerationReplyResponse reply = moderationFacade.getReplyForModeration(review.getId());
+
+        assertEquals(review.getId(), reply.reviewId());
+        assertEquals("Rude reply b1", reply.text());
+        assertEquals(PROVIDER, reply.providerId());
+        assertEquals(CUSTOMER, reply.customerId());
+        assertEquals("Comment b1", reply.reviewComment());
+        assertEquals(false, reply.hidden());
+        assertEquals(rev(review.getId()), reply.moderationRevision());
+
+        Review noReply = save("b2", "cust-2", 4, ReviewStatus.PUBLISHED);
+        assertCode(assertThrows(ApiException.class, () -> moderationFacade.getReplyForModeration(noReply.getId())),
+                "REPLY_NOT_FOUND");
+        assertCode(assertThrows(ApiException.class, () -> moderationFacade.getReplyForModeration("missing")),
+                "REVIEW_NOT_FOUND");
+    }
+
+    @Test
+    @DisplayName("Hide reply: not shown to customers, public pages or the provider list; review, status and ratings unchanged; restore shows it again")
+    void facadeHideAndRestoreReply() {
+        Review review = replied("b1", CUSTOMER);
+        ratingStats.recompute(PROVIDER, LISTING);
+        RatingAggregate before = ratingFacade.getProviderRating(PROVIDER);
+        clearInvocations(reviewNotifier);
+
+        ModerationReplyResponse hidden = moderationFacade.hideReply(MODERATOR, review.getId(), RemovalReason.OFFENSIVE,
+                "Insulting the customer", rev(review.getId()));
+
+        assertTrue(hidden.hidden());
+        assertEquals(RemovalReason.OFFENSIVE, hidden.hiddenReason());
+        assertEquals(MODERATOR, hidden.hiddenBy());
+        assertEquals(review.getModerationRevision() + 1, hidden.moderationRevision());
+        Review stored = stored(review.getId());
+        assertEquals(ReviewStatus.PUBLISHED, stored.getStatus());
+        assertEquals("Rude reply b1", stored.getProviderReply().getText());
+        assertNull(reviewService.getPublishedReviews(PROVIDER, 0, 10).content().get(0).providerReply());
+        assertNull(reviewService.getMyReviews(CUSTOMER, 0, 10).content().get(0).providerReply());
+        assertNull(reviewService.getProviderOwnReviews(PROVIDER, 0, 10).content().get(0).providerReply());
+        assertEquals(before, ratingFacade.getProviderRating(PROVIDER));
+        ModerationReviewDetailResponse detail = moderationFacade.getReviewForModeration(review.getId());
+        assertEquals(ModerationAction.REPLY_HIDDEN, detail.history().get(detail.history().size() - 1).action());
+
+        ModerationReplyResponse restored = moderationFacade.restoreReply(MODERATOR, review.getId(), "Appeal accepted",
+                hidden.moderationRevision());
+
+        assertEquals(false, restored.hidden());
+        assertNull(restored.hiddenReason());
+        assertNull(restored.hiddenBy());
+        assertEquals("Rude reply b1",
+                reviewService.getPublishedReviews(PROVIDER, 0, 10).content().get(0).providerReply().text());
+        List<ModerationAction> actions = stored(review.getId()).getModerationHistory().stream()
+                .map(e -> e.getAction()).toList();
+        assertEquals(List.of(ModerationAction.REPLY_HIDDEN, ModerationAction.REPLY_RESTORED), actions);
+        assertEquals("Appeal accepted", stored(review.getId()).getModerationHistory().get(1).getNote());
+        // Reply decisions send no notification and do not touch the review's status
+        verify(reviewNotifier, never()).removed(org.mockito.ArgumentMatchers.any());
+        verify(reviewNotifier, never()).restored(org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    @DisplayName("Reply rules: already hidden / not hidden -> 409; stale revision -> 409; revision, reason and note checked -> 400")
+    void replyModerationRules() {
+        Review review = replied("b1", CUSTOMER);
+        long seen = rev(review.getId());
+
+        assertCode(assertThrows(ApiException.class, () -> moderationFacade.restoreReply(MODERATOR, review.getId(),
+                null, seen)), "REPLY_NOT_HIDDEN");
+        assertCode(assertThrows(ApiException.class, () -> moderationFacade.hideReply(MODERATOR, review.getId(),
+                null, null, seen)), "VALIDATION_FAILED");
+        assertCode(assertThrows(ApiException.class, () -> moderationFacade.hideReply(MODERATOR, review.getId(),
+                RemovalReason.SPAM, "x".repeat(501), seen)), "VALIDATION_FAILED");
+        assertCode(assertThrows(ApiException.class, () -> moderationFacade.hideReply(MODERATOR, review.getId(),
+                RemovalReason.SPAM, null, null)), "MODERATION_REVISION_REQUIRED");
+
+        moderationFacade.hideReply(MODERATOR, review.getId(), RemovalReason.SPAM, null, seen);
+        assertCode(assertThrows(ApiException.class, () -> moderationFacade.hideReply("mod-2", review.getId(),
+                RemovalReason.SPAM, null, rev(review.getId()))), "REPLY_ALREADY_HIDDEN");
+        // A second moderator still has the revision from before the hide
+        assertCode(assertThrows(ApiException.class, () -> moderationFacade.restoreReply("mod-2", review.getId(),
+                null, seen)), "REVIEW_UPDATE_CONFLICT");
+        assertTrue(stored(review.getId()).getProviderReply().isHidden());
+
+        // A reply decision also makes an older review decision stale (same revision)
+        assertCode(assertThrows(ApiException.class, () -> moderationFacade.hideReview(MODERATOR, review.getId(),
+                RemovalReason.SPAM, null, seen)), "REVIEW_UPDATE_CONFLICT");
+    }
+
+    @Test
+    @DisplayName("A hidden reply cannot be changed by the provider (409 REPLY_HIDDEN)")
+    void providerCannotChangeHiddenReply() {
+        Review review = replied("b1", CUSTOMER);
+        moderationFacade.hideReply(MODERATOR, review.getId(), RemovalReason.OFFENSIVE, null, rev(review.getId()));
+
+        assertCode(assertThrows(ApiException.class, () -> reviewService.replyToReview(PROVIDER, review.getId(),
+                new ProviderReplyRequest("New text"))), "REPLY_HIDDEN");
+        assertEquals("Rude reply b1", stored(review.getId()).getProviderReply().getText());
+        assertTrue(stored(review.getId()).getProviderReply().isHidden());
     }
 }
