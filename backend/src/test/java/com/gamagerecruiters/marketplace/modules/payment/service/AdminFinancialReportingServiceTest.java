@@ -513,6 +513,282 @@ private static final Instant REPORT_FROM =
                 group.get("totalAmount"));
     }
 
+    private Document categorySummaryRow(
+            String categoryId, long count, String amount) {
+
+        return new Document("_id", categoryId)
+                .append("paymentCount", count)
+                .append("totalAmount",
+                        new Decimal128(new BigDecimal(amount)));
+    }
+
+    @Test
+    void shouldReturnOrderedCategoryGrossPaymentSummaries() {
+
+        mockGrossAggregationResults(List.of(
+                categorySummaryRow("category-002", 3L, "7500.75"),
+                categorySummaryRow(null, 1L, "1000.00"),
+                categorySummaryRow("category-001", 2L, "5000.0000")));
+
+        var result = service.getCategoryGrossPaymentSummaries(
+                REPORT_FROM, REPORT_TO);
+
+        assertEquals(3, result.size());
+
+        assertEquals("category-001", result.get(0).categoryId());
+        assertEquals(2L, result.get(0).count());
+        assertEquals(
+                new BigDecimal("5000.00"), result.get(0).volume());
+
+        assertEquals("category-002", result.get(1).categoryId());
+        assertEquals(3L, result.get(1).count());
+        assertEquals(
+                new BigDecimal("7500.75"), result.get(1).volume());
+
+        assertNull(result.get(2).categoryId());
+        assertEquals(1L, result.get(2).count());
+        assertEquals(
+                new BigDecimal("1000.00"), result.get(2).volume());
+
+        assertTrue(result.stream().allMatch(
+                summary -> "LKR".equals(summary.currency())));
+
+        assertEquals(6L, result.stream()
+                .mapToLong(summary -> summary.count())
+                .sum());
+
+        assertEquals(
+                new BigDecimal("13500.75"),
+                result.stream()
+                        .map(summary -> summary.volume())
+                        .reduce(BigDecimal.ZERO, BigDecimal::add));
+    }
+
+    @Test
+    void shouldReturnEmptyCategoryGrossPaymentSummaries() {
+
+        mockGrossAggregationResults(List.of());
+
+        assertTrue(service.getCategoryGrossPaymentSummaries(
+                REPORT_FROM, REPORT_TO).isEmpty());
+    }
+
+    @Test
+    void shouldPreserveMissingLegacyCategoryInAggregation() {
+
+        mockGrossAggregationResults(List.of(
+                new Document("paymentCount", 2L)
+                        .append("totalAmount",
+                                new Decimal128(
+                                        new BigDecimal("2000.00")))));
+
+        var result = service.getCategoryGrossPaymentSummaries(
+                REPORT_FROM, REPORT_TO);
+
+        assertEquals(1, result.size());
+        assertNull(result.get(0).categoryId());
+        assertEquals(2L, result.get(0).count());
+        assertEquals(
+                new BigDecimal("2000.00"), result.get(0).volume());
+    }
+
+    @Test
+    void shouldRejectInvalidCategoryReportingIntervals() {
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> service.getCategoryGrossPaymentSummaries(
+                        REPORT_FROM, REPORT_FROM));
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> service.getCategoryGrossPaymentSummaries(
+                        REPORT_TO, REPORT_FROM));
+
+        assertThrows(
+                NullPointerException.class,
+                () -> service.getCategoryGrossPaymentSummaries(
+                        null, REPORT_TO));
+
+        assertThrows(
+                NullPointerException.class,
+                () -> service.getCategoryGrossPaymentSummaries(
+                        REPORT_FROM, null));
+
+        verifyNoInteractions(mongoTemplate);
+    }
+
+    @Test
+    void shouldRejectInvalidHistoricalCategoryIds() {
+
+        for (Object categoryId : List.of("", " ", 123)) {
+
+            mockGrossAggregationResults(List.of(
+                    new Document("_id", categoryId)
+                            .append("paymentCount", 1L)
+                            .append("totalAmount",
+                                    new Decimal128(
+                                            new BigDecimal("1000.00")))));
+
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> service.getCategoryGrossPaymentSummaries(
+                            REPORT_FROM, REPORT_TO));
+        }
+    }
+
+    @Test
+    void shouldRejectDuplicateCategoryReportingGroups() {
+
+        mockGrossAggregationResults(List.of(
+                categorySummaryRow("category-001", 1L, "1000.00"),
+                categorySummaryRow("category-001", 2L, "2000.00")));
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> service.getCategoryGrossPaymentSummaries(
+                        REPORT_FROM, REPORT_TO));
+
+        mockGrossAggregationResults(List.of(
+                categorySummaryRow(null, 1L, "1000.00"),
+                categorySummaryRow(null, 2L, "2000.00")));
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> service.getCategoryGrossPaymentSummaries(
+                        REPORT_FROM, REPORT_TO));
+    }
+
+    @Test
+    void shouldRejectInvalidCategoryPaymentCounts() {
+
+        for (Object count : List.of(0L, -1L, "1", 1.5)) {
+
+            mockGrossAggregationResults(List.of(
+                    new Document("_id", "category-001")
+                            .append("paymentCount", count)
+                            .append("totalAmount",
+                                    new Decimal128(
+                                            new BigDecimal("1000.00")))));
+
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> service.getCategoryGrossPaymentSummaries(
+                            REPORT_FROM, REPORT_TO));
+        }
+    }
+
+    @Test
+    void shouldRejectInvalidCategoryGrossPaymentVolumes() {
+
+        for (String amount : List.of(
+                "0.00", "-100.00", "100.123")) {
+
+            mockGrossAggregationResults(List.of(
+                    categorySummaryRow("category-001", 1L, amount)));
+
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> service.getCategoryGrossPaymentSummaries(
+                            REPORT_FROM, REPORT_TO));
+        }
+
+        mockGrossAggregationResults(List.of(
+                new Document("_id", "category-001")
+                        .append("paymentCount", 1L)
+                        .append("totalAmount", "1000.00")));
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> service.getCategoryGrossPaymentSummaries(
+                        REPORT_FROM, REPORT_TO));
+    }
+
+    @Test
+    void shouldReturnImmutableCategoryGrossPaymentSummaries() {
+
+        mockGrossAggregationResults(List.of(
+                categorySummaryRow("category-001", 1L, "1000.00")));
+
+        var result = service.getCategoryGrossPaymentSummaries(
+                REPORT_FROM, REPORT_TO);
+
+        assertThrows(
+                UnsupportedOperationException.class,
+                () -> result.remove(0));
+    }
+
+    @Test
+    void shouldAggregateVerifiedLkrCapturesByHistoricalCategory() {
+
+        mockGrossAggregationResults(List.of());
+
+        service.getCategoryGrossPaymentSummaries(
+                REPORT_FROM, REPORT_TO);
+
+        ArgumentCaptor<Aggregation> captor =
+                ArgumentCaptor.forClass(Aggregation.class);
+
+        verify(mongoTemplate).aggregate(
+                captor.capture(),
+                eq(Payment.class),
+                eq(Document.class));
+
+        var pipeline = captor.getValue()
+                .toPipeline(Aggregation.DEFAULT_CONTEXT);
+
+        assertEquals(2, pipeline.size());
+
+        Document match = pipeline.get(0)
+                .get("$match", Document.class);
+
+        assertEquals("LKR", match.get("currency"));
+
+        assertEquals(
+                new Document("$gte", REPORT_FROM)
+                        .append("$lt", REPORT_TO),
+                match.get("paidAt"));
+
+        assertEquals(
+                new Document("$in", List.of(
+                        PaymentStatus.CAPTURED,
+                        PaymentStatus.RELEASED,
+                        PaymentStatus.REFUND_PENDING,
+                        PaymentStatus.PARTIALLY_REFUNDED,
+                        PaymentStatus.REFUNDED)),
+                match.get("status"));
+
+        Document group = pipeline.get(1)
+                .get("$group", Document.class);
+
+        assertEquals("$categoryId", group.get("_id"));
+
+        assertEquals(
+                new Document("$sum", 1),
+                group.get("paymentCount"));
+
+        assertEquals(
+                new Document("$sum", "$amount"),
+                group.get("totalAmount"));
+    }
+
+    @Test
+    void shouldPropagateCategoryReportingDatabaseFailure() {
+
+        when(mongoTemplate.aggregate(
+                any(Aggregation.class),
+                eq(Payment.class),
+                eq(Document.class)))
+                .thenThrow(
+                        new DataAccessResourceFailureException(
+                                "Database unavailable"));
+
+        assertThrows(
+                DataAccessResourceFailureException.class,
+                () -> service.getCategoryGrossPaymentSummaries(
+                        REPORT_FROM, REPORT_TO));
+    }
+
     private Document dailySummaryRow(
             String date, long count, String amount) {
 
@@ -812,6 +1088,423 @@ private static final Instant REPORT_FROM =
                         LocalDate.parse("2026-11-30"),
                         LocalDate.parse("2026-12-01"),
                         ZoneId.of("Asia/Colombo")));
+    }
+
+    private static final Instant PERFORMANCE_START =
+            Instant.parse("2026-11-01T00:00:00Z");
+
+    private static final Instant PERFORMANCE_END =
+            Instant.parse("2026-12-01T00:00:00Z");
+
+    private Document performanceRow(
+            String categoryId,
+            long capturedCount,
+            String grossVolume,
+            long refundedCount,
+            String refundVolume,
+            String commission) {
+
+        return new Document("_id", categoryId)
+                .append("capturedPaymentCount", capturedCount)
+                .append("grossVolume",
+                        new Decimal128(new BigDecimal(grossVolume)))
+                .append("refundedPaymentCount", refundedCount)
+                .append("refundVolume",
+                        new Decimal128(new BigDecimal(refundVolume)))
+                .append("capturedCommission",
+                        new Decimal128(new BigDecimal(commission)))
+                .append("invalidPaymentCount", 0L);
+    }
+
+    private void mockPerformanceResults(List<Document> documents) {
+
+        when(mongoTemplate.aggregate(
+                any(Aggregation.class),
+                eq(Payment.class),
+                eq(Document.class)))
+                .thenReturn(new AggregationResults<>(
+                        documents, new Document()));
+    }
+
+    @Test
+    void shouldReturnCategoryFinancialPerformance() {
+
+        mockPerformanceResults(List.of(
+                performanceRow(
+                        "category-b", 1L, "2000.00",
+                        0L, "0.00", "200.00"),
+                performanceRow(
+                        null, 1L, "500.00",
+                        0L, "0.00", "50.00"),
+                performanceRow(
+                        "category-a", 3L, "10000.00",
+                        2L, "3000.00", "1000.00")));
+
+        var result = service.getCategoryFinancialPerformanceSummaries(
+                PERFORMANCE_START, PERFORMANCE_END);
+
+        assertEquals(3, result.size());
+
+        var first = result.get(0);
+
+        assertEquals("category-a", first.categoryId());
+        assertEquals(3L, first.capturedPaymentCount());
+        assertEquals(new BigDecimal("10000.00"), first.grossVolume());
+        assertEquals(2L, first.refundedPaymentCount());
+        assertEquals(new BigDecimal("3000.00"), first.refundVolume());
+        assertEquals(new BigDecimal("7000.00"), first.netVolume());
+        assertEquals(new BigDecimal("1000.00"),
+                first.capturedCommission());
+        assertEquals("LKR", first.currency());
+
+        assertEquals("category-b", result.get(1).categoryId());
+        assertNull(result.get(2).categoryId());
+
+        assertThrows(
+                UnsupportedOperationException.class,
+                () -> result.remove(0));
+    }
+
+    @Test
+    void shouldReturnEmptyCategoryFinancialPerformance() {
+
+        mockPerformanceResults(List.of());
+
+        assertTrue(service.getCategoryFinancialPerformanceSummaries(
+                PERFORMANCE_START, PERFORMANCE_END).isEmpty());
+    }
+
+    @Test
+    void shouldSupportFullyRefundedCategoryPerformance() {
+
+        mockPerformanceResults(List.of(
+                performanceRow(
+                        "category-a", 2L, "3000.00",
+                        2L, "3000.00", "300.00")));
+
+        var result = service.getCategoryFinancialPerformanceSummaries(
+                PERFORMANCE_START, PERFORMANCE_END).get(0);
+
+        assertEquals(new BigDecimal("0.00"), result.netVolume());
+        assertEquals(new BigDecimal("300.00"),
+                result.capturedCommission());
+        assertEquals(2L, result.refundedPaymentCount());
+    }
+
+    @Test
+    void shouldSupportZeroRefundAndCommissionTotals() {
+
+        Document row = performanceRow(
+                "category-a", 1L, "1000.0000",
+                0L, "0.00", "0.00");
+
+        row.put("refundVolume", 0);
+        row.put("capturedCommission", 0L);
+
+        mockPerformanceResults(List.of(row));
+
+        var result = service.getCategoryFinancialPerformanceSummaries(
+                PERFORMANCE_START, PERFORMANCE_END).get(0);
+
+        assertEquals(new BigDecimal("1000.00"), result.grossVolume());
+        assertEquals(new BigDecimal("1000.00"), result.netVolume());
+        assertEquals(new BigDecimal("0.00"), result.refundVolume());
+        assertEquals(new BigDecimal("0.00"),
+                result.capturedCommission());
+        assertEquals(0L, result.refundedPaymentCount());
+    }
+
+    @Test
+    void shouldRejectInvalidCategoryPerformanceIntervals() {
+
+        assertThrows(
+                NullPointerException.class,
+                () -> service.getCategoryFinancialPerformanceSummaries(
+                        null, PERFORMANCE_END));
+
+        assertThrows(
+                NullPointerException.class,
+                () -> service.getCategoryFinancialPerformanceSummaries(
+                        PERFORMANCE_START, null));
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> service.getCategoryFinancialPerformanceSummaries(
+                        PERFORMANCE_START, PERFORMANCE_START));
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> service.getCategoryFinancialPerformanceSummaries(
+                        PERFORMANCE_END, PERFORMANCE_START));
+
+        verify(mongoTemplate, never()).aggregate(
+                any(Aggregation.class),
+                eq(Payment.class),
+                eq(Document.class));
+    }
+
+    @Test
+    void shouldRejectDuplicateCategoryPerformanceGroups() {
+
+        for (String categoryId : new String[]{"category-a", null}) {
+
+            mockPerformanceResults(List.of(
+                    performanceRow(
+                            categoryId, 1L, "1000.00",
+                            0L, "0.00", "100.00"),
+                    performanceRow(
+                            categoryId, 1L, "2000.00",
+                            0L, "0.00", "200.00")));
+
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> service.getCategoryFinancialPerformanceSummaries(
+                            PERFORMANCE_START, PERFORMANCE_END));
+        }
+    }
+
+    @Test
+    void shouldRejectMalformedCategoryPerformanceIdentifiers() {
+
+        for (Object categoryId : List.of("", "   ", 123)) {
+
+            Document row = performanceRow(
+                    "category-a", 1L, "1000.00",
+                    0L, "0.00", "100.00");
+
+            row.put("_id", categoryId);
+
+            mockPerformanceResults(List.of(row));
+
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> service.getCategoryFinancialPerformanceSummaries(
+                            PERFORMANCE_START, PERFORMANCE_END));
+        }
+    }
+
+    @Test
+    void shouldRejectInvalidCategoryPerformanceCounts() {
+
+        for (Document row : List.of(
+                performanceRow(
+                        "category-a", 0L, "1000.00",
+                        0L, "0.00", "100.00"),
+                performanceRow(
+                        "category-a", 1L, "1000.00",
+                        -1L, "0.00", "100.00"),
+                performanceRow(
+                        "category-a", 1L, "1000.00",
+                        2L, "100.00", "100.00"))) {
+
+            mockPerformanceResults(List.of(row));
+
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> service.getCategoryFinancialPerformanceSummaries(
+                            PERFORMANCE_START, PERFORMANCE_END));
+        }
+    }
+
+    @Test
+    void shouldRejectInconsistentCategoryPerformanceTotals() {
+
+        for (Document row : List.of(
+                performanceRow(
+                        "category-a", 1L, "1000.00",
+                        1L, "1001.00", "100.00"),
+                performanceRow(
+                        "category-a", 1L, "1000.00",
+                        0L, "0.00", "1001.00"),
+                performanceRow(
+                        "category-a", 1L, "1000.00",
+                        0L, "100.00", "100.00"),
+                performanceRow(
+                        "category-a", 1L, "1000.00",
+                        1L, "0.00", "100.00"))) {
+
+            mockPerformanceResults(List.of(row));
+
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> service.getCategoryFinancialPerformanceSummaries(
+                            PERFORMANCE_START, PERFORMANCE_END));
+        }
+    }
+
+    @Test
+    void shouldRejectInvalidCategoryPerformanceMoney() {
+
+        for (String field : List.of(
+                "grossVolume", "refundVolume", "capturedCommission")) {
+
+            for (Object invalidValue : List.of(
+                    "100.00",
+                    new Decimal128(new BigDecimal("-1.00")),
+                    new Decimal128(new BigDecimal("1.001")))) {
+
+                Document row = performanceRow(
+                        "category-a", 1L, "1000.00",
+                        1L, "100.00", "100.00");
+
+                row.put(field, invalidValue);
+
+                mockPerformanceResults(List.of(row));
+
+                assertThrows(
+                        IllegalStateException.class,
+                        () -> service.getCategoryFinancialPerformanceSummaries(
+                                PERFORMANCE_START, PERFORMANCE_END));
+            }
+        }
+    }
+
+    @Test
+    void shouldRejectMissingCategoryPerformanceAggregationValues() {
+
+        for (String field : List.of(
+                "capturedPaymentCount",
+                "refundedPaymentCount",
+                "grossVolume",
+                "refundVolume",
+                "capturedCommission")) {
+
+            Document row = performanceRow(
+                    "category-a", 1L, "1000.00",
+                    0L, "0.00", "100.00");
+
+            row.remove(field);
+
+            mockPerformanceResults(List.of(row));
+
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> service.getCategoryFinancialPerformanceSummaries(
+                            PERFORMANCE_START, PERFORMANCE_END));
+        }
+    }
+
+    @Test
+    void shouldUseDatabaseAggregationForCategoryPerformance() {
+
+        mockPerformanceResults(List.of());
+
+        service.getCategoryFinancialPerformanceSummaries(
+                PERFORMANCE_START, PERFORMANCE_END);
+
+        ArgumentCaptor<Aggregation> captor =
+                ArgumentCaptor.forClass(Aggregation.class);
+
+        verify(mongoTemplate).aggregate(
+                captor.capture(),
+                eq(Payment.class),
+                eq(Document.class));
+
+        var pipeline = captor.getValue()
+                .toPipeline(Aggregation.DEFAULT_CONTEXT);
+
+        assertEquals(2, pipeline.size());
+
+        Document match = pipeline.get(0)
+                .get("$match", Document.class);
+
+        assertEquals("LKR", match.get("currency"));
+
+        assertEquals(
+                new Document("$gte", PERFORMANCE_START)
+                        .append("$lt", PERFORMANCE_END),
+                match.get("paidAt"));
+
+        assertEquals(
+                new Document("$in", List.of(
+                        PaymentStatus.CAPTURED,
+                        PaymentStatus.RELEASED,
+                        PaymentStatus.REFUND_PENDING,
+                        PaymentStatus.PARTIALLY_REFUNDED,
+                        PaymentStatus.REFUNDED)),
+                match.get("status"));
+
+        Document group = pipeline.get(1)
+                .get("$group", Document.class);
+
+        assertEquals("$categoryId", group.get("_id"));
+
+        assertEquals(
+                new Document("$sum", 1),
+                group.get("capturedPaymentCount"));
+
+        assertEquals(
+                new Document("$sum", "$amount"),
+                group.get("grossVolume"));
+
+        assertEquals(
+                new Document("$sum", "$refundedAmount"),
+                group.get("refundVolume"));
+
+        assertEquals(
+                new Document("$sum", "$commissionAmount"),
+                group.get("capturedCommission"));
+
+        Document refundedCount = group.get(
+                "refundedPaymentCount", Document.class);
+
+        assertNotNull(refundedCount);
+        assertTrue(refundedCount.containsKey("$sum"));
+
+        Document conditional = refundedCount.get(
+                "$sum", Document.class);
+
+        assertTrue(conditional.containsKey("$cond"));
+    }
+
+    @Test
+    void shouldRejectCategoryPerformanceWithInvalidPaymentRecords() {
+
+        Document row = performanceRow(
+                "category-a", 2L, "2000.00",
+                0L, "0.00", "100.00");
+
+        row.put("invalidPaymentCount", 1L);
+
+        mockPerformanceResults(List.of(row));
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> service.getCategoryFinancialPerformanceSummaries(
+                        PERFORMANCE_START, PERFORMANCE_END));
+    }
+
+    @Test
+    void shouldRejectMissingCategoryPerformanceIntegrityCount() {
+
+        Document row = performanceRow(
+                "category-a", 1L, "1000.00",
+                0L, "0.00", "100.00");
+
+        row.remove("invalidPaymentCount");
+
+        mockPerformanceResults(List.of(row));
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> service.getCategoryFinancialPerformanceSummaries(
+                        PERFORMANCE_START, PERFORMANCE_END));
+    }
+
+    @Test
+    void shouldPropagateCategoryPerformanceDatabaseFailure() {
+
+        when(mongoTemplate.aggregate(
+                any(Aggregation.class),
+                eq(Payment.class),
+                eq(Document.class)))
+                .thenThrow(new DataAccessResourceFailureException(
+                        "Database unavailable"));
+
+        assertThrows(
+                DataAccessResourceFailureException.class,
+                () -> service.getCategoryFinancialPerformanceSummaries(
+                        PERFORMANCE_START, PERFORMANCE_END));
     }
 
     private void mockPendingRefundAggregationResults(

@@ -241,6 +241,216 @@ class AdminFinancialReportingMongoIntegrationTest {
     }
 
     @Test
+    void categorySummariesGroupCapturedPaymentsWithDecimal128Precision() {
+
+        seedCategoryPayment("payment-a", PaymentStatus.CAPTURED,
+                "LKR", "12345.67", START, "category-002");
+
+        seedCategoryPayment("payment-b", PaymentStatus.RELEASED,
+                "LKR", "0.33", START, "category-002");
+
+        seedCategoryPayment("payment-c", PaymentStatus.CAPTURED,
+                "LKR", "500.25", START, "category-001");
+
+        var result = service.getCategoryGrossPaymentSummaries(
+                START, END);
+
+        assertEquals(2, result.size());
+
+        assertEquals("category-001", result.get(0).categoryId());
+        assertEquals(1L, result.get(0).count());
+        assertEquals(money("500.25"), result.get(0).volume());
+
+        assertEquals("category-002", result.get(1).categoryId());
+        assertEquals(2L, result.get(1).count());
+        assertEquals(money("12346.00"), result.get(1).volume());
+
+        assertTrue(result.stream().allMatch(
+                summary -> "LKR".equals(summary.currency())));
+
+        var gross = service.getGrossPaymentSummary(START, END);
+
+        assertEquals(gross.count(), result.stream()
+                .mapToLong(summary -> summary.count())
+                .sum());
+
+        assertEquals(gross.volume(), result.stream()
+                .map(summary -> summary.volume())
+                .reduce(BigDecimal.ZERO, BigDecimal::add));
+    }
+
+    @Test
+    void categorySummariesCombineMissingAndNullLegacyCategories() {
+
+        seedPayment("missing-category", PaymentStatus.CAPTURED,
+                "LKR", "100.25", START, START);
+
+        seedCategoryPayment("null-category", PaymentStatus.RELEASED,
+                "LKR", "200.75", START, null);
+
+        seedCategoryPayment("known-category", PaymentStatus.CAPTURED,
+                "LKR", "400.00", START, "category-001");
+
+        var result = service.getCategoryGrossPaymentSummaries(
+                START, END);
+
+        assertEquals(2, result.size());
+
+        assertEquals("category-001", result.get(0).categoryId());
+        assertEquals(1L, result.get(0).count());
+        assertEquals(money("400.00"), result.get(0).volume());
+
+        assertNull(result.get(1).categoryId());
+        assertEquals(2L, result.get(1).count());
+        assertEquals(money("301.00"), result.get(1).volume());
+
+        var gross = service.getGrossPaymentSummary(START, END);
+
+        assertEquals(3L, gross.count());
+        assertEquals(money("701.00"), gross.volume());
+    }
+
+    @Test
+    void categorySummariesIncludeOnlyVerifiedLkrCapturesWithinInterval() {
+
+        List<PaymentStatus> capturedStatuses = List.of(
+                PaymentStatus.CAPTURED,
+                PaymentStatus.RELEASED,
+                PaymentStatus.REFUND_PENDING,
+                PaymentStatus.PARTIALLY_REFUNDED,
+                PaymentStatus.REFUNDED);
+
+        for (PaymentStatus status : capturedStatuses) {
+
+            seedCategoryPayment(
+                    "valid-" + status.name(),
+                    status,
+                    "LKR",
+                    "100.00",
+                    START,
+                    "category-001");
+        }
+
+        seedCategoryPayment("last-millisecond",
+                PaymentStatus.CAPTURED,
+                "LKR", "50.00", END.minusMillis(1),
+                "category-001");
+
+        seedCategoryPayment("before", PaymentStatus.CAPTURED,
+                "LKR", "900.00", START.minusMillis(1),
+                "category-excluded");
+
+        seedCategoryPayment("upper-boundary",
+                PaymentStatus.CAPTURED,
+                "LKR", "900.00", END, "category-excluded");
+
+        seedCategoryPayment("foreign", PaymentStatus.CAPTURED,
+                "USD", "900.00", START, "category-excluded");
+
+        seedCategoryPayment("initiated", PaymentStatus.INITIATED,
+                "LKR", "900.00", START, "category-excluded");
+
+        seedCategoryPayment("authorized", PaymentStatus.AUTHORIZED,
+                "LKR", "900.00", START, "category-excluded");
+
+        seedCategoryPayment("failed", PaymentStatus.FAILED,
+                "LKR", "900.00", START, "category-excluded");
+
+        seedCategoryPayment("unpaid", PaymentStatus.CAPTURED,
+                "LKR", "900.00", null, "category-excluded");
+
+        var result = service.getCategoryGrossPaymentSummaries(
+                START, END);
+
+        assertEquals(1, result.size());
+        assertEquals("category-001", result.get(0).categoryId());
+        assertEquals(6L, result.get(0).count());
+        assertEquals(money("550.00"), result.get(0).volume());
+    }
+
+    @Test
+    void categorySummariesPreserveOriginalGrossVolumeAfterRefunds() {
+
+        seedCategoryPayment("fully-refunded",
+                PaymentStatus.REFUNDED,
+                "LKR", "1000.00", START, "category-001");
+
+        seedCategoryPayment("partially-refunded",
+                PaymentStatus.PARTIALLY_REFUNDED,
+                "LKR", "500.00", START, "category-001");
+
+        var payments = template.getCollection(
+                template.getCollectionName(Payment.class));
+
+        payments.updateOne(
+                new Document("_id", "fully-refunded"),
+                new Document("$set",
+                        new Document("refundedAmount",
+                                decimal("1000.00"))));
+
+        payments.updateOne(
+                new Document("_id", "partially-refunded"),
+                new Document("$set",
+                        new Document("refundedAmount",
+                                decimal("200.00"))));
+
+        var result = service.getCategoryGrossPaymentSummaries(
+                START, END);
+
+        assertEquals(1, result.size());
+        assertEquals(2L, result.get(0).count());
+        assertEquals(money("1500.00"), result.get(0).volume());
+    }
+
+    @Test
+    void categoryReportingReturnsEmptyResultsAndDoesNotModifyPayments() {
+
+        assertTrue(service.getCategoryGrossPaymentSummaries(
+                START, END).isEmpty());
+
+        seedCategoryPayment("payment-a", PaymentStatus.CAPTURED,
+                "LKR", "1000.00", START, "category-001");
+
+        var payments = template.getCollection(
+                template.getCollectionName(Payment.class));
+
+        Document before = payments.find(
+                new Document("_id", "payment-a")).first();
+
+        assertNotNull(before);
+
+        var result = service.getCategoryGrossPaymentSummaries(
+                START, END);
+
+        assertEquals(1, result.size());
+        assertEquals(1L, payments.countDocuments());
+
+        assertEquals(before, payments.find(
+                new Document("_id", "payment-a")).first());
+    }
+
+    /**
+     * Seeds a payment with an explicit historical category snapshot.
+     */
+    private void seedCategoryPayment(
+            String id,
+            PaymentStatus status,
+            String currency,
+            String amount,
+            Instant paidAt,
+            String categoryId) {
+
+        seedPayment(id, status, currency, amount, START, paidAt);
+
+        template.getCollection(
+                template.getCollectionName(Payment.class))
+                .updateOne(
+                        new Document("_id", id),
+                        new Document("$set",
+                                new Document("categoryId", categoryId)));
+    }
+
+    @Test
     void dailySummaryGroupsCapturesUsingColomboTimezone() {
 
         LocalDate firstDay = LocalDate.of(2026, 11, 30);
@@ -438,6 +648,452 @@ class AdminFinancialReportingMongoIntegrationTest {
 
         assertEquals(paymentBefore, payments.find().first());
         assertEquals(refundBefore, refunds.find().first());
+    }
+
+    @Test
+    void categoryPerformanceAggregatesCapturedPayments() {
+
+        seedPerformancePayment(
+                "payment-a", "category-a",
+                PaymentStatus.CAPTURED,
+                "LKR", "5000.00", "0.00", "500.00",
+                START);
+
+        seedPerformancePayment(
+                "payment-b", "category-a",
+                PaymentStatus.PARTIALLY_REFUNDED,
+                "LKR", "3000.00", "1000.00", "300.00",
+                START.plusSeconds(1));
+
+        seedPerformancePayment(
+                "payment-c", "category-a",
+                PaymentStatus.REFUNDED,
+                "LKR", "2000.00", "2000.00", "200.00",
+                START.plusSeconds(2));
+
+        seedPerformancePayment(
+                "payment-d", "category-b",
+                PaymentStatus.RELEASED,
+                "LKR", "4000.00", "0.00", "400.00",
+                START.plusSeconds(3));
+
+        var result = service.getCategoryFinancialPerformanceSummaries(
+                START, END);
+
+        assertEquals(2, result.size());
+
+        var first = result.get(0);
+
+        assertEquals("category-a", first.categoryId());
+        assertEquals(3L, first.capturedPaymentCount());
+        assertEquals(money("10000.00"), first.grossVolume());
+        assertEquals(2L, first.refundedPaymentCount());
+        assertEquals(money("3000.00"), first.refundVolume());
+        assertEquals(money("7000.00"), first.netVolume());
+        assertEquals(money("1000.00"), first.capturedCommission());
+        assertEquals("LKR", first.currency());
+
+        var second = result.get(1);
+
+        assertEquals("category-b", second.categoryId());
+        assertEquals(1L, second.capturedPaymentCount());
+        assertEquals(money("4000.00"), second.grossVolume());
+        assertEquals(0L, second.refundedPaymentCount());
+        assertEquals(money("0.00"), second.refundVolume());
+        assertEquals(money("4000.00"), second.netVolume());
+        assertEquals(money("400.00"), second.capturedCommission());
+    }
+
+    @Test
+    void categoryPerformanceAppliesCaptureWindowCurrencyAndStatus() {
+
+        seedPerformancePayment(
+                "included", "category-a",
+                PaymentStatus.REFUND_PENDING,
+                "LKR", "1000.00", "200.00", "100.00",
+                START);
+
+        seedPerformancePayment(
+                "before-window", "category-a",
+                PaymentStatus.CAPTURED,
+                "LKR", "2000.00", "0.00", "200.00",
+                START.minusSeconds(1));
+
+        seedPerformancePayment(
+                "end-boundary", "category-a",
+                PaymentStatus.CAPTURED,
+                "LKR", "3000.00", "0.00", "300.00",
+                END);
+
+        seedPerformancePayment(
+                "foreign-currency", "category-a",
+                PaymentStatus.CAPTURED,
+                "USD", "4000.00", "0.00", "400.00",
+                START);
+
+        for (PaymentStatus status : List.of(
+                PaymentStatus.INITIATED,
+                PaymentStatus.AUTHORIZED,
+                PaymentStatus.FAILED)) {
+
+            seedPerformancePayment(
+                    "excluded-" + status.name(),
+                    "category-a", status,
+                    "LKR", "5000.00", "0.00", "500.00",
+                    START);
+        }
+
+        seedPerformancePayment(
+                "missing-capture-time", "category-a",
+                PaymentStatus.CAPTURED,
+                "LKR", "6000.00", "0.00", "600.00",
+                null);
+
+        var result = service.getCategoryFinancialPerformanceSummaries(
+                START, END);
+
+        assertEquals(1, result.size());
+
+        var summary = result.get(0);
+
+        assertEquals(1L, summary.capturedPaymentCount());
+        assertEquals(money("1000.00"), summary.grossVolume());
+        assertEquals(1L, summary.refundedPaymentCount());
+        assertEquals(money("200.00"), summary.refundVolume());
+        assertEquals(money("800.00"), summary.netVolume());
+        assertEquals(money("100.00"), summary.capturedCommission());
+    }
+
+    @Test
+    void categoryPerformancePreservesLegacyCategoryGroup() {
+
+        seedPerformancePayment(
+                "known-category", "category-a",
+                PaymentStatus.CAPTURED,
+                "LKR", "1000.00", "0.00", "100.00",
+                START);
+
+        seedPerformancePayment(
+                "null-category", null,
+                PaymentStatus.PARTIALLY_REFUNDED,
+                "LKR", "2000.00", "500.00", "200.00",
+                START);
+
+        seedPayment(
+                "missing-category", PaymentStatus.CAPTURED,
+                "LKR", "3000.00", START, START);
+
+        var result = service.getCategoryFinancialPerformanceSummaries(
+                START, END);
+
+        assertEquals(2, result.size());
+        assertEquals("category-a", result.get(0).categoryId());
+
+        var legacy = result.get(1);
+
+        assertNull(legacy.categoryId());
+        assertEquals(2L, legacy.capturedPaymentCount());
+        assertEquals(money("5000.00"), legacy.grossVolume());
+        assertEquals(1L, legacy.refundedPaymentCount());
+        assertEquals(money("500.00"), legacy.refundVolume());
+        assertEquals(money("4500.00"), legacy.netVolume());
+        assertEquals(money("200.00"), legacy.capturedCommission());
+    }
+
+    @Test
+    void categoryPerformanceSupportsMissingLegacyRefundAmount() {
+
+        seedPerformancePayment(
+                "legacy-payment", "category-a",
+                PaymentStatus.CAPTURED,
+                "LKR", "1000.00", "0.00", "100.00",
+                START);
+
+        template.getCollection(
+                template.getCollectionName(Payment.class))
+                .updateOne(
+                        new Document("_id", "legacy-payment"),
+                        new Document("$unset",
+                                new Document("refundedAmount", "")));
+
+        var result = service.getCategoryFinancialPerformanceSummaries(
+                START, END).get(0);
+
+        assertEquals(0L, result.refundedPaymentCount());
+        assertEquals(money("0.00"), result.refundVolume());
+        assertEquals(money("1000.00"), result.netVolume());
+    }
+
+    @Test
+    void categoryPerformanceReturnsEmptyResultsWithoutPayments() {
+
+        assertTrue(service.getCategoryFinancialPerformanceSummaries(
+                START, END).isEmpty());
+    }
+
+    @Test
+    void categoryPerformanceDoesNotModifyPaymentRecords() {
+
+        seedPerformancePayment(
+                "payment-a", "category-a",
+                PaymentStatus.PARTIALLY_REFUNDED,
+                "LKR", "1000.00", "200.00", "100.00",
+                START);
+
+        var collection = template.getCollection(
+                template.getCollectionName(Payment.class));
+
+        Document before = collection.find().first();
+
+        assertNotNull(before);
+
+        service.getCategoryFinancialPerformanceSummaries(
+                START, END);
+
+        assertEquals(1L, collection.countDocuments());
+        assertEquals(before, collection.find().first());
+    }
+
+    @Test
+    void categoryPerformanceRejectsMissingCommissionSnapshot() {
+
+        seedPerformanceIntegrityFixtures();
+
+        var collection = template.getCollection(
+                template.getCollectionName(Payment.class));
+
+        collection.updateOne(
+                new Document("_id", "invalid-payment"),
+                new Document("$unset",
+                        new Document("commissionAmount", "")));
+
+        assertInvalidCategoryPerformance();
+    }
+
+    @Test
+    void categoryPerformanceRejectsMissingGrossAmount() {
+
+        seedPerformanceIntegrityFixtures();
+
+        template.getCollection(
+                template.getCollectionName(Payment.class))
+                .updateOne(
+                        new Document("_id", "invalid-payment"),
+                        new Document("$unset",
+                                new Document("amount", "")));
+
+        assertInvalidCategoryPerformance();
+    }
+
+    @Test
+    void categoryPerformanceRejectsMalformedMonetaryTypes() {
+
+        seedPerformanceIntegrityFixtures();
+
+        for (String field : List.of(
+                "amount", "commissionAmount", "refundedAmount")) {
+
+            for (Object value : List.of(
+                    "100.00", 100, 100.0)) {
+
+                resetPerformanceIntegrityFixture();
+
+                updatePerformanceIntegrityField(field, value);
+
+                assertInvalidCategoryPerformance();
+            }
+        }
+    }
+
+    @Test
+    void categoryPerformanceRejectsNegativeMonetaryValues() {
+
+        seedPerformanceIntegrityFixtures();
+
+        for (String field : List.of(
+                "amount", "commissionAmount", "refundedAmount")) {
+
+            resetPerformanceIntegrityFixture();
+
+            updatePerformanceIntegrityField(
+                    field, decimal("-1.00"));
+
+            assertInvalidCategoryPerformance();
+        }
+    }
+
+    @Test
+    void categoryPerformanceRejectsExcessiveMonetaryPrecision() {
+
+        seedPerformanceIntegrityFixtures();
+
+        for (String field : List.of(
+                "amount", "commissionAmount", "refundedAmount")) {
+
+            resetPerformanceIntegrityFixture();
+
+            updatePerformanceIntegrityField(
+                    field, decimal("100.001"));
+
+            assertInvalidCategoryPerformance();
+        }
+    }
+
+    @Test
+    void categoryPerformanceRejectsZeroGrossAmount() {
+
+        seedPerformanceIntegrityFixtures();
+
+        updatePerformanceIntegrityField(
+                "amount", decimal("0.00"));
+
+        assertInvalidCategoryPerformance();
+    }
+
+    @Test
+    void categoryPerformanceRejectsRefundExceedingIndividualGross() {
+
+        seedPerformanceIntegrityFixtures();
+
+        updatePerformanceIntegrityField(
+                "refundedAmount", decimal("1001.00"));
+
+        assertInvalidCategoryPerformance();
+    }
+
+    @Test
+    void categoryPerformanceRejectsCommissionExceedingIndividualGross() {
+
+        seedPerformanceIntegrityFixtures();
+
+        updatePerformanceIntegrityField(
+                "commissionAmount", decimal("1001.00"));
+
+        assertInvalidCategoryPerformance();
+    }
+
+    @Test
+    void categoryPerformanceRejectsNonFiniteDecimalValues() {
+
+        seedPerformanceIntegrityFixtures();
+
+        for (String field : List.of(
+                "amount", "commissionAmount", "refundedAmount")) {
+
+            for (Decimal128 value : List.of(
+                    Decimal128.NaN,
+                    Decimal128.POSITIVE_INFINITY,
+                    Decimal128.NEGATIVE_INFINITY)) {
+
+                resetPerformanceIntegrityFixture();
+
+                updatePerformanceIntegrityField(field, value);
+
+                assertInvalidCategoryPerformance();
+            }
+        }
+    }
+
+    @Test
+    void categoryPerformanceAcceptsNullLegacyRefundAmount() {
+
+        seedPerformanceIntegrityFixtures();
+
+        updatePerformanceIntegrityField(
+                "refundedAmount", null);
+
+        var result = service.getCategoryFinancialPerformanceSummaries(
+                START, END).get(0);
+
+        assertEquals(2L, result.capturedPaymentCount());
+        assertEquals(0L, result.refundedPaymentCount());
+        assertEquals(money("11000.00"), result.grossVolume());
+        assertEquals(money("0.00"), result.refundVolume());
+        assertEquals(money("11000.00"), result.netVolume());
+        assertEquals(money("1100.00"), result.capturedCommission());
+    }
+
+    /**
+     * Seeds a valid payment alongside a payment that will be
+     * corrupted to verify individual record integrity checks.
+     */
+    private void seedPerformanceIntegrityFixtures() {
+
+        seedPerformancePayment(
+                "valid-payment", "category-a",
+                PaymentStatus.CAPTURED,
+                "LKR", "10000.00", "0.00", "1000.00",
+                START);
+
+        seedPerformancePayment(
+                "invalid-payment", "category-a",
+                PaymentStatus.CAPTURED,
+                "LKR", "1000.00", "0.00", "100.00",
+                START);
+    }
+
+    private void resetPerformanceIntegrityFixture() {
+
+        template.getCollection(
+                template.getCollectionName(Payment.class))
+                .updateOne(
+                        new Document("_id", "invalid-payment"),
+                        new Document("$set",
+                                new Document("amount",
+                                        decimal("1000.00"))
+                                        .append("commissionAmount",
+                                                decimal("100.00"))
+                                        .append("refundedAmount",
+                                                decimal("0.00"))));
+    }
+
+    private void updatePerformanceIntegrityField(
+            String field, Object value) {
+
+        template.getCollection(
+                template.getCollectionName(Payment.class))
+                .updateOne(
+                        new Document("_id", "invalid-payment"),
+                        new Document("$set",
+                                new Document(field, value)));
+    }
+
+    private void assertInvalidCategoryPerformance() {
+
+        IllegalStateException exception = assertThrows(
+                IllegalStateException.class,
+                () -> service.getCategoryFinancialPerformanceSummaries(
+                        START, END));
+
+        assertEquals(
+                "Invalid category payment financial snapshot",
+                exception.getMessage());
+    }
+
+    private void seedPerformancePayment(
+            String id,
+            String categoryId,
+            PaymentStatus status,
+            String currency,
+            String amount,
+            String refundedAmount,
+            String commissionAmount,
+            Instant paidAt) {
+
+        seedPayment(
+                id, status, currency, amount,
+                START, paidAt);
+
+        template.getCollection(
+                template.getCollectionName(Payment.class))
+                .updateOne(
+                        new Document("_id", id),
+                        new Document("$set",
+                                new Document("categoryId", categoryId)
+                                        .append("refundedAmount",
+                                                decimal(refundedAmount))
+                                        .append("commissionAmount",
+                                                decimal(commissionAmount))));
     }
 
     /**

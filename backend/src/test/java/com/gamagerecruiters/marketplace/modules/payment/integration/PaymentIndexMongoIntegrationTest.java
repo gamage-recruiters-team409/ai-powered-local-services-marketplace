@@ -42,6 +42,15 @@ class PaymentIndexMongoIntegrationTest {
 
         private static final String CUSTOMER_HISTORY_INDEX = "customerId_1_createdAt_-1__id_-1";
 
+        private static final String CAPTURE_REPORTING_INDEX =
+                        "currency_1_status_1_paidAt_1";
+
+        private static final String TRANSACTION_REPORTING_INDEX =
+                        "currency_1_createdAt_-1__id_-1";
+
+        private static final String CATEGORY_TRANSACTION_REPORTING_INDEX =
+                        "currency_1_categoryId_1_createdAt_-1__id_-1";
+
         /**
          * Verifies creation, repeated initialization, and enforcement
          * of the required payment indexes against local MongoDB.
@@ -104,6 +113,29 @@ class PaymentIndexMongoIntegrationTest {
                                 assertNull(checkoutExpiryIndex.get("partialFilterExpression"));
                                 assertNull(checkoutExpiryIndex.get("expireAfterSeconds"));
 
+
+                                // Verify financial reporting compound indexes.
+                                assertReportingIndex(
+                                                indexes,
+                                                CAPTURE_REPORTING_INDEX,
+                                                new Document("currency", 1)
+                                                                .append("status", 1)
+                                                                .append("paidAt", 1));
+
+                                assertReportingIndex(
+                                                indexes,
+                                                TRANSACTION_REPORTING_INDEX,
+                                                new Document("currency", 1)
+                                                                .append("createdAt", -1)
+                                                                .append("_id", -1));
+
+                                assertReportingIndex(
+                                                indexes,
+                                                CATEGORY_TRANSACTION_REPORTING_INDEX,
+                                                new Document("currency", 1)
+                                                                .append("categoryId", 1)
+                                                                .append("createdAt", -1)
+                                                                .append("_id", -1));
 
                                 // Verify the Stripe PaymentIntent index.
                                 Document paymentIntentIndex = findIndex(
@@ -238,7 +270,7 @@ class PaymentIndexMongoIntegrationTest {
 
                                 // Repeated initialization must not create extra indexes.
                                 assertEquals(
-                                                6,
+                                                9,
                                                 payments.listIndexes()
                                                                 .into(new ArrayList<>())
                                                                 .size());
@@ -353,6 +385,126 @@ class PaymentIndexMongoIntegrationTest {
                                 client.getDatabase(databaseName).drop();
                         }
                 }
+        }
+
+        @Test
+        void rejectsIncompatibleCaptureReportingIndexWithoutDeletingIt() {
+                assertIncompatibleReportingIndexPreserved(
+                                CAPTURE_REPORTING_INDEX,
+                                new Document("currency", 1)
+                                                .append("status", 1)
+                                                .append("paidAt", -1));
+        }
+
+        @Test
+        void rejectsIncompatibleTransactionReportingIndexWithoutDeletingIt() {
+                assertIncompatibleReportingIndexPreserved(
+                                TRANSACTION_REPORTING_INDEX,
+                                new Document("currency", 1)
+                                                .append("createdAt", 1)
+                                                .append("_id", -1));
+        }
+
+        @Test
+        void rejectsIncompatibleCategoryReportingIndexWithoutDeletingIt() {
+                assertIncompatibleReportingIndexPreserved(
+                                CATEGORY_TRANSACTION_REPORTING_INDEX,
+                                new Document("currency", 1)
+                                                .append("categoryId", 1)
+                                                .append("createdAt", 1)
+                                                .append("_id", -1));
+        }
+
+        /**
+         * Verifies that incompatible reporting indexes require
+         * explicit migration and are never automatically replaced.
+         */
+        private void assertIncompatibleReportingIndexPreserved(
+                        String indexName,
+                        Document incompatibleKey) {
+
+                String databaseName = "wp07_reporting_index_conflict_"
+                                + UUID.randomUUID().toString().replace("-", "");
+
+                try (MongoClient client = MongoClients.create(LOCAL_URI)) {
+
+                        MongoTemplate template = new MongoTemplate(
+                                        new SimpleMongoClientDatabaseFactory(
+                                                        client, databaseName));
+
+                        MongoCollection<Document> payments =
+                                        client.getDatabase(databaseName)
+                                                        .getCollection("payments");
+
+                        try {
+                                payments.createIndex(
+                                                incompatibleKey,
+                                                new IndexOptions().name(indexName));
+
+                                Document before = findIndex(
+                                                payments.listIndexes()
+                                                                .into(new ArrayList<>()),
+                                                indexName);
+
+                                assertNotNull(before);
+
+                                PaymentIndexInitializer initializer =
+                                                new PaymentIndexInitializer(template);
+
+                                IllegalStateException error = assertThrows(
+                                                IllegalStateException.class,
+                                                initializer::initializeIndexes);
+
+                                assertTrue(error.getMessage().contains(
+                                                "Incompatible payment index"));
+
+                                assertTrue(error.getMessage().contains(indexName));
+
+                                Document after = findIndex(
+                                                payments.listIndexes()
+                                                                .into(new ArrayList<>()),
+                                                indexName);
+
+                                assertNotNull(after);
+                                assertEquals(before, after);
+
+                                assertEquals(
+                                                incompatibleKey,
+                                                after.get("key", Document.class));
+
+                        } finally {
+                                client.getDatabase(databaseName).drop();
+                        }
+                }
+        }
+
+        /**
+         * Verifies the persisted reporting index key and options.
+         */
+        private void assertReportingIndex(
+                        List<Document> indexes,
+                        String indexName,
+                        Document expectedKey) {
+
+                Document index = findIndex(indexes, indexName);
+
+                assertNotNull(index);
+
+                Document actualKey = index.get("key", Document.class);
+
+                assertNotNull(actualKey);
+                assertEquals(expectedKey, actualKey);
+
+                assertEquals(
+                                new ArrayList<>(expectedKey.keySet()),
+                                new ArrayList<>(actualKey.keySet()));
+
+                assertFalse(Boolean.TRUE.equals(index.get("unique")));
+                assertFalse(Boolean.TRUE.equals(index.get("sparse")));
+                assertFalse(Boolean.TRUE.equals(index.get("hidden")));
+
+                assertNull(index.get("partialFilterExpression"));
+                assertNull(index.get("expireAfterSeconds"));
         }
 
         /**
