@@ -113,7 +113,8 @@ class ModerationServiceTest {
                 .isInstanceOf(ContentModerationUnavailableException.class);
 
         // F6-R1: the just-created case is rolled back so a flagged message never exists without a case (and vice versa).
-        verify(repository).deleteById(any());
+        verify(repository, never()).deleteById(any());
+        verify(mongoTemplate).remove(any(org.springframework.data.mongodb.core.query.Query.class), eq(ModerationCase.class));
     }
 
     @Test
@@ -274,9 +275,9 @@ class ModerationServiceTest {
         assertThatThrownBy(() -> service.decide("mod-2", "case-1", req))
                 .isInstanceOf(ContentModerationUnavailableException.class);
 
-        // Not locked forever: the claim is released so a later decision can retry.
+        // F3-R2: Ambiguous HIDE is NOT released to freely decidable PENDING until reconciled.
         assertThat(c.getStatus()).isEqualTo(CaseStatus.PENDING);
-        assertThat(c.getPendingAction()).isNull();
+        assertThat(c.getPendingAction()).isEqualTo(ModerationActionType.HIDE);
     }
 
     @Test
@@ -349,5 +350,96 @@ class ModerationServiceTest {
 
         assertThat(detail.status()).isEqualTo(CaseStatus.REJECTED);
         verify(gateway, never()).onReject(any(), any());
+    }
+
+    @Test
+    void f3r2_concurrentRecoveryOfExpiredClaimOnlyOneExecutesHide() {
+        ModerationCase expired = pendingCase();
+        expired.claim(ModerationActionType.HIDE, "mod-orig", "SPAM", "Orig note",
+                clock.instant().minus(java.time.Duration.ofMinutes(10)));
+        when(repository.findById("case-1")).thenReturn(Optional.of(expired));
+        // Concurrent recovery loses @Version race on claim(moderationCase)
+        when(repository.save(any(ModerationCase.class)))
+                .thenThrow(new org.springframework.dao.OptimisticLockingFailureException("stale version"));
+
+        assertThatThrownBy(() -> service.decide("mod-2", "case-1",
+                new ModerationDecisionRequest(ModerationActionType.REJECT, null, "Retry")))
+                .isInstanceOf(ResourceConflictException.class);
+        verify(gateway, never()).hide(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void f3r2_recoveryPreservesOriginalReasonAndDoesNotReleaseAmbiguousHideOnFailure() {
+        ModerationCase expired = pendingCase();
+        expired.claim(ModerationActionType.HIDE, "mod-orig", "SPAM", "Orig note",
+                clock.instant().minus(java.time.Duration.ofMinutes(10)));
+        when(repository.findById("case-1")).thenReturn(Optional.of(expired));
+        when(repository.save(any(ModerationCase.class))).thenAnswer(inv -> inv.getArgument(0));
+        org.mockito.Mockito.doThrow(new IllegalStateException("WP06 timeout"))
+                .when(gateway).hide(ContentType.MESSAGE, "msg-1", "mod-orig", "SPAM", "Orig note");
+
+        assertThatThrownBy(() -> service.decide("mod-2", "case-1",
+                new ModerationDecisionRequest(ModerationActionType.REJECT, null, "Other")))
+                .isInstanceOf(IllegalStateException.class);
+
+        // Original reason was preserved and claim was NOT released back to freely decidable PENDING
+        verify(gateway).hide(ContentType.MESSAGE, "msg-1", "mod-orig", "SPAM", "Orig note");
+        assertThat(expired.getPendingAction()).isEqualTo(ModerationActionType.HIDE);
+        assertThat(expired.getPendingReason()).isEqualTo("SPAM");
+        assertThat(expired.getDecisionBy()).isEqualTo("mod-orig");
+    }
+
+    @Test
+    void f3r2_slowOriginalOperationConflictsWithExpiredClaimTakeover() {
+        ModerationCase c = pendingCase();
+        when(repository.findById("case-1")).thenReturn(Optional.of(c));
+        // Step 1 claim succeeds; Step 2 markOwnerActionApplied save fails due to recovery takeover
+        when(repository.save(any(ModerationCase.class)))
+                .thenAnswer(inv -> inv.getArgument(0))
+                .thenThrow(new org.springframework.dao.OptimisticLockingFailureException("taken over by recovery"));
+
+        assertThatThrownBy(() -> service.decide("mod-1", "case-1",
+                new ModerationDecisionRequest(ModerationActionType.HIDE, "SPAM", "Slow op")))
+                .isInstanceOf(ResourceConflictException.class);
+    }
+
+    @Test
+    void f6r2_concurrentReportDuringRejectReappliesFlag() {
+        ModerationCase c = pendingCase();
+        when(repository.findById("case-1")).thenReturn(Optional.of(c));
+        when(repository.save(any(ModerationCase.class))).thenAnswer(inv -> inv.getArgument(0));
+        // First count: 0 pending; post-clear count: 1 pending (concurrent report arrived)
+        when(repository.countByContentTypeAndContentRefAndStatus(ContentType.MESSAGE, "msg-1", CaseStatus.PENDING))
+                .thenReturn(0L)
+                .thenReturn(1L);
+        when(repository.countByContentTypeAndContentRefAndStatus(ContentType.MESSAGE, "msg-1", CaseStatus.HIDDEN))
+                .thenReturn(0L);
+        when(gateway.fetchExcerpt(any(), any()))
+                .thenReturn(new ContentExcerpt(true, "MESSAGE", "x", "author-1", "VISIBLE"));
+        when(scorer.thresholds()).thenReturn(new ModerationThresholds(0.6, 0.85));
+        when(repository.countByTargetIdAndStatus(any(), any())).thenReturn(0L);
+
+        service.decide("mod-1", "case-1", new ModerationDecisionRequest(ModerationActionType.REJECT, null, "Not upheld"));
+
+        verify(gateway).onReject(ContentType.MESSAGE, "msg-1");
+        verify(gateway).flagReportedContent(ContentType.MESSAGE, "msg-1");
+    }
+
+    @Test
+    void f6r2_flagFailureUsesConditionalDeleteInsteadOfUnconditionalDeleteById() {
+        when(repository.findByContentTypeAndContentRefAndReporterIdAndStatus(
+                ContentType.MESSAGE, "msg-1", "reporter-1", CaseStatus.PENDING)).thenReturn(Optional.empty());
+        when(gateway.fetchExcerpt(any(), any()))
+                .thenReturn(new ContentExcerpt(true, "MESSAGE", "hi", "author-1", "VISIBLE"));
+        when(scorer.score(any(), any())).thenReturn(AiAssessment.notScored());
+        when(repository.insert(any(ModerationCase.class))).thenAnswer(inv -> inv.getArgument(0));
+        doThrow(new IllegalStateException("WP06 down")).when(gateway).flagReportedContent(ContentType.MESSAGE, "msg-1");
+
+        assertThatThrownBy(() -> service.report("reporter-1",
+                new CreateReportRequest(ContentType.MESSAGE, "msg-1", "Spam", null)))
+                .isInstanceOf(ContentModerationUnavailableException.class);
+
+        verify(repository, never()).deleteById(any());
+        verify(mongoTemplate).remove(any(org.springframework.data.mongodb.core.query.Query.class), eq(ModerationCase.class));
     }
 }

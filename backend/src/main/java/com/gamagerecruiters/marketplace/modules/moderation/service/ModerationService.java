@@ -138,13 +138,18 @@ public class ModerationService {
             throw alreadyReported();
         }
 
-        // F6-R1: flag the owning content ONLY after the case is durably stored. If flagging fails, compensate by
-        // removing our own case so the two stores never diverge (no case without its flag, no flag without a case).
+        // F6-R1 / F6-R2: flag the owning content ONLY after the case is durably stored. If flagging fails, compensate
+        // conditionally ONLY if the case is still unprocessed (PENDING and unclaimed) so we never delete a claimed case.
         try {
             contentGateway.flagReportedContent(contentType, contentRef);
         } catch (RuntimeException ex) {
-            repository.deleteById(saved.getId());
-            log.warn("event=MODERATION_REPORT_FLAG_FAILED caseId={} contentType={} cause={} — case rolled back",
+            Query conditionalDelete = Query.query(new Criteria().andOperator(
+                    Criteria.where("_id").is(saved.getId()),
+                    Criteria.where("status").is(CaseStatus.PENDING),
+                    Criteria.where("pendingAction").isNull()
+            ));
+            mongoTemplate.remove(conditionalDelete, ModerationCase.class);
+            log.warn("event=MODERATION_REPORT_FLAG_FAILED caseId={} contentType={} cause={} — conditional rollback attempted",
                     saved.getId(), contentType, ex.getClass().getSimpleName());
             throw new ContentModerationUnavailableException(
                     "Could not record this report right now. Please try again.");
@@ -250,7 +255,7 @@ public class ModerationService {
         String note = request.note().strip();
 
         // Step 1 — durable, version-guarded claim. A concurrent claim loses here, before any owning-module mutation.
-        moderationCase.claim(action, moderatorId, note, clock.instant());
+        moderationCase.claim(action, moderatorId, request.reason(), note, clock.instant());
         ModerationCase claimed = claim(moderationCase);
 
         if (action == ModerationActionType.REJECT) {
@@ -286,6 +291,13 @@ public class ModerationService {
                     saved.getContentType(), saved.getContentRef(), CaseStatus.HIDDEN);
             if (remainingPending == 0 && hiddenDecisions == 0) {
                 contentGateway.onReject(saved.getContentType(), saved.getContentRef());
+                // F6-R2: Re-check after clearing flag in case a concurrent report() inserted a new PENDING case
+                // between our count and onReject(). If so, re-apply the flag so the active case is never unflagged.
+                long postClearPending = repository.countByContentTypeAndContentRefAndStatus(
+                        saved.getContentType(), saved.getContentRef(), CaseStatus.PENDING);
+                if (postClearPending > 0) {
+                    contentGateway.flagReportedContent(saved.getContentType(), saved.getContentRef());
+                }
             }
             log.info("event=MODERATION_REPORT_NOT_UPHELD caseId={} reporterId={} contentType={} remainingPending={}",
                     saved.getId(), saved.getReporterId(), saved.getContentType(), remainingPending);
@@ -337,22 +349,23 @@ public class ModerationService {
                 moderationCase.getId(), action, moderationCase.getDecisionBy(),
                 moderationCase.isOwnerActionApplied(), moderationCase.getClaimedAt());
 
-        if (action == ModerationActionType.HIDE && !moderationCase.isOwnerActionApplied()) {
-            // The interrupted take-down may or may not have reached the owning module — re-drive it idempotently under
-            // the ORIGINAL moderator, then durably record success before finalizing.
-            try {
-                contentGateway.hide(moderationCase.getContentType(), moderationCase.getContentRef(),
-                        moderationCase.getDecisionBy(), null, moderationCase.getDecisionNote());
-            } catch (RuntimeException ex) {
-                releaseClaim(moderationCase); // cannot reconcile now — unlock for a fresh decision rather than lock
-                throw ex;
-            }
-            moderationCase.markOwnerActionApplied();
-            persist(moderationCase);
+        // F3-R2: Acquire exclusive, version-guarded recovery ownership BEFORE re-executing any owning-module action.
+        // Concurrent recovery attempts or a slow original operation will lose on @Version save with 409.
+        moderationCase.refreshClaimForRecovery(clock.instant());
+        ModerationCase recovered = claim(moderationCase);
+
+        if (action == ModerationActionType.HIDE && !recovered.isOwnerActionApplied()) {
+            // Re-drive idempotently under the ORIGINAL moderator, reason, and note.
+            // If this fails, keep the claim in place (do NOT release to PENDING) because the owning-module
+            // outcome may be ambiguous until reconciled.
+            contentGateway.hide(recovered.getContentType(), recovered.getContentRef(),
+                    recovered.getDecisionBy(), recovered.getPendingReason(), recovered.getDecisionNote());
+            recovered.markOwnerActionApplied();
+            recovered = persist(recovered);
         }
 
         CaseStatus terminal = action == ModerationActionType.HIDE ? CaseStatus.HIDDEN : CaseStatus.REJECTED;
-        return finalize(moderationCase, terminal, action);
+        return finalize(recovered, terminal, action);
     }
 
     // ------------------------------------------------------------------ dashboard

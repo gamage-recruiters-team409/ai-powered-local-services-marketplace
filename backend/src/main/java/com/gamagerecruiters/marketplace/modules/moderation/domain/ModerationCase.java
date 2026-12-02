@@ -57,6 +57,7 @@ public class ModerationCase {
      * down content. {@code null} when no decision is in progress.
      */
     private ModerationActionType pendingAction;
+    private String pendingReason;
     private Instant claimedAt;
     /**
      * True once the owning-module take-down has actually been applied for a claimed HIDE. Persisted before the case is
@@ -105,11 +106,22 @@ public class ModerationCase {
      * with the given action/note. Persisting this is the version-guarded gate — a concurrent claim loses on save.
      */
     public void claim(ModerationActionType action, String decisionBy, String decisionNote, Instant claimedAt) {
+        claim(action, decisionBy, null, decisionNote, claimedAt);
+    }
+
+    public void claim(ModerationActionType action, String decisionBy, String pendingReason, String decisionNote,
+                      Instant claimedAt) {
         this.pendingAction = action;
+        this.pendingReason = pendingReason;
         this.decisionBy = decisionBy;
         this.decisionNote = decisionNote;
         this.claimedAt = claimedAt;
         this.ownerActionApplied = false;
+    }
+
+    /** Refreshes {@code claimedAt} to acquire exclusive version-guarded recovery ownership (F3-R2). */
+    public void refreshClaimForRecovery(Instant recoveredAt) {
+        this.claimedAt = recoveredAt;
     }
 
     /** Marks that the owning-module take-down for a claimed HIDE has been applied (persist before finalizing). */
@@ -122,16 +134,22 @@ public class ModerationCase {
         this.status = status;
         this.decisionAt = decisionAt;
         this.pendingAction = null;
+        this.pendingReason = null;
         this.claimedAt = null;
     }
 
     /** Releases a claim without deciding (e.g. the owning-module take-down failed), returning to a clean PENDING case. */
     public void releaseClaim() {
         this.pendingAction = null;
+        this.pendingReason = null;
         this.claimedAt = null;
         this.ownerActionApplied = false;
         this.decisionBy = null;
         this.decisionNote = null;
+    }
+
+    public String getPendingReason() {
+        return pendingReason;
     }
 
     public String getId() {
