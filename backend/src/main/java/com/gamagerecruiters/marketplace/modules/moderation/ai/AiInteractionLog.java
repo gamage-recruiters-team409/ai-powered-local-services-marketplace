@@ -1,0 +1,75 @@
+package com.gamagerecruiters.marketplace.modules.moderation.ai;
+
+import java.time.Instant;
+
+import org.springframework.data.annotation.Id;
+import org.springframework.data.mongodb.core.mapping.Document;
+
+/**
+ * One AI-004 scoring call, in {@code ai_interaction_logs} (SRS 12.6 observability). Stores only a one-way hash of the
+ * input (never the text itself, never PII), the feature id, latency, the outcome and whether the queue fell back to no
+ * score. Retained 90 days via a TTL index on {@code createdAt}.
+ */
+@Document(collection = AiInteractionLog.COLLECTION)
+public class AiInteractionLog {
+
+    public static final String COLLECTION = "ai_interaction_logs";
+
+    public enum Outcome {
+        SUCCESS,
+        INVALID_OUTPUT,
+        DISABLED,
+        ERROR
+    }
+
+    @Id
+    private String id;
+    private String feature;
+    /** SHA-256 hash of the redacted input, so repeated content can be correlated without storing it. */
+    private String inputHash;
+    private long latencyMs;
+    private Outcome outcome;
+    private boolean fallbackUsed;
+    private Instant createdAt;
+
+    protected AiInteractionLog() {
+    }
+
+    public AiInteractionLog(String feature, String inputHash, long latencyMs, Outcome outcome, boolean fallbackUsed,
+                            Instant createdAt) {
+        this.feature = feature;
+        this.inputHash = inputHash;
+        this.latencyMs = latencyMs;
+        this.outcome = outcome;
+        this.fallbackUsed = fallbackUsed;
+        this.createdAt = createdAt;
+    }
+
+    public String getId() {
+        return id;
+    }
+
+    public String getFeature() {
+        return feature;
+    }
+
+    public String getInputHash() {
+        return inputHash;
+    }
+
+    public long getLatencyMs() {
+        return latencyMs;
+    }
+
+    public Outcome getOutcome() {
+        return outcome;
+    }
+
+    public boolean isFallbackUsed() {
+        return fallbackUsed;
+    }
+
+    public Instant getCreatedAt() {
+        return createdAt;
+    }
+}
