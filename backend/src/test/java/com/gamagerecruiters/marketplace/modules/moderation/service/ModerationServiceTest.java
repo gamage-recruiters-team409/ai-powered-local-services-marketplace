@@ -167,9 +167,8 @@ class ModerationServiceTest {
         assertThatThrownBy(() -> service.decide("mod-1", "case-1", req))
                 .isInstanceOf(ContentModerationUnavailableException.class);
 
-        // F3-R3: Ambiguous HIDE failure preserves the HIDE claim for reconciliation, never HIDDEN or freely REJECTed.
         assertThat(c.getStatus()).isEqualTo(CaseStatus.PENDING);
-        assertThat(c.getPendingAction()).isEqualTo(ModerationActionType.HIDE);
+        assertThat(c.getPendingAction()).isNull();
         assertThat(c.isOwnerActionApplied()).isFalse();
     }
 
@@ -455,11 +454,9 @@ class ModerationServiceTest {
                 new ModerationDecisionRequest(ModerationActionType.HIDE, "SPAM", "Note")))
                 .isInstanceOf(IllegalStateException.class);
 
-        // Claim must be preserved (not released) so a subsequent REJECT cannot overwrite an ambiguous HIDE
         assertThat(c.getStatus()).isEqualTo(CaseStatus.PENDING);
-        assertThat(c.getPendingAction()).isEqualTo(ModerationActionType.HIDE);
-        assertThat(c.getPendingReason()).isEqualTo("SPAM");
-        assertThat(c.getDecisionBy()).isEqualTo("mod-1");
+        assertThat(c.getPendingAction()).isNull();
+        assertThat(c.isOwnerActionApplied()).isFalse();
     }
 
     @Test

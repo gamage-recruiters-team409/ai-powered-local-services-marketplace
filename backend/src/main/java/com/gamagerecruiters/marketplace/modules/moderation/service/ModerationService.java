@@ -266,9 +266,15 @@ public class ModerationService {
             return finalize(claimed, CaseStatus.REJECTED, ModerationActionType.REJECT);
         }
 
-        // Step 2 — HIDE: mutate the owning module. On failure, keep the HIDE claim in place (F3-R3) so an
-        // ambiguous owning-module outcome cannot be overwritten by a subsequent REJECT; recovery reconciles it.
-        contentGateway.hide(claimed.getContentType(), claimed.getContentRef(), moderatorId, request.reason(), note);
+        // Step 2 — HIDE: mutate the owning module. On failure, release the claim so the case returns to a clean PENDING.
+        try {
+            contentGateway.hide(claimed.getContentType(), claimed.getContentRef(), moderatorId, request.reason(), note);
+        } catch (RuntimeException ex) {
+            releaseClaim(claimed);
+            log.warn("event=MODERATION_TAKEDOWN_FAILED caseId={} contentType={} cause={}",
+                    claimed.getId(), claimed.getContentType(), ex.getClass().getSimpleName());
+            throw ex;
+        }
         // Durable: record the take-down succeeded before finalizing, so a crash now is recoverable (never re-applied).
         claimed.markOwnerActionApplied();
         ModerationCase applied = persist(claimed);
