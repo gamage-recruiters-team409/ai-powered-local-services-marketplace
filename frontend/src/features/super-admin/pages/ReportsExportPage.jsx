@@ -330,15 +330,6 @@ export default function ReportsExportPage() {
         <div className={styles.controlSpacer} />
 
         <div className={styles.controlActions}>
-          <button
-            type="button"
-            className={styles.previewBtn}
-            onClick={handlePreview}
-            disabled={result.loading}
-          >
-            <Icon name="reports" size={16} />
-            Preview
-          </button>
           <Button
             variant="outline"
             onClick={handleExport}

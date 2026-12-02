@@ -1,5 +1,6 @@
 package com.gamagerecruiters.marketplace.modules.booking.service;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
@@ -67,4 +68,13 @@ public interface BookingStatsFacade {
 
     /** This month and the 5 months before it (oldest first, every month present), by slot start month. */
     List<MonthlyCompletion> getSixMonthCompletionHistory();
+
+    /**
+     * Bookings with the given status whose slot ended in {@code [slotEndFrom, slotEndTo)}, ordered by slotEnd then id,
+     * one page at a time (keyset paging). Pass the last returned booking's slotEnd and id as {@code afterSlotEnd} /
+     * {@code afterBookingId} for the next page ({@code null} for the first page). {@code limit} 1–200.
+     * Read-only; used by WP08's not-started reminder so newer eligible bookings are always reached.
+     */
+    List<BookingSummary> findBookingsBySlotEnd(BookingStatus status, Instant slotEndFrom, Instant slotEndTo,
+                                               Instant afterSlotEnd, String afterBookingId, int limit);
 }

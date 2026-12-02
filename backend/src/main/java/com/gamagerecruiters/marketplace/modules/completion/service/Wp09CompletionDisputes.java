@@ -33,6 +33,10 @@ public class Wp09CompletionDisputes implements CompletionDisputes {
     static final int LOOKUP_PAGE_SIZE = 50;
     static final int LOOKUP_MAX_PAGES = 10;
 
+    /** WP09 error codes (DisputeServiceImpl): the case is being finished by WP09 / already exists. */
+    static final String SYNC_PENDING = "DISPUTE_SYNC_PENDING";
+    static final String ALREADY_EXISTS = "DISPUTE_ALREADY_EXISTS";
+
     private final DisputeService disputeService;
 
     public Wp09CompletionDisputes(DisputeService disputeService) {
@@ -40,20 +44,29 @@ public class Wp09CompletionDisputes implements CompletionDisputes {
     }
 
     @Override
-    public String openDispute(String bookingId, String actorId, Role actorRole, DisputeCategory category,
-                              String description) {
+    public DisputeOpening openDispute(String bookingId, String actorId, Role actorRole, DisputeCategory category,
+                                      String description) {
         try {
             DisputeDetailResponse dispute = disputeService.raiseDispute(actorId, actorRole,
                     new RaiseDisputeRequest(bookingId, category, description, List.of()));
             log.info("event=COMPLETION_DISPUTE_OPENED bookingId={} disputeId={} category={}",
                     bookingId, dispute.id(), category);
-            return dispute.id();
+            return DisputeOpening.opened(dispute.id());
         } catch (ApiException ex) {
-            log.warn("event=COMPLETION_DISPUTE_NOT_OPENED bookingId={} code={}", bookingId, ex.getErrorCode());
-            return null;
+            String code = ex.getErrorCode();
+            if (SYNC_PENDING.equals(code)) {
+                log.warn("event=COMPLETION_DISPUTE_PENDING bookingId={} code={}", bookingId, code);
+                return DisputeOpening.pending();
+            }
+            if (ALREADY_EXISTS.equals(code)) {
+                log.info("event=COMPLETION_DISPUTE_ALREADY_EXISTS bookingId={}", bookingId);
+                return DisputeOpening.alreadyExists();
+            }
+            log.warn("event=COMPLETION_DISPUTE_NOT_OPENED bookingId={} code={}", bookingId, code);
+            return DisputeOpening.notOpened();
         } catch (RuntimeException ex) {
             log.warn("event=COMPLETION_DISPUTE_NOT_OPENED bookingId={} cause={}", bookingId, ex.getClass().getSimpleName());
-            return null;
+            return DisputeOpening.notOpened();
         }
     }
 
