@@ -58,7 +58,14 @@ async function loadNames(ids, signal) {
   return Object.assign({}, ...parts)
 }
 
+/**
+ * Epoch ms of an instant, or +Infinity when it is missing or invalid, so a missing time always sorts after a real
+ * one and never wins an earliest-time comparison. (null is checked first: new Date(null) is 1970, not invalid.)
+ */
 const timeOf = (instant) => {
+  if (instant === null || instant === undefined || instant === '') {
+    return Number.POSITIVE_INFINITY
+  }
   const t = new Date(instant).getTime()
   return Number.isNaN(t) ? Number.POSITIVE_INFINITY : t
 }

@@ -342,6 +342,40 @@ describe('Response deadline countdown (F4)', () => {
     await waitFor(() => expect(bookingApi.getBooking).toHaveBeenCalledTimes(2))
   })
 
+  // F1-R1: a visit without a deadline must never replace a real deadline of the same series (either order).
+  it.each([
+    ['valid deadline first', ['valid', 'missing']],
+    ['missing deadline first', ['missing', 'valid']],
+  ])('keeps the earliest valid deadline of a series with a missing one (%s) and removes decisions on expiry', async (_, order) => {
+    const visits = {
+      valid: item('sv', { seriesId: 's7', slotStart: '2026-12-10T04:30:00Z', responseDeadline: '2026-12-01T04:32:00Z' }),
+      missing: item('sm', { seriesId: 's7', slotStart: '2026-12-03T04:30:00Z', localDate: '2026-12-03', responseDeadline: null }),
+    }
+    api.listProviderBookings.mockResolvedValue(
+      page([item('later', { responseDeadline: '2026-12-01T10:00:00Z' }), ...order.map((k) => visits[k])]),
+    )
+
+    renderRoutes(ROUTES, '/provider/bookings')
+
+    const list = await screen.findByRole('list', { name: 'Booking requests' })
+    const cards = within(list).getAllByRole('listitem')
+    // The series keeps the 10:02 deadline, so it comes before the 15:30 single request.
+    const series = cards[0]
+    expect(within(series).getByText('Recurring request · 2 visits (accept or decline all)')).toBeTruthy()
+    expect(within(series).getByText(/From Thu, 3 Dec/)).toBeTruthy()
+    expect(within(series).getByText('Respond in 2m')).toBeTruthy()
+    expect(within(series).getByRole('button', { name: 'Accept' })).toBeTruthy()
+
+    act(() => {
+      vi.advanceTimersByTime(120_000)
+    })
+
+    expect(within(series).getByText('Response time has passed')).toBeTruthy()
+    expect(within(series).queryByRole('button', { name: 'Accept' })).toBeNull()
+    expect(within(series).queryByRole('button', { name: 'Decline' })).toBeNull()
+    expect(within(cards[1]).getByRole('button', { name: 'Accept' })).toBeTruthy()
+  })
+
   it('stops the clock when the page is left (no timer after unmount)', async () => {
     api.listProviderBookings.mockResolvedValue(page([item('d3')]))
     renderRoutes(ROUTES, '/provider/bookings')
