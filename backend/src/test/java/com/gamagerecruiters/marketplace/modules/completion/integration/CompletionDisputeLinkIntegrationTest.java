@@ -61,6 +61,7 @@ import com.gamagerecruiters.marketplace.modules.completion.repository.ServiceCom
 import com.gamagerecruiters.marketplace.modules.completion.service.CompletionAtomicUpdates;
 import com.gamagerecruiters.marketplace.modules.completion.service.CompletionDisputeLinkReconciler;
 import com.gamagerecruiters.marketplace.modules.completion.service.CompletionDisputes;
+import com.gamagerecruiters.marketplace.modules.completion.service.DisputeOpening;
 import com.gamagerecruiters.marketplace.modules.completion.service.ServiceCompletionService;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.DisputeCategory;
 
@@ -199,7 +200,7 @@ class CompletionDisputeLinkIntegrationTest {
 
     private void wp09Creates(String bookingId, String disputeId) {
         when(disputes.openDispute(eq(bookingId), eq(CUSTOMER), eq(Role.CUSTOMER),
-                eq(DisputeCategory.SERVICE_NOT_DELIVERED), anyString())).thenReturn(disputeId);
+                eq(DisputeCategory.SERVICE_NOT_DELIVERED), anyString())).thenReturn(DisputeOpening.opened(disputeId));
     }
 
     // ------------------------------------------------------------------ tests

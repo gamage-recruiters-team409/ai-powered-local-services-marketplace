@@ -102,8 +102,9 @@ public final class ReviewMapper {
         return review.getStatusReason();
     }
 
+    /** A hidden reply is left out everywhere replies are shown (customers, public pages, provider list). */
     private static ProviderReplyResponse toReplyResponse(ProviderReply reply) {
-        if (reply == null) {
+        if (reply == null || reply.isHidden()) {
             return null;
         }
         return new ProviderReplyResponse(reply.getText(), reply.getRepliedAt());

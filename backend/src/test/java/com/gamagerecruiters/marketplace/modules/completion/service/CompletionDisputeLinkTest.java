@@ -72,7 +72,7 @@ class CompletionDisputeLinkTest {
     void setUp() {
         CompletionDisputes recording = (bookingId, actorId, role, category, description) -> {
             calls.add(bookingId + "|" + actorId + "|" + role + "|" + category + "|" + description);
-            return nextDisputeId;
+            return nextDisputeId == null ? DisputeOpening.notOpened() : DisputeOpening.opened(nextDisputeId);
         };
         service = new ServiceCompletionServiceImpl(repository, bookingFacade, atomicUpdates,
                 CompletionTransactions.direct(), recording, Clock.fixed(NOW, ZoneOffset.UTC));
@@ -174,14 +174,14 @@ class CompletionDisputeLinkTest {
         when(disputeService.raiseDispute(CUSTOMER, Role.CUSTOMER,
                 new RaiseDisputeRequest(BOOKING, DisputeCategory.POOR_QUALITY, "Bad work done here", List.of())))
                 .thenReturn(created);
-        assertEquals("dsp-9", new Wp09CompletionDisputes(disputeService).openDispute(BOOKING, CUSTOMER, Role.CUSTOMER,
-                DisputeCategory.POOR_QUALITY, "Bad work done here"));
+        assertEquals(DisputeOpening.opened("dsp-9"), new Wp09CompletionDisputes(disputeService).openDispute(BOOKING,
+                CUSTOMER, Role.CUSTOMER, DisputeCategory.POOR_QUALITY, "Bad work done here"));
 
         DisputeService failing = org.mockito.Mockito.mock(DisputeService.class);
         when(failing.raiseDispute(any(), any(), any()))
                 .thenThrow(new ResourceConflictException("DISPUTE_ELIGIBILITY_UNAVAILABLE", "Not yet"));
-        assertNull(new Wp09CompletionDisputes(failing).openDispute(BOOKING, CUSTOMER, Role.CUSTOMER,
-                DisputeCategory.OTHER, "Something else"));
+        assertEquals(DisputeOpening.notOpened(), new Wp09CompletionDisputes(failing).openDispute(BOOKING, CUSTOMER,
+                Role.CUSTOMER, DisputeCategory.OTHER, "Something else"));
     }
 
     @Test

@@ -9,6 +9,10 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -23,7 +27,9 @@ import com.gamagerecruiters.marketplace.modules.review.domain.ModerationFlag;
  *
  * <p>Blocked words: a small default list of off-platform contact phrases, plus anything configured in
  * {@code app.review.moderation.blocked-words} (comma-separated, matched as whole words, case-insensitive).
- * AI-004 (moderation score, WP09) can be added later as another check without changing this class.
+ *
+ * <p>AI-004 (moderation score, WP09): when a {@link ReviewModerationScorer} bean exists it is asked as well, and a
+ * {@code true} result adds the {@code AI_SCORE} flag (hold only). If it fails, the rule-based result is used.
  */
 @Component
 public class ReviewContentChecker {
@@ -40,9 +46,24 @@ public class ReviewContentChecker {
     private static final Pattern LINK = Pattern.compile(
             "(?i)(https?://\\S+|www\\.\\S+|\\b[a-z0-9-]+\\.(com|lk|net|org|io|info|biz)\\b)");
 
-    private final List<Pattern> blockedPatterns;
+    private static final Logger log = LoggerFactory.getLogger(ReviewContentChecker.class);
 
-    public ReviewContentChecker(@Value("${app.review.moderation.blocked-words:}") String configuredBlockedWords) {
+    private final List<Pattern> blockedPatterns;
+    private final ReviewModerationScorer scorer;
+
+    /** Rule-based checks only (no AI-004 scorer). */
+    public ReviewContentChecker(String configuredBlockedWords) {
+        this(configuredBlockedWords, (ReviewModerationScorer) null);
+    }
+
+    @Autowired
+    public ReviewContentChecker(@Value("${app.review.moderation.blocked-words:}") String configuredBlockedWords,
+                                ObjectProvider<ReviewModerationScorer> scorer) {
+        this(configuredBlockedWords, scorer.getIfAvailable());
+    }
+
+    public ReviewContentChecker(String configuredBlockedWords, ReviewModerationScorer scorer) {
+        this.scorer = scorer;
         Set<String> words = new LinkedHashSet<>(DEFAULT_BLOCKED_WORDS);
         if (configuredBlockedWords != null) {
             Arrays.stream(configuredBlockedWords.split(","))
@@ -74,7 +95,23 @@ public class ReviewContentChecker {
         if (blockedPatterns.stream().anyMatch(pattern -> pattern.matcher(text).find())) {
             flags.add(ModerationFlag.BLOCKED_WORDS);
         }
+        if (scorerHolds(text)) {
+            flags.add(ModerationFlag.AI_SCORE);
+        }
         return List.copyOf(flags);
+    }
+
+    /** AI-004 hold decision; a failing scorer never blocks posting (the rule-based result is used). */
+    private boolean scorerHolds(String text) {
+        if (scorer == null) {
+            return false;
+        }
+        try {
+            return scorer.shouldHold(text);
+        } catch (RuntimeException ex) {
+            log.warn("event=REVIEW_SCORER_FAILED cause={}", ex.getClass().getSimpleName());
+            return false;
+        }
     }
 
     private static boolean containsPhoneNumber(String text) {
