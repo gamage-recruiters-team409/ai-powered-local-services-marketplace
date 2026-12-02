@@ -1151,4 +1151,24 @@ class AuthServiceTest {
         assertEquals("Bob", response.name());
         assertNull(response.profileImageUrl());
     }
+
+    @Test
+    @DisplayName("Password login on Google-only account (passwordHash null) fails with generic BadCredentialsException and no NPE")
+    void passwordLoginOnGoogleOnlyAccountFailsGenerically() {
+        User googleUser = new User();
+        googleUser.setId("u-google");
+        googleUser.setEmail("google@example.com");
+        googleUser.setRole(Role.CUSTOMER);
+        googleUser.setStatus(UserStatus.ACTIVE);
+        googleUser.setPasswordHash(null);
+
+        when(userRepository.findByEmail("google@example.com")).thenReturn(Optional.of(googleUser));
+
+        BadCredentialsException ex = assertThrows(
+                BadCredentialsException.class,
+                () -> authService.login(new LoginRequest("google@example.com", "AnyPass123!"))
+        );
+        assertEquals("Invalid email or password", ex.getMessage());
+        verify(passwordEncoder, never()).matches(any(), any());
+    }
 }
