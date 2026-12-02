@@ -1507,6 +1507,312 @@ private static final Instant REPORT_FROM =
                         PERFORMANCE_START, PERFORMANCE_END));
     }
 
+    private Document capturedSummaryRow(
+            long count,
+            String gross,
+            String refund,
+            String commission) {
+
+        return new Document("_id", null)
+                .append("capturedPaymentCount", count)
+                .append("grossVolume",
+                        new Decimal128(new BigDecimal(gross)))
+                .append("refundVolume",
+                        new Decimal128(new BigDecimal(refund)))
+                .append("capturedCommission",
+                        new Decimal128(new BigDecimal(commission)))
+                .append("invalidPaymentCount", 0L);
+    }
+
+    @Test
+    void shouldReturnCapturedFinancialSummary() {
+
+        mockPerformanceResults(List.of(
+                capturedSummaryRow(
+                        3L, "10000.75", "2500.25", "1000.08")));
+
+        var result = service.getCapturedFinancialSummary(
+                PERFORMANCE_START, PERFORMANCE_END);
+
+        assertEquals(3L, result.capturedPaymentCount());
+        assertEquals(new BigDecimal("10000.75"), result.grossVolume());
+        assertEquals(new BigDecimal("2500.25"), result.refundVolume());
+        assertEquals(new BigDecimal("7500.50"), result.netVolume());
+        assertEquals(new BigDecimal("1000.08"),
+                result.capturedCommission());
+        assertEquals("LKR", result.currency());
+    }
+
+    @Test
+    void shouldReturnEmptyCapturedFinancialSummary() {
+
+        mockPerformanceResults(List.of());
+
+        var result = service.getCapturedFinancialSummary(
+                PERFORMANCE_START, PERFORMANCE_END);
+
+        assertEquals(0L, result.capturedPaymentCount());
+        assertEquals(new BigDecimal("0.00"), result.grossVolume());
+        assertEquals(new BigDecimal("0.00"), result.refundVolume());
+        assertEquals(new BigDecimal("0.00"), result.netVolume());
+        assertEquals(new BigDecimal("0.00"),
+                result.capturedCommission());
+        assertEquals("LKR", result.currency());
+    }
+
+    @Test
+    void shouldPreserveCapturedCommissionAfterFullRefund() {
+
+        mockPerformanceResults(List.of(
+                capturedSummaryRow(
+                        1L, "1000.00", "1000.00", "100.00")));
+
+        var result = service.getCapturedFinancialSummary(
+                PERFORMANCE_START, PERFORMANCE_END);
+
+        assertEquals(new BigDecimal("0.00"), result.netVolume());
+        assertEquals(new BigDecimal("100.00"),
+                result.capturedCommission());
+    }
+
+    @Test
+    void shouldNormalizeCapturedFinancialSummaryMoney() {
+
+        Document row = capturedSummaryRow(
+                1L, "1000.0000", "0.00", "0.00");
+
+        row.put("refundVolume", 0);
+        row.put("capturedCommission", 0L);
+
+        mockPerformanceResults(List.of(row));
+
+        var result = service.getCapturedFinancialSummary(
+                PERFORMANCE_START, PERFORMANCE_END);
+
+        assertEquals(new BigDecimal("1000.00"), result.grossVolume());
+        assertEquals(new BigDecimal("1000.00"), result.netVolume());
+        assertEquals(new BigDecimal("0.00"), result.refundVolume());
+        assertEquals(new BigDecimal("0.00"),
+                result.capturedCommission());
+    }
+
+    @Test
+    void shouldRejectInvalidCapturedFinancialSummaryIntervals() {
+
+        assertThrows(
+                NullPointerException.class,
+                () -> service.getCapturedFinancialSummary(
+                        null, PERFORMANCE_END));
+
+        assertThrows(
+                NullPointerException.class,
+                () -> service.getCapturedFinancialSummary(
+                        PERFORMANCE_START, null));
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> service.getCapturedFinancialSummary(
+                        PERFORMANCE_START, PERFORMANCE_START));
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> service.getCapturedFinancialSummary(
+                        PERFORMANCE_END, PERFORMANCE_START));
+
+        verify(mongoTemplate, never()).aggregate(
+                any(Aggregation.class),
+                eq(Payment.class),
+                eq(Document.class));
+    }
+
+    @Test
+    void shouldRejectMultipleCapturedFinancialSummaryGroups() {
+
+        mockPerformanceResults(List.of(
+                capturedSummaryRow(
+                        1L, "1000.00", "0.00", "100.00"),
+                capturedSummaryRow(
+                        1L, "2000.00", "0.00", "200.00")));
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> service.getCapturedFinancialSummary(
+                        PERFORMANCE_START, PERFORMANCE_END));
+    }
+
+    @Test
+    void shouldRejectInvalidCapturedFinancialSummaryCounts() {
+
+        for (Object count : List.of(0L, -1L, "1")) {
+
+            Document row = capturedSummaryRow(
+                    1L, "1000.00", "0.00", "100.00");
+
+            row.put("capturedPaymentCount", count);
+
+            mockPerformanceResults(List.of(row));
+
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> service.getCapturedFinancialSummary(
+                            PERFORMANCE_START, PERFORMANCE_END));
+        }
+    }
+
+    @Test
+    void shouldRejectCapturedFinancialSummaryIntegrityFailures() {
+
+        for (Object count : List.of(1L, -1L, "0")) {
+
+            Document row = capturedSummaryRow(
+                    1L, "1000.00", "0.00", "100.00");
+
+            row.put("invalidPaymentCount", count);
+
+            mockPerformanceResults(List.of(row));
+
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> service.getCapturedFinancialSummary(
+                            PERFORMANCE_START, PERFORMANCE_END));
+        }
+    }
+
+    @Test
+    void shouldRejectMissingCapturedFinancialSummaryFields() {
+
+        for (String field : List.of(
+                "capturedPaymentCount",
+                "grossVolume",
+                "refundVolume",
+                "capturedCommission",
+                "invalidPaymentCount")) {
+
+            Document row = capturedSummaryRow(
+                    1L, "1000.00", "0.00", "100.00");
+
+            row.remove(field);
+
+            mockPerformanceResults(List.of(row));
+
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> service.getCapturedFinancialSummary(
+                            PERFORMANCE_START, PERFORMANCE_END));
+        }
+    }
+
+    @Test
+    void shouldRejectInvalidCapturedFinancialSummaryMoney() {
+
+        for (String field : List.of(
+                "grossVolume", "refundVolume", "capturedCommission")) {
+
+            for (Object value : List.of(
+                    "100.00",
+                    new Decimal128(new BigDecimal("-1.00")),
+                    new Decimal128(new BigDecimal("1.001")))) {
+
+                Document row = capturedSummaryRow(
+                        1L, "1000.00", "100.00", "100.00");
+
+                row.put(field, value);
+
+                mockPerformanceResults(List.of(row));
+
+                assertThrows(
+                        IllegalStateException.class,
+                        () -> service.getCapturedFinancialSummary(
+                                PERFORMANCE_START, PERFORMANCE_END));
+            }
+        }
+    }
+
+    @Test
+    void shouldRejectInconsistentCapturedFinancialSummaryTotals() {
+
+        for (Document row : List.of(
+                capturedSummaryRow(
+                        1L, "1000.00", "1001.00", "100.00"),
+                capturedSummaryRow(
+                        1L, "1000.00", "0.00", "1001.00"),
+                capturedSummaryRow(
+                        1L, "0.00", "0.00", "0.00"))) {
+
+            mockPerformanceResults(List.of(row));
+
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> service.getCapturedFinancialSummary(
+                            PERFORMANCE_START, PERFORMANCE_END));
+        }
+    }
+
+    @Test
+    void shouldAggregateCapturedFinancialSummaryInDatabase() {
+
+        mockPerformanceResults(List.of());
+
+        service.getCapturedFinancialSummary(
+                PERFORMANCE_START, PERFORMANCE_END);
+
+        ArgumentCaptor<Aggregation> captor =
+                ArgumentCaptor.forClass(Aggregation.class);
+
+        verify(mongoTemplate).aggregate(
+                captor.capture(),
+                eq(Payment.class),
+                eq(Document.class));
+
+        var pipeline = captor.getValue()
+                .toPipeline(Aggregation.DEFAULT_CONTEXT);
+
+        assertEquals(2, pipeline.size());
+
+        Document match = pipeline.get(0)
+                .get("$match", Document.class);
+
+        assertEquals("LKR", match.get("currency"));
+
+        assertEquals(
+                new Document("$gte", PERFORMANCE_START)
+                        .append("$lt", PERFORMANCE_END),
+                match.get("paidAt"));
+
+        assertEquals(
+                new Document("$in", List.of(
+                        PaymentStatus.CAPTURED,
+                        PaymentStatus.RELEASED,
+                        PaymentStatus.REFUND_PENDING,
+                        PaymentStatus.PARTIALLY_REFUNDED,
+                        PaymentStatus.REFUNDED)),
+                match.get("status"));
+
+        Document group = pipeline.get(1)
+                .get("$group", Document.class);
+
+        assertNull(group.get("_id"));
+
+        assertEquals(
+                new Document("$sum", 1),
+                group.get("capturedPaymentCount"));
+
+        assertEquals(
+                new Document("$sum", "$amount"),
+                group.get("grossVolume"));
+
+        assertEquals(
+                new Document("$sum", "$refundedAmount"),
+                group.get("refundVolume"));
+
+        assertEquals(
+                new Document("$sum", "$commissionAmount"),
+                group.get("capturedCommission"));
+
+        assertNotNull(group.get("invalidPaymentCount"));
+    }
+
+
     private void mockPendingRefundAggregationResults(
             List<Document> documents) {
 

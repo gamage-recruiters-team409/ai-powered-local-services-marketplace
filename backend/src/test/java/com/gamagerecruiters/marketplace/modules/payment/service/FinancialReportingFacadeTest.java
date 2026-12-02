@@ -16,9 +16,15 @@ import java.util.Map;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
 
 import com.gamagerecruiters.marketplace.modules.payment.domain.Payment;
 import com.gamagerecruiters.marketplace.modules.payment.domain.PaymentStatus;
+import com.gamagerecruiters.marketplace.modules.payment.domain.PayoutStatus;
+import com.gamagerecruiters.marketplace.modules.payment.dto.AdminPayoutReportResponse;
+import com.gamagerecruiters.marketplace.modules.payment.dto.AdminPayoutReportRow;
+import com.gamagerecruiters.marketplace.modules.payment.dto.PayoutSummaryResponse;
 import com.gamagerecruiters.marketplace.modules.payment.dto.AdminTransactionResponse;
 import com.gamagerecruiters.marketplace.modules.payment.dto.AdminTransactionReportResponse;
 import com.gamagerecruiters.marketplace.modules.payment.service.AdminCommissionReportingService.CommissionSummary;
@@ -43,6 +49,9 @@ class FinancialReportingFacadeTest {
     private AdminFinancialReportingService reportingService;
     private AdminTransactionReportService transactionReportService;
     private AdminCommissionReportingService commissionReportingService;
+    private AdminPayoutQueryService payoutQueryService;
+    private AdminPayoutReportService payoutReportService;
+    private AdminReconciliationExportService reconciliationExportService;
     private FinancialReportingFacade facade;
 
     @BeforeEach
@@ -57,9 +66,15 @@ class FinancialReportingFacadeTest {
         commissionReportingService = mock(
                 AdminCommissionReportingService.class);
 
+        payoutQueryService = mock(AdminPayoutQueryService.class);
+        payoutReportService = mock(AdminPayoutReportService.class);
+        reconciliationExportService = mock(AdminReconciliationExportService.class);
+
         facade = new FinancialReportingFacade(
                 reportingService, transactionReportService,
-                commissionReportingService, FIXED_CLOCK);
+                commissionReportingService, payoutQueryService,
+                payoutReportService, reconciliationExportService,
+                FIXED_CLOCK);
     }
 
     @Test
@@ -322,7 +337,7 @@ class FinancialReportingFacadeTest {
         assertThrows(
                 NullPointerException.class,
                 () -> new FinancialReportingFacade(
-                        null, transactionReportService, commissionReportingService, FIXED_CLOCK));
+                        null, transactionReportService, commissionReportingService, payoutQueryService, payoutReportService, reconciliationExportService, FIXED_CLOCK));
     }
 
     @Test
@@ -331,7 +346,7 @@ class FinancialReportingFacadeTest {
         assertThrows(
                 NullPointerException.class,
                 () -> new FinancialReportingFacade(
-                        reportingService, transactionReportService, commissionReportingService, null));
+                        reportingService, transactionReportService, commissionReportingService, payoutQueryService, payoutReportService, reconciliationExportService, null));
     }
 
     @Test
@@ -340,7 +355,7 @@ class FinancialReportingFacadeTest {
         assertThrows(
                 NullPointerException.class,
                 () -> new FinancialReportingFacade(
-                        reportingService, null, commissionReportingService, FIXED_CLOCK));
+                        reportingService, null, commissionReportingService, payoutQueryService, payoutReportService, reconciliationExportService, FIXED_CLOCK));
     }
 
     @Test
@@ -456,6 +471,9 @@ class FinancialReportingFacadeTest {
                         reportingService,
                         transactionReportService,
                         null,
+                        payoutQueryService,
+                        payoutReportService,
+                        reconciliationExportService,
                         FIXED_CLOCK));
     }
 
@@ -530,6 +548,9 @@ class FinancialReportingFacadeTest {
                         reportingService,
                         transactionReportService,
                         commissionReportingService,
+                        payoutQueryService,
+                        payoutReportService,
+                        reconciliationExportService,
                         monthStart);
 
         assertEquals(
@@ -877,6 +898,258 @@ class FinancialReportingFacadeTest {
         verifyNoInteractions(
                 transactionReportService, commissionReportingService);
     }
+
+    @Test
+    void payoutSummaryDelegatesWithoutRecalculation() {
+
+        PayoutSummaryResponse expected =
+                new PayoutSummaryResponse(5L, 2L, 12L, 1L);
+
+        when(payoutQueryService.getSummary()).thenReturn(expected);
+
+        assertSame(expected, facade.getPayoutSummary());
+
+        verify(payoutQueryService).getSummary();
+
+        verifyNoInteractions(
+                reportingService,
+                transactionReportService,
+                commissionReportingService,
+                payoutReportService,
+                reconciliationExportService);
+    }
+
+    @Test
+    void payoutReportPreservesRowsAndPaginationMetadata() {
+
+        Instant from = NOW.minusSeconds(86400);
+        Instant to = NOW.plusSeconds(1);
+
+        AdminPayoutReportRow row = new AdminPayoutReportRow(
+                "payout-001",
+                "provider-001",
+                money("5000.00"),
+                "LKR",
+                PayoutStatus.PAID,
+                "transfer-001",
+                NOW,
+                NOW,
+                NOW);
+
+        when(payoutReportService.getReport(from, to, 1, 1))
+                .thenReturn(new PageImpl<>(
+                        List.of(row),
+                        PageRequest.of(1, 1),
+                        5L));
+
+        AdminPayoutReportResponse result =
+                facade.getPayoutReport(from, to, 1, 1);
+
+        assertEquals(List.of(row), result.content());
+        assertEquals(1, result.page());
+        assertEquals(1, result.size());
+        assertEquals(5L, result.totalElements());
+        assertEquals(5, result.totalPages());
+
+        assertThrows(
+                UnsupportedOperationException.class,
+                () -> result.content().clear());
+
+        verify(payoutReportService).getReport(from, to, 1, 1);
+    }
+
+    @Test
+    void payoutReportPropagatesReportingFailure() {
+
+        Instant from = NOW.minusSeconds(86400);
+
+        IllegalStateException expected =
+                new IllegalStateException("Payout reporting unavailable");
+
+        when(payoutReportService.getReport(from, NOW, 0, 10))
+                .thenThrow(expected);
+
+        assertSame(expected, assertThrows(
+                IllegalStateException.class,
+                () -> facade.getPayoutReport(from, NOW, 0, 10)));
+    }
+
+    @Test
+    void payoutCsvDelegatesWithoutChangingArguments()
+            throws IOException {
+
+        Instant from = NOW.minusSeconds(86400);
+        StringWriter writer = new StringWriter();
+
+        facade.exportPayoutReportCsv(from, NOW, writer);
+
+        verify(reconciliationExportService)
+                .exportPayoutCsv(from, NOW, writer);
+
+        verifyNoMoreInteractions(reconciliationExportService);
+        verifyNoInteractions(payoutReportService, payoutQueryService);
+    }
+
+    @Test
+    void payoutCsvPropagatesWriterFailure() throws IOException {
+
+        Instant from = NOW.minusSeconds(86400);
+        StringWriter writer = new StringWriter();
+
+        IOException expected =
+                new IOException("Payout CSV writer unavailable");
+
+        doThrow(expected)
+                .when(reconciliationExportService)
+                .exportPayoutCsv(from, NOW, writer);
+
+        assertSame(expected, assertThrows(
+                IOException.class,
+                () -> facade.exportPayoutReportCsv(from, NOW, writer)));
+    }
+
+    @Test
+    void constructorRejectsMissingPayoutQueryService() {
+
+        assertThrows(
+                NullPointerException.class,
+                () -> new FinancialReportingFacade(
+                        reportingService,
+                        transactionReportService,
+                        commissionReportingService,
+                        null,
+                        payoutReportService,
+                        reconciliationExportService,
+                        FIXED_CLOCK));
+    }
+
+    @Test
+    void constructorRejectsMissingPayoutReportService() {
+
+        assertThrows(
+                NullPointerException.class,
+                () -> new FinancialReportingFacade(
+                        reportingService,
+                        transactionReportService,
+                        commissionReportingService,
+                        payoutQueryService,
+                        null,
+                        reconciliationExportService,
+                        FIXED_CLOCK));
+    }
+
+    @Test
+    void constructorRejectsMissingReconciliationExportService() {
+
+        assertThrows(
+                NullPointerException.class,
+                () -> new FinancialReportingFacade(
+                        reportingService,
+                        transactionReportService,
+                        commissionReportingService,
+                        payoutQueryService,
+                        payoutReportService,
+                        null,
+                        FIXED_CLOCK));
+    }
+
+    @Test
+    void capturedSummaryDelegatesWithoutRecalculation() {
+
+        Instant from = Instant.parse("2026-11-01T00:00:00Z");
+        Instant to = Instant.parse("2026-12-01T00:00:00Z");
+
+        var expected =
+                new AdminFinancialReportingService.CapturedFinancialSummary(
+                        3L,
+                        money("10000.00"),
+                        money("1500.00"),
+                        money("8500.00"),
+                        money("1000.00"),
+                        "LKR");
+
+        when(reportingService.getCapturedFinancialSummary(from, to))
+                .thenReturn(expected);
+
+        assertSame(
+                expected,
+                facade.getCapturedFinancialSummary(from, to));
+
+        verify(reportingService)
+                .getCapturedFinancialSummary(from, to);
+
+        verifyNoMoreInteractions(reportingService);
+    }
+
+    @Test
+    void capturedSummaryPreservesEmptyFinancialTotals() {
+
+        Instant from = NOW.minusSeconds(86400);
+
+        var expected =
+                new AdminFinancialReportingService.CapturedFinancialSummary(
+                        0L,
+                        money("0.00"),
+                        money("0.00"),
+                        money("0.00"),
+                        money("0.00"),
+                        "LKR");
+
+        when(reportingService.getCapturedFinancialSummary(from, NOW))
+                .thenReturn(expected);
+
+        assertSame(
+                expected,
+                facade.getCapturedFinancialSummary(from, NOW));
+
+        verify(reportingService)
+                .getCapturedFinancialSummary(from, NOW);
+    }
+
+    @Test
+    void capturedSummaryPropagatesInvalidReportingInterval() {
+
+        Instant from = NOW;
+        Instant to = NOW.minusSeconds(86400);
+
+        IllegalArgumentException expected =
+                new IllegalArgumentException("Invalid reporting interval");
+
+        when(reportingService.getCapturedFinancialSummary(from, to))
+                .thenThrow(expected);
+
+        assertSame(
+                expected,
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> facade.getCapturedFinancialSummary(from, to)));
+
+        verify(reportingService)
+                .getCapturedFinancialSummary(from, to);
+    }
+
+    @Test
+    void capturedSummaryPropagatesFinancialIntegrityFailure() {
+
+        Instant from = NOW.minusSeconds(86400);
+
+        IllegalStateException expected =
+                new IllegalStateException(
+                        "Invalid captured payment financial snapshot");
+
+        when(reportingService.getCapturedFinancialSummary(from, NOW))
+                .thenThrow(expected);
+
+        assertSame(
+                expected,
+                assertThrows(
+                        IllegalStateException.class,
+                        () -> facade.getCapturedFinancialSummary(from, NOW)));
+
+        verify(reportingService)
+                .getCapturedFinancialSummary(from, NOW);
+    }
+
 
     private void assertReportingWindow(
             String window,

@@ -151,8 +151,31 @@ class PayoutIndexMongoIntegrationTest {
                 assertEquals(1, holds.countDocuments());
                 assertEquals(3, allocations.countDocuments());
 
-                // Each collection has _id plus its required unique index.
-                assertEquals(2, indexCount(payouts));
+                Document reportingIndex = findIndex(
+                        payouts, "currency_1_createdAt_-1__id_-1");
+
+                assertNotNull(reportingIndex);
+
+                Document expectedReportingKey =
+                        new Document("currency", 1)
+                                .append("createdAt", -1)
+                                .append("_id", -1);
+
+                Document actualReportingKey =
+                        reportingIndex.get("key", Document.class);
+
+                assertEquals(
+                        new ArrayList<>(expectedReportingKey.entrySet()),
+                        new ArrayList<>(actualReportingKey.entrySet()));
+
+                assertNotEquals(Boolean.TRUE, reportingIndex.get("unique"));
+                assertFalse(reportingIndex.containsKey("partialFilterExpression"));
+                assertFalse(reportingIndex.containsKey("sparse"));
+                assertFalse(reportingIndex.containsKey("expireAfterSeconds"));
+                assertNotEquals(Boolean.TRUE, reportingIndex.get("hidden"));
+
+                // Payouts also have the non-unique reporting index.
+                assertEquals(3, indexCount(payouts));
                 assertEquals(2, indexCount(holds));
                 assertEquals(2, indexCount(allocations));
 
@@ -237,6 +260,56 @@ class PayoutIndexMongoIntegrationTest {
                 assertNotNull(existing);
                 assertNotEquals(Boolean.TRUE, existing.get("unique"));
                 assertEquals(2, indexCount(allocations));
+
+            } finally {
+                client.getDatabase(databaseName).drop();
+            }
+        }
+    }
+
+    @Test
+    void rejectsIncompatibleReportingIndexWithoutDeletingIt() {
+
+        String databaseName =
+                temporaryDatabaseName("wp07_payout_report_conflict_");
+
+        try (MongoClient client =
+                MongoClients.create(MONGO.getReplicaSetUrl())) {
+
+            MongoTemplate template = template(client, databaseName);
+
+            MongoCollection<Document> payouts = collection(
+                    client, databaseName, "provider_payouts");
+
+            try {
+                String indexName = "currency_1_createdAt_-1__id_-1";
+
+                Document incompatibleKey =
+                        new Document("currency", 1)
+                                .append("createdAt", 1)
+                                .append("_id", -1);
+
+                payouts.createIndex(
+                        incompatibleKey,
+                        new IndexOptions().name(indexName));
+
+                PayoutIndexInitializer initializer =
+                        new PayoutIndexInitializer(template);
+
+                IllegalStateException error = assertThrows(
+                        IllegalStateException.class,
+                        initializer::initializeIndexes);
+
+                assertTrue(error.getMessage().contains(indexName));
+
+                Document existing = findIndex(payouts, indexName);
+
+                assertNotNull(existing);
+                assertEquals(
+                        incompatibleKey,
+                        existing.get("key", Document.class));
+
+                assertEquals(3, indexCount(payouts));
 
             } finally {
                 client.getDatabase(databaseName).drop();

@@ -17,8 +17,8 @@ import com.mongodb.client.MongoCollection;
 import com.mongodb.client.model.IndexOptions;
 
 /**
- * Provisions and verifies unique MongoDB indexes for WP07 payout
- * reservations and dispute payout holds.
+ * Provisions and verifies MongoDB indexes for WP07 payout
+ * reservations, dispute payout holds and financial reporting.
  *
  * <p>
  * Existing financial indexes are never dropped or replaced.
@@ -36,6 +36,7 @@ public class PayoutIndexInitializer {
     static final String REQUEST_KEY_INDEX = "requestKey_1";
     static final String DISPUTE_ID_INDEX = "disputeId_1";
     static final String ALLOCATION_INDEX = "uq_payout_payment_booking";
+    static final String REPORTING_INDEX = "currency_1_createdAt_-1__id_-1";
 
     private static final Logger log = LoggerFactory.getLogger(PayoutIndexInitializer.class);
 
@@ -46,7 +47,7 @@ public class PayoutIndexInitializer {
     }
 
     /**
-     * Ensures required financial uniqueness constraints at startup.
+     * Ensures required financial constraints and reporting indexes at startup.
      */
     @EventListener(ApplicationReadyEvent.class)
     public void initializeIndexes() {
@@ -67,7 +68,15 @@ public class PayoutIndexInitializer {
                         .append("paymentId", 1)
                         .append("bookingId", 1));
 
-        log.info("WP07 payout unique indexes verified successfully.");
+        ensureIndex(
+                PAYOUTS,
+                REPORTING_INDEX,
+                new Document("currency", 1)
+                        .append("createdAt", -1)
+                        .append("_id", -1),
+                false);
+
+        log.info("WP07 payout financial indexes verified successfully.");
     }
 
     /**
@@ -81,6 +90,18 @@ public class PayoutIndexInitializer {
             String collectionName,
             String indexName,
             Document expectedKey) {
+
+        ensureIndex(collectionName, indexName, expectedKey, true);
+    }
+
+    /**
+     * Creates or verifies an index without replacing existing definitions.
+     */
+    private void ensureIndex(
+            String collectionName,
+            String indexName,
+            Document expectedKey,
+            boolean unique) {
 
         try {
             ensureCollectionExists(collectionName);
@@ -103,7 +124,7 @@ public class PayoutIndexInitializer {
                         expectedKey,
                         new IndexOptions()
                                 .name(indexName)
-                                .unique(true));
+                                .unique(unique));
 
                 indexes = collection.listIndexes().into(new ArrayList<>());
 
@@ -116,7 +137,7 @@ public class PayoutIndexInitializer {
                 }
             }
 
-            if (!hasExpectedDefinition(existing, expectedKey)) {
+            if (!hasExpectedDefinition(existing, expectedKey, unique)) {
                 throw incompatible(collectionName, indexName, existing);
             }
 
@@ -143,15 +164,19 @@ public class PayoutIndexInitializer {
      */
     private boolean hasExpectedDefinition(
             Document index,
-            Document expectedKey) {
+            Document expectedKey,
+            boolean unique) {
 
         Document actualKey = index.get("key", Document.class);
 
-        return expectedKey.equals(actualKey)
-                && Boolean.TRUE.equals(index.get("unique"))
+        return actualKey != null
+                && new ArrayList<>(expectedKey.entrySet())
+                        .equals(new ArrayList<>(actualKey.entrySet()))
+                && unique == Boolean.TRUE.equals(index.get("unique"))
                 && !index.containsKey("partialFilterExpression")
                 && !index.containsKey("sparse")
-                && !index.containsKey("expireAfterSeconds");
+                && !index.containsKey("expireAfterSeconds")
+                && !Boolean.TRUE.equals(index.get("hidden"));
     }
 
     private Document findByName(
