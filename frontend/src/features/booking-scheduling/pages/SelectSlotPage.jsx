@@ -7,6 +7,8 @@ import { CustomerPage } from '../../../shared/layouts/customer'
 import { BookingSummaryCard } from '../components/BookingSummaryCard'
 import { EmptyBox, ServiceLine } from '../components/BookingParts'
 import { MonthCalendar, TimeSlotList } from '../components/SlotPicker'
+import { RepeatPicker } from '../components/RepeatPicker'
+import { repeatFromParams } from '../utils/scheduling'
 import { BOOKING_LIMITS } from '../config/bookingStatus'
 import { useBookableListing } from '../hooks/useBookableListing'
 import { getAvailableSlots, isRequestCancelled, parseBookingError } from '../services/bookingApi'
@@ -50,6 +52,20 @@ export function SelectSlotPage() {
   const maxDate = addDays(minDate, BOOKING_LIMITS.BOOKING_HORIZON_DAYS)
   const requested = params.get('date')
   const selectedDate = requested && DATE_KEY.test(requested) && requested >= minDate && requested <= maxDate ? requested : null
+  // Recurring choice (C-10) lives in the URL too, so Back from the form keeps it.
+  const repeat = repeatFromParams(params)
+  const setRepeat = (next) =>
+    setParams((current) => {
+      const url = new URLSearchParams(current)
+      if (next) {
+        url.set('repeat', next.frequency)
+        url.set('visits', String(next.visits))
+      } else {
+        url.delete('repeat')
+        url.delete('visits')
+      }
+      return url
+    }, { replace: true })
 
   const [month, setMonth] = useState(() => {
     const base = selectedDate ?? minDate
@@ -183,7 +199,7 @@ export function SelectSlotPage() {
     if (!selectedSlot) {
       return
     }
-    navigate(bookingFormPath(listingId, selectedSlot.start), {
+    navigate(bookingFormPath(listingId, selectedSlot.start, repeat), {
       state: { slot: selectedSlot, context: { listingId, providerId, durationMinutes } },
     })
   }
@@ -255,6 +271,7 @@ export function SelectSlotPage() {
               onShowNext={() => selectDate(nextAvailable.date)}
             />
           </div>
+          <RepeatPicker value={repeat} onChange={setRepeat} />
         </div>
         <div className={styles.sideColumn}>
           <BookingSummaryCard listing={listing} provider={provider} dateKey={selectedDate} slot={selectedSlot}>
