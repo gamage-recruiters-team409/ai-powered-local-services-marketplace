@@ -61,6 +61,9 @@ public class Booking {
     /** Reschedule history (FR-BOOK-007); at most one PENDING at a time. */
     private List<RescheduleRequest> rescheduleRequests = new ArrayList<>();
 
+    /** Paid cancellation money facts for WP07 (null until a paid booking is cancelled). */
+    private CancellationFinancialSnapshot cancellationSettlement;
+
     private Instant createdAt;
     private Instant updatedAt;
 
@@ -217,6 +220,14 @@ public class Booking {
 
     public void setVersion(Long version) {
         this.version = version;
+    }
+
+    public CancellationFinancialSnapshot getCancellationSettlement() {
+        return cancellationSettlement;
+    }
+
+    public void setCancellationSettlement(CancellationFinancialSnapshot cancellationSettlement) {
+        this.cancellationSettlement = cancellationSettlement;
     }
 
     public BookingPriceSnapshot getPriceSnapshot() {

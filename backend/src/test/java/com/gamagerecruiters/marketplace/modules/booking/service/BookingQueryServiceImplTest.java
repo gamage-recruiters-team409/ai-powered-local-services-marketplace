@@ -153,6 +153,27 @@ class BookingQueryServiceImplTest {
     }
 
     @Test
+    @DisplayName("Provider list row carries seriesId and responseDeadline (Requests view groups and orders without detail calls)")
+    void providerListCarriesSeriesAndDeadline() {
+        loginAs(PROVIDER, Role.PROVIDER);
+        Booking series = booking(BookingStatus.PENDING_PROVIDER);
+        series.setSeriesId("ser-1");
+        series.setResponseDeadline(Instant.parse("2026-11-20T15:00:00Z"));
+        Booking single = booking(BookingStatus.PENDING_PROVIDER);
+        single.setId("b-2");
+        when(bookingRepository.findByProviderIdAndStatusIn(eq(PROVIDER), eq(Set.of(BookingStatus.PENDING_PROVIDER)),
+                any(Pageable.class)))
+                .thenAnswer(inv -> new PageImpl<>(List.of(series, single), inv.getArgument(2), 2));
+
+        BookingPageResponse<BookingListItem> page =
+                service.listProviderBookings(Set.of(BookingStatus.PENDING_PROVIDER), 0, 50);
+
+        assertThat(page.content()).extracting(BookingListItem::seriesId).containsExactly("ser-1", null);
+        assertThat(page.content()).extracting(BookingListItem::responseDeadline)
+                .containsExactly(Instant.parse("2026-11-20T15:00:00Z"), null);
+    }
+
+    @Test
     @DisplayName("Invalid page or size → 400 and the database is not called")
     void invalidPaging() {
         loginAs(CUSTOMER, Role.CUSTOMER);
