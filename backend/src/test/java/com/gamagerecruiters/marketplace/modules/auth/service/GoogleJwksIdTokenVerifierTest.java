@@ -261,4 +261,29 @@ class GoogleJwksIdTokenVerifierTest {
         assertThrows(ApiException.class, () -> verifier.verify(token, CLIENT_ID));
         assertEquals(2, fetches.get());
     }
+
+    @Test
+    @DisplayName("Extracts hd claim into hostedDomain when present and null when absent")
+    void extractsHostedDomainWhenPresentAndNullWhenAbsent() {
+        GoogleJwksIdTokenVerifier verifier = verifierWithKey(Clock.fixed(NOW, ZoneOffset.UTC), new AtomicInteger());
+
+        String tokenWithoutHd = signToken(
+                keyPair, KID, "https://accounts.google.com", CLIENT_ID,
+                NOW.plusSeconds(300), "sub-no-hd", "user@gmail.com", true
+        );
+        org.junit.jupiter.api.Assertions.assertNull(verifier.verify(tokenWithoutHd, CLIENT_ID).hostedDomain());
+
+        String tokenWithHd = io.jsonwebtoken.Jwts.builder()
+                .header().keyId(KID).and()
+                .issuer("https://accounts.google.com")
+                .audience().add(CLIENT_ID).and()
+                .subject("sub-with-hd")
+                .claim("email", "user@acme.com")
+                .claim("email_verified", true)
+                .claim("hd", "acme.com")
+                .expiration(java.util.Date.from(NOW.plusSeconds(300)))
+                .signWith(keyPair.getPrivate(), io.jsonwebtoken.Jwts.SIG.RS256)
+                .compact();
+        assertEquals("acme.com", verifier.verify(tokenWithHd, CLIENT_ID).hostedDomain());
+    }
 }

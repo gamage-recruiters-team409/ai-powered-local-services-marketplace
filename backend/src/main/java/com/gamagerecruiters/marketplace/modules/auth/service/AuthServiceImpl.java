@@ -179,9 +179,17 @@ public class AuthServiceImpl implements AuthService {
             AuthAccountSupport.throwForNonActiveStatus(user.getStatus());
         }
 
+        // Google-only accounts (no local password) must never be locked by password attempts
+        if (user.getPasswordHash() == null) {
+            passwordEncoder.matches(
+                    request.password(),
+                    "$2a$10$7EqJtq98hPqEX7fNZaFWoOhi5E2j9Q6M8mT0N1e5e5e5e5e5e5e5e"
+            );
+            throw new BadCredentialsException(GENERIC_BAD_CREDENTIALS_MSG);
+        }
+
         // User is ACTIVE: verify password and apply lockout counting strictly here
-        if (user.getPasswordHash() == null
-                || !passwordEncoder.matches(request.password(), user.getPasswordHash())) {
+        if (!passwordEncoder.matches(request.password(), user.getPasswordHash())) {
             int failedAttempts = user.getFailedLoginCount() + 1;
             user.setFailedLoginCount(failedAttempts);
 

@@ -202,13 +202,15 @@ public class GoogleJwksIdTokenVerifier implements GoogleIdTokenVerifier {
 
         String name = claims.get("name", String.class);
         String pictureUrl = claims.get("picture", String.class);
+        String hd = claims.get("hd", String.class);
 
         return new GoogleIdentity(
                 sub.trim(),
                 rawEmail.trim().toLowerCase(Locale.ROOT),
                 true,
                 name != null ? name.trim() : null,
-                pictureUrl != null && !pictureUrl.isBlank() ? pictureUrl.trim() : null
+                pictureUrl != null && !pictureUrl.isBlank() ? pictureUrl.trim() : null,
+                hd != null && !hd.isBlank() ? hd.trim() : null
         );
     }
 

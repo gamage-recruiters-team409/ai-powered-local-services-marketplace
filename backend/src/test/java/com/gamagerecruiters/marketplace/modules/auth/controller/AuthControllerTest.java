@@ -1018,6 +1018,23 @@ class AuthControllerTest {
     }
 
     @Test
+    @DisplayName("POST /api/v1/auth/google maps GOOGLE_EMAIL_NOT_AUTHORITATIVE to 403")
+    void googleSignIn_nonAuthoritativeEmail_returns403() throws Exception {
+        doThrow(new com.gamagerecruiters.marketplace.common.exception.ApiException(
+                org.springframework.http.HttpStatus.FORBIDDEN,
+                "GOOGLE_EMAIL_NOT_AUTHORITATIVE",
+                "Google cannot confirm ownership of this email address."
+        )).when(googleAuthService).authenticate(any(GoogleAuthRequest.class));
+
+        GoogleAuthRequest request = new GoogleAuthRequest("valid-token", null, null, null);
+        mockMvc.perform(post("/api/v1/auth/google")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value("GOOGLE_EMAIL_NOT_AUTHORITATIVE"));
+    }
+
+    @Test
     @DisplayName("POST /api/v1/auth/google returns 429 RATE_LIMITED when rate limit exceeded")
     void googleSignIn_rateLimited_returns429() throws Exception {
         doThrow(new RateLimitExceededException(30L))

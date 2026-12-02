@@ -51,3 +51,8 @@
 ## Index Migration
 
 See [docs/db-migrations/2026-12-users-google-id-partial-index.md](db-migrations/2026-12-users-google-id-partial-index.md) and [docs/db-migrations/users-google-id-index.js](db-migrations/users-google-id-index.js).
+
+
+### Non-Authoritative Email Handling (`GOOGLE_EMAIL_NOT_AUTHORITATIVE`)
+- **403 `GOOGLE_EMAIL_NOT_AUTHORITATIVE`**: Returned when `email_verified=true` is present on a non-`gmail.com` email without a matching `hd` (Google Workspace hosted domain) claim, before any email lookup or account creation.
+- **Follow-up**: A future "link Google from account settings" or email-verification-link flow could allow non-authoritative emails after independent ownership verification.

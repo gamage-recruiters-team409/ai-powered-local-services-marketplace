@@ -7,7 +7,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
@@ -71,49 +75,31 @@ public class GoogleAuthServiceImpl implements GoogleAuthService {
         if (byGoogleId.isPresent()) {
             User user = byGoogleId.get();
             rejectAdminSignIn(user.getRole());
-            AuthAccountSupport.checkLockAndAutoUnlock(user, userRepository, lockDurationMinutes);
+            AuthAccountSupport.checkLockAndAutoUnlockAtomic(user, mongoTemplate, lockDurationMinutes);
             if (user.getStatus() != UserStatus.ACTIVE) {
                 AuthAccountSupport.throwForNonActiveStatus(user.getStatus());
             }
-            AuthAccountSupport.resetFailedLoginTrackingIfNeeded(user, userRepository);
+            AuthAccountSupport.resetFailedLoginTrackingAtomic(user, mongoTemplate);
             AuthAccountSupport.recordLastActiveAt(mongoTemplate, user.getId(), log);
             return AuthAccountSupport.issueTokens(user, tokenService, authTokenRepository);
         }
 
-        // 2. Existing user matched by normalized email
+        // 2. Fail closed for non-authoritative emails before any email lookup or account creation
+        if (!identity.emailAuthoritative()) {
+            throw new ApiException(
+                    HttpStatus.FORBIDDEN,
+                    "GOOGLE_EMAIL_NOT_AUTHORITATIVE",
+                    "Google cannot confirm ownership of this email address. Please sign up or log in with your email and password instead."
+            );
+        }
+
+        // 3. Existing user matched by normalized email (atomic conditional linking)
         Optional<User> byEmail = userRepository.findByEmail(identity.email());
         if (byEmail.isPresent()) {
-            User user = byEmail.get();
-            rejectAdminSignIn(user.getRole());
-            if (user.getGoogleId() != null && !user.getGoogleId().equals(identity.sub())) {
-                throw new ResourceConflictException(
-                        "ACCOUNT_CONFLICT",
-                        "An account conflict occurred. Please try again."
-                );
-            }
-
-            AuthAccountSupport.checkLockAndAutoUnlock(user, userRepository, lockDurationMinutes);
-            if (user.getStatus() != UserStatus.ACTIVE && user.getStatus() != UserStatus.PENDING_VERIFICATION) {
-                AuthAccountSupport.throwForNonActiveStatus(user.getStatus());
-            }
-
-            boolean wasUnverified = !user.isEmailVerified() || user.getStatus() == UserStatus.PENDING_VERIFICATION;
-            user.setGoogleId(identity.sub());
-
-            if (wasUnverified) {
-                user.setEmailVerified(true);
-                if (user.getStatus() == UserStatus.PENDING_VERIFICATION) {
-                    user.setStatus(UserStatus.ACTIVE);
-                }
-                user.setPasswordHash(null);
-                user.setMustChangePassword(false);
-                authTokenRepository.revokeAllActiveTokensByUserId(user.getId());
-            }
-
-            user = saveUserSafely(user);
-            AuthAccountSupport.resetFailedLoginTrackingIfNeeded(user, userRepository);
-            AuthAccountSupport.recordLastActiveAt(mongoTemplate, user.getId(), log);
-            return AuthAccountSupport.issueTokens(user, tokenService, authTokenRepository);
+            User linkedUser = linkExistingUserAtomically(byEmail.get(), identity.sub());
+            AuthAccountSupport.resetFailedLoginTrackingAtomic(linkedUser, mongoTemplate);
+            AuthAccountSupport.recordLastActiveAt(mongoTemplate, linkedUser.getId(), log);
+            return AuthAccountSupport.issueTokens(linkedUser, tokenService, authTokenRepository);
         }
 
         // 3. New account creation
@@ -156,6 +142,91 @@ public class GoogleAuthServiceImpl implements GoogleAuthService {
         User saved = saveUserSafely(newUser);
         AuthAccountSupport.recordLastActiveAt(mongoTemplate, saved.getId(), log);
         return AuthAccountSupport.issueTokens(saved, tokenService, authTokenRepository);
+    }
+
+    private User linkExistingUserAtomically(User candidate, String googleSub) {
+        User current = candidate;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            rejectAdminSignIn(current.getRole());
+            if (current.getGoogleId() != null) {
+                if (current.getGoogleId().equals(googleSub)) {
+                    requireSignInAllowed(current);
+                    return current;
+                }
+                throw new ResourceConflictException(
+                        "ACCOUNT_CONFLICT",
+                        "An account conflict occurred. Please try again."
+                );
+            }
+
+            AuthAccountSupport.checkLockAndAutoUnlockAtomic(current, mongoTemplate, lockDurationMinutes);
+            if (current.getStatus() != UserStatus.ACTIVE && current.getStatus() != UserStatus.PENDING_VERIFICATION) {
+                AuthAccountSupport.throwForNonActiveStatus(current.getStatus());
+            }
+
+            boolean wasUnverified = !current.isEmailVerified()
+                    || current.getStatus() == UserStatus.PENDING_VERIFICATION;
+
+            Criteria criteria = Criteria.where("_id").is(current.getId())
+                    .and("googleId").is(null)
+                    .and("status").in(UserStatus.ACTIVE, UserStatus.PENDING_VERIFICATION);
+
+            Update update = new Update().set("googleId", googleSub);
+            if (wasUnverified) {
+                criteria = criteria.orOperator(
+                        Criteria.where("emailVerified").is(false),
+                        Criteria.where("status").is(UserStatus.PENDING_VERIFICATION)
+                );
+                update.set("emailVerified", true)
+                        .set("status", UserStatus.ACTIVE)
+                        .set("passwordHash", null)
+                        .set("mustChangePassword", false);
+            }
+
+            User updated;
+            try {
+                updated = mongoTemplate.findAndModify(
+                        Query.query(criteria),
+                        update,
+                        FindAndModifyOptions.options().returnNew(true),
+                        User.class
+                );
+            } catch (DuplicateKeyException ex) {
+                throw new ResourceConflictException(
+                        "ACCOUNT_CONFLICT",
+                        "An account conflict occurred. Please try again."
+                );
+            }
+
+            if (updated != null) {
+                if (wasUnverified) {
+                    authTokenRepository.revokeAllActiveTokensByUserId(updated.getId());
+                }
+                return updated;
+            }
+
+            current = userRepository.findById(current.getId())
+                    .orElseThrow(() -> new ResourceConflictException(
+                            "ACCOUNT_CONFLICT",
+                            "An account conflict occurred. Please try again."
+                    ));
+        }
+
+        if (googleSub.equals(current.getGoogleId())) {
+            requireSignInAllowed(current);
+            return current;
+        }
+        throw new ResourceConflictException(
+                "ACCOUNT_CONFLICT",
+                "An account conflict occurred. Please try again."
+        );
+    }
+
+    private void requireSignInAllowed(User user) {
+        AuthAccountSupport.checkLockAndAutoUnlockAtomic(user, mongoTemplate, lockDurationMinutes);
+        if (user.getStatus() != UserStatus.ACTIVE) {
+            AuthAccountSupport.throwForNonActiveStatus(user.getStatus());
+        }
     }
 
     private static void rejectAdminSignIn(Role role) {

@@ -1169,6 +1169,35 @@ class AuthServiceTest {
                 () -> authService.login(new LoginRequest("google@example.com", "AnyPass123!"))
         );
         assertEquals("Invalid email or password", ex.getMessage());
-        verify(passwordEncoder, never()).matches(any(), any());
+        verify(passwordEncoder).matches(eq("AnyPass123!"), anyString());
+        verify(userRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("F3: 10 consecutive wrong-password attempts on passwordHash==null account never lock or increment failedLoginCount")
+    void tenWrongPasswordAttemptsOnGoogleOnlyAccountNeverLock() {
+        User googleUser = new User();
+        googleUser.setId("u-google-10");
+        googleUser.setEmail("google10@gmail.com");
+        googleUser.setRole(Role.CUSTOMER);
+        googleUser.setStatus(UserStatus.ACTIVE);
+        googleUser.setPasswordHash(null);
+        googleUser.setFailedLoginCount(0);
+
+        when(userRepository.findByEmail("google10@gmail.com")).thenReturn(Optional.of(googleUser));
+
+        for (int i = 0; i < 10; i++) {
+            final int attempt = i;
+            BadCredentialsException ex = assertThrows(
+                    BadCredentialsException.class,
+                    () -> authService.login(new LoginRequest("google10@gmail.com", "WrongPass" + attempt))
+            );
+            assertEquals("Invalid email or password", ex.getMessage());
+        }
+
+        assertEquals(0, googleUser.getFailedLoginCount());
+        assertEquals(UserStatus.ACTIVE, googleUser.getStatus());
+        assertNull(googleUser.getLockStartedAt());
+        verify(userRepository, never()).save(any());
     }
 }

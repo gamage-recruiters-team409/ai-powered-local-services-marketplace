@@ -52,6 +52,39 @@ final class AuthAccountSupport {
         );
     }
 
+    static void checkLockAndAutoUnlockAtomic(User user, MongoTemplate mongoTemplate, int lockDurationMinutes) {
+        if (user.getStatus() != UserStatus.LOCKED) {
+            return;
+        }
+        if (user.getLockStartedAt() != null) {
+            long minutesLocked = Duration.between(user.getLockStartedAt(), Instant.now()).toMinutes();
+            if (minutesLocked >= lockDurationMinutes) {
+                if (mongoTemplate != null && user.getId() != null) {
+                    mongoTemplate.updateFirst(
+                            Query.query(Criteria.where("_id").is(user.getId()).and("status").is(UserStatus.LOCKED)),
+                            new Update()
+                                    .set("status", UserStatus.ACTIVE)
+                                    .set("failedLoginCount", 0)
+                                    .set("lockStartedAt", null),
+                            User.class
+                    );
+                }
+                user.setStatus(UserStatus.ACTIVE);
+                user.setFailedLoginCount(0);
+                user.setLockStartedAt(null);
+                return;
+            }
+            throw new AccountStatusException(
+                    "ACCOUNT_LOCKED",
+                    "Your account is temporarily locked due to multiple failed login attempts. Please try again later."
+            );
+        }
+        throw new AccountStatusException(
+                "ACCOUNT_LOCKED",
+                "Your account is temporarily locked. Please contact support."
+        );
+    }
+
     static void throwForNonActiveStatus(UserStatus status) {
         switch (status) {
             case PENDING_VERIFICATION -> throw new AccountStatusException(
@@ -78,6 +111,22 @@ final class AuthAccountSupport {
             user.setFailedLoginCount(0);
             user.setLockStartedAt(null);
             userRepository.save(user);
+        }
+    }
+
+    static void resetFailedLoginTrackingAtomic(User user, MongoTemplate mongoTemplate) {
+        if (user.getFailedLoginCount() > 0 || user.getLockStartedAt() != null) {
+            if (mongoTemplate != null && user.getId() != null) {
+                mongoTemplate.updateFirst(
+                        Query.query(Criteria.where("_id").is(user.getId())),
+                        new Update()
+                                .set("failedLoginCount", 0)
+                                .set("lockStartedAt", null),
+                        User.class
+                );
+            }
+            user.setFailedLoginCount(0);
+            user.setLockStartedAt(null);
         }
     }
 
