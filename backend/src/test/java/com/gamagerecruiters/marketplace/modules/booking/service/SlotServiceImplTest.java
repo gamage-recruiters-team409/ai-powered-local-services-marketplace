@@ -16,6 +16,8 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -64,12 +66,16 @@ class SlotServiceImplTest {
 
     /** Mon–Fri 09:00–17:00, weekend off, 30 minutes buffer. */
     private void givenWeekdaySchedule() {
+        when(availabilityFacade.getSchedule(PROVIDER)).thenReturn(weekdaySchedule());
+    }
+
+    private static ProviderSchedule weekdaySchedule() {
         List<WeeklyHoursResponse> hours = new ArrayList<>();
         for (DayOfWeek day : DayOfWeek.values()) {
             boolean weekday = day.getValue() <= 5;
             hours.add(new WeeklyHoursResponse(day, weekday, weekday ? "09:00" : null, weekday ? "17:00" : null));
         }
-        when(availabilityFacade.getSchedule(PROVIDER)).thenReturn(new ProviderSchedule(PROVIDER, hours, 30));
+        return new ProviderSchedule(PROVIDER, hours, 30);
     }
 
     private void givenNotBlocked(String date) {
@@ -328,5 +334,50 @@ class SlotServiceImplTest {
         givenExistingBookings(List.of());
 
         assertThat(service.getAvailableSlots(PROVIDER, MONDAY, "480").durationMinutes()).isEqualTo(480);
+    }
+
+    @Test
+    @DisplayName("Batch next-available loads schedules, blocked dates and bookings once")
+    void batchNextAvailableLoadsEnrichmentInBulk() {
+        LocalDate today = LocalDate.parse(TODAY);
+        LocalDate last = today.plusDays(6);
+        when(availabilityFacade.getSchedules(Set.of(PROVIDER)))
+                .thenReturn(Map.of(PROVIDER, weekdaySchedule()));
+        when(availabilityFacade.getBlockedDates(Set.of(PROVIDER), today, last)).thenReturn(Map.of());
+        when(bookingRepository.findOpenBookingsForProvidersInRange(
+                eq(Set.of(PROVIDER)), eq(SlotServiceImpl.TIME_BLOCKING_STATUSES), any(Instant.class),
+                any(Instant.class))).thenReturn(List.of());
+
+        SlotService.NextAvailableQuery query = new SlotService.NextAvailableQuery(PROVIDER, 60);
+        Map<SlotService.NextAvailableQuery, Instant> starts = service.findNextAvailableStarts(List.of(query), 7);
+
+        // Friday 08:00 now + 3 h notice → 11:00 Colombo (05:30 UTC).
+        assertThat(starts).containsEntry(query, Instant.parse("2026-11-20T05:30:00Z"));
+        verify(availabilityFacade).getSchedules(Set.of(PROVIDER));
+        verify(availabilityFacade).getBlockedDates(Set.of(PROVIDER), today, last);
+        verify(availabilityFacade, never()).getSchedule(anyString());
+        verify(availabilityFacade, never()).isDateBlocked(anyString(), any());
+        verify(bookingRepository, never()).findByProviderIdAndStatusInAndSlotStartLessThanAndSlotEndGreaterThan(
+                anyString(), any(), any(Instant.class), any(Instant.class));
+    }
+
+    @Test
+    @DisplayName("Batch next-available skips blocked and non-working days")
+    void batchNextAvailableSkipsUnavailableDays() {
+        LocalDate today = LocalDate.parse(TODAY);
+        LocalDate last = today.plusDays(6);
+        when(availabilityFacade.getSchedules(Set.of(PROVIDER)))
+                .thenReturn(Map.of(PROVIDER, weekdaySchedule()));
+        when(availabilityFacade.getBlockedDates(Set.of(PROVIDER), today, last))
+                .thenReturn(Map.of(PROVIDER, Set.of(today, LocalDate.parse(MONDAY))));
+        when(bookingRepository.findOpenBookingsForProvidersInRange(
+                eq(Set.of(PROVIDER)), eq(SlotServiceImpl.TIME_BLOCKING_STATUSES), any(Instant.class),
+                any(Instant.class))).thenReturn(List.of());
+
+        SlotService.NextAvailableQuery query = new SlotService.NextAvailableQuery(PROVIDER, 60);
+        Map<SlotService.NextAvailableQuery, Instant> starts = service.findNextAvailableStarts(List.of(query), 7);
+
+        // Friday blocked, weekend off, Monday blocked → Tuesday 09:00 Colombo (03:30 UTC).
+        assertThat(starts).containsEntry(query, Instant.parse("2026-11-24T03:30:00Z"));
     }
 }

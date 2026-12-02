@@ -207,9 +207,14 @@ export function ProviderBookingDetailsPage() {
   const cancellable = [S.AWAITING_PAYMENT, S.CONFIRMED, S.IN_PROGRESS].includes(booking.status)
   const area = booking.addressVisible ? formatAddress(booking.address) : booking.address?.district
 
-  const onCancelled = () => {
+  const onCancelled = (result) => {
     setCancelOpen(false)
-    toast.success('Booking cancelled. The customer has been told.')
+    const penalty = Number(result?.paid?.penaltyAmount)
+    toast.success(
+      penalty > 0
+        ? `Booking cancelled. The customer gets a full refund; ${formatMoney(penalty, result.paid.currency)} will be deducted from your earnings.`
+        : 'Booking cancelled. The customer has been told.',
+    )
     reload()
   }
 

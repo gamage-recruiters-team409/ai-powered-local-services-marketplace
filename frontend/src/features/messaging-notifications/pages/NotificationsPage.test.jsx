@@ -15,7 +15,21 @@ vi.mock('../services/notificationsApi', () => ({
   markNotificationRead: vi.fn(),
 }));
 
+vi.mock('../../auth/hooks/useAuth', () => ({
+  useAuth: () => ({ user: { id: 'cust-1', role: 'CUSTOMER' }, isAuthenticated: true }),
+}));
+
+vi.mock('../services/notificationPreferencesApi', async () => {
+  const actual = await vi.importActual('../services/notificationPreferencesApi');
+  return {
+    ...actual,
+    getNotificationPreferences: vi.fn(),
+    updateNotificationPreferences: vi.fn(),
+  };
+});
+
 import { ToastProvider } from '../../../shared/components/feedback';
+import { getNotificationPreferences } from '../services/notificationPreferencesApi';
 import {
   listNotifications,
   markAllNotificationsRead,
@@ -266,5 +280,47 @@ describe('NotificationsPage', () => {
 
     expect(await screen.findByText('<b>Safe</b>')).toBeTruthy();
     expect(container.querySelector('b')).toBeNull();
+  });
+
+  it('switches to Settings tab to show notification preferences and switches back to All', async () => {
+    listNotifications.mockResolvedValue(notificationPage([
+      { id: 'notice-1', title: 'Inbox item', message: 'Plain message', read: true },
+    ]));
+    getNotificationPreferences.mockResolvedValue({
+      userId: 'cust-1',
+      preferences: { PAYMENT_SUCCESSFUL: true, REVIEW_INVITATION: false },
+      items: [
+        {
+          type: 'PAYMENT_SUCCESSFUL',
+          label: 'Payment successful',
+          description: 'Receipts for completed payments.',
+          category: 'PAYMENT',
+          emailEnabled: true,
+          mandatory: true,
+          defaultEnabled: true,
+        },
+        {
+          type: 'REVIEW_INVITATION',
+          label: 'Review invitations',
+          description: 'Optional review emails.',
+          category: 'REVIEW',
+          emailEnabled: false,
+          mandatory: false,
+          defaultEnabled: false,
+        },
+      ],
+      updatedAt: null,
+    });
+    renderPage();
+    await screen.findByText('Inbox item');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+
+    expect(await screen.findByRole('heading', { name: 'Always on' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Optional emails' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Mark all as read' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'All' }));
+    expect(await screen.findByText('Inbox item')).toBeTruthy();
   });
 });

@@ -36,6 +36,7 @@ public class MongoIndexInitializer {
 
         initUsersEmailIndex();
         initUsersPhonePartialIndex();
+        initUsersGoogleIdPartialIndex();
         initAuthTokensTokenHashIndex();
         initAuthTokensTtlIndex();
 
@@ -58,56 +59,79 @@ public class MongoIndexInitializer {
     }
 
     private void initUsersPhonePartialIndex() {
+        initPartialUniqueStringIndex(
+                "phone",
+                "phone_1",
+                "docs/db-migrations/2026-11-users-phone-partial-index.md",
+                "docs/db-migrations/users-phone-partial-index.js"
+        );
+    }
+
+    private void initUsersGoogleIdPartialIndex() {
+        initPartialUniqueStringIndex(
+                "googleId",
+                "googleId_1",
+                "docs/db-migrations/2026-12-users-google-id-partial-index.md",
+                "docs/db-migrations/users-google-id-index.js"
+        );
+    }
+
+    private void initPartialUniqueStringIndex(
+            String fieldName,
+            String indexName,
+            String migrationDoc,
+            String migrationScript
+    ) {
         try {
             MongoCollection<Document> usersCollection = mongoTemplate.getCollection("users");
-            Document expectedPhoneFilter = new Document("phone", new Document("$type", "string"));
+            Document expectedFilter = new Document(fieldName, new Document("$type", "string"));
 
             // Inspect existing indexes — never drop, only validate
             for (Document indexDoc : usersCollection.listIndexes()) {
-                String indexName = indexDoc.getString("name");
+                String existingName = indexDoc.getString("name");
                 Document key = indexDoc.get("key", Document.class);
 
-                if (key != null && key.containsKey("phone")) {
-                    boolean validKey = key.size() == 1 && isDirectionAscending(key.get("phone"));
+                if (key != null && key.containsKey(fieldName)) {
+                    boolean validKey = key.size() == 1 && isDirectionAscending(key.get(fieldName));
                     boolean validUnique = isUniqueTrue(indexDoc);
                     Document partialFilter = indexDoc.get("partialFilterExpression", Document.class);
-                    boolean validFilter = expectedPhoneFilter.equals(partialFilter);
+                    boolean validFilter = expectedFilter.equals(partialFilter);
 
                     if (validKey && validUnique && validFilter) {
-                        log.info("Index verified: users.phone (partial unique, string type) -> existing '{}' matches expected specification.", indexName);
+                        log.info("Index verified: users.{} (partial unique, string type) -> existing '{}' matches expected specification.",
+                                fieldName, existingName);
                         return;
                     }
 
-                    // Index on phone exists but does not strictly match required specification
+                    // Index exists but does not strictly match required specification
                     throw new IllegalStateException(
-                            "Incompatible index '" + indexName + "' detected on users.phone. " +
-                            "Expected key {phone: 1}, unique: true, and partialFilterExpression: {phone: {$type: 'string'}}, " +
+                            "Incompatible index '" + existingName + "' detected on users." + fieldName + ". " +
+                            "Expected key {" + fieldName + ": 1}, unique: true, and partialFilterExpression: {" + fieldName + ": {$type: 'string'}}, " +
                             "but found [key=" + key.toJson() + ", unique=" + indexDoc.get("unique") +
                             ", partialFilterExpression=" + (partialFilter != null ? partialFilter.toJson() : "null") + "]. " +
                             "Automatic drop is disabled for safety. Manual migration required: " +
-                            "see docs/db-migrations/2026-11-users-phone-partial-index.md " +
-                            "and run docs/db-migrations/users-phone-partial-index.js via mongosh."
+                            "see " + migrationDoc + " " +
+                            "and run " + migrationScript + " via mongosh."
                     );
                 }
             }
 
-            // No phone index found — create the partial unique index
-            Document filterDoc = new Document("phone", new Document("$type", "string"));
+            // No index found — create the partial unique index
             @SuppressWarnings("removal")
             String result = mongoTemplate.indexOps(User.class).ensureIndex(
                     new Index()
-                            .on("phone", Sort.Direction.ASC)
+                            .on(fieldName, Sort.Direction.ASC)
                             .unique()
-                            .partial(PartialIndexFilter.of(filterDoc))
-                            .named("phone_1")
+                            .partial(PartialIndexFilter.of(expectedFilter))
+                            .named(indexName)
             );
-            log.info("Index created: users.phone (partial unique, string type) -> {}", result);
+            log.info("Index created: users.{} (partial unique, string type) -> {}", fieldName, result);
         } catch (IllegalStateException e) {
             throw e; // Re-throw our own validation errors
         } catch (Exception e) {
             throw new IllegalStateException(
-                    "Startup failed: Unable to create required partial unique index 'phone_1' on users collection. " +
-                    "Ensure no duplicate phone numbers exist among string-typed phone records.", e
+                    "Startup failed: Unable to create required partial unique index '" + indexName + "' on users collection. " +
+                    "Ensure no duplicate " + fieldName + " values exist among string-typed records.", e
             );
         }
     }

@@ -39,13 +39,83 @@ public record ListingResponse(
         int ratingCount,
         Long version,
         Instant createdAt,
-        Instant updatedAt
+        Instant updatedAt,
+        BigDecimal commissionRate
 ) {
     public ListingResponse {
         serviceAreas = serviceAreas == null ? List.of() : List.copyOf(serviceAreas);
         images = images == null ? List.of() : List.copyOf(images);
         addOns = addOns == null ? List.of() : List.copyOf(addOns);
         moderationFlags = moderationFlags == null ? List.of() : List.copyOf(moderationFlags);
+    }
+
+    public ListingResponse(
+            String id,
+            String providerId,
+            String categoryId,
+            String categoryName,
+            String parentCategoryId,
+            String title,
+            String description,
+            PricingModel pricingModel,
+            BigDecimal basePrice,
+            Integer durationMin,
+            ExecutionModel executionModel,
+            String district,
+            String baseCity,
+            GeoPointDto location,
+            Integer coverageRadiusKm,
+            List<String> serviceAreas,
+            List<String> images,
+            String coverImageUrl,
+            List<AddOnItemResponse> addOns,
+            ListingStatus status,
+            boolean availableForBooking,
+            boolean categoryActive,
+            int activeAddOnCount,
+            List<String> moderationFlags,
+            String moderationReason,
+            Instant moderatedAt,
+            double ratingAvg,
+            int ratingCount,
+            Long version,
+            Instant createdAt,
+            Instant updatedAt
+    ) {
+        this(
+                id,
+                providerId,
+                categoryId,
+                categoryName,
+                parentCategoryId,
+                title,
+                description,
+                pricingModel,
+                basePrice,
+                durationMin,
+                executionModel,
+                district,
+                baseCity,
+                location,
+                coverageRadiusKm,
+                serviceAreas,
+                images,
+                coverImageUrl,
+                addOns,
+                status,
+                availableForBooking,
+                categoryActive,
+                activeAddOnCount,
+                moderationFlags,
+                moderationReason,
+                moderatedAt,
+                ratingAvg,
+                ratingCount,
+                version,
+                createdAt,
+                updatedAt,
+                null
+        );
     }
 
     public ListingResponse(
@@ -110,7 +180,8 @@ public record ListingResponse(
                 ratingCount,
                 version,
                 createdAt,
-                updatedAt
+                updatedAt,
+                null
         );
     }
 }

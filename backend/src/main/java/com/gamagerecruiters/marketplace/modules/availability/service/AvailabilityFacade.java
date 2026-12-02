@@ -1,7 +1,10 @@
 package com.gamagerecruiters.marketplace.modules.availability.service;
 
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import com.gamagerecruiters.marketplace.modules.availability.dto.BlockedDateResponse;
 import com.gamagerecruiters.marketplace.modules.availability.dto.CreateBlockedDateRequest;
@@ -19,8 +22,14 @@ public interface AvailabilityFacade {
      */
     ProviderSchedule getSchedule(String providerId);
 
+    /** Schedules for several providers in one query; missing schedules get the default (all days off). */
+    Map<String, ProviderSchedule> getSchedules(Collection<String> providerIds);
+
     /** Returns true if the provider has blocked this whole day. */
     boolean isDateBlocked(String providerId, LocalDate date);
+
+    /** Blocked dates for several providers in one query, from {@code from} to {@code to} inclusive. */
+    Map<String, Set<LocalDate>> getBlockedDates(Collection<String> providerIds, LocalDate from, LocalDate to);
 
     /**
      * Blocks a date for the provider with the same rules as POST /availability/me/blocked-dates

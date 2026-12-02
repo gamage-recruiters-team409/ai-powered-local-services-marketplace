@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useRef } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import ComparisonSummaryCard from './ComparisonSummaryCard';
 import Modal from '../../../shared/components/forms/Modal';
+import { bookServicePath } from '../../booking-scheduling/routes/bookingPaths';
 import { FALLBACK_PROVIDER_IMAGE } from '../fixtures/providerImages.js';
 import {
   formatCancellationPolicy,
@@ -43,11 +45,11 @@ export function ProviderComparisonModal({
   onClose,
   onRemove,
 }) {
+  const navigate = useNavigate();
   const removeButtonRefs = useRef(new Map());
   const backButtonRef = useRef(null);
   const emptyStateBackRef = useRef(null);
   const pendingFocusRef = useRef(null);
-  const [notice, setNotice] = useState('');
 
   const count = providers.length;
   const searchLocationCity = getLocationCity(locationLabel);
@@ -88,7 +90,6 @@ export function ProviderComparisonModal({
   }, [providers]);
 
   const handleClose = () => {
-    setNotice('');
     onClose?.();
   };
 
@@ -96,7 +97,6 @@ export function ProviderComparisonModal({
     const index = providers.findIndex((item) => item.id === provider.id);
     const nextProvider = providers[index + 1] || providers[index - 1];
 
-    setNotice('');
     pendingFocusRef.current = nextProvider
       ? { type: 'remove', id: nextProvider.id }
       : { type: 'empty' };
@@ -162,12 +162,6 @@ export function ProviderComparisonModal({
         </aside>
 
         <div className="comparison-content">
-          {notice && (
-            <p className="comparison-inline-notice" role="status">
-              {notice}
-            </p>
-          )}
-
           {count < 2 ? (
             <section
               className="comparison-minimum-state"
@@ -211,10 +205,12 @@ export function ProviderComparisonModal({
               </button>
             </section>
           ) : (
-            <div
-              className="comparison-grid"
-              style={{ '--provider-count': count }}
-            >
+            <>
+              <ComparisonSummaryCard providers={providers} />
+              <div
+                className="comparison-grid"
+                style={{ '--provider-count': count }}
+              >
               {providers.map((provider) => {
                 const providerMeta = [serviceText, formatProviderLocation(provider.location)]
                   .filter(Boolean)
@@ -304,35 +300,57 @@ export function ProviderComparisonModal({
                       </ComparisonField>
 
                       <ComparisonField label="Next step" className="comparison-field--cta">
-                        <button
-                          type="button"
-                          className="comparison-primary-btn"
-                          onClick={() =>
-                            setNotice('Booking is not available in this milestone.')
-                          }
-                          aria-describedby={ctaNoteId}
-                        >
-                          Choose {getProviderShortName(provider.name)}
-                        </button>
-                        <Link
-                          className="comparison-secondary-btn"
-                          to={`/providers/${encodeURIComponent(
-                            provider.providerId || provider.id,
-                          )}`}
-                          aria-describedby={ctaNoteId}
-                        >
-                          View profile
-                        </Link>
-                        <p className="comparison-cta-note" id={ctaNoteId}>
-                          Booking is not available in this milestone. Profile links are
-                          available from each result.
-                        </p>
+                        {(() => {
+                          const bookingListingId =
+                            typeof provider.listingId === 'string' && provider.listingId.trim()
+                              ? provider.listingId.trim()
+                              : !provider.providerId &&
+                                  typeof provider.id === 'string' &&
+                                  provider.id.trim()
+                                ? provider.id.trim()
+                                : '';
+
+                          return (
+                            <>
+                              <button
+                                type="button"
+                                className="comparison-primary-btn"
+                                disabled={!bookingListingId}
+                                onClick={() => {
+                                  if (!bookingListingId) {
+                                    return;
+                                  }
+                                  handleClose();
+                                  navigate(bookServicePath(bookingListingId));
+                                }}
+                                aria-describedby={ctaNoteId}
+                              >
+                                Choose {getProviderShortName(provider.name)}
+                              </button>
+                              <Link
+                                className="comparison-secondary-btn"
+                                to={`/providers/${encodeURIComponent(
+                                  provider.providerId || provider.id,
+                                )}`}
+                                aria-describedby={ctaNoteId}
+                              >
+                                View profile
+                              </Link>
+                              <p className="comparison-cta-note" id={ctaNoteId}>
+                                {bookingListingId
+                                  ? 'Select a date and time slot next. Profile links are available from each result.'
+                                  : 'Booking is unavailable for this result. Profile links are available from each result.'}
+                              </p>
+                            </>
+                          );
+                        })()}
                       </ComparisonField>
                     </dl>
                   </article>
                 );
-              })}
-            </div>
+                })}
+              </div>
+            </>
           )}
         </div>
       </div>

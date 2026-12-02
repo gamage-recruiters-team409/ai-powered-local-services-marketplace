@@ -181,3 +181,16 @@ The user interface implements the 15 high-fidelity visual designs matching the L
   - **Target Fields:** Strictly applied to **NEW** passwords only: `RegisterRequest.password`, `ResetPasswordRequest.newPassword`, auth `ChangePasswordRequest.newPassword`, and customer `ChangePasswordRequest.newPassword`.
   - **Current & Confirmation Password Fields:** Current password and deactivation password confirmation fields intentionally omit the 72-byte limit (protected instead by a generous 1000-character request guard) to ensure backward compatibility for any legacy accounts with passwords exceeding 72 bytes.
 
+
+
+---
+
+## 7. Google Sign-In
+
+- **Configuration:** Set `VITE_GOOGLE_CLIENT_ID` in `frontend/.env` (see `frontend/.env.example`). When `VITE_GOOGLE_CLIENT_ID` is unset or the Google Identity Services script (`https://accounts.google.com/gsi/client`) fails to load, `GoogleSignInButton` renders a disabled fallback button.
+- **Runtime Script Loading:** `GoogleSignInButton` injects `https://accounts.google.com/gsi/client` at runtime without additional npm dependencies, initializes `window.google.accounts.id`, and renders the official Google button.
+- **Sign-In & New-User Completion:**
+  - `POST /api/v1/auth/google` accepts `{ idToken, role?, acceptedTerms?, policyVersion? }`.
+  - Returning users receive `200` with the standard `AuthResponse` (`loginWithGoogle` in `AuthContext.jsx`).
+  - New users receive `409 GOOGLE_SIGNUP_REQUIRED`; `LoginPage` and `RegisterPage` hold the `idToken` in component state only (never persisted to `localStorage`/`sessionStorage`) and render `GoogleFinishSignUp` to collect `role` (`CUSTOMER` or `PROVIDER`) and `acceptedTerms` (`policyVersion: '1.0'`).
+- **Password-Only Account Actions:** Google-only accounts without a password receive `400 PASSWORD_NOT_SET` on password change (`SettingsPage.jsx`) and account deactivation (`DeactivatePage.jsx`), displaying a clear message explaining that the account uses Google sign-in.

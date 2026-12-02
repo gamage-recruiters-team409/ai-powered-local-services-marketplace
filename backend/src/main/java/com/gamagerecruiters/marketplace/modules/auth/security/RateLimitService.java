@@ -42,6 +42,7 @@ public class RateLimitService {
     public static final String BUCKET_RESEND_VERIFICATION_EMAIL = "resend-verification-email";
     public static final String BUCKET_VERIFY_EMAIL = "verify-email";
     public static final String BUCKET_RESET_PASSWORD = "reset-password";
+    public static final String BUCKET_GOOGLE = "google";
 
     private final boolean enabled;
     private final int maxTrackedKeys;
@@ -65,6 +66,8 @@ public class RateLimitService {
     private final int verifyEmailWindowMinutes;
     private final int resetPasswordMaxRequests;
     private final int resetPasswordWindowMinutes;
+    private final int googleMaxRequests;
+    private final int googleWindowMinutes;
     private final Clock clock;
 
     private final ConcurrentMap<String, WindowCounter> storage = new ConcurrentHashMap<>();
@@ -94,6 +97,8 @@ public class RateLimitService {
             @Value("${app.rate-limit.verify-email.window-minutes:15}") int verifyEmailWindowMinutes,
             @Value("${app.rate-limit.reset-password.max-requests:20}") int resetPasswordMaxRequests,
             @Value("${app.rate-limit.reset-password.window-minutes:15}") int resetPasswordWindowMinutes,
+            @Value("${app.rate-limit.google.max-requests:30}") int googleMaxRequests,
+            @Value("${app.rate-limit.google.window-minutes:15}") int googleWindowMinutes,
             Optional<Clock> clock
     ) {
         this.enabled = enabled;
@@ -118,6 +123,8 @@ public class RateLimitService {
         this.verifyEmailWindowMinutes = verifyEmailWindowMinutes;
         this.resetPasswordMaxRequests = resetPasswordMaxRequests;
         this.resetPasswordWindowMinutes = resetPasswordWindowMinutes;
+        this.googleMaxRequests = googleMaxRequests;
+        this.googleWindowMinutes = googleWindowMinutes;
         this.clock = (clock != null && clock.isPresent()) ? clock.get() : Clock.systemUTC();
     }
 
@@ -145,6 +152,7 @@ public class RateLimitService {
                 3, 60,
                 30, 15,
                 20, 15,
+                30, 15,
                 Optional.ofNullable(clock)
         );
     }
@@ -322,6 +330,10 @@ public class RateLimitService {
         check(BUCKET_RESET_PASSWORD, clientIp, resetPasswordMaxRequests, Duration.ofMinutes(resetPasswordWindowMinutes));
     }
 
+    public void checkGoogle(String clientIp) {
+        check(BUCKET_GOOGLE, clientIp, googleMaxRequests, Duration.ofMinutes(googleWindowMinutes));
+    }
+
     public void check(String bucket, String key) {
         switch (bucket) {
             case BUCKET_LOGIN_IP -> checkLoginIp(key);
@@ -334,6 +346,7 @@ public class RateLimitService {
             case BUCKET_RESEND_VERIFICATION_EMAIL -> checkResendVerificationEmail(key);
             case BUCKET_VERIFY_EMAIL -> checkVerifyEmail(key);
             case BUCKET_RESET_PASSWORD -> checkResetPassword(key);
+            case BUCKET_GOOGLE -> checkGoogle(key);
             default -> throw new IllegalArgumentException("Unknown rate limit bucket: " + bucket);
         }
     }

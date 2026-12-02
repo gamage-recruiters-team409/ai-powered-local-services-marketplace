@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RecentBookings } from '../components/RecentBookings';
 import * as customerAccountApi from '../services/customerAccountApi';
@@ -24,7 +25,11 @@ describe('RecentBookings', () => {
 
   it('renders loading state initially', () => {
     customerAccountApi.getRecentBookings.mockReturnValue(new Promise(() => {}));
-    render(<RecentBookings />);
+    render(
+      <MemoryRouter>
+        <RecentBookings />
+      </MemoryRouter>
+    );
 
     expect(screen.getByText(/loading recent bookings\.\.\./i)).toBeTruthy();
     expect(screen.getByRole('heading', { name: /recent bookings/i })).toBeTruthy();
@@ -62,11 +67,18 @@ describe('RecentBookings', () => {
       totalPages: 1,
     });
 
-    render(<RecentBookings />);
+    render(
+      <MemoryRouter>
+        <RecentBookings />
+      </MemoryRouter>
+    );
 
     await waitFor(() => {
       expect(screen.getByText('Plumbing Repair')).toBeTruthy();
     });
+
+    const viewAllLink = screen.getByRole('link', { name: /view all bookings/i });
+    expect(viewAllLink.getAttribute('href')).toBe('/customer/bookings');
 
     // Row 1 checks
     const row1 = screen.getByText('BK-1001').closest('tr');
@@ -88,17 +100,26 @@ describe('RecentBookings', () => {
       totalElements: 0,
     });
 
-    render(<RecentBookings />);
+    render(
+      <MemoryRouter>
+        <RecentBookings />
+      </MemoryRouter>
+    );
 
     await waitFor(() => {
       expect(screen.getByText('You have no bookings yet.')).toBeTruthy();
     });
+    expect(screen.getByRole('link', { name: /view all bookings/i }).getAttribute('href')).toBe('/customer/bookings');
   });
 
   it('displays inline error message when API call fails without throwing', async () => {
     customerAccountApi.getRecentBookings.mockRejectedValueOnce(new Error('Network error on bookings'));
 
-    render(<RecentBookings />);
+    render(
+      <MemoryRouter>
+        <RecentBookings />
+      </MemoryRouter>
+    );
 
     await waitFor(() => {
       expect(screen.getByText('Recent bookings are unavailable right now.')).toBeTruthy();
