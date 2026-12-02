@@ -47,6 +47,7 @@ import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationThresho
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ReportAcknowledgementResponse;
 import com.gamagerecruiters.marketplace.modules.moderation.port.ContentModerationGateway;
 import com.gamagerecruiters.marketplace.modules.moderation.port.ContentModerationUnavailableException;
+import com.gamagerecruiters.marketplace.modules.moderation.port.ContentTakedownNotAppliedException;
 import com.gamagerecruiters.marketplace.modules.moderation.repository.ModerationCaseRepository;
 
 /**
@@ -226,9 +227,10 @@ public class ModerationService {
      *   <li><b>Claim</b> — the case is marked as being decided and saved with an optimistic, version-guarded write.
      *       Of several concurrent HIDE/REJECT decisions only one wins this save; the rest get 409 <em>before</em> any
      *       owning-module mutation.</li>
-     *   <li><b>Apply</b> — only the winner mutates the owning module (HIDE); on failure the claim is released and the
-     *       case returns to a clean PENDING (content was not taken down). On success {@code ownerActionApplied} is
-     *       persisted, so a crash before step 3 is recoverable.</li>
+     *   <li><b>Apply</b> — only the winner mutates the owning module (HIDE). On an ambiguous failure the HIDE claim is
+     *       preserved for reconciliation (F3-R3) so a later REJECT cannot overwrite an already-hidden case; only an
+     *       explicit no-mutation outcome releases the claim back to a clean PENDING. On success
+     *       {@code ownerActionApplied} is persisted, so a crash before step 3 is recoverable.</li>
      *   <li><b>Finalize</b> — the case is moved to its terminal HIDDEN/REJECTED status.</li>
      * </ol>
      */
@@ -266,12 +268,16 @@ public class ModerationService {
             return finalize(claimed, CaseStatus.REJECTED, ModerationActionType.REJECT);
         }
 
-        // Step 2 — HIDE: mutate the owning module. On failure, release the claim so the case returns to a clean PENDING.
+        // Step 2 — HIDE: mutate the owning module. F3-R3: an owning-module failure does not prove the content was NOT
+        // taken down, so on an AMBIGUOUS failure the HIDE claim is PRESERVED (the exception propagates without release)
+        // and left for reconciliation — this is what stops a subsequent REJECT from overwriting a case whose content is
+        // already hidden. Only an EXPLICIT no-mutation outcome (ContentTakedownNotAppliedException) releases the claim
+        // back to a clean PENDING, because the owning module has confirmed nothing was mutated.
         try {
             contentGateway.hide(claimed.getContentType(), claimed.getContentRef(), moderatorId, request.reason(), note);
-        } catch (RuntimeException ex) {
+        } catch (ContentTakedownNotAppliedException ex) {
             releaseClaim(claimed);
-            log.warn("event=MODERATION_TAKEDOWN_FAILED caseId={} contentType={} cause={}",
+            log.warn("event=MODERATION_TAKEDOWN_NOT_APPLIED caseId={} contentType={} cause={}",
                     claimed.getId(), claimed.getContentType(), ex.getClass().getSimpleName());
             throw ex;
         }

@@ -1,0 +1,9 @@
+# Model artifacts are NOT committed — generate them from the notebook (see README).
+moderation_cnn.keras
+tokenizer.pkl
+thresholds.json
+# Python runtime
+__pycache__/
+*.pyc
+.venv/
+venv/

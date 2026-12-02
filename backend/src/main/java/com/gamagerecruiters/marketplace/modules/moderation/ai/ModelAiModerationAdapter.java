@@ -30,12 +30,18 @@ public class ModelAiModerationAdapter implements AiModerationPort {
     public static final String PATH_FALLBACK = "rule-based-fallback";
     public static final String DEFAULT_MODEL_VERSION = "fastapi-v1";
 
+    /** Consecutive transport/outage failures that trip the breaker (SRS 12.6 — bounded protection for sustained outages). */
+    static final int DEFAULT_FAILURE_THRESHOLD = 5;
+    /** How long the breaker stays open (ms): every call short-circuits straight to the rule-based fallback meanwhile. */
+    static final long DEFAULT_COOLDOWN_MS = 30_000L;
+
     private static final Logger log = LoggerFactory.getLogger(ModelAiModerationAdapter.class);
 
     private final RestClient restClient;
     private final PiiRedactor piiRedactor;
     private final RuleBasedAiModerationAdapter fallbackAdapter;
     private final String defaultModelVersion;
+    private final CircuitBreaker breaker;
 
     @Autowired
     public ModelAiModerationAdapter(
@@ -56,10 +62,22 @@ public class ModelAiModerationAdapter implements AiModerationPort {
                              PiiRedactor piiRedactor,
                              RuleBasedAiModerationAdapter fallbackAdapter,
                              String defaultModelVersion) {
+        this(restClient, piiRedactor, fallbackAdapter, defaultModelVersion,
+                DEFAULT_FAILURE_THRESHOLD, DEFAULT_COOLDOWN_MS, System::currentTimeMillis);
+    }
+
+    ModelAiModerationAdapter(RestClient restClient,
+                             PiiRedactor piiRedactor,
+                             RuleBasedAiModerationAdapter fallbackAdapter,
+                             String defaultModelVersion,
+                             int failureThreshold,
+                             long cooldownMillis,
+                             java.util.function.LongSupplier clockMillis) {
         this.restClient = restClient;
         this.piiRedactor = piiRedactor;
         this.fallbackAdapter = fallbackAdapter;
         this.defaultModelVersion = defaultModelVersion;
+        this.breaker = new CircuitBreaker(failureThreshold, cooldownMillis, clockMillis);
     }
 
     private static RestClient buildRestClient(String serviceUrl, int connectTimeoutMs, int readTimeoutMs) {
@@ -74,7 +92,25 @@ public class ModelAiModerationAdapter implements AiModerationPort {
 
     @Override
     public ModerationScore scoreContent(String redactedText, ContentType contentType) {
-        String safeText = redactSafely(redactedText);
+        String input = redactedText == null ? "" : redactedText;
+        String safeText;
+        try {
+            safeText = piiRedactor.redact(input).maskedText();
+        } catch (RuntimeException ex) {
+            // SEC-024: Fail closed — never send potentially unredacted text over HTTP; use local fallback.
+            log.warn("event=AI_MODEL_REDACTION_FAILED contentType={} cause={}",
+                    contentType, ex.getClass().getSimpleName());
+            return fallback(input, contentType);
+        }
+
+        // Bounded protection for sustained outages: while the breaker is open after repeated transport failures,
+        // short-circuit straight to the rule-based fallback for the cooldown window instead of hammering a service
+        // that is already down (SRS 12.6). Connect/read timeouts still apply to every call that does go out.
+        if (!breaker.allowRequest()) {
+            log.debug("event=AI_MODEL_CIRCUIT_OPEN contentType={}", contentType);
+            return fallback(safeText, contentType);
+        }
+
         try {
             ScoreRequest request = new ScoreRequest(
                     safeText,
@@ -89,41 +125,36 @@ public class ModelAiModerationAdapter implements AiModerationPort {
                     .body(ScoreResponse.class);
 
             if (response == null || !isValidResponse(response)) {
+                // The service responded but with unusable data — it is up, so this is NOT an outage signal: fall back
+                // without counting it against the breaker.
                 log.warn("event=AI_MODEL_INVALID_RESPONSE contentType={}", contentType);
                 return fallback(safeText, contentType);
             }
 
-            List<String> signals = response.signals() == null ? List.of() : List.copyOf(response.signals());
-            boolean regexMatched = !signals.isEmpty();
-            String version = (response.modelVersion() != null && !response.modelVersion().isBlank())
-                    ? response.modelVersion()
+            List<String> regexHits = (response.signals() != null && response.signals().regexHits() != null)
+                    ? List.copyOf(response.signals().regexHits())
+                    : List.of();
+            boolean regexMatched = !regexHits.isEmpty();
+            String version = (response.model() != null && !response.model().isBlank())
+                    ? response.model()
                     : defaultModelVersion;
 
+            breaker.recordSuccess();
             return new ModerationScore(
                     response.score(),
                     response.category(),
                     regexMatched,
-                    signals,
+                    regexHits,
                     false,
                     PATH_MODEL,
                     version
             );
         } catch (RuntimeException ex) {
+            // A thrown exception (connection refused, read timeout, 5xx) is a genuine outage signal — count it.
+            breaker.recordFailure();
             log.warn("event=AI_MODEL_CALL_FAILED contentType={} cause={}",
                     contentType, ex.getClass().getSimpleName());
             return fallback(safeText, contentType);
-        }
-    }
-
-    private String redactSafely(String text) {
-        if (text == null) {
-            return "";
-        }
-        try {
-            return piiRedactor.redact(text).maskedText();
-        } catch (RuntimeException ex) {
-            log.warn("event=AI_MODEL_REDACTION_FAILED cause={}", ex.getClass().getSimpleName());
-            return text;
         }
     }
 
@@ -141,21 +172,71 @@ public class ModelAiModerationAdapter implements AiModerationPort {
     }
 
     private static boolean isValidResponse(ScoreResponse response) {
-        return response.score() >= 0.0
+        return response.score() != null
+                && Double.isFinite(response.score())
+                && response.score() >= 0.0
                 && response.score() <= 1.0
                 && response.category() != null
                 && !response.category().isBlank();
     }
 
+    /**
+     * Minimal, dependency-free circuit breaker. Closed by default (so behaviour is unchanged until repeated outages
+     * occur): after {@code failureThreshold} consecutive transport failures it opens for {@code cooldownMillis}, during
+     * which {@link #allowRequest()} returns {@code false} and the adapter short-circuits to the rule-based fallback.
+     * Once the cooldown elapses a single trial request is allowed (half-open); its success closes the breaker, its
+     * failure re-opens it for another cooldown. All methods are synchronized — the adapter is a shared singleton.
+     */
+    static final class CircuitBreaker {
+
+        private final int failureThreshold;
+        private final long cooldownMillis;
+        private final java.util.function.LongSupplier clockMillis;
+        private int consecutiveFailures;
+        private long openUntilMillis; // 0 == closed
+
+        CircuitBreaker(int failureThreshold, long cooldownMillis, java.util.function.LongSupplier clockMillis) {
+            this.failureThreshold = Math.max(1, failureThreshold);
+            this.cooldownMillis = Math.max(0L, cooldownMillis);
+            this.clockMillis = clockMillis;
+        }
+
+        synchronized boolean allowRequest() {
+            if (openUntilMillis == 0L) {
+                return true; // closed
+            }
+            return clockMillis.getAsLong() >= openUntilMillis; // open until cooldown elapses, then a half-open trial
+        }
+
+        synchronized void recordSuccess() {
+            consecutiveFailures = 0;
+            openUntilMillis = 0L;
+        }
+
+        synchronized void recordFailure() {
+            consecutiveFailures++;
+            if (consecutiveFailures >= failureThreshold) {
+                openUntilMillis = clockMillis.getAsLong() + cooldownMillis;
+            }
+        }
+    }
+
     record ScoreRequest(String text, String contentType) {
     }
 
+    record ScoreSignals(
+            Double modelScore,
+            Double regexScore,
+            List<String> regexHits
+    ) {
+    }
+
     record ScoreResponse(
-            double score,
+            Double score,
             String riskLevel,
             String category,
-            List<String> signals,
-            String modelVersion
+            ScoreSignals signals,
+            String model
     ) {
     }
 }

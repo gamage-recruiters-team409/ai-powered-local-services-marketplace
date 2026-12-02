@@ -55,6 +55,7 @@ import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationCaseDet
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationDecisionRequest;
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ReportAcknowledgementResponse;
 import com.gamagerecruiters.marketplace.modules.moderation.port.ContentModerationGateway;
+import com.gamagerecruiters.marketplace.modules.moderation.port.ContentTakedownNotAppliedException;
 import com.gamagerecruiters.marketplace.modules.moderation.service.ModerationService;
 
 /**
@@ -198,19 +199,50 @@ class ModerationDecisionConcurrencyMongoIntegrationTest {
         verify(gateway, times(1)).hide(any(), any(), any(), any(), any()); // take-down applied exactly once
     }
 
-    // ------------------------------------------------------------------ (b) a failed take-down leaves the case PENDING
+    // ------------------------------------------------------------------ (b) an AMBIGUOUS take-down failure preserves the claim
 
     @Test
-    @DisplayName("(b) when the owning-module take-down fails, the case is released back to a clean PENDING (not HIDDEN)")
-    void failedTakeDownLeavesCasePending() {
+    @DisplayName("(b) F3-R3: an ambiguous owning-module take-down failure PRESERVES the HIDE claim (not HIDDEN, not freely "
+            + "PENDING) so a later REJECT cannot overwrite an already-hidden case")
+    void ambiguousTakeDownFailurePreservesHideClaim() {
         String caseId = insertPendingCase("msg-B", "reporter-1");
         doAnswer(invocation -> {
-            throw new IllegalStateException("owning module down");
+            throw new IllegalStateException("owning module down"); // bare/opaque -> ambiguous
         }).when(gateway).hide(any(), any(), any(), any(), any());
 
         assertThatThrownBy(() -> moderationService.decide(
                 "mod-1", caseId, new ModerationDecisionRequest(ModerationActionType.HIDE, "SPAM", "Taken down")))
                 .isInstanceOf(RuntimeException.class);
+
+        ModerationCase persisted = reload(caseId);
+        assertThat(persisted.getStatus()).isEqualTo(CaseStatus.PENDING);
+        assertThat(persisted.getPendingAction()).isEqualTo(ModerationActionType.HIDE);
+        assertThat(persisted.getPendingReason()).isEqualTo("SPAM");
+        assertThat(persisted.getDecisionBy()).isEqualTo("mod-1");
+        assertThat(persisted.isOwnerActionApplied()).isFalse();
+
+        // A competing REJECT lands on the preserved, in-flight claim and is refused — the hidden case is not overwritten.
+        assertThatThrownBy(() -> moderationService.decide(
+                "mod-2", caseId, new ModerationDecisionRequest(ModerationActionType.REJECT, null, "Dismiss")))
+                .isInstanceOf(ResourceConflictException.class)
+                .satisfies(e -> assertThat(((ApiException) e).getErrorCode())
+                        .isEqualTo("MODERATION_DECISION_IN_PROGRESS"));
+    }
+
+    // ------------------------------------------------------------------ (b2) an EXPLICIT no-mutation failure releases the claim
+
+    @Test
+    @DisplayName("(b2) an explicit no-mutation outcome (ContentTakedownNotAppliedException) releases the claim back to a "
+            + "clean PENDING for a fresh decision")
+    void explicitNoMutationFailureReleasesClaim() {
+        String caseId = insertPendingCase("msg-B2", "reporter-1");
+        doAnswer(invocation -> {
+            throw new ContentTakedownNotAppliedException("no take-down action wired");
+        }).when(gateway).hide(any(), any(), any(), any(), any());
+
+        assertThatThrownBy(() -> moderationService.decide(
+                "mod-1", caseId, new ModerationDecisionRequest(ModerationActionType.HIDE, "SPAM", "Taken down")))
+                .isInstanceOf(ContentTakedownNotAppliedException.class);
 
         ModerationCase persisted = reload(caseId);
         assertThat(persisted.getStatus()).isEqualTo(CaseStatus.PENDING);
