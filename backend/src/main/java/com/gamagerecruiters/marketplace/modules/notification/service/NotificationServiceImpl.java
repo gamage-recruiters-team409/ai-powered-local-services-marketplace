@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
@@ -22,6 +23,9 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import com.gamagerecruiters.marketplace.modules.auth.domain.UserStatus;
 import com.gamagerecruiters.marketplace.modules.auth.service.UserInternalService;
 import com.gamagerecruiters.marketplace.modules.notification.domain.Notification;
+import com.gamagerecruiters.marketplace.modules.notification.domain.NotificationType;
+import com.gamagerecruiters.marketplace.modules.notification.dto.NotificationPreferencesResponse;
+import com.gamagerecruiters.marketplace.modules.notification.dto.UpdateNotificationPreferencesRequest;
 import com.gamagerecruiters.marketplace.modules.notification.repository.NotificationRepository;
 
 @Service
@@ -35,6 +39,7 @@ public class NotificationServiceImpl implements NotificationService {
     private final EmailSender emailSender;
     private final NotificationTextBuilder textBuilder;
     private final MongoTemplate mongoTemplate;
+    private final NotificationPreferenceService preferenceService;
     private final AtomicLong rejectedNotifications = new AtomicLong();
     private final AtomicLong rejectedEmails = new AtomicLong();
 
@@ -42,6 +47,16 @@ public class NotificationServiceImpl implements NotificationService {
             NotificationDataSanitizer sanitizer, @Qualifier("notificationExecutor") Executor executor,
             @Qualifier("notificationEmailExecutor") Executor emailExecutor, EmailSender emailSender,
             NotificationTextBuilder textBuilder, MongoTemplate mongoTemplate) {
+        this(userInternalService, notificationRepository, sanitizer, executor, emailExecutor,
+                emailSender, textBuilder, mongoTemplate, defaultPreferenceLookup());
+    }
+
+    @Autowired
+    public NotificationServiceImpl(UserInternalService userInternalService, NotificationRepository notificationRepository,
+            NotificationDataSanitizer sanitizer, @Qualifier("notificationExecutor") Executor executor,
+            @Qualifier("notificationEmailExecutor") Executor emailExecutor, EmailSender emailSender,
+            NotificationTextBuilder textBuilder, MongoTemplate mongoTemplate,
+            NotificationPreferenceService preferenceService) {
         this.userInternalService = userInternalService;
         this.notificationRepository = notificationRepository;
         this.sanitizer = sanitizer;
@@ -50,6 +65,7 @@ public class NotificationServiceImpl implements NotificationService {
         this.emailSender = emailSender;
         this.textBuilder = textBuilder;
         this.mongoTemplate = mongoTemplate;
+        this.preferenceService = preferenceService != null ? preferenceService : defaultPreferenceLookup();
     }
 
     @Override
@@ -193,7 +209,7 @@ public class NotificationServiceImpl implements NotificationService {
 
     private void sendEmail(Notification notification) {
         try {
-            if (!NotificationEmailPolicy.allows(notification.getType())) {
+            if (!shouldSendEmail(notification.getUserId(), notification.getType())) {
                 updateEmailStatus(notification.getId(), "SKIPPED");
                 return;
             }
@@ -211,6 +227,42 @@ public class NotificationServiceImpl implements NotificationService {
             updateEmailStatus(notification.getId(), "FAILED");
             log.warn("Notification email failed for type {}", notification.getType().name());
         }
+    }
+
+    private boolean shouldSendEmail(String userId, NotificationType type) {
+        if (type == null) {
+            return false;
+        }
+        if (NotificationPreferencePolicy.isMandatory(type)) {
+            return true;
+        }
+        try {
+            return preferenceService.isEmailEnabled(userId, type);
+        } catch (Exception ex) {
+            // Fail closed for optional emails so lookup errors cannot override a recipient's opt-out.
+            log.warn("Preference lookup failed during email decision for type={} errorType={}",
+                    type.name(), ex.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    private static NotificationPreferenceService defaultPreferenceLookup() {
+        return new NotificationPreferenceService() {
+            @Override
+            public NotificationPreferencesResponse getMyPreferences() {
+                throw new UnsupportedOperationException("Preference repository unavailable");
+            }
+
+            @Override
+            public NotificationPreferencesResponse updateMyPreferences(UpdateNotificationPreferencesRequest request) {
+                throw new UnsupportedOperationException("Preference repository unavailable");
+            }
+
+            @Override
+            public boolean isEmailEnabled(String userId, NotificationType type) {
+                return NotificationPreferencePolicy.defaultEmailEnabled(type);
+            }
+        };
     }
 
     private void updateEmailStatus(String id, String status) {
