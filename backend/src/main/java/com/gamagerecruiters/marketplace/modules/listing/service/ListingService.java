@@ -64,6 +64,20 @@ public interface ListingService {
      */
     List<ListingResponse> getListingsByIds(Collection<String> ids);
 
+    record PublicListingSearch(
+            String q,
+            String location,
+            String categoryId,
+            BigDecimal minPrice,
+            BigDecimal maxPrice,
+            Integer minRating,
+            Double latitude,
+            Double longitude,
+            Double radiusKm,
+            Collection<String> providerIds
+    ) {
+    }
+
     default Page<ListingResponse> searchPublicListings(
             String q,
             String location,
@@ -74,14 +88,19 @@ public interface ListingService {
         return searchPublicListings(q, location, categoryId, maxPrice, null, pageable);
     }
 
-    Page<ListingResponse> searchPublicListings(
+    default Page<ListingResponse> searchPublicListings(
             String q,
             String location,
             String categoryId,
             BigDecimal maxPrice,
             Collection<String> providerIds,
             Pageable pageable
-    );
+    ) {
+        return searchPublicListings(new PublicListingSearch(
+                q, location, categoryId, null, maxPrice, null, null, null, null, providerIds), pageable);
+    }
+
+    Page<ListingResponse> searchPublicListings(PublicListingSearch search, Pageable pageable);
 
     List<ListingResponse> getPublicListingsByProviderId(String providerId);
 

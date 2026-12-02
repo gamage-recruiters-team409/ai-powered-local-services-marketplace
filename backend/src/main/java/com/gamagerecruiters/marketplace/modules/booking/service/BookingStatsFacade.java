@@ -2,6 +2,7 @@ package com.gamagerecruiters.marketplace.modules.booking.service;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
@@ -13,6 +14,7 @@ import com.gamagerecruiters.marketplace.modules.booking.dto.stats.FulfillmentRat
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.LateStart;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.MonthlyCompletion;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.ProviderCompletion;
+import com.gamagerecruiters.marketplace.modules.booking.dto.stats.PublicProviderMetrics;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.RepeatCancellation;
 
 /**
@@ -68,6 +70,12 @@ public interface BookingStatsFacade {
 
     /** This month and the 5 months before it (oldest first, every month present), by slot start month. */
     List<MonthlyCompletion> getSixMonthCompletionHistory();
+
+    /** Public, non-sensitive reliability numbers for a provider. Never exposes customer data. */
+    PublicProviderMetrics getPublicProviderMetrics(String providerId);
+
+    /** The same metrics for several providers in two aggregate queries (search enrichment). */
+    Map<String, PublicProviderMetrics> getPublicProviderMetrics(Collection<String> providerIds);
 
     /**
      * Bookings with the given status whose slot ended in {@code [slotEndFrom, slotEndTo)}, ordered by slotEnd then id,

@@ -122,7 +122,7 @@ describe('fetchProviderProfile live mode', () => {
       reviews: [],
       inclusions: [],
       cancellationPolicy: null,
-      serviceRadiusMiles: null,
+      serviceRadiusMiles: 6.2,
       listings: [
         {
           ...liveProfile.listings[0],

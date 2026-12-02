@@ -163,6 +163,32 @@ class MongoIndexInitializerTest {
     }
 
     @Test
+    @DisplayName("Fails startup when incompatible googleId index exists (dropIndex never called)")
+    @SuppressWarnings("unchecked")
+    void shouldFailWhenIncompatibleGoogleIdIndexExists() {
+        setupBaseMocks();
+
+        Document validPhoneIndex = new Document()
+                .append("name", "phone_1")
+                .append("key", new Document("phone", 1))
+                .append("unique", true)
+                .append("partialFilterExpression", new Document("phone", new Document("$type", "string")));
+
+        Document incompatibleGoogleIdIndex = new Document()
+                .append("name", "googleId_1")
+                .append("key", new Document("googleId", 1))
+                .append("unique", true);
+
+        ListIndexesIterable<Document> iterable = mockListIndexesIterable(List.of(validPhoneIndex, incompatibleGoogleIdIndex));
+        when(usersCollection.listIndexes()).thenReturn(iterable);
+
+        IllegalStateException ex = assertThrows(IllegalStateException.class, initializer::initializeIndexes);
+        assertTrue(ex.getMessage().contains("Incompatible index"));
+        assertTrue(ex.getMessage().contains("users.googleId"));
+        verify(usersCollection, never()).dropIndex(any(String.class));
+    }
+
+    @Test
     @DisplayName("Finding 1: Accepts existing index when unique is numeric 1 (driver representation)")
     @SuppressWarnings("unchecked")
     void shouldAcceptWhenUniqueIsNumericOne() {

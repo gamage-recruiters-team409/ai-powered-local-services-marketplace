@@ -626,6 +626,12 @@
   border-color: #0f766e;
 }
 
+.provider-profile-primary-btn:disabled,
+.provider-profile-secondary-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .provider-profile-primary-btn:focus-visible,
 .provider-profile-secondary-btn:focus-visible,
 .provider-profile-text-link:focus-visible,

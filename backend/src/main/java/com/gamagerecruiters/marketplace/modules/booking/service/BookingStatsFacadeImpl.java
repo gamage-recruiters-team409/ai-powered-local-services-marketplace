@@ -9,6 +9,7 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.EnumMap;
@@ -46,6 +47,7 @@ import com.gamagerecruiters.marketplace.modules.booking.dto.stats.LateStart;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.MonthlyCompletion;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.MonthlyCount;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.ProviderCompletion;
+import com.gamagerecruiters.marketplace.modules.booking.dto.stats.PublicProviderMetrics;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.RepeatCancellation;
 
 @Service
@@ -383,6 +385,122 @@ public class BookingStatsFacadeImpl implements BookingStatsFacade {
                 .sorted(order)
                 .limit(limit)
                 .toList();
+    }
+
+    @Override
+    public PublicProviderMetrics getPublicProviderMetrics(String providerId) {
+        if (providerId == null || providerId.isBlank()) {
+            return PublicProviderMetrics.EMPTY;
+        }
+        String id = providerId.trim();
+        long completed = mongoTemplate.count(new Query(Criteria.where("providerId").is(id)
+                .and("status").is(BookingStatus.COMPLETED)), Booking.class);
+        long cancelled = mongoTemplate.count(new Query(Criteria.where("providerId").is(id)
+                .and("status").in(BookingStatus.CANCELLED_BY_PROVIDER, BookingStatus.REFUNDED,
+                        BookingStatus.PARTIALLY_REFUNDED)), Booking.class);
+        long denominator = completed + cancelled;
+        Double completionRate = denominator == 0 ? null : (double) completed / denominator;
+
+        Query responseQuery = new Query(Criteria.where("providerId").is(id)
+                .and("acceptedAt").ne(null)
+                .and("createdAt").ne(null))
+                .with(Sort.by(Sort.Order.desc("createdAt")))
+                .limit(50);
+        List<Booking> recent = mongoTemplate.find(responseQuery, Booking.class);
+        long totalSeconds = 0;
+        int measured = 0;
+        for (Booking booking : recent) {
+            if (booking.getCreatedAt() == null || booking.getAcceptedAt() == null) {
+                continue;
+            }
+            long seconds = Duration.between(booking.getCreatedAt(), booking.getAcceptedAt()).getSeconds();
+            if (seconds >= 0) {
+                totalSeconds += seconds;
+                measured++;
+            }
+        }
+        return new PublicProviderMetrics(completed, completionRate, responseTimeText(totalSeconds, measured));
+    }
+
+    @Override
+    public Map<String, PublicProviderMetrics> getPublicProviderMetrics(Collection<String> providerIds) {
+        if (providerIds == null || providerIds.isEmpty()) {
+            return Map.of();
+        }
+        Set<String> ids = new HashSet<>();
+        for (String providerId : providerIds) {
+            if (providerId != null && !providerId.isBlank()) {
+                ids.add(providerId.trim());
+            }
+        }
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+
+        Document completedCondition = new Document("$eq", List.of("$status", BookingStatus.COMPLETED.name()));
+        Document cancelledCondition = new Document("$in", List.of("$status", List.of(
+                BookingStatus.CANCELLED_BY_PROVIDER.name(), BookingStatus.REFUNDED.name(),
+                BookingStatus.PARTIALLY_REFUNDED.name())));
+        Document outcomeGroup = new Document("$group", new Document("_id", "$providerId")
+                .append("completed", countWhen(completedCondition))
+                .append("cancelled", countWhen(cancelledCondition)));
+
+        Criteria outcomesMatch = Criteria.where("providerId").in(ids).and("status").in(
+                BookingStatus.COMPLETED, BookingStatus.CANCELLED_BY_PROVIDER,
+                BookingStatus.REFUNDED, BookingStatus.PARTIALLY_REFUNDED);
+        Map<String, long[]> outcomes = new HashMap<>();
+        for (Document row : mongoTemplate.aggregate(Aggregation.newAggregation(
+                Aggregation.match(outcomesMatch), context -> outcomeGroup), Booking.class, Document.class)
+                .getMappedResults()) {
+            outcomes.put(row.getString("_id"),
+                    new long[] {number(row, "completed"), number(row, "cancelled")});
+        }
+
+        Document recentWindow = new Document("$setWindowFields",
+                new Document("partitionBy", "$providerId")
+                        .append("sortBy", new Document("createdAt", -1))
+                        .append("output", new Document("rowNumber",
+                                new Document("$documentNumber", new Document()))));
+        Document topRecent = new Document("$match", new Document("rowNumber", new Document("$lte", 50)));
+        Document responseGroup = new Document("$group", new Document("_id", "$providerId")
+                .append("totalSeconds", new Document("$sum", new Document("$divide",
+                        List.of(new Document("$subtract", List.of("$acceptedAt", "$createdAt")), 1000))))
+                .append("measured", new Document("$sum", 1)));
+        Document acceptedAfterCreated = new Document("$match",
+                new Document("$expr", new Document("$gte", List.of("$acceptedAt", "$createdAt"))));
+
+        Criteria responseMatch = Criteria.where("providerId").in(ids)
+                .and("acceptedAt").ne(null)
+                .and("createdAt").ne(null);
+        Map<String, String> responseTimes = new HashMap<>();
+        for (Document row : mongoTemplate.aggregate(Aggregation.newAggregation(
+                Aggregation.match(responseMatch),
+                context -> acceptedAfterCreated,
+                context -> recentWindow,
+                context -> topRecent,
+                context -> responseGroup), Booking.class, Document.class).getMappedResults()) {
+            responseTimes.put(row.getString("_id"), responseTimeText(
+                    number(row, "totalSeconds"), (int) number(row, "measured")));
+        }
+
+        Map<String, PublicProviderMetrics> result = new LinkedHashMap<>();
+        for (String id : ids) {
+            long[] counts = outcomes.getOrDefault(id, new long[2]);
+            long denominator = counts[0] + counts[1];
+            Double completionRate = denominator == 0 ? null : (double) counts[0] / denominator;
+            result.put(id, new PublicProviderMetrics(counts[0], completionRate, responseTimes.get(id)));
+        }
+        return result;
+    }
+
+    private static String responseTimeText(long totalSeconds, int measured) {
+        if (measured <= 0) {
+            return null;
+        }
+        long averageMinutes = Math.max(1, Math.round((double) totalSeconds / measured / 60.0));
+        return averageMinutes < 60
+                ? "Replies within " + averageMinutes + " min"
+                : "Replies within " + Math.max(1, Math.round(averageMinutes / 60.0)) + " hr";
     }
 
     @Override

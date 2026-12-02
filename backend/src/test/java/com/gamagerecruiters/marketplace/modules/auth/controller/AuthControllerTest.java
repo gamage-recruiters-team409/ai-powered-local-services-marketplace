@@ -39,6 +39,7 @@ import com.gamagerecruiters.marketplace.modules.auth.domain.UserStatus;
 import com.gamagerecruiters.marketplace.modules.auth.dto.AuthResponse;
 import com.gamagerecruiters.marketplace.modules.auth.dto.ChangePasswordRequest;
 import com.gamagerecruiters.marketplace.modules.auth.dto.ForgotPasswordRequest;
+import com.gamagerecruiters.marketplace.modules.auth.dto.GoogleAuthRequest;
 import com.gamagerecruiters.marketplace.modules.auth.dto.LoginRequest;
 import com.gamagerecruiters.marketplace.modules.auth.dto.RegisterRequest;
 import com.gamagerecruiters.marketplace.modules.auth.dto.ResendVerificationRequest;
@@ -51,6 +52,7 @@ import com.gamagerecruiters.marketplace.modules.auth.security.RateLimitExceededE
 import com.gamagerecruiters.marketplace.modules.auth.security.RateLimitService;
 import com.gamagerecruiters.marketplace.modules.auth.service.AuthService;
 import com.gamagerecruiters.marketplace.modules.auth.service.EmailTokenService;
+import com.gamagerecruiters.marketplace.modules.auth.service.GoogleAuthService;
 import com.gamagerecruiters.marketplace.modules.auth.service.TokenService;
 import com.gamagerecruiters.marketplace.modules.auth.service.UserInternalService;
 
@@ -75,6 +77,9 @@ class AuthControllerTest {
     private AuthService authService;
 
     @MockitoBean
+    private GoogleAuthService googleAuthService;
+
+    @MockitoBean
     private TokenService tokenService;
 
     @MockitoBean
@@ -97,6 +102,7 @@ class AuthControllerTest {
         activeUser.setEmail(userId + "@marketplace.local");
         activeUser.setRole(role);
         activeUser.setStatus(UserStatus.ACTIVE);
+        activeUser.setPasswordHash("hashed-password");
         when(userInternalService.getById(userId)).thenReturn(activeUser);
     }
 
@@ -956,5 +962,114 @@ class AuthControllerTest {
                 .andExpect(jsonPath("$.error").value("RATE_LIMITED"));
 
         verify(emailTokenService, never()).resetPassword(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/auth/google is public and returns 200 AuthResponse on valid request")
+    void googleSignIn_success() throws Exception {
+        AuthResponse authResponse = AuthResponse.of(
+                "acc-tok",
+                "ref-tok",
+                900L,
+                new com.gamagerecruiters.marketplace.modules.auth.dto.UserSummaryResponse(
+                        "u-1", "Jane Doe", "jane@example.com", Role.CUSTOMER, UserStatus.ACTIVE
+                )
+        );
+        when(googleAuthService.authenticate(any(GoogleAuthRequest.class))).thenReturn(authResponse);
+
+        GoogleAuthRequest request = new GoogleAuthRequest("valid-google-id-token", null, null, null);
+        mockMvc.perform(post("/api/v1/auth/google")
+                        .with(r -> { r.setRemoteAddr("192.168.1.50"); return r; })
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accessToken").value("acc-tok"))
+                .andExpect(jsonPath("$.mustChangePassword").value(false));
+
+        verify(rateLimitService).checkGoogle("192.168.1.50");
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/auth/google returns 400 VALIDATION_FAILED when idToken is blank")
+    void googleSignIn_missingIdToken_returns400() throws Exception {
+        GoogleAuthRequest request = new GoogleAuthRequest("   ", null, null, null);
+        mockMvc.perform(post("/api/v1/auth/google")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("VALIDATION_FAILED"));
+
+        verify(googleAuthService, never()).authenticate(any());
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/auth/google maps GOOGLE_SIGNUP_REQUIRED to 409")
+    void googleSignIn_signupRequired_returns409() throws Exception {
+        doThrow(new com.gamagerecruiters.marketplace.common.exception.ResourceConflictException(
+                "GOOGLE_SIGNUP_REQUIRED", "Role and terms required"
+        )).when(googleAuthService).authenticate(any(GoogleAuthRequest.class));
+
+        GoogleAuthRequest request = new GoogleAuthRequest("valid-token", null, null, null);
+        mockMvc.perform(post("/api/v1/auth/google")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error").value("GOOGLE_SIGNUP_REQUIRED"));
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/auth/google maps GOOGLE_EMAIL_NOT_AUTHORITATIVE to 403")
+    void googleSignIn_nonAuthoritativeEmail_returns403() throws Exception {
+        doThrow(new com.gamagerecruiters.marketplace.common.exception.ApiException(
+                org.springframework.http.HttpStatus.FORBIDDEN,
+                "GOOGLE_EMAIL_NOT_AUTHORITATIVE",
+                "Google cannot confirm ownership of this email address."
+        )).when(googleAuthService).authenticate(any(GoogleAuthRequest.class));
+
+        GoogleAuthRequest request = new GoogleAuthRequest("valid-token", null, null, null);
+        mockMvc.perform(post("/api/v1/auth/google")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value("GOOGLE_EMAIL_NOT_AUTHORITATIVE"));
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/auth/google returns 429 RATE_LIMITED when rate limit exceeded")
+    void googleSignIn_rateLimited_returns429() throws Exception {
+        doThrow(new RateLimitExceededException(30L))
+                .when(rateLimitService).checkGoogle(anyString());
+
+        GoogleAuthRequest request = new GoogleAuthRequest("valid-token", null, null, null);
+        mockMvc.perform(post("/api/v1/auth/google")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().string("Retry-After", "30"))
+                .andExpect(jsonPath("$.error").value("RATE_LIMITED"));
+
+        verify(googleAuthService, never()).authenticate(any());
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/auth/change-password returns 400 PASSWORD_NOT_SET for Google-only user")
+    void changePassword_googleOnlyUser_returns400PasswordNotSet() throws Exception {
+        mockAuth("valid-token", "u-google", Role.CUSTOMER);
+        User googleUser = new User();
+        googleUser.setId("u-google");
+        googleUser.setRole(Role.CUSTOMER);
+        googleUser.setStatus(UserStatus.ACTIVE);
+        googleUser.setPasswordHash(null);
+        when(userInternalService.getById("u-google")).thenReturn(googleUser);
+
+        ChangePasswordRequest request = new ChangePasswordRequest("OldPass123", "NewStrongPass1!");
+        mockMvc.perform(post("/api/v1/auth/change-password")
+                        .header("Authorization", "Bearer valid-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("PASSWORD_NOT_SET"));
+
+        verify(userInternalService, never()).changePassword(any(), any(), any());
     }
 }

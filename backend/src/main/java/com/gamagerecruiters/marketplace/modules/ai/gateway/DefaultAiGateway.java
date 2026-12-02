@@ -20,7 +20,10 @@ public class DefaultAiGateway implements AiGateway {
 
     private static final Set<AiFeature> ALLOWED_FEATURES = Set.of(
             AiFeature.LISTING_DESCRIPTION_ASSISTANT,
-            AiFeature.DISPUTE_SUMMARY);
+            AiFeature.DISPUTE_SUMMARY,
+            AiFeature.SEMANTIC_SEARCH,
+            AiFeature.SMART_RANKING,
+            AiFeature.COMPARISON_SUMMARY);
     private static final Pattern RATE_LIMIT_STATUS = Pattern.compile("(^|\\D)429(\\D|$)");
 
     private static final String INVALID_REQUEST_MESSAGE = "AI generation request is invalid";
@@ -59,10 +62,22 @@ public class DefaultAiGateway implements AiGateway {
 
     @Override
     public AiGenerationResult generate(AiGenerationRequest request) {
+        return generate(request, null);
+    }
+
+    @Override
+    public AiGenerationResult generate(AiGenerationRequest request, String apiKeyOverride) {
+        return generate(request, apiKeyOverride, AiExecutionCoordinator.currentTimeoutMs(requestTimeoutMs));
+    }
+
+    @Override
+    public AiGenerationResult generate(AiGenerationRequest request, String apiKeyOverride, long timeoutMs) {
+        long effectiveTimeoutMs = timeoutMs > 0 ? Math.min(requestTimeoutMs, timeoutMs) : requestTimeoutMs;
         long startedAt = System.currentTimeMillis();
         validate(request);
 
-        if (isBlank(provider) || isBlank(model) || isBlank(apiKey)) {
+        String effectiveApiKey = isBlank(apiKeyOverride) ? apiKey : apiKeyOverride;
+        if (isBlank(provider) || isBlank(model) || isBlank(effectiveApiKey)) {
             throw new AiGatewayException(AiGatewayErrorCode.NOT_CONFIGURED, NOT_CONFIGURED_MESSAGE);
         }
 
@@ -91,7 +106,8 @@ public class DefaultAiGateway implements AiGateway {
                     request.tone(),
                     request.length(),
                     model,
-                    requestTimeoutMs);
+                    effectiveTimeoutMs,
+                    effectiveApiKey);
             AiProviderResult providerResult = client.generate(providerRequest);
             if (providerResult == null) {
                 throw new AiGatewayException(AiGatewayErrorCode.PROVIDER_ERROR, PROVIDER_ERROR_MESSAGE);
