@@ -9,5 +9,11 @@ public enum ModerationAction {
     /** A moderator kept a reported review published and closed its reports. */
     REPORTS_DISMISSED,
     /** A moderator removed the review. */
-    REMOVED
+    REMOVED,
+    /** A moderator restored a removed review (REMOVED -> PUBLISHED). */
+    RESTORED,
+    /** A moderator hid the provider's reply (the review itself is unchanged). */
+    REPLY_HIDDEN,
+    /** A moderator showed a hidden provider reply again. */
+    REPLY_RESTORED
 }

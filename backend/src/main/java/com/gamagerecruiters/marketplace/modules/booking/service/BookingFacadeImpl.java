@@ -262,7 +262,8 @@ public class BookingFacadeImpl implements BookingFacade {
         return new BookingCancellationInfo(booking.getId(), booking.getStatus(), cancelled, by,
                 cancelled && cancellation != null ? cancellation.getFromStatus() : null,
                 cancelled && cancellation != null ? cancellation.getChangedAt() : null,
-                everConfirmed, cancelled && !everConfirmed);
+                everConfirmed, cancelled && !everConfirmed,
+                cancelled && everConfirmed ? booking.getCancellationSettlement() : null);
     }
 
     /** Same caller rule as getPaymentSnapshot; returns whether this is a trusted WP07 call. */

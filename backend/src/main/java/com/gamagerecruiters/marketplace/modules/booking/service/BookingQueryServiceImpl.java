@@ -157,7 +157,8 @@ public class BookingQueryServiceImpl implements BookingQueryService {
                 booking.getSlotStart(), booking.getSlotEnd(), local(LOCAL_DATE, booking),
                 localTime(booking.getSlotStart()), localTime(booking.getSlotEnd()),
                 p == null ? null : p.totalPrice(), p == null ? null : p.currency(),
-                booking.getAddress() == null ? null : booking.getAddress().getDistrict(), booking.getCreatedAt());
+                booking.getAddress() == null ? null : booking.getAddress().getDistrict(), booking.getCreatedAt(),
+                booking.getSeriesId(), booking.getResponseDeadline());
     }
 
     private static String local(DateTimeFormatter format, Booking booking) {

@@ -22,8 +22,10 @@ import org.testcontainers.containers.MongoDBContainer;
 
 import com.gamagerecruiters.marketplace.modules.review.domain.Review;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReviewStatus;
+import com.gamagerecruiters.marketplace.modules.review.dto.RatingAggregate;
 import com.gamagerecruiters.marketplace.modules.review.dto.RatingSummaryResponse;
 import com.gamagerecruiters.marketplace.modules.review.repository.ReviewRepository;
+import com.gamagerecruiters.marketplace.modules.review.service.ReviewRatingFacade;
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewRatingQuery;
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewService;
 
@@ -70,13 +72,21 @@ class ReviewRatingQueryIntegrationTest {
     @Autowired
     private ReviewService reviewService;
 
+    @Autowired
+    private ReviewRatingFacade ratingFacade;
+
     @BeforeEach
     void clean() {
         reviewRepository.deleteAll();
     }
 
     private void save(String bookingId, String providerId, int rating, ReviewStatus status) {
+        save(bookingId, providerId, rating, status, 0);
+    }
+
+    private void save(String bookingId, String providerId, int rating, ReviewStatus status, int openReports) {
         Review review = new Review();
+        review.setOpenReportCount(openReports);
         review.setBookingId(bookingId);
         review.setListingId("listing-1");
         review.setProviderId(providerId);
@@ -105,5 +115,33 @@ class ReviewRatingQueryIntegrationTest {
         RatingSummaryResponse summary = reviewService.getRatingSummary("prov-1");
         assertEquals(3, summary.reviewCount());
         assertEquals(4.7, summary.averageRating()); // 14 / 3 = 4.67
+    }
+
+    @Test
+    @DisplayName("Admin Console: marketplace average counts every PUBLISHED review once, across providers")
+    void marketplaceAverageAcrossAllPublishedReviews() {
+        save("b1", "prov-1", 5, ReviewStatus.PUBLISHED);
+        save("b2", "prov-1", 5, ReviewStatus.PUBLISHED);
+        save("b3", "prov-1", 5, ReviewStatus.PUBLISHED);
+        save("b4", "prov-2", 3, ReviewStatus.PUBLISHED);
+        save("b5", "prov-2", 1, ReviewStatus.REMOVED);
+        save("b6", "prov-3", 1, ReviewStatus.AWAITING_MODERATION);
+
+        RatingAggregate marketplace = ratingFacade.getMarketplaceAverageRating();
+
+        assertEquals("MARKETPLACE", marketplace.subjectId());
+        assertEquals(4, marketplace.ratingCount());
+        assertEquals(4.5, marketplace.ratingAvg()); // 18 / 4 (review-weighted, not the average of provider averages)
+    }
+
+    @Test
+    @DisplayName("Admin Console: reported content = held reviews + published reviews with open reports")
+    void countsReviewsWaitingForModeration() {
+        save("b1", "prov-1", 5, ReviewStatus.PUBLISHED);
+        save("b2", "prov-1", 4, ReviewStatus.PUBLISHED, 2);
+        save("b3", "prov-2", 2, ReviewStatus.AWAITING_MODERATION);
+        save("b4", "prov-2", 1, ReviewStatus.REMOVED, 1);
+
+        assertEquals(2, ratingFacade.countReportedReviews());
     }
 }

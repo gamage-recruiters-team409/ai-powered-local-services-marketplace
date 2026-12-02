@@ -73,21 +73,32 @@ public class ReviewServiceImpl implements ReviewService {
     private final ReviewContentChecker contentChecker;
     private final ReviewRatingStatsService ratingStats;
     private final ReviewPeople people;
+    private final ReviewNotifier notifier;
     private final Clock clock;
 
     @Autowired
     public ReviewServiceImpl(ReviewRepository reviewRepository, BookingFacade bookingFacade,
                              CompletionLookup completionLookup, ReviewRatingQuery ratingQuery,
                              ReviewAtomicUpdates reviewUpdates, ReviewContentChecker contentChecker,
-                             ReviewRatingStatsService ratingStats, ReviewPeople people) {
+                             ReviewRatingStatsService ratingStats, ReviewPeople people, ReviewNotifier notifier) {
         this(reviewRepository, bookingFacade, completionLookup, ratingQuery, reviewUpdates, contentChecker,
-                ratingStats, people, Clock.systemUTC());
+                ratingStats, people, notifier, Clock.systemUTC());
+    }
+
+    /** Without notifications (unit tests of the review rules). */
+    ReviewServiceImpl(ReviewRepository reviewRepository, BookingFacade bookingFacade,
+                      CompletionLookup completionLookup, ReviewRatingQuery ratingQuery,
+                      ReviewAtomicUpdates reviewUpdates, ReviewContentChecker contentChecker,
+                      ReviewRatingStatsService ratingStats, ReviewPeople people, Clock clock) {
+        this(reviewRepository, bookingFacade, completionLookup, ratingQuery, reviewUpdates, contentChecker,
+                ratingStats, people, ReviewNotifier.none(), clock);
     }
 
     ReviewServiceImpl(ReviewRepository reviewRepository, BookingFacade bookingFacade,
                       CompletionLookup completionLookup, ReviewRatingQuery ratingQuery,
                       ReviewAtomicUpdates reviewUpdates, ReviewContentChecker contentChecker,
-                      ReviewRatingStatsService ratingStats, ReviewPeople people, Clock clock) {
+                      ReviewRatingStatsService ratingStats, ReviewPeople people, ReviewNotifier notifier,
+                      Clock clock) {
         this.reviewRepository = reviewRepository;
         this.bookingFacade = bookingFacade;
         this.completionLookup = completionLookup;
@@ -96,6 +107,7 @@ public class ReviewServiceImpl implements ReviewService {
         this.contentChecker = contentChecker;
         this.ratingStats = ratingStats;
         this.people = people;
+        this.notifier = notifier;
         this.clock = clock;
     }
 
@@ -152,6 +164,10 @@ public class ReviewServiceImpl implements ReviewService {
             throw reviewAlreadyExists();
         }
         ratingStats.recompute(saved.getProviderId(), saved.getListingId());
+        if (saved.getStatus() == ReviewStatus.PUBLISHED) {
+            // A held review is announced when a moderator publishes it (REVIEW_PUBLISHED)
+            notifier.reviewReceived(saved);
+        }
         return ReviewMapper.toResponse(saved);
     }
 
@@ -218,6 +234,9 @@ public class ReviewServiceImpl implements ReviewService {
         if (review.getStatus() != ReviewStatus.PUBLISHED) {
             throw new ResourceConflictException("REVIEW_NOT_PUBLISHED", "You can only reply to a published review");
         }
+        if (review.getProviderReply() != null && review.getProviderReply().isHidden()) {
+            throw replyHidden();
+        }
 
         Instant now = clock.instant();
         ProviderReply reply = new ProviderReply();
@@ -225,9 +244,10 @@ public class ReviewServiceImpl implements ReviewService {
         reply.setRepliedAt(now);
 
         // Writes only the reply fields, and only while the review is still PUBLISHED
-        return reviewUpdates.applyProviderReply(reviewId, providerId, reply, now)
-                .map(ReviewMapper::toResponse)
-                .orElseThrow(ReviewServiceImpl::concurrentUpdateConflict);
+        Review replied = reviewUpdates.applyProviderReply(reviewId, providerId, reply, now)
+                .orElseThrow(() -> replyRejectedByConcurrentChange(reviewId));
+        notifier.replyPosted(replied);
+        return ReviewMapper.toResponse(replied);
     }
 
     @Override
@@ -292,6 +312,20 @@ public class ReviewServiceImpl implements ReviewService {
                     "This review cannot be edited because the provider has already replied");
         }
         return concurrentUpdateConflict();
+    }
+
+    /** The atomic reply matched nothing: a moderator may have hidden the reply meanwhile. */
+    private ResourceConflictException replyRejectedByConcurrentChange(String reviewId) {
+        Optional<Review> latest = reviewRepository.findById(reviewId);
+        if (latest.isPresent() && latest.get().getProviderReply() != null && latest.get().getProviderReply().isHidden()) {
+            return replyHidden();
+        }
+        return concurrentUpdateConflict();
+    }
+
+    private static ResourceConflictException replyHidden() {
+        return new ResourceConflictException("REPLY_HIDDEN",
+                "Your reply was hidden by a moderator, so it cannot be changed");
     }
 
     private static ResourceConflictException concurrentUpdateConflict() {
