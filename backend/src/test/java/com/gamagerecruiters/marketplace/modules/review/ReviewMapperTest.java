@@ -59,6 +59,24 @@ class ReviewMapperTest {
     }
 
     @Test
+    void leavesOutAReplyHiddenByAModerator() {
+        ProviderReply reply = new ProviderReply();
+        reply.setText("Hidden text");
+        reply.setRepliedAt(Instant.now());
+        reply.setHidden(true);
+
+        Review review = new Review();
+        review.setId("r3");
+        review.setRating(2);
+        review.setStatus(ReviewStatus.PUBLISHED);
+        review.setProviderReply(reply);
+
+        assertNull(ReviewMapper.toResponse(review).providerReply());
+        assertNull(ReviewMapper.toResponse(review, "Amaya").providerReply());
+        assertNull(ReviewMapper.toModerationResponse(review, "Kamal", "Amaya").providerReply());
+    }
+
+    @Test
     void returnsNullForNullReview() {
         assertNull(ReviewMapper.toResponse(null));
     }

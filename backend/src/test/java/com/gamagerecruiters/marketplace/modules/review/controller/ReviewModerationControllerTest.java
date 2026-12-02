@@ -147,6 +147,27 @@ class ReviewModerationControllerTest {
     }
 
     @Test
+    @DisplayName("Restore: MODERATOR restores (200); a negative revision gets 400; SUPER_ADMIN and other roles get 403")
+    void restoreEndpoint() throws Exception {
+        when(moderationService.restore(eq("user-MODERATOR"), eq("rev-1"), any())).thenReturn(review(ReviewStatus.PUBLISHED));
+        String body = "{\"note\":\"Appeal accepted\",\"revision\":3}";
+
+        mockMvc.perform(post(QUEUE + "/rev-1/restore").header("Authorization", bearer(Role.MODERATOR))
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PUBLISHED"));
+        mockMvc.perform(post(QUEUE + "/rev-1/restore").header("Authorization", bearer(Role.MODERATOR))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"revision\":-1}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(post(QUEUE + "/rev-1/restore").header("Authorization", bearer(Role.SUPER_ADMIN))
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post(QUEUE + "/rev-1/restore").header("Authorization", bearer(Role.CUSTOMER))
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
     @DisplayName("MODERATOR removes with a reason; the moderator ID comes from the token")
     void moderatorRemoves() throws Exception {
         when(moderationService.remove(eq("user-MODERATOR"), eq("rev-1"), any())).thenReturn(review(ReviewStatus.REMOVED));
