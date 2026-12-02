@@ -3,8 +3,16 @@ import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import { useAuth } from '../../auth';
 import tokenStore from '../../../shared/services/tokenStore';
 import { listNotifications } from '../services/notificationsApi';
+import {
+  getRealtimeSnapshot,
+  subscribeNotifications,
+  subscribeStatus,
+} from '../services/realtimeClient';
 
 const POLL_INTERVAL_MS = 30000;
+const CONNECTED_POLL_INTERVAL_MS = 120000;
+const MAX_SEEN_IDS = 500;
+
 const INITIAL_STATE = {
   notificationCount: 0,
   messageCount: 0,
@@ -20,6 +28,11 @@ let subscriberCount = 0;
 let timer = null;
 let inFlightPoll = null;
 let storeVersion = 0;
+let realtimeConnected = false;
+let unsubscribeRealtimeStatus = null;
+let unsubscribeRealtimeNotifications = null;
+const seenNotificationIds = new Set();
+let pushedDuringPoll = [];
 
 function notifyListeners() {
   listeners.forEach((listener) => listener());
@@ -32,7 +45,28 @@ function setState(nextState) {
 
 function resetState() {
   stateSessionId = activeSessionId;
+  seenNotificationIds.clear();
+  pushedDuringPoll = [];
   setState({ ...INITIAL_STATE });
+}
+
+function recordSeenId(id) {
+  if (!id || seenNotificationIds.has(id)) {
+    return;
+  }
+  if (seenNotificationIds.size >= MAX_SEEN_IDS) {
+    const oldest = seenNotificationIds.values().next().value;
+    seenNotificationIds.delete(oldest);
+  }
+  seenNotificationIds.add(id);
+}
+
+function isRealtimeConnectedForActiveSession() {
+  if (!activeSessionId) {
+    return false;
+  }
+  const realtime = getRealtimeSnapshot();
+  return Boolean(realtime.connected && (!realtime.sessionId || realtime.sessionId === activeSessionId));
 }
 
 function activateSession(sessionId) {
@@ -41,7 +75,11 @@ function activateSession(sessionId) {
   activeSessionId = nextSessionId;
   storeVersion += 1;
   inFlightPoll = null;
+  realtimeConnected = isRealtimeConnectedForActiveSession();
   resetState();
+  if (subscriberCount > 0) {
+    schedulePollingTimer();
+  }
 }
 
 function pollUnreadCounts(sessionId = activeSessionId) {
@@ -54,21 +92,39 @@ function pollUnreadCounts(sessionId = activeSessionId) {
   if (inFlightPoll?.sessionId === sessionId) return inFlightPoll.request;
 
   const pollVersion = storeVersion;
+  pushedDuringPoll = [];
   const request = listNotifications({ page: 0, size: 50, unread: true })
     .then((page) => {
       if (pollVersion !== storeVersion || sessionId !== activeSessionId) return state;
       const content = Array.isArray(page.content) ? page.content : [];
-      const totalElements = Number(page.totalElements) || 0;
+      const contentIds = new Set();
+      content.forEach((item) => {
+        if (item?.id) {
+          contentIds.add(item.id);
+          recordSeenId(item.id);
+        }
+      });
+      const missedByPoll = pushedDuringPoll.filter(
+        (item) => item?.id && !item.read && !contentIds.has(item.id),
+      );
+      pushedDuringPoll = [];
+
+      const totalElements = (Number(page.totalElements) || 0) + missedByPoll.length;
+      const messageCount = content.filter((notification) => notification.type === 'NEW_MESSAGE').length
+        + missedByPoll.filter((notification) => notification.type === 'NEW_MESSAGE').length;
       stateSessionId = sessionId;
       setState({
         notificationCount: totalElements,
-        messageCount: content.filter((notification) => notification.type === 'NEW_MESSAGE').length,
+        messageCount,
         messageCountCapped: totalElements > 50,
         ready: true,
       });
       return state;
     })
-    .catch(() => state)
+    .catch(() => {
+      pushedDuringPoll = [];
+      return state;
+    })
     .finally(() => {
       if (inFlightPoll?.request === request) inFlightPoll = null;
     });
@@ -77,16 +133,69 @@ function pollUnreadCounts(sessionId = activeSessionId) {
   return request;
 }
 
+function handleRealtimeNotification(notification) {
+  if (!activeSessionId || subscriberCount === 0 || !notification?.id || notification.read) {
+    return;
+  }
+  const realtime = getRealtimeSnapshot();
+  if (realtime.sessionId && realtime.sessionId !== activeSessionId) {
+    return;
+  }
+  if (seenNotificationIds.has(notification.id)) {
+    return;
+  }
+  recordSeenId(notification.id);
+  if (inFlightPoll?.sessionId === activeSessionId) {
+    pushedDuringPoll.push(notification);
+  }
+  const nextNotificationCount = (Number(state.notificationCount) || 0) + 1;
+  const nextMessageCount = (Number(state.messageCount) || 0)
+    + (notification.type === 'NEW_MESSAGE' ? 1 : 0);
+  stateSessionId = activeSessionId;
+  setState({
+    notificationCount: nextNotificationCount,
+    messageCount: nextMessageCount,
+    messageCountCapped: nextNotificationCount > 50,
+    ready: true,
+  });
+}
+
+function handleRealtimeStatusChange() {
+  const nextConnected = isRealtimeConnectedForActiveSession();
+  if (nextConnected === realtimeConnected) {
+    return;
+  }
+  realtimeConnected = nextConnected;
+  if (subscriberCount > 0) {
+    schedulePollingTimer();
+    if (nextConnected && activeSessionId) {
+      void pollUnreadCounts(activeSessionId);
+    }
+  }
+}
+
 function handleVisibilityChange() {
   if (document.visibilityState === 'visible') void pollUnreadCounts();
 }
 
-function startPolling() {
-  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', handleVisibilityChange);
-  void pollUnreadCounts();
+function schedulePollingTimer() {
+  if (timer) {
+    clearInterval(timer);
+    timer = null;
+  }
+  const intervalMs = realtimeConnected ? CONNECTED_POLL_INTERVAL_MS : POLL_INTERVAL_MS;
   timer = setInterval(() => {
     if (typeof document === 'undefined' || document.visibilityState !== 'hidden') void pollUnreadCounts();
-  }, POLL_INTERVAL_MS);
+  }, intervalMs);
+}
+
+function startPolling() {
+  realtimeConnected = isRealtimeConnectedForActiveSession();
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', handleVisibilityChange);
+  unsubscribeRealtimeStatus = subscribeStatus(handleRealtimeStatusChange);
+  unsubscribeRealtimeNotifications = subscribeNotifications(handleRealtimeNotification);
+  void pollUnreadCounts();
+  schedulePollingTimer();
 }
 
 function stopPolling() {
@@ -95,6 +204,14 @@ function stopPolling() {
     timer = null;
   }
   if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', handleVisibilityChange);
+  if (unsubscribeRealtimeStatus) {
+    unsubscribeRealtimeStatus();
+    unsubscribeRealtimeStatus = null;
+  }
+  if (unsubscribeRealtimeNotifications) {
+    unsubscribeRealtimeNotifications();
+    unsubscribeRealtimeNotifications = null;
+  }
 }
 
 function subscribe(listener) {
@@ -112,6 +229,7 @@ function subscribe(listener) {
       stopPolling();
       storeVersion += 1;
       inFlightPoll = null;
+      realtimeConnected = false;
       resetState();
     }
   };
@@ -168,7 +286,10 @@ export function __resetUnreadStoreForTests() {
   listeners.clear();
   subscriberCount = 0;
   inFlightPoll = null;
+  realtimeConnected = false;
   activeSessionId = null;
   stateSessionId = null;
+  seenNotificationIds.clear();
+  pushedDuringPoll = [];
   state = { ...INITIAL_STATE };
 }

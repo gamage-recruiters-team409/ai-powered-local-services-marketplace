@@ -9,13 +9,19 @@ vi.mock('../../../shared/services/apiClient', () => ({
 }));
 
 vi.mock('../../../shared/services/tokenStore', () => ({
-  default: { getAccessToken: vi.fn() },
+  default: { getAccessToken: vi.fn(), hasRefreshToken: vi.fn(() => true) },
 }));
 
 vi.mock('../../auth', () => ({ useAuth: () => auth }));
 
 import apiClient from '../../../shared/services/apiClient';
 import tokenStore from '../../../shared/services/tokenStore';
+import {
+  __resetRealtimeClientForTests,
+  __setClientFactoryForTests,
+  connectSession,
+  resetSession,
+} from '../services/realtimeClient';
 import {
   __resetUnreadStoreForTests,
   formatBadgeCount,
@@ -34,6 +40,7 @@ describe('useUnreadCounts', () => {
   beforeEach(() => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.clearAllMocks();
+    __resetRealtimeClientForTests();
     __resetUnreadStoreForTests();
     setVisibilityState('visible');
     tokenStore.getAccessToken.mockReturnValue('access-token');
@@ -43,6 +50,7 @@ describe('useUnreadCounts', () => {
   afterEach(() => {
     cleanup();
     __resetUnreadStoreForTests();
+    __resetRealtimeClientForTests();
     vi.useRealTimers();
   });
 
@@ -231,6 +239,58 @@ describe('useUnreadCounts', () => {
     expect(apiClient.get).toHaveBeenCalledTimes(requestCount);
     expect(result.current.notificationCount).toBe(2);
     expect(result.current.messageCount).toBe(1);
+  });
+
+  it('increments unread counts from real-time notifications, deduplicates by id, slows polling while connected, and resets on logout', async () => {
+    let client;
+    __setClientFactoryForTests((config) => {
+      const subs = new Map();
+      client = {
+        config,
+        connectHeaders: {},
+        activate: () => {},
+        deactivate: () => Promise.resolve(),
+        subscribe: (dest, cb) => { subs.set(dest, cb); return { unsubscribe: () => subs.delete(dest) }; },
+        async triggerConnect() { await config.beforeConnect?.(); config.onConnect?.({}); },
+        pushNotification(notif) { subs.get('/user/queue/notifications')?.({ body: JSON.stringify(notif) }); },
+      };
+      return client;
+    });
+
+    apiClient.get.mockResolvedValue(notificationPage(1, [{ id: 'n1', type: 'BOOKING_CONFIRMED', read: false }]));
+    const { result, rerender } = renderHook(() => useUnreadCounts());
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    expect(result.current.notificationCount).toBe(1);
+    expect(result.current.messageCount).toBe(0);
+
+    connectSession('customer-a');
+    await act(async () => {
+      await client.triggerConnect();
+    });
+
+    // Duplicate of polled n1 is ignored; new n2 increments counts once
+    await act(async () => {
+      client.pushNotification({ id: 'n1', type: 'BOOKING_CONFIRMED', read: false });
+      client.pushNotification({ id: 'n2', type: 'NEW_MESSAGE', read: false });
+      client.pushNotification({ id: 'n2', type: 'NEW_MESSAGE', read: false });
+    });
+    expect(result.current.notificationCount).toBe(2);
+    expect(result.current.messageCount).toBe(1);
+
+    // Connected polling does not fire at 30000 ms
+    const callsAfterConnect = apiClient.get.mock.calls.length;
+    await act(async () => { vi.advanceTimersByTime(30000); await Promise.resolve(); });
+    expect(apiClient.get).toHaveBeenCalledTimes(callsAfterConnect);
+
+    // Logout resets unread state and socket
+    await act(async () => {
+      resetSession();
+      auth.user = null;
+      rerender();
+    });
+    expect(result.current.notificationCount).toBe(0);
+    expect(result.current.messageCount).toBe(0);
+    expect(result.current.ready).toBe(false);
   });
 });
 

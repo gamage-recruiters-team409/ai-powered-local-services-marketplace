@@ -6,8 +6,10 @@ import { Pagination } from '../../customer-account/components/Pagination';
 import accountStyles from '../../customer-account/customerAccount.module.css';
 import { Spinner } from '../../../shared/components/feedback';
 import { useToast } from '../../../shared/components/feedback';
-import { CustomerPage } from '../../../shared/layouts/customer/CustomerPage';
+import { MessagingPageShell } from '../components/MessagingPageShell';
 import { NotificationPreferencesTab } from '../components/NotificationPreferencesTab';
+import { RealtimeConnectionBanner } from '../components/RealtimeConnectionBanner';
+import { useRealtimeStatus } from '../hooks/useRealtimeStatus';
 import { useUnreadCounts } from '../hooks/useUnreadCounts';
 import {
   listNotifications,
@@ -27,7 +29,7 @@ function fullDate(isoString) {
   return new Date(isoString).toLocaleString();
 }
 
-export function NotificationsPage() {
+export function NotificationsPage({ role = 'CUSTOMER' }) {
   const [page, setPage] = useState(0);
   const [activeTab, setActiveTab] = useState('all');
   const [requestVersion, setRequestVersion] = useState(0);
@@ -36,6 +38,7 @@ export function NotificationsPage() {
   const [result, setResult] = useState({ key: null, data: null, error: null });
   const navigate = useNavigate();
   const toast = useToast();
+  const { globalBannerMounted } = useRealtimeStatus();
   const { notificationCount, refresh } = useUnreadCounts();
   const isSettingsTab = activeTab === 'settings';
   const unread = activeTab === 'unread';
@@ -86,7 +89,7 @@ export function NotificationsPage() {
   const markRead = async (notification, navigateAfter) => {
     if (notification.read || workingId) {
       if (navigateAfter) {
-        navigate(getNotificationTarget(notification));
+        navigate(getNotificationTarget(notification, role));
       }
       return;
     }
@@ -97,7 +100,7 @@ export function NotificationsPage() {
       await refresh();
       setRequestVersion((value) => value + 1);
       if (navigateAfter) {
-        navigate(getNotificationTarget(notification));
+        navigate(getNotificationTarget(notification, role));
       }
     } catch {
       toast.error('Could not mark notification as read');
@@ -122,8 +125,9 @@ export function NotificationsPage() {
   };
 
   return (
-    <CustomerPage title="Notifications">
+    <MessagingPageShell role={role} title="Notifications">
       <div className={accountStyles.accountContainer}>
+        {!globalBannerMounted && <RealtimeConnectionBanner />}
         <div className={styles.toolbar}>
           <div className={styles.filters} aria-label="Notification filter">
             <button
@@ -229,7 +233,7 @@ export function NotificationsPage() {
           </div>
         )}
       </div>
-    </CustomerPage>
+    </MessagingPageShell>
   );
 }
 
