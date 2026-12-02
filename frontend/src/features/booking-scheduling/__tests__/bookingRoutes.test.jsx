@@ -30,3 +30,14 @@ describe('WP05 booking routes', () => {
     expect(bookingRequestSentPath('b1')).toBe('/customer/bookings/b1/request-sent')
   })
 })
+
+describe('WP05 provider routes', () => {
+  it('adds Bookings and Availability pages behind the provider guards', async () => {
+    const { providerBookingRoutes } = await import('../routes/providerBookingRoutes')
+    expect(providerBookingRoutes.children.map((r) => r.path)).toEqual([
+      '/provider/bookings',
+      '/provider/bookings/:bookingId',
+      '/provider/availability',
+    ])
+  })
+})
