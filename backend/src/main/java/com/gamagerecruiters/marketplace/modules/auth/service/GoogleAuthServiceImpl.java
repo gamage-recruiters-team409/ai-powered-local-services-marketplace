@@ -75,11 +75,11 @@ public class GoogleAuthServiceImpl implements GoogleAuthService {
         if (byGoogleId.isPresent()) {
             User user = byGoogleId.get();
             rejectAdminSignIn(user.getRole());
-            AuthAccountSupport.checkLockAndAutoUnlockAtomic(user, mongoTemplate, lockDurationMinutes);
+            AuthAccountSupport.checkLockAndAutoUnlockAtomic(user, userRepository, mongoTemplate, lockDurationMinutes);
             if (user.getStatus() != UserStatus.ACTIVE) {
                 AuthAccountSupport.throwForNonActiveStatus(user.getStatus());
             }
-            AuthAccountSupport.resetFailedLoginTrackingAtomic(user, mongoTemplate);
+            AuthAccountSupport.resetFailedLoginTrackingAtomic(user, userRepository, mongoTemplate);
             AuthAccountSupport.recordLastActiveAt(mongoTemplate, user.getId(), log);
             return AuthAccountSupport.issueTokens(user, tokenService, authTokenRepository);
         }
@@ -97,7 +97,7 @@ public class GoogleAuthServiceImpl implements GoogleAuthService {
         Optional<User> byEmail = userRepository.findByEmail(identity.email());
         if (byEmail.isPresent()) {
             User linkedUser = linkExistingUserAtomically(byEmail.get(), identity.sub());
-            AuthAccountSupport.resetFailedLoginTrackingAtomic(linkedUser, mongoTemplate);
+            AuthAccountSupport.resetFailedLoginTrackingAtomic(linkedUser, userRepository, mongoTemplate);
             AuthAccountSupport.recordLastActiveAt(mongoTemplate, linkedUser.getId(), log);
             return AuthAccountSupport.issueTokens(linkedUser, tokenService, authTokenRepository);
         }
@@ -159,7 +159,7 @@ public class GoogleAuthServiceImpl implements GoogleAuthService {
                 );
             }
 
-            AuthAccountSupport.checkLockAndAutoUnlockAtomic(current, mongoTemplate, lockDurationMinutes);
+            AuthAccountSupport.checkLockAndAutoUnlockAtomic(current, userRepository, mongoTemplate, lockDurationMinutes);
             if (current.getStatus() != UserStatus.ACTIVE && current.getStatus() != UserStatus.PENDING_VERIFICATION) {
                 AuthAccountSupport.throwForNonActiveStatus(current.getStatus());
             }
@@ -223,7 +223,7 @@ public class GoogleAuthServiceImpl implements GoogleAuthService {
     }
 
     private void requireSignInAllowed(User user) {
-        AuthAccountSupport.checkLockAndAutoUnlockAtomic(user, mongoTemplate, lockDurationMinutes);
+        AuthAccountSupport.checkLockAndAutoUnlockAtomic(user, userRepository, mongoTemplate, lockDurationMinutes);
         if (user.getStatus() != UserStatus.ACTIVE) {
             AuthAccountSupport.throwForNonActiveStatus(user.getStatus());
         }

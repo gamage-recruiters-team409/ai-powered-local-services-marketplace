@@ -154,9 +154,6 @@
   line-height: 1.3;
   color: var(--fb-ink, #0f172a);
 }
-@media (max-width: 640px) {
-  .fb-dialog .fb-dialog-title { color: #0f172a !important; }
-}
 .fb-dialog-text { margin: 8px 0 0; font-size: 14px; line-height: 1.5; color: var(--fb-body); }
 .fb-field { margin-top: 16px; }
 .fb-label { display: block; margin-bottom: 6px; font-size: 14px; font-weight: 600; }
