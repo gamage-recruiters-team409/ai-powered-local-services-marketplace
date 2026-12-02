@@ -8,19 +8,31 @@ const API_BASE_URL =
 
 export const UNSUPPORTED_LIVE_FILTERS = [
   'serviceTypes',
-  'availability',
-  'maxDistanceMiles',
   'backgroundChecked',
-  'minRating',
-  'budgetMax',
 ];
 
-const SUPPORTED_LIVE_SORTS = ['recommended', 'price_asc', 'price_desc'];
+const SUPPORTED_LIVE_SORTS = [
+  'recommended',
+  'best_match',
+  'price_asc',
+  'price_desc',
+  'rating',
+  'distance',
+  'newest',
+];
 
 export const DEFAULT_SEARCH_PAGE = 0;
-export const DEFAULT_SEARCH_SIZE = 12;
+export const DEFAULT_SEARCH_SIZE = 20;
 
-const LIVE_REQUEST_TIMEOUT_MS = 2500;
+const MILES_TO_KM = 1.60934;
+
+function isoDate(offsetDays = 0) {
+  const date = new Date();
+  date.setDate(date.getDate() + offsetDays);
+  return date.toISOString().slice(0, 10);
+}
+
+const LIVE_REQUEST_TIMEOUT_MS = 15000;
 
 /**
  * Fixture mode is explicit and opt-in. It must never be enabled implicitly in
@@ -59,38 +71,27 @@ function toPositiveInteger(value, fallback) {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-export function getRequestedUnsupportedLiveFilters(filters = {}) {
+export function getRequestedUnsupportedLiveFilters(filters = {}, coordinates = null) {
   const requested = [];
 
   if (getActiveServiceTypes(filters).length > 0) {
     requested.push('serviceTypes');
   }
 
-  if (
-    filters.availability &&
-    filters.availability !== 'any' &&
-    filters.availability !== 'custom'
-  ) {
+  if (filters.availability === 'custom') {
     requested.push('availability');
   }
 
-  if (filters.distance != null && String(filters.distance).trim() !== '') {
+  if (
+    filters.distance != null &&
+    String(filters.distance).trim() !== '' &&
+    !(Number.isFinite(coordinates?.latitude) && Number.isFinite(coordinates?.longitude))
+  ) {
     requested.push('maxDistanceMiles');
   }
 
   if (filters.backgroundChecked) {
     requested.push('backgroundChecked');
-  }
-
-  if (filters.highRating) {
-    requested.push('minRating');
-  }
-
-  if (
-    typeof filters.budgetMax === 'number' &&
-    Number.isFinite(filters.budgetMax)
-  ) {
-    requested.push('budgetMax');
   }
 
   return requested;
@@ -146,13 +147,23 @@ export function mapProviderSearchResult(result) {
     description: source.description ?? null,
     location: source.location ?? null,
     pricing: mapLivePricing(source.pricing),
-    distanceText: null,
-    responseTimeText: null,
-    nextAvailable: null,
+    distanceText:
+      typeof source.distanceKm === 'number' && Number.isFinite(source.distanceKm)
+        ? `${source.distanceKm.toFixed(1)} km away`
+        : null,
+    responseTimeText: source.responseTimeText ?? null,
+    nextAvailable: source.nextAvailable ?? null,
     serviceTypes: [],
-    inclusions: [],
-    cancellationPolicy: null,
-    serviceRadiusMiles: null,
+    inclusions: Array.isArray(source.inclusions) ? source.inclusions : [],
+    cancellationPolicy: source.cancellationPolicy ?? null,
+    serviceRadiusMiles:
+      typeof source.coverageRadiusKm === 'number' && Number.isFinite(source.coverageRadiusKm)
+        ? Math.round(source.coverageRadiusKm * 0.621371 * 10) / 10
+        : null,
+    completionRate:
+      typeof source.completionRate === 'number' && Number.isFinite(source.completionRate)
+        ? source.completionRate
+        : null,
     supported: mapLiveSupportedFlags(source.supported),
   };
 }
@@ -160,10 +171,12 @@ export function mapProviderSearchResult(result) {
 function buildLiveParams({
   trimmedQuery,
   trimmedLocation,
+  category,
   filters,
   sortBy,
   page,
   size,
+  coordinates,
 }) {
   const params = {};
 
@@ -175,11 +188,52 @@ function buildLiveParams({
     params.location = trimmedLocation;
   }
 
+  if (typeof category === 'string' && category.trim()) {
+    params.category = category.trim();
+  }
+
+  // Budget/price filtering is not sent in live mode: the sidebar labels it
+  // "Unavailable in live search until pricing support is agreed" because the
+  // backend stores prices in LKR while the slider uses a USD-scale (30-80).
+  // Sending maxPrice=60 silently drops all LKR-priced providers.
+  // This block is intentionally left empty; re-enable once a currency-aware
+  // price normalisation layer is in place.
+
   if (filters.verifiedOnly === true) {
     params.verified = true;
   }
 
-  params.sort = SUPPORTED_LIVE_SORTS.includes(sortBy) ? sortBy : 'recommended';
+  if (filters.highRating) {
+    params.minRating = 4.5;
+  }
+
+  if (filters.availability === 'today') {
+    params.availableDate = isoDate(0);
+  } else if (filters.availability === 'tomorrow') {
+    params.availableDate = isoDate(1);
+  }
+
+  if (
+    Number.isFinite(coordinates?.latitude) &&
+    Number.isFinite(coordinates?.longitude)
+  ) {
+    params.latitude = coordinates.latitude;
+    params.longitude = coordinates.longitude;
+    const radiusMiles = Number(filters.distance);
+    if (Number.isFinite(radiusMiles) && radiusMiles > 0) {
+      params.radiusKm = Math.round(radiusMiles * MILES_TO_KM * 10) / 10;
+    }
+  }
+
+  const canSortByDistance =
+    sortBy === 'distance' &&
+    Number.isFinite(coordinates?.latitude) &&
+    Number.isFinite(coordinates?.longitude);
+  params.sort = canSortByDistance
+    ? 'distance'
+    : SUPPORTED_LIVE_SORTS.includes(sortBy)
+      ? sortBy
+      : 'recommended';
   params.page = page;
   params.size = size;
 
@@ -274,8 +328,8 @@ export function filterFixtureResults({
   }
 
   // 10. Sorting
-  if (sortBy === 'rating') {
-    results.sort((a, b) => b.rating - a.rating);
+  if (sortBy === 'best_match' || sortBy === 'rating') {
+    results.sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
   } else if (sortBy === 'price_asc') {
     results.sort((a, b) => a.pricing.hourlyRate - b.pricing.hourlyRate);
   } else if (sortBy === 'price_desc') {
@@ -298,13 +352,16 @@ export function filterFixtureResults({
 export async function fetchSearchResults({
   query = '',
   location = '',
+  category = '',
   filters = {},
   sortBy = 'recommended',
   page = DEFAULT_SEARCH_PAGE,
   size = DEFAULT_SEARCH_SIZE,
+  coordinates = null,
 } = {}) {
   const trimmedQuery = query.trim();
   const trimmedLocation = location.trim();
+  const trimmedCategory = typeof category === 'string' ? category.trim() : '';
   const normalizedPage = toNonNegativeInteger(page, DEFAULT_SEARCH_PAGE);
   const normalizedSize = toPositiveInteger(size, DEFAULT_SEARCH_SIZE);
 
@@ -330,10 +387,12 @@ export async function fetchSearchResults({
     params: buildLiveParams({
       trimmedQuery,
       trimmedLocation,
+      category: trimmedCategory,
       filters,
       sortBy,
       page: normalizedPage,
       size: normalizedSize,
+      coordinates,
     }),
     timeout: LIVE_REQUEST_TIMEOUT_MS,
   });
@@ -366,7 +425,7 @@ export async function fetchSearchResults({
     pageCount,
     unsupportedFilters: [
       ...new Set([
-        ...getRequestedUnsupportedLiveFilters(filters),
+        ...getRequestedUnsupportedLiveFilters(filters, coordinates),
         ...backendUnsupported,
       ]),
     ],

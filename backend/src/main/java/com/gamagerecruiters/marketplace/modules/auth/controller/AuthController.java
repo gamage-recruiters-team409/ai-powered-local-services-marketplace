@@ -9,10 +9,13 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.gamagerecruiters.marketplace.common.exception.ApiException;
 import com.gamagerecruiters.marketplace.common.util.ApiPaths;
+import com.gamagerecruiters.marketplace.modules.auth.domain.User;
 import com.gamagerecruiters.marketplace.modules.auth.dto.AuthResponse;
 import com.gamagerecruiters.marketplace.modules.auth.dto.ChangePasswordRequest;
 import com.gamagerecruiters.marketplace.modules.auth.dto.ForgotPasswordRequest;
+import com.gamagerecruiters.marketplace.modules.auth.dto.GoogleAuthRequest;
 import com.gamagerecruiters.marketplace.modules.auth.dto.LoginRequest;
 import com.gamagerecruiters.marketplace.modules.auth.dto.LogoutRequest;
 import com.gamagerecruiters.marketplace.modules.auth.dto.MessageResponse;
@@ -26,6 +29,7 @@ import com.gamagerecruiters.marketplace.modules.auth.security.CurrentUser;
 import com.gamagerecruiters.marketplace.modules.auth.security.RateLimitService;
 import com.gamagerecruiters.marketplace.modules.auth.service.AuthService;
 import com.gamagerecruiters.marketplace.modules.auth.service.EmailTokenService;
+import com.gamagerecruiters.marketplace.modules.auth.service.GoogleAuthService;
 import com.gamagerecruiters.marketplace.modules.auth.service.UserInternalService;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -36,17 +40,20 @@ import jakarta.validation.Valid;
 public class AuthController {
 
     private final AuthService authService;
+    private final GoogleAuthService googleAuthService;
     private final UserInternalService userInternalService;
     private final RateLimitService rateLimitService;
     private final EmailTokenService emailTokenService;
 
     public AuthController(
             AuthService authService,
+            GoogleAuthService googleAuthService,
             UserInternalService userInternalService,
             RateLimitService rateLimitService,
             EmailTokenService emailTokenService
     ) {
         this.authService = authService;
+        this.googleAuthService = googleAuthService;
         this.userInternalService = userInternalService;
         this.rateLimitService = rateLimitService;
         this.emailTokenService = emailTokenService;
@@ -79,6 +86,18 @@ public class AuthController {
         return ResponseEntity.ok(response);
     }
 
+    @PostMapping("/google")
+    public ResponseEntity<AuthResponse> googleSignIn(
+            @Valid @RequestBody GoogleAuthRequest request,
+            HttpServletRequest httpRequest
+    ) {
+        String clientIp = getClientIp(httpRequest);
+        rateLimitService.checkGoogle(clientIp);
+
+        AuthResponse response = googleAuthService.authenticate(request);
+        return ResponseEntity.ok(response);
+    }
+
     @PostMapping("/refresh")
     public ResponseEntity<AuthResponse> refresh(@Valid @RequestBody RefreshTokenRequest request) {
         AuthResponse response = authService.refresh(request);
@@ -96,6 +115,14 @@ public class AuthController {
     public ResponseEntity<Void> changePassword(@Valid @RequestBody ChangePasswordRequest request) {
         String currentUserId = CurrentUser.getUserId();
         rateLimitService.checkSensitive(currentUserId);
+        User user = userInternalService.getById(currentUserId);
+        if (user != null && (user.getPasswordHash() == null || user.getPasswordHash().isBlank())) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "PASSWORD_NOT_SET",
+                    "This account uses Google sign-in and has no password set yet. Use 'Forgot password' to create one first."
+            );
+        }
         userInternalService.changePassword(currentUserId, request.currentPassword(), request.newPassword());
         return ResponseEntity.noContent().build();
     }

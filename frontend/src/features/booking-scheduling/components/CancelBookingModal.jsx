@@ -5,7 +5,7 @@ import { Alert } from '../../../shared/components/feedback'
 import { Button, Modal, Select, Textarea } from '../../../shared/components/forms'
 import { BOOKING_LIMITS } from '../config/bookingStatus'
 import { cancelBooking, getCancellationPreview, isRequestCancelled, parseBookingError } from '../services/bookingApi'
-import { formatClock, formatDay, hoursUntil } from '../utils/format'
+import { formatClock, formatDay, formatMoney, hoursUntil } from '../utils/format'
 import styles from '../booking.module.css'
 import { CancellationPolicyList } from './BookingParts'
 
@@ -22,9 +22,67 @@ function policyRowFor(slotStart) {
 }
 
 const UNAVAILABLE_TEXT = {
+  DECLINE_INSTEAD: 'This is a pending request – decline it instead of cancelling.',
   PAID_CANCELLATION_UNAVAILABLE:
     'Cancelling a paid booking online is not available yet. Please contact Help & Support and we will cancel it for you under the refund rules below.',
   BOOKING_NOT_CANCELLABLE: 'This booking can no longer be cancelled.',
+  PRICE_SNAPSHOT_MISSING: 'This booking cannot be cancelled online. Please contact Help & Support.',
+}
+
+/**
+ * Money result of cancelling a paid booking now, as worked out by the server (I-01: shown before confirming).
+ * The server works it out again on confirm; that saved value is the one WP07 refunds / deducts.
+ */
+function PaidCancellationSummary({ paid, provider }) {
+  const money = (amount) => formatMoney(amount, paid.currency)
+  if (provider) {
+    return (
+      <div className={styles.stack}>
+        <dl className={styles.rows}>
+          <div className={styles.row}>
+            <dt>Refund to the customer</dt>
+            <dd>
+              {money(paid.refundAmount)} ({paid.refundPercent}%)
+            </dd>
+          </div>
+          <div className={styles.row}>
+            <dt>Penalty for you</dt>
+            <dd>
+              {money(paid.penaltyAmount)} ({paid.penaltyPercent}%)
+            </dd>
+          </div>
+        </dl>
+        <Alert variant="warning">
+          The customer gets a full refund. The penalty is deducted from your earnings, and this cancellation counts
+          towards your cancellation record.
+        </Alert>
+      </div>
+    )
+  }
+  return (
+    <div className={styles.stack}>
+      <dl className={styles.rows}>
+        <div className={styles.row}>
+          <dt>Your refund</dt>
+          <dd>
+            {money(paid.refundAmount)} ({paid.refundPercent}%)
+          </dd>
+        </div>
+      </dl>
+      {paid.afterStart ? (
+        <Alert variant="warning" title="The service time has already started">
+          There is no refund now. If the provider did not come, report a no-show in the Service Completion section
+          instead of cancelling.
+        </Alert>
+      ) : (
+        paid.refundPercent < 100 && (
+          <p className={styles.muted} style={{ margin: 0 }}>
+            The refund depends on how long before the start you cancel.
+          </p>
+        )
+      )}
+    </div>
+  )
 }
 
 function submitErrorText(error) {
@@ -44,12 +102,16 @@ function submitErrorText(error) {
  */
 export function CancelBookingModal({ booking, isOpen, onClose, onCancelled }) {
   const [preview, setPreview] = useState({ key: null, data: null, error: null })
+  // Bumped to load the preview again when the money terms changed before confirming (PR #90 F2).
+  const [previewAttempt, setPreviewAttempt] = useState(0)
+  const [termsChanged, setTermsChanged] = useState(false)
   const [reason, setReason] = useState('')
   const [note, setNote] = useState('')
   const [touched, setTouched] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState(null)
   const bookingId = booking?.id
+  const previewKey = bookingId ? `${bookingId}#${previewAttempt}` : null
 
   useEffect(() => {
     if (!isOpen || !bookingId) {
@@ -57,20 +119,23 @@ export function CancelBookingModal({ booking, isOpen, onClose, onCancelled }) {
     }
     const controller = new AbortController()
     getCancellationPreview(bookingId, controller.signal)
-      .then((data) => setPreview({ key: bookingId, data, error: null }))
+      .then((data) => setPreview({ key: previewKey, data, error: null }))
       .catch((error) => {
         if (!isRequestCancelled(error)) {
-          setPreview({ key: bookingId, data: null, error: parseBookingError(error) })
+          setPreview({ key: previewKey, data: null, error: parseBookingError(error) })
         }
       })
     return () => controller.abort()
-  }, [isOpen, bookingId])
+  }, [isOpen, bookingId, previewKey])
 
-  const loaded = preview.key === bookingId
+  const loaded = preview.key === previewKey
   const data = loaded ? preview.data : null
   const reasons = data?.reasons ?? []
   const selected = reasons.find((r) => r.code === reason)
   const withdraw = data?.withdraw ?? false
+  const provider = data?.party === 'PROVIDER'
+  // A provider cancelling before payment is free (C-01): it reads as "Cancel", not "Withdraw".
+  const withdrawWording = withdraw && !provider
   const reasonMissing = touched && !reason
   const noteMissing = touched && selected?.noteRequired && !note.trim()
 
@@ -82,6 +147,7 @@ export function CancelBookingModal({ booking, isOpen, onClose, onCancelled }) {
     setNote('')
     setTouched(false)
     setSubmitError(null)
+    setTermsChanged(false)
     setPreview({ key: null, data: null, error: null })
     onClose()
   }
@@ -94,16 +160,30 @@ export function CancelBookingModal({ booking, isOpen, onClose, onCancelled }) {
     setSubmitting(true)
     setSubmitError(null)
     try {
-      const result = await cancelBooking(bookingId, { reason, note: selected?.noteRequired ? note : null })
+      const result = await cancelBooking(bookingId, {
+        reason,
+        note: selected?.noteRequired ? note : null,
+        // Paid booking: confirm exactly the refund / penalty shown above.
+        paidTermsId: data?.paid?.termsId ?? null,
+      })
       setSubmitting(false)
       setReason('')
       setNote('')
       setTouched(false)
+      setTermsChanged(false)
       setPreview({ key: null, data: null, error: null })
       onCancelled(result, { withdraw })
     } catch (error) {
       setSubmitting(false)
-      setSubmitError(submitErrorText(parseBookingError(error)))
+      const parsed = parseBookingError(error)
+      if (parsed.code === 'CANCELLATION_TERMS_CHANGED') {
+        // Nothing was cancelled: show the new amounts and let the user confirm again (reason is kept).
+        setSubmitError(null)
+        setTermsChanged(true)
+        setPreviewAttempt((n) => n + 1)
+        return
+      }
+      setSubmitError(submitErrorText(parsed))
     }
   }
 
@@ -114,7 +194,7 @@ export function CancelBookingModal({ booking, isOpen, onClose, onCancelled }) {
     : ''
 
   const canSubmit = loaded && data?.canCancel
-  const title = !loaded || canSubmit ? (withdraw ? 'Withdraw this request?' : 'Cancel this booking?') : 'Cancel booking'
+  const title = !loaded || canSubmit ? (withdrawWording ? 'Withdraw this request?' : 'Cancel this booking?') : 'Cancel booking'
 
   const warnCount = data && data.countsTowardsLimit ? data.cancellationsInWindow + 1 : 0
   const showLimitWarning = canSubmit && data.warningThreshold > 0 && warnCount >= data.warningThreshold
@@ -122,10 +202,10 @@ export function CancelBookingModal({ booking, isOpen, onClose, onCancelled }) {
   const footer = canSubmit ? (
     <div className={styles.modalActions}>
       <Button variant="outline" onClick={close} disabled={submitting}>
-        {withdraw ? 'Keep request' : 'Keep booking'}
+        {withdrawWording ? 'Keep request' : 'Keep booking'}
       </Button>
       <Button variant="destructive" onClick={submit} loading={submitting}>
-        {withdraw ? 'Withdraw' : 'Cancel booking'}
+        {withdrawWording ? 'Withdraw' : 'Cancel booking'}
       </Button>
     </div>
   ) : (
@@ -165,9 +245,20 @@ export function CancelBookingModal({ booking, isOpen, onClose, onCancelled }) {
 
         {canSubmit && (
           <>
-            {withdraw ? (
-              <p className={styles.muted}>You haven&apos;t paid yet, so there&apos;s no charge.</p>
-            ) : (
+            {termsChanged && (
+              <Alert variant="warning" title="The amounts have changed">
+                Nothing was cancelled. The refund or penalty changed while this window was open – please check the
+                new amounts below and confirm again.
+              </Alert>
+            )}
+            {withdraw && provider && (
+              <p className={styles.muted}>
+                The customer hasn&apos;t paid yet, so there is <strong>no penalty</strong>. The time becomes free again.
+              </p>
+            )}
+            {withdrawWording && <p className={styles.muted}>You haven&apos;t paid yet, so there&apos;s no charge.</p>}
+            {!withdraw && data.paid && <PaidCancellationSummary paid={data.paid} provider={provider} />}
+            {!withdraw && !provider && (
               <CancellationPolicyList highlight={policyRowFor(booking?.slotStart)} short />
             )}
 
@@ -179,7 +270,7 @@ export function CancelBookingModal({ booking, isOpen, onClose, onCancelled }) {
 
             <div>
               <Select
-                label={withdraw ? 'Reason' : 'Reason for cancelling'}
+                label={withdrawWording ? 'Reason' : 'Reason for cancelling'}
                 required
                 placeholder="Select a reason"
                 value={reason}
@@ -192,11 +283,11 @@ export function CancelBookingModal({ booking, isOpen, onClose, onCancelled }) {
             {selected?.noteRequired && (
               <div>
                 <Textarea
-                  label="Tell the provider why"
+                  label={provider ? 'Tell the customer why' : 'Tell the provider why'}
                   required
                   rows={3}
                   maxLength={BOOKING_LIMITS.CANCEL_NOTE_MAX}
-                  placeholder="A short note for the provider…"
+                  placeholder={provider ? 'A short note for the customer…' : 'A short note for the provider…'}
                   value={note}
                   onChange={(event) => setNote(event.target.value)}
                   error={noteMissing ? 'Please add a short note' : undefined}

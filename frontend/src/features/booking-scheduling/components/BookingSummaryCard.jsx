@@ -13,6 +13,8 @@ export function BookingSummaryCard({ listing, provider, dateKey, slot, showTotal
   const duration = formatDuration(listing?.durationMin)
   const estimate = estimateBookingPrice(listing)
   const amount = estimate.total === null ? null : formatMoney(estimate.total, 'LKR')
+  const platformFee =
+    estimate.platformFee === null ? null : formatMoney(estimate.platformFee, 'LKR')
   const hourly = estimate.pricingModel === PRICING_MODEL.HOURLY
 
   return (
@@ -45,6 +47,13 @@ export function BookingSummaryCard({ listing, provider, dateKey, slot, showTotal
         <div className={styles.row}>
           <dt>{duration ? `Service price (${duration})` : 'Service price'}</dt>
           <dd>{amount ?? 'Shown when you send the request'}</dd>
+        </div>
+        <div className={styles.row}>
+          <dt>Platform fee (included)</dt>
+          <dd>
+            {platformFee ??
+              (estimate.commissionRate === null ? 'Shown when you send the request' : '—')}
+          </dd>
         </div>
       </dl>
       {hourly && amount && (

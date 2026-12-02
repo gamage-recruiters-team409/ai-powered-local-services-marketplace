@@ -154,38 +154,55 @@ export function AuthProvider({ children }) {
     }
   }, []);
 
-  const login = useCallback(async (credentials) => {
-    const response = await authApi.login(credentials);
-
-    tokenStore.setTokens({
-      accessToken: response.accessToken,
-      refreshToken: response.refreshToken,
-    });
-
-    if (response.mustChangePassword) {
-      setMustChangePassword(true);
-      setUser({ mustChangePassword: true });
-      setStatus(AUTH_STATUS.AUTHENTICATED);
-      broadcastEvent('login', {
+  const establishSession = useCallback(
+    async (response) => {
+      tokenStore.setTokens({
         accessToken: response.accessToken,
         refreshToken: response.refreshToken,
       });
-      return response;
-    }
 
-    const userData = await authApi.getCurrentUser();
-    setUser(userData);
-    setMustChangePassword(false);
-    setStatus(AUTH_STATUS.AUTHENTICATED);
+      if (response.mustChangePassword) {
+        setMustChangePassword(true);
+        setUser({ mustChangePassword: true });
+        setStatus(AUTH_STATUS.AUTHENTICATED);
+        broadcastEvent('login', {
+          accessToken: response.accessToken,
+          refreshToken: response.refreshToken,
+        });
+        return response;
+      }
 
-    broadcastEvent('login', {
-      accessToken: response.accessToken,
-      refreshToken: response.refreshToken,
-      user: userData,
-    });
+      const userData = await authApi.getCurrentUser();
+      setUser(userData);
+      setMustChangePassword(false);
+      setStatus(AUTH_STATUS.AUTHENTICATED);
 
-    return { ...response, user: userData };
-  }, [broadcastEvent]);
+      broadcastEvent('login', {
+        accessToken: response.accessToken,
+        refreshToken: response.refreshToken,
+        user: userData,
+      });
+
+      return { ...response, user: userData };
+    },
+    [broadcastEvent]
+  );
+
+  const login = useCallback(
+    async (credentials) => {
+      const response = await authApi.login(credentials);
+      return establishSession(response);
+    },
+    [establishSession]
+  );
+
+  const loginWithGoogle = useCallback(
+    async (payload) => {
+      const response = await authApi.googleSignIn(payload);
+      return establishSession(response);
+    },
+    [establishSession]
+  );
 
   const register = useCallback(async (data) => {
     const response = await authApi.register(data);
@@ -246,13 +263,14 @@ export function AuthProvider({ children }) {
       isLoading: status === AUTH_STATUS.LOADING,
       isAuthenticated: status === AUTH_STATUS.AUTHENTICATED,
       login,
+      loginWithGoogle,
       register,
       logout,
       refreshUser,
       updateCurrentUser,
       hasRole,
     }),
-    [user, status, mustChangePassword, login, register, logout, refreshUser, updateCurrentUser, hasRole]
+    [user, status, mustChangePassword, login, loginWithGoogle, register, logout, refreshUser, updateCurrentUser, hasRole]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

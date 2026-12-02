@@ -24,12 +24,21 @@ public record PublicProviderProfileResponse(
         Integer reviewPage,
         Integer reviewPageSize,
         Long reviewTotalElements,
-        Integer reviewTotalPages
+        Integer reviewTotalPages,
+        String responseTimeText,
+        Double completionRate,
+        Long completedBookings,
+        String nextAvailable,
+        List<String> availableSlots,
+        String cancellationPolicy,
+        List<String> inclusions
 ) {
     public PublicProviderProfileResponse {
         serviceTypes = serviceTypes == null ? List.of() : List.copyOf(serviceTypes);
         listings = listings == null ? List.of() : List.copyOf(listings);
         reviews = reviews == null ? List.of() : List.copyOf(reviews);
+        availableSlots = availableSlots == null ? List.of() : List.copyOf(availableSlots);
+        inclusions = inclusions == null ? List.of() : List.copyOf(inclusions);
         supported = supported == null ? PublicProfileSupportedFlags.NONE : supported;
     }
 
@@ -73,7 +82,14 @@ public record PublicProviderProfileResponse(
                 0,
                 0,
                 0L,
-                0
+                0,
+                null,
+                null,
+                null,
+                null,
+                List.of(),
+                null,
+                List.of()
         );
     }
 }

@@ -246,6 +246,6 @@ export function getProviderAvailabilityState(provider = {}) {
     hasSlotPreview: slots.length > 0,
     message: slots.length
       ? null
-      : 'Full slot preview is not available yet. Live availability will appear here once the booking module is connected.',
+      : 'Full slot preview is not available here. Click Request booking to view live available time slots.',
   };
 }

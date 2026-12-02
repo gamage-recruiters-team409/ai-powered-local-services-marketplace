@@ -108,7 +108,8 @@ public class ListingMapper {
                 effectiveRatingCount,
                 includeInternalDetails ? listing.getVersion() : null,
                 listing.getCreatedAt(),
-                listing.getUpdatedAt()
+                listing.getUpdatedAt(),
+                category == null ? null : category.commissionRate()
         );
     }
 

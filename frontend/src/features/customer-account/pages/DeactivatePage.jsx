@@ -71,6 +71,8 @@ export function DeactivatePage() {
         setModalError('Account deactivation is temporarily unavailable. Please try again later.');
       } else if (err.code === 'INVALID_PASSWORD') {
         setModalError('Password confirmation is incorrect.');
+      } else if (err.code === 'PASSWORD_NOT_SET') {
+        setModalError("Account deactivation isn't available for accounts that use Google sign-in yet. Please contact support.");
       } else {
         setModalError(err.message || 'Failed to deactivate account.');
       }

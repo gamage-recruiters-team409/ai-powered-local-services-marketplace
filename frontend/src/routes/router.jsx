@@ -8,8 +8,11 @@ import PublicLandingPage from '../features/listings/landing/pages/PublicLandingP
 import { listingRoutes } from '../features/listings/routes/listingRoutes'
 import { providerRoutes } from '../features/provider-onboarding/routes/providerRoutes'
 import { paymentsEarningsRoutes } from '../features/payments-earnings/routes/paymentsEarningsRoutes'
+import AiSearchPage from '../features/search-discovery/pages/AiSearchPage'
+import CategoriesPage from '../features/search-discovery/pages/CategoriesPage'
 import ProviderProfilePage from '../features/search-discovery/pages/ProviderProfilePage'
 import SearchResultsPage from '../features/search-discovery/pages/SearchResultsPage'
+import { providerBookingRoutes } from '../features/booking-scheduling/routes/providerBookingRoutes'
 import { customerRoutes } from './customer/customerRoutes'
 import { NotFoundPage } from './NotFoundPage'
 
@@ -27,6 +30,8 @@ export const router = createBrowserRouter([
   ...listingRoutes,
   // WP04 – Search & Discovery routes
   { path: '/search', element: <SearchResultsPage /> },
+  { path: '/search/ai', element: <AiSearchPage /> },
+  { path: '/categories', element: <CategoriesPage /> },
   { path: '/providers/:providerId', element: <ProviderProfilePage /> },
   // WP09 – Dispute screens for customers and providers
   ...disputeRoutes,
@@ -36,5 +41,7 @@ export const router = createBrowserRouter([
   ...paymentsEarningsRoutes,
   // WP05 – Customer area (Customer Common Layout + customer guards)
   customerRoutes,
+  // WP05 – Provider bookings (requests, list, calendar) and availability
+  providerBookingRoutes,
   { path: '*', element: <NotFoundPage /> },
 ])

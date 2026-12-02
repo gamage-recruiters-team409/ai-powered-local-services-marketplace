@@ -97,6 +97,18 @@ public class BookingNotifier {
         }
     }
 
+    /**
+     * Repeated cancellations reached the warning threshold → the user who cancelled (UC-06 A5). Agreed with WP06:
+     * only recipient, type and bookingId are sent – no count or window data (WP06 uses a fixed text).
+     */
+    public void cancellationWarning(String recipientUserId, Booking booking) {
+        if (recipientUserId == null || recipientUserId.isBlank()) {
+            return;
+        }
+        dispatch(new NotificationEvent(NotificationType.CANCELLATION_WARNING, recipientUserId, booking.getId(),
+                Map.of()));
+    }
+
     /** New time proposed → the other party; slotStart is the PROPOSED time. */
     public void rescheduleRequested(Booking booking, RescheduleRequest request) {
         send(NotificationType.RESCHEDULE_REQUESTED, otherParty(booking, request), booking, null,
@@ -169,8 +181,11 @@ public class BookingNotifier {
         if (recipientUserId == null || recipientUserId.isBlank()) {
             return;
         }
-        NotificationEvent event = new NotificationEvent(type, recipientUserId, booking.getId(),
-                data(booking, reason, slotStart));
+        dispatch(new NotificationEvent(type, recipientUserId, booking.getId(), data(booking, reason, slotStart)));
+    }
+
+    /** Delivers now, or after the commit when a transaction is open (a rolled-back change notifies nobody). */
+    private void dispatch(NotificationEvent event) {
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
