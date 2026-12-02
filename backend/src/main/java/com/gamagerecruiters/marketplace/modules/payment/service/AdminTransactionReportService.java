@@ -151,7 +151,11 @@ public class AdminTransactionReportService {
             Instant to,
             Writer writer) throws IOException {
 
-        exportCsv(from, to, writer, new ReconciliationExportBudget());
+        exportCsv(
+                from,
+                to,
+                new BoundedReportWriter(writer),
+                new ReconciliationExportBudget());
     }
 
     /**
@@ -170,7 +174,7 @@ public class AdminTransactionReportService {
         exportCsv(
                 from,
                 to,
-                writer,
+                new BoundedReportWriter(writer),
                 new ReconciliationExportBudget(),
                 categoryId);
     }

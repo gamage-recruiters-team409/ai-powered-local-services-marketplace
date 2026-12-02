@@ -414,6 +414,115 @@ public class AdminFinancialReportingService {
     }
 
     /**
+     * Returns combined financial totals for the same verified LKR
+     * payment capture cohort within the requested interval.
+     *
+     * The interval is inclusive of the start and exclusive of the end.
+     * Gross volume and captured commission use original payment snapshots.
+     * Refund volume represents current cumulative successful refunds
+     * against those payments, rather than period-specific refund events.
+     *
+     * Counts represent payment records, not distinct bookings.
+     * Captured commission is not recognized or settled commission.
+     * Callers must enforce administrative authorization.
+     */
+    public CapturedFinancialSummary getCapturedFinancialSummary(
+            Instant from,
+            Instant to) {
+
+        Objects.requireNonNull(from, "From timestamp is required");
+        Objects.requireNonNull(to, "To timestamp is required");
+
+        if (!from.isBefore(to)) {
+            throw new IllegalArgumentException(
+                    "From timestamp must be before to timestamp");
+        }
+
+        Aggregation aggregation = Aggregation.newAggregation(
+                Aggregation.match(capturedPaymentCriteria(from, to)),
+                Aggregation.group()
+                        .count().as("capturedPaymentCount")
+                        .sum("amount").as("grossVolume")
+                        .sum("refundedAmount").as("refundVolume")
+                        .sum("commissionAmount").as("capturedCommission")
+                        .sum(context -> invalidCategoryPaymentIndicator())
+                                .as("invalidPaymentCount"));
+
+        var results = mongoTemplate.aggregate(
+                aggregation,
+                Payment.class,
+                Document.class).getMappedResults();
+
+        if (results.isEmpty()) {
+
+            BigDecimal zero = BigDecimal.ZERO.setScale(2);
+
+            return new CapturedFinancialSummary(
+                    0L, zero, zero, zero, zero, "LKR");
+        }
+
+        if (results.size() != 1) {
+            throw new IllegalStateException(
+                    "Unexpected captured financial reporting groups");
+        }
+
+        Document result = results.get(0);
+
+        long invalidPaymentCount = requireNonNegativeCategoryCount(
+                result.get("invalidPaymentCount"));
+
+        if (invalidPaymentCount != 0) {
+            throw new IllegalStateException(
+                    "Invalid captured payment financial snapshot");
+        }
+
+        long capturedCount = requirePositiveCount(
+                result.get("capturedPaymentCount"),
+                "Invalid captured payment count");
+
+        BigDecimal grossVolume = requirePositiveMoney(
+                result.get("grossVolume"),
+                "Invalid captured gross volume type",
+                "Invalid captured gross volume")
+                .setScale(2);
+
+        BigDecimal refundVolume = requireNonNegativeCategoryMoney(
+                result.get("refundVolume"),
+                "Invalid captured refund volume");
+
+        BigDecimal capturedCommission = requireNonNegativeCategoryMoney(
+                result.get("capturedCommission"),
+                "Invalid captured commission");
+
+        if (refundVolume.compareTo(grossVolume) > 0
+                || capturedCommission.compareTo(grossVolume) > 0) {
+
+            throw new IllegalStateException(
+                    "Invalid captured financial summary totals");
+        }
+
+        return new CapturedFinancialSummary(
+                capturedCount,
+                grossVolume,
+                refundVolume,
+                grossVolume.subtract(refundVolume),
+                capturedCommission,
+                "LKR");
+    }
+
+    /**
+     * Immutable financial totals for a verified payment capture cohort.
+     */
+    public record CapturedFinancialSummary(
+            long capturedPaymentCount,
+            BigDecimal grossVolume,
+            BigDecimal refundVolume,
+            BigDecimal netVolume,
+            BigDecimal capturedCommission,
+            String currency) {
+    }
+
+    /**
      * Returns one for an invalid persisted financial snapshot.
      * Validation is evaluated for every captured payment before
      * category totals are accepted.

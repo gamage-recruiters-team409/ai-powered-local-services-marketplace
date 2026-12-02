@@ -21,11 +21,10 @@ import org.springframework.data.mongodb.repository.support.MongoRepositoryFactor
 
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
-import com.mongodb.client.model.IndexOptions;
-import com.mongodb.client.model.Indexes;
 
 import com.gamagerecruiters.marketplace.modules.payment.domain.EarningsLedgerEntry;
 import com.gamagerecruiters.marketplace.modules.payment.domain.Payment;
+import com.gamagerecruiters.marketplace.modules.payment.initializer.EarningsLedgerIndexInitializer;
 import com.gamagerecruiters.marketplace.modules.payment.repository.EarningsLedgerRepository;
 import com.gamagerecruiters.marketplace.modules.payment.repository.PaymentRepository;
 import com.gamagerecruiters.marketplace.modules.payment.service.AdminCommissionReportingService;
@@ -78,10 +77,8 @@ class AdminCommissionReportingMongoIntegrationTest {
         service = new AdminCommissionReportingService(
                 mongoTemplate, itemizedService);
 
-        mongoTemplate.getCollection(ledgerCollection())
-                .createIndex(
-                        Indexes.ascending("eventKey"),
-                        new IndexOptions().unique(true));
+        new EarningsLedgerIndexInitializer(mongoTemplate)
+                .initializeIndexes();
     }
 
     @AfterEach
@@ -419,8 +416,24 @@ class AdminCommissionReportingMongoIntegrationTest {
 
     private void insertLedger(Document document) {
 
-        mongoTemplate.getCollection(ledgerCollection())
-                .insertOne(document);
+        var collection = mongoTemplate.getCollection(ledgerCollection());
+
+        Document scope = new Document(
+                "providerId", document.getString("providerId"))
+                .append("currency", document.getString("currency"));
+
+        Document latest = collection.find(scope)
+                .sort(new Document("sequenceNumber", -1))
+                .first();
+
+        long nextSequence = latest == null
+                ? 1L
+                : Math.incrementExact(
+                        ((Number) latest.get("sequenceNumber")).longValue());
+
+        document.put("sequenceNumber", nextSequence);
+
+        collection.insertOne(document);
     }
 
     private String paymentCollection() {
@@ -443,4 +456,83 @@ class AdminCommissionReportingMongoIntegrationTest {
 
         return new BigDecimal(value);
     }
+
+    private static final String REPORTING_INDEX =
+            "currency_1_eventType_1_createdAt_1_eventKey_1__id_1";
+
+    @Test
+    void verifiesCommissionReportingIndexMetadataAndIdempotency() {
+
+        var collection = mongoTemplate.getCollection(ledgerCollection());
+
+        List<Document> before =
+                collection.listIndexes().into(new ArrayList<>());
+
+        Document expectedKey = new Document("currency", 1)
+                .append("eventType", 1)
+                .append("createdAt", 1)
+                .append("eventKey", 1)
+                .append("_id", 1);
+
+        Document actual = before.stream()
+                .filter(index -> REPORTING_INDEX.equals(
+                        index.getString("name")))
+                .findFirst()
+                .orElseThrow();
+
+        Document actualKey = actual.get("key", Document.class);
+
+        assertEquals(expectedKey, actualKey);
+
+        assertEquals(
+                new ArrayList<>(expectedKey.keySet()),
+                new ArrayList<>(actualKey.keySet()));
+
+        assertFalse(Boolean.TRUE.equals(actual.get("unique")));
+        assertFalse(Boolean.TRUE.equals(actual.get("sparse")));
+        assertFalse(Boolean.TRUE.equals(actual.get("hidden")));
+        assertFalse(actual.containsKey("partialFilterExpression"));
+        assertFalse(actual.containsKey("expireAfterSeconds"));
+        assertFalse(actual.containsKey("collation"));
+
+        new EarningsLedgerIndexInitializer(mongoTemplate)
+                .initializeIndexes();
+
+        List<Document> after =
+                collection.listIndexes().into(new ArrayList<>());
+
+        assertEquals(before.size(), after.size());
+        assertTrue(after.containsAll(before));
+    }
+
+    @Test
+    void rejectsIncompatibleCommissionIndexWithoutModification() {
+
+        assertTrue(databaseName.startsWith(DATABASE_PREFIX));
+
+        var collection = mongoTemplate.getCollection(ledgerCollection());
+
+        collection.dropIndex(REPORTING_INDEX);
+
+        collection.createIndex(
+                new Document("currency", 1)
+                        .append("createdAt", -1),
+                new com.mongodb.client.model.IndexOptions()
+                        .name(REPORTING_INDEX));
+
+        List<Document> before =
+                collection.listIndexes().into(new ArrayList<>());
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> new EarningsLedgerIndexInitializer(mongoTemplate)
+                        .initializeIndexes());
+
+        List<Document> after =
+                collection.listIndexes().into(new ArrayList<>());
+
+        assertEquals(before.size(), after.size());
+        assertTrue(after.containsAll(before));
+    }
+
 }

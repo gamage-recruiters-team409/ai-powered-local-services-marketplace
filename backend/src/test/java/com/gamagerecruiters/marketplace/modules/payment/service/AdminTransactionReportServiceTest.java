@@ -35,6 +35,8 @@ import com.gamagerecruiters.marketplace.modules.payment.domain.PaymentStatus;
 @ExtendWith(MockitoExtension.class)
 class AdminTransactionReportServiceTest {
 
+    private static final int EXPECTED_CSV_CHARACTER_LIMIT = 8 * 1024 * 1024;
+
     private static final Instant FROM = Instant.parse("2026-11-01T00:00:00Z");
 
     private static final Instant TO = Instant.parse("2026-12-01T00:00:00Z");
@@ -306,7 +308,11 @@ class AdminTransactionReportServiceTest {
 
         doAnswer(invocation -> {
 
-            String value = invocation.getArgument(0);
+            char[] characters = invocation.getArgument(0);
+            int offset = invocation.getArgument(1);
+            int length = invocation.getArgument(2);
+
+            String value = new String(characters, offset, length);
 
             if (value.startsWith("\"payment-1\",")) {
                 throw new IOException("CSV write failed");
@@ -314,7 +320,7 @@ class AdminTransactionReportServiceTest {
 
             return null;
 
-        }).when(writer).write(anyString());
+        }).when(writer).write(any(char[].class), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyInt());
 
         assertThrows(
                 IOException.class,
@@ -1094,6 +1100,97 @@ class AdminTransactionReportServiceTest {
 
         verifyNoInteractions(mongoTemplate, bookingFacade);
     }
+
+    @Test
+    void rejectsOversizedStandaloneCsvExport() throws IOException {
+
+        assertStandaloneCsvOutputLimit(null);
+    }
+
+    @Test
+    void rejectsOversizedCategoryCsvExport() throws IOException {
+
+        assertStandaloneCsvOutputLimit("category-001");
+    }
+
+    private void assertStandaloneCsvOutputLimit(String categoryId) throws IOException {
+
+        AtomicBoolean closed = new AtomicBoolean(false);
+
+        Payment oversized = payment(
+                "x".repeat(
+                        EXPECTED_CSV_CHARACTER_LIMIT));
+
+        oversized.setCategoryId("category-001");
+
+        Stream<Payment> stream = Stream.of(oversized)
+                .onClose(() -> closed.set(true));
+
+        when(mongoTemplate.stream(
+                any(Query.class), eq(Payment.class)))
+                .thenReturn(stream);
+
+        stubBooking();
+
+        Writer writer = mock(Writer.class);
+
+        var exception = assertThrows(
+                com.gamagerecruiters.marketplace.common.exception.ApiException.class,
+                () -> {
+                    if (categoryId == null) {
+                        service.exportCsv(FROM, TO, writer);
+                    } else {
+                        service.exportCsv(
+                                FROM, TO, categoryId, writer);
+                    }
+                });
+
+        assertEquals(
+                "EXPORT_LIMIT_EXCEEDED",
+                exception.getErrorCode());
+
+        assertEquals(
+                org.springframework.http.HttpStatus.BAD_REQUEST,
+                exception.getStatus());
+
+        assertTrue(closed.get());
+
+        verify(writer, never()).close();
+    }
+
+    @Test
+    void preservesSharedReconciliationCsvOutputBudget()
+            throws IOException {
+
+        AtomicBoolean closed = new AtomicBoolean(false);
+
+        Payment oversized = payment(
+                "x".repeat(
+                        EXPECTED_CSV_CHARACTER_LIMIT));
+
+        Stream<Payment> stream = Stream.of(oversized)
+                .onClose(() -> closed.set(true));
+
+        when(mongoTemplate.stream(
+                any(Query.class), eq(Payment.class)))
+                .thenReturn(stream);
+
+        stubBooking();
+
+        StringWriter writer = new StringWriter();
+
+        service.exportCsv(
+                FROM,
+                TO,
+                writer,
+                new ReconciliationExportBudget());
+
+        assertTrue(writer.getBuffer().length()
+                > EXPECTED_CSV_CHARACTER_LIMIT);
+
+        assertTrue(closed.get());
+    }
+
 
     private void stubPage(
             long count,
