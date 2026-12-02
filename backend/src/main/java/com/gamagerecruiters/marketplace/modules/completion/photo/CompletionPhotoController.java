@@ -14,7 +14,10 @@ import org.springframework.web.multipart.MultipartFile;
 import com.gamagerecruiters.marketplace.common.util.ApiPaths;
 import com.gamagerecruiters.marketplace.modules.auth.security.CurrentUser;
 
-/** S02 – the provider uploads a completion photo (multipart field {@code file}). */
+/**
+ * S02 – the provider uploads a completion photo (multipart field {@code file}). Optional {@code uploadKey}: the
+ * client's key for one selected file; a retry with the same key returns the same photo instead of a new upload.
+ */
 @RestController
 @RequestMapping(ApiPaths.API_V1 + "/bookings/{bookingId}/completion/photos")
 public class CompletionPhotoController {
@@ -28,8 +31,9 @@ public class CompletionPhotoController {
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @PreAuthorize("hasRole('PROVIDER')")
     public ResponseEntity<CompletionPhotoResponse> upload(@PathVariable String bookingId,
-                                                          @RequestParam("file") MultipartFile file) {
+                                                          @RequestParam(value = "uploadKey", required = false) String uploadKey,
+                                                          @RequestParam(value = "file", required = false) MultipartFile file) {
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(photoService.upload(bookingId, CurrentUser.getUserId(), file));
+                .body(photoService.upload(bookingId, CurrentUser.getUserId(), uploadKey, file));
     }
 }

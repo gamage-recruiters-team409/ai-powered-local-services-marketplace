@@ -3,7 +3,6 @@ package com.gamagerecruiters.marketplace.modules.completion.photo;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.Map;
-import java.util.UUID;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -18,15 +17,15 @@ import com.cloudinary.utils.ObjectUtils;
  * (VerificationCloudinaryConfig, confirmed by Hiba) – no new configuration or credentials.
  *
  * <p>Photos show a customer's home, so they are stored as {@code type=authenticated} (private) assets under
- * {@code completion/<bookingId>/} with a random public id; the original file name is never sent. They are only shown
- * through signed links that expire (the same approach as the WP09 dispute evidence). Only ids are logged.
+ * {@code completion/<bookingId>/} with a random public id chosen by WP08 (so a partly finished upload can be found and
+ * deleted); the original file name is never sent. They are only shown through signed links that expire (the same
+ * approach as the WP09 dispute evidence). Only ids are logged.
  */
 @Component
 public class CloudinaryCompletionPhotoStorage implements CompletionPhotoStorage {
 
     static final String DELIVERY_TYPE = "authenticated";
     static final String RESOURCE_TYPE = "image";
-    static final String FOLDER_PREFIX = "completion/";
 
     private static final Logger log = LoggerFactory.getLogger(CloudinaryCompletionPhotoStorage.class);
 
@@ -43,27 +42,44 @@ public class CloudinaryCompletionPhotoStorage implements CompletionPhotoStorage 
     }
 
     @Override
-    public StoredPhoto store(String bookingId, byte[] content, CompletionPhotoType type) {
+    public StoredPhoto store(String publicId, byte[] content, CompletionPhotoType type) {
         Map<?, ?> options = ObjectUtils.asMap(
                 "resource_type", RESOURCE_TYPE,
                 "type", DELIVERY_TYPE,
-                "folder", FOLDER_PREFIX + bookingId,
-                "public_id", UUID.randomUUID().toString(),
+                "public_id", publicId,
                 "format", type.format(),
                 "overwrite", false,
                 "use_filename", false,
                 "unique_filename", false);
         try {
             Map<?, ?> result = cloudinary.uploader().upload(content, options);
-            Object publicId = result.get("public_id");
+            Object storedId = result.get("public_id");
             Object format = result.get("format");
-            if (publicId == null) {
-                throw new IllegalStateException("Photo storage returned no reference");
+            if (storedId == null || !publicId.equals(storedId.toString())) {
+                throw new IllegalStateException("Photo storage returned an unexpected reference");
             }
-            return new StoredPhoto(publicId.toString(), format == null ? type.format() : format.toString());
+            return new StoredPhoto(publicId, format == null ? type.format() : format.toString());
         } catch (IOException ex) {
-            log.error("event=COMPLETION_PHOTO_STORE_FAILED bookingId={} cause={}", bookingId, ex.getClass().getSimpleName());
+            log.error("event=COMPLETION_PHOTO_STORE_FAILED photoRef={} cause={}", publicId, ex.getClass().getSimpleName());
             throw new IllegalStateException("Completion photo upload failed", ex);
+        }
+    }
+
+    @Override
+    public void delete(String publicId) {
+        Map<?, ?> result;
+        try {
+            result = cloudinary.uploader().destroy(publicId, ObjectUtils.asMap(
+                    "resource_type", RESOURCE_TYPE,
+                    "type", DELIVERY_TYPE,
+                    "invalidate", true));
+        } catch (Exception ex) {
+            throw new IllegalStateException("Completion photo could not be deleted", ex);
+        }
+        Object outcome = result == null ? null : result.get("result");
+        // "not found": never stored, or already deleted – both mean the asset is gone
+        if (!"ok".equals(outcome) && !"not found".equals(outcome)) {
+            throw new IllegalStateException("Completion photo delete was not confirmed: " + outcome);
         }
     }
 

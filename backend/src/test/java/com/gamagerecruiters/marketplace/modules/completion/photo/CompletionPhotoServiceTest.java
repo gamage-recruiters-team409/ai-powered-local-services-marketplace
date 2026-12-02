@@ -2,16 +2,21 @@ package com.gamagerecruiters.marketplace.modules.completion.photo;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Arrays;
@@ -23,12 +28,11 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
-import org.springframework.data.mongodb.core.MongoTemplate;
-import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.access.AccessDeniedException;
@@ -40,7 +44,10 @@ import com.gamagerecruiters.marketplace.modules.booking.service.BookingFacade;
 import com.gamagerecruiters.marketplace.modules.completion.domain.ServiceCompletion;
 import com.gamagerecruiters.marketplace.modules.completion.repository.ServiceCompletionRepository;
 
-/** S02 completion photo rules: who, when, which files, how many, and which references mark-completed accepts. */
+/**
+ * S02 completion photo rules: who, when, which files, the upload steps in order, and the failure handling of
+ * PR #89 F1–F3 (the MongoDB steps themselves are tested on a real database in CompletionPhotoIntegrationTest).
+ */
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
 class CompletionPhotoServiceTest {
@@ -48,6 +55,7 @@ class CompletionPhotoServiceTest {
     private static final String BOOKING = "booking-1";
     private static final String CUSTOMER = "cust-1";
     private static final String PROVIDER = "prov-1";
+    private static final String KEY = "file-key-0001";
     private static final Instant NOW = Instant.parse("2026-12-01T08:00:00Z");
 
     static final byte[] JPEG = jpeg(1024);
@@ -61,7 +69,7 @@ class CompletionPhotoServiceTest {
     private ServiceCompletionRepository completionRepository;
 
     @Mock
-    private MongoTemplate mongoTemplate;
+    private CompletionPhotoRecords records;
 
     @Mock
     private CompletionPhotoStorage storage;
@@ -79,14 +87,21 @@ class CompletionPhotoServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new CompletionPhotoService(bookingFacade, completionRepository, mongoTemplate, storage,
+        service = new CompletionPhotoService(bookingFacade, completionRepository, records, storage,
                 Clock.fixed(NOW, ZoneOffset.UTC));
         when(bookingFacade.getBookingParticipants(BOOKING)).thenReturn(booking(BookingStatus.IN_PROGRESS));
         when(completionRepository.findByBookingId(BOOKING)).thenReturn(Optional.of(started()));
         when(storage.isAvailable()).thenReturn(true);
-        when(storage.store(eq(BOOKING), any(), any())).thenReturn(
-                new CompletionPhotoStorage.StoredPhoto("completion/booking-1/abc", "jpg"));
+        when(storage.store(anyString(), any(), any())).thenAnswer(inv ->
+                new CompletionPhotoStorage.StoredPhoto(inv.getArgument(0), "jpg"));
         when(storage.signedUrl(anyString(), anyString(), any())).thenAnswer(inv -> "https://signed/" + inv.getArgument(0));
+        when(records.findByKey(anyString(), anyString(), anyString())).thenReturn(Optional.empty());
+        when(records.insertPending(any())).thenReturn(true);
+        when(records.reserveSlot(eq(BOOKING), anyString(), anyInt(), any()))
+                .thenReturn(CompletionPhotoRecords.Reservation.RESERVED);
+        when(records.attach(eq(BOOKING), anyString(), any())).thenReturn(true);
+        when(records.markReady(anyString(), any())).thenReturn(true);
+        when(records.markDiscarded(anyString(), any())).thenReturn(true);
     }
 
     private static BookingParticipants booking(BookingStatus status) {
@@ -105,120 +120,280 @@ class CompletionPhotoServiceTest {
         return new MockMultipartFile("file", name, contentType, content);
     }
 
+    private static MockMultipartFile jpegFile() {
+        return file("../../home.jpg", "image/jpeg", JPEG);
+    }
+
     private static void assertCode(Exception ex, HttpStatus status, String code) {
         ApiException api = assertInstanceOf(ApiException.class, ex);
         assertEquals(status, api.getStatus());
         assertEquals(code, api.getErrorCode());
     }
 
-    @Test
-    @DisplayName("Provider uploads a JPEG while IN_PROGRESS: stored privately, reference recorded, expiring link returned")
-    void uploadsPhoto() {
-        CompletionPhotoResponse response = service.upload(BOOKING, PROVIDER, file("../../home.jpg", "image/jpeg", JPEG));
-
-        assertEquals("completion/booking-1/abc", response.photoRef());
-        assertEquals("https://signed/completion/booking-1/abc", response.url());
-        assertEquals(NOW.plus(CompletionPhotoService.LINK_LIFETIME), response.expiresAt());
-        verify(storage).store(BOOKING, JPEG, CompletionPhotoType.JPEG);
+    private CompletionPhotoUpload insertedRecord() {
         ArgumentCaptor<CompletionPhotoUpload> saved = ArgumentCaptor.forClass(CompletionPhotoUpload.class);
-        verify(mongoTemplate).insert(saved.capture());
-        assertEquals(BOOKING, saved.getValue().getBookingId());
-        assertEquals(PROVIDER, saved.getValue().getProviderId());
-        assertEquals(JPEG.length, saved.getValue().getSizeBytes());
+        verify(records).insertPending(saved.capture());
+        return saved.getValue();
+    }
+
+    // ------------------------------------------------------------------ happy path and rules
+
+    @Test
+    @DisplayName("Upload: PENDING record -> slot -> storage -> attach -> READY -> expiring link, in this order")
+    void uploadsPhotoInOrder() {
+        CompletionPhotoResponse response = service.upload(BOOKING, PROVIDER, KEY, jpegFile());
+
+        CompletionPhotoUpload record = insertedRecord();
+        assertTrue(record.getId().startsWith("completion/booking-1/"));
+        assertEquals(PROVIDER, record.getProviderId());
+        assertEquals(KEY, record.getUploadKey());
+        assertEquals(CompletionPhotoUploadStatus.PENDING, record.getStatus());
+        assertEquals(JPEG.length, record.getSizeBytes());
+        assertEquals(NOW.plus(CompletionPhotoService.PENDING_LEASE), record.getCleanupAfter());
+
+        assertEquals(record.getId(), response.photoRef());
+        assertEquals("https://signed/" + record.getId(), response.url());
+        assertEquals(NOW.plus(CompletionPhotoService.LINK_LIFETIME), response.expiresAt());
+
+        InOrder order = inOrder(records, storage);
+        order.verify(records).insertPending(any());
+        order.verify(records).reserveSlot(BOOKING, record.getId(), CompletionPhotoService.MAX_UPLOADS_PER_BOOKING, NOW);
+        order.verify(storage).store(record.getId(), JPEG, CompletionPhotoType.JPEG);
+        order.verify(records).attach(BOOKING, record.getId(), NOW);
+        order.verify(records).markReady(record.getId(), NOW);
+        verify(storage, never()).delete(anyString());
     }
 
     @Test
     @DisplayName("PNG and WEBP are accepted by content")
     void pngAndWebp() {
-        service.upload(BOOKING, PROVIDER, file("a.png", "image/png", PNG));
-        service.upload(BOOKING, PROVIDER, file("b.webp", "image/webp", WEBP));
-        verify(storage).store(BOOKING, PNG, CompletionPhotoType.PNG);
-        verify(storage).store(BOOKING, WEBP, CompletionPhotoType.WEBP);
+        service.upload(BOOKING, PROVIDER, null, file("a.png", "image/png", PNG));
+        service.upload(BOOKING, PROVIDER, null, file("b.webp", "image/webp", WEBP));
+        verify(storage).store(anyString(), eq(PNG), eq(CompletionPhotoType.PNG));
+        verify(storage).store(anyString(), eq(WEBP), eq(CompletionPhotoType.WEBP));
     }
 
     @Test
-    @DisplayName("A file named .jpg that is not an image is rejected by its content (400), nothing stored")
+    @DisplayName("A file named .jpg that is not an image is rejected by its content (400), nothing recorded or stored")
     void fakeImageRejected() {
         byte[] text = "<html><script>alert(1)</script></html>".getBytes();
         assertCode(assertThrows(ApiException.class,
-                () -> service.upload(BOOKING, PROVIDER, file("photo.jpg", "image/jpeg", text))),
+                () -> service.upload(BOOKING, PROVIDER, null, file("photo.jpg", "image/jpeg", text))),
                 HttpStatus.BAD_REQUEST, "COMPLETION_PHOTO_TYPE_NOT_ALLOWED");
+        verify(records, never()).insertPending(any());
         verify(storage, never()).store(anyString(), any(), any());
     }
 
     @Test
-    @DisplayName("Empty and larger than 5 MB files are rejected (400)")
-    void sizeRules() {
+    @DisplayName("Empty and larger than 5 MB files are rejected (400); an invalid upload key is rejected (400)")
+    void sizeAndKeyRules() {
         assertCode(assertThrows(ApiException.class,
-                () -> service.upload(BOOKING, PROVIDER, file("a.jpg", "image/jpeg", new byte[0]))),
+                () -> service.upload(BOOKING, PROVIDER, null, file("a.jpg", "image/jpeg", new byte[0]))),
                 HttpStatus.BAD_REQUEST, "COMPLETION_PHOTO_REQUIRED");
         assertCode(assertThrows(ApiException.class,
-                () -> service.upload(BOOKING, PROVIDER, file("big.jpg", "image/jpeg", jpeg(5 * 1024 * 1024 + 1)))),
+                () -> service.upload(BOOKING, PROVIDER, null, file("big.jpg", "image/jpeg", jpeg(5 * 1024 * 1024 + 1)))),
                 HttpStatus.BAD_REQUEST, "COMPLETION_PHOTO_TOO_LARGE");
+        assertCode(assertThrows(ApiException.class,
+                () -> service.upload(BOOKING, PROVIDER, "bad key!", jpegFile())),
+                HttpStatus.BAD_REQUEST, "INVALID_UPLOAD_KEY");
+        verify(records, never()).insertPending(any());
     }
 
     @Test
     @DisplayName("Only the booking's provider can upload (403); the customer cannot")
     void onlyProvider() {
-        assertThrows(AccessDeniedException.class,
-                () -> service.upload(BOOKING, CUSTOMER, file("a.jpg", "image/jpeg", JPEG)));
-        assertThrows(AccessDeniedException.class,
-                () -> service.upload(BOOKING, "other-provider", file("a.jpg", "image/jpeg", JPEG)));
+        assertThrows(AccessDeniedException.class, () -> service.upload(BOOKING, CUSTOMER, null, jpegFile()));
+        assertThrows(AccessDeniedException.class, () -> service.upload(BOOKING, "other-provider", null, jpegFile()));
+        verify(records, never()).insertPending(any());
     }
 
     @Test
-    @DisplayName("Not IN_PROGRESS, or already marked completed -> 409 COMPLETION_PHOTO_NOT_ALLOWED")
+    @DisplayName("Not IN_PROGRESS, marked completed or issue raised -> 409 COMPLETION_PHOTO_NOT_ALLOWED before anything is stored")
     void onlyWhileInProgress() {
         when(bookingFacade.getBookingParticipants(BOOKING)).thenReturn(booking(BookingStatus.CONFIRMED));
-        assertCode(assertThrows(ApiException.class,
-                () -> service.upload(BOOKING, PROVIDER, file("a.jpg", "image/jpeg", JPEG))),
+        assertCode(assertThrows(ApiException.class, () -> service.upload(BOOKING, PROVIDER, null, jpegFile())),
                 HttpStatus.CONFLICT, "COMPLETION_PHOTO_NOT_ALLOWED");
 
         when(bookingFacade.getBookingParticipants(BOOKING)).thenReturn(booking(BookingStatus.IN_PROGRESS));
         ServiceCompletion marked = started();
         marked.setMarkedCompletedAt(NOW.minusSeconds(60));
         when(completionRepository.findByBookingId(BOOKING)).thenReturn(Optional.of(marked));
-        assertCode(assertThrows(ApiException.class,
-                () -> service.upload(BOOKING, PROVIDER, file("a.jpg", "image/jpeg", JPEG))),
+        assertCode(assertThrows(ApiException.class, () -> service.upload(BOOKING, PROVIDER, null, jpegFile())),
                 HttpStatus.CONFLICT, "COMPLETION_PHOTO_NOT_ALLOWED");
+
+        ServiceCompletion issue = started();
+        issue.setIssueRaisedAt(NOW.minusSeconds(60));
+        when(completionRepository.findByBookingId(BOOKING)).thenReturn(Optional.of(issue));
+        assertCode(assertThrows(ApiException.class, () -> service.upload(BOOKING, PROVIDER, null, jpegFile())),
+                HttpStatus.CONFLICT, "COMPLETION_PHOTO_NOT_ALLOWED");
+        verify(storage, never()).store(anyString(), any(), any());
     }
 
     @Test
-    @DisplayName("Upload limit per booking -> 409; storage not configured -> 503; storage failure -> 502")
-    void limitsAndStorageErrors() {
-        when(mongoTemplate.count(any(Query.class), eq(CompletionPhotoUpload.class)))
-                .thenReturn((long) CompletionPhotoService.MAX_UPLOADS_PER_BOOKING);
-        assertCode(assertThrows(ApiException.class,
-                () -> service.upload(BOOKING, PROVIDER, file("a.jpg", "image/jpeg", JPEG))),
+    @DisplayName("Storage not configured -> 503 and nothing recorded")
+    void storageUnavailable() {
+        when(storage.isAvailable()).thenReturn(false);
+        assertCode(assertThrows(ApiException.class, () -> service.upload(BOOKING, PROVIDER, null, jpegFile())),
+                HttpStatus.SERVICE_UNAVAILABLE, "COMPLETION_PHOTO_STORAGE_UNAVAILABLE");
+        verify(records, never()).insertPending(any());
+    }
+
+    // ------------------------------------------------------------------ F1 slot reservation
+
+    @Test
+    @DisplayName("F1: no slot (limit reached) -> 409 LIMIT_REACHED, record discarded, nothing stored")
+    void limitReached() {
+        when(records.reserveSlot(eq(BOOKING), anyString(), anyInt(), any()))
+                .thenReturn(CompletionPhotoRecords.Reservation.LIMIT_REACHED);
+
+        assertCode(assertThrows(ApiException.class, () -> service.upload(BOOKING, PROVIDER, KEY, jpegFile())),
                 HttpStatus.CONFLICT, "COMPLETION_PHOTO_LIMIT_REACHED");
 
-        when(mongoTemplate.count(any(Query.class), eq(CompletionPhotoUpload.class))).thenReturn(0L);
-        when(storage.isAvailable()).thenReturn(false);
-        assertCode(assertThrows(ApiException.class,
-                () -> service.upload(BOOKING, PROVIDER, file("a.jpg", "image/jpeg", JPEG))),
-                HttpStatus.SERVICE_UNAVAILABLE, "COMPLETION_PHOTO_STORAGE_UNAVAILABLE");
-
-        when(storage.isAvailable()).thenReturn(true);
-        when(storage.store(anyString(), any(), any())).thenThrow(new IllegalStateException("down"));
-        assertCode(assertThrows(ApiException.class,
-                () -> service.upload(BOOKING, PROVIDER, file("a.jpg", "image/jpeg", JPEG))),
-                HttpStatus.BAD_GATEWAY, "COMPLETION_PHOTO_UPLOAD_FAILED");
-        verify(mongoTemplate, never()).insert(any(CompletionPhotoUpload.class));
+        String ref = insertedRecord().getId();
+        verify(records).markDiscarded(ref, NOW);
+        verify(storage, never()).store(anyString(), any(), any());
     }
 
     @Test
-    @DisplayName("Mark-completed references: all uploaded for this booking and provider -> OK; unknown or duplicate -> 400")
+    @DisplayName("F1/F2: completion moved on before the slot -> 409 NOT_ALLOWED, nothing stored")
+    void reservationNotAllowed() {
+        when(records.reserveSlot(eq(BOOKING), anyString(), anyInt(), any()))
+                .thenReturn(CompletionPhotoRecords.Reservation.NOT_ALLOWED);
+
+        assertCode(assertThrows(ApiException.class, () -> service.upload(BOOKING, PROVIDER, KEY, jpegFile())),
+                HttpStatus.CONFLICT, "COMPLETION_PHOTO_NOT_ALLOWED");
+        verify(storage, never()).store(anyString(), any(), any());
+    }
+
+    // ------------------------------------------------------------------ F2 lifecycle
+
+    @Test
+    @DisplayName("F2: marked completed during the upload -> attach fails -> asset deleted, slot released, discarded, 409")
+    void completionMovedOnDuringUpload() {
+        when(records.attach(eq(BOOKING), anyString(), any())).thenReturn(false);
+
+        assertCode(assertThrows(ApiException.class, () -> service.upload(BOOKING, PROVIDER, KEY, jpegFile())),
+                HttpStatus.CONFLICT, "COMPLETION_PHOTO_NOT_ALLOWED");
+
+        String ref = insertedRecord().getId();
+        InOrder order = inOrder(storage, records);
+        order.verify(storage).delete(ref);
+        order.verify(records).releaseSlot(BOOKING, ref);
+        order.verify(records).markDiscarded(ref, NOW);
+        verify(records, never()).markReady(anyString(), any());
+    }
+
+    // ------------------------------------------------------------------ F3 partial failures
+
+    @Test
+    @DisplayName("F3: storage fails -> the possibly created asset is deleted, slot released, discarded, 502")
+    void storeFails() {
+        when(storage.store(anyString(), any(), any())).thenThrow(new IllegalStateException("timeout"));
+
+        assertCode(assertThrows(ApiException.class, () -> service.upload(BOOKING, PROVIDER, KEY, jpegFile())),
+                HttpStatus.BAD_GATEWAY, "COMPLETION_PHOTO_UPLOAD_FAILED");
+
+        String ref = insertedRecord().getId();
+        verify(storage).delete(ref);
+        verify(records).releaseSlot(BOOKING, ref);
+        verify(records).markDiscarded(ref, NOW);
+    }
+
+    @Test
+    @DisplayName("F3: storage fails and the delete fails too -> left PENDING for the cleanup job (slot kept), 502")
+    void storeAndDeleteFail() {
+        when(storage.store(anyString(), any(), any())).thenThrow(new IllegalStateException("timeout"));
+        doThrow(new IllegalStateException("down")).when(storage).delete(anyString());
+
+        assertCode(assertThrows(ApiException.class, () -> service.upload(BOOKING, PROVIDER, KEY, jpegFile())),
+                HttpStatus.BAD_GATEWAY, "COMPLETION_PHOTO_UPLOAD_FAILED");
+
+        String ref = insertedRecord().getId();
+        verify(records).scheduleCleanup(ref, NOW, NOW);
+        verify(records, never()).releaseSlot(anyString(), anyString());
+        verify(records, never()).markDiscarded(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("F3: stored, then the database step fails with an unknown outcome -> asset kept (may be attached), 503")
+    void attachOutcomeUnknown() {
+        when(records.attach(eq(BOOKING), anyString(), any())).thenThrow(new IllegalStateException("network"));
+
+        assertCode(assertThrows(ApiException.class, () -> service.upload(BOOKING, PROVIDER, KEY, jpegFile())),
+                HttpStatus.SERVICE_UNAVAILABLE, "COMPLETION_PHOTO_UPLOAD_PENDING");
+
+        verify(storage, never()).delete(anyString());
+        verify(records, never()).releaseSlot(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("F3: stored and attached, but the link fails -> success with the reference (url null), nothing undone")
+    void linkFails() {
+        when(storage.signedUrl(anyString(), anyString(), any())).thenThrow(new IllegalStateException("sign"));
+
+        CompletionPhotoResponse response = service.upload(BOOKING, PROVIDER, KEY, jpegFile());
+
+        assertEquals(insertedRecord().getId(), response.photoRef());
+        assertNull(response.url());
+        verify(records).markReady(response.photoRef(), NOW);
+        verify(storage, never()).delete(anyString());
+    }
+
+    @Test
+    @DisplayName("F3/F4: retry with the same upload key returns the same photo – no new record, slot or asset")
+    void retryWithSameKey() {
+        CompletionPhotoUpload ready = new CompletionPhotoUpload();
+        ready.setId("completion/booking-1/abc");
+        ready.setBookingId(BOOKING);
+        ready.setStatus(CompletionPhotoUploadStatus.READY);
+        ready.setFormat("jpg");
+        when(records.findByKey(BOOKING, PROVIDER, KEY)).thenReturn(Optional.of(ready));
+
+        CompletionPhotoResponse response = service.upload(BOOKING, PROVIDER, KEY, jpegFile());
+
+        assertEquals("completion/booking-1/abc", response.photoRef());
+        assertEquals("https://signed/completion/booking-1/abc", response.url());
+        verify(records, never()).insertPending(any());
+        verify(records, never()).reserveSlot(anyString(), anyString(), anyInt(), any());
+        verify(storage, never()).store(anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("F3: retry while the same key is still PENDING and not attached -> 409 UPLOAD_IN_PROGRESS")
+    void retryWhilePending() {
+        CompletionPhotoUpload pending = new CompletionPhotoUpload();
+        pending.setId("completion/booking-1/abc");
+        pending.setBookingId(BOOKING);
+        pending.setStatus(CompletionPhotoUploadStatus.PENDING);
+        when(records.findByKey(BOOKING, PROVIDER, KEY)).thenReturn(Optional.of(pending));
+        when(records.isAttached(BOOKING, "completion/booking-1/abc")).thenReturn(false);
+
+        assertCode(assertThrows(ApiException.class, () -> service.upload(BOOKING, PROVIDER, KEY, jpegFile())),
+                HttpStatus.CONFLICT, "COMPLETION_PHOTO_UPLOAD_IN_PROGRESS");
+        verify(storage, never()).store(anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("Cleanup retry delay: 10 min, doubling, at most 6 h")
+    void retryDelay() {
+        assertEquals(Duration.ofMinutes(10), CompletionPhotoService.retryDelay(1));
+        assertEquals(Duration.ofMinutes(20), CompletionPhotoService.retryDelay(2));
+        assertEquals(Duration.ofMinutes(80), CompletionPhotoService.retryDelay(4));
+        assertEquals(Duration.ofHours(6), CompletionPhotoService.retryDelay(20));
+    }
+
+    // ------------------------------------------------------------------ mark-completed and links
+
+    @Test
+    @DisplayName("Mark-completed references: all attached to this booking -> OK; unknown or duplicate -> 400")
     void requireUploaded() {
-        List<String> refs = List.of("completion/booking-1/a", "completion/booking-1/b");
-        when(mongoTemplate.count(any(Query.class), eq(CompletionPhotoUpload.class))).thenReturn(2L);
-        service.requireUploaded(BOOKING, PROVIDER, refs);
+        when(records.attachedIds(BOOKING)).thenReturn(List.of("completion/booking-1/a", "completion/booking-1/b"));
+        service.requireUploaded(BOOKING, PROVIDER, List.of("completion/booking-1/a", "completion/booking-1/b"));
         service.requireUploaded(BOOKING, PROVIDER, List.of());
 
-        when(mongoTemplate.count(any(Query.class), eq(CompletionPhotoUpload.class))).thenReturn(1L);
         assertCode(assertThrows(ApiException.class, () -> service.requireUploaded(BOOKING, PROVIDER,
                 List.of("completion/booking-1/a", "https://evil.example/p.jpg"))),
                 HttpStatus.BAD_REQUEST, "INVALID_COMPLETION_PHOTO");
-
         assertCode(assertThrows(ApiException.class, () -> service.requireUploaded(BOOKING, PROVIDER,
                 List.of("completion/booking-1/a", "completion/booking-1/a"))),
                 HttpStatus.BAD_REQUEST, "INVALID_COMPLETION_PHOTO");
@@ -231,7 +406,7 @@ class CompletionPhotoServiceTest {
         upload.setId("completion/booking-1/a");
         upload.setBookingId(BOOKING);
         upload.setFormat("jpg");
-        when(mongoTemplate.find(any(Query.class), eq(CompletionPhotoUpload.class))).thenReturn(List.of(upload));
+        when(records.findKept(eq(BOOKING), any())).thenReturn(List.of(upload));
 
         List<String> links = service.links(BOOKING, List.of("completion/booking-1/a", "https://evil.example/p.jpg"));
 

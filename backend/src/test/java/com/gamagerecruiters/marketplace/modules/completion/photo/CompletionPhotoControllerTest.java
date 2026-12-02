@@ -75,13 +75,14 @@ class CompletionPhotoControllerTest {
     }
 
     @Test
-    @DisplayName("PROVIDER uploads a photo (201) with the provider ID from the token")
+    @DisplayName("PROVIDER uploads a photo (201) with the provider ID from the token and the client's upload key")
     void providerUploads() throws Exception {
         mockUser("provider-token", "prov-1", Role.PROVIDER);
-        when(photoService.upload(eq("booking-1"), eq("prov-1"), any())).thenReturn(new CompletionPhotoResponse(
+        when(photoService.upload(eq("booking-1"), eq("prov-1"), eq("file-key-0001"), any())).thenReturn(new CompletionPhotoResponse(
                 "completion/booking-1/abc", "https://signed/abc", Instant.parse("2026-12-01T09:00:00Z")));
 
-        mockMvc.perform(multipart(URL).file(photo()).header("Authorization", "Bearer provider-token"))
+        mockMvc.perform(multipart(URL).file(photo()).param("uploadKey", "file-key-0001")
+                        .header("Authorization", "Bearer provider-token"))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.photoRef").value("completion/booking-1/abc"))
                 .andExpect(jsonPath("$.url").value("https://signed/abc"));
@@ -95,6 +96,6 @@ class CompletionPhotoControllerTest {
                 .andExpect(status().isForbidden());
         mockMvc.perform(multipart(URL).file(photo()))
                 .andExpect(status().isUnauthorized());
-        verify(photoService, never()).upload(anyString(), anyString(), any());
+        verify(photoService, never()).upload(anyString(), anyString(), any(), any());
     }
 }

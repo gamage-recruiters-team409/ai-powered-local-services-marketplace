@@ -29,5 +29,16 @@ describe('real completion photo upload', () => {
     expect(body).toBeInstanceOf(FormData)
     expect(body.get('file')).toBe(file)
     expect(options.headers['Content-Type']).toBe('multipart/form-data')
+    expect(body.get('uploadKey')).toBeNull()
+  })
+
+  it('sends the upload key so a retry of the same file returns the same photo (PR #89 F4)', async () => {
+    http.post.mockResolvedValue({ data: { photoRef: 'completion/bk-1/abc', url: null } })
+    const file = new File(['x'], 'kitchen.jpg', { type: 'image/jpeg' })
+
+    const ref = await uploadCompletionPhoto('bk-1', file, 'key-123')
+
+    expect(ref).toBe('completion/bk-1/abc')
+    expect(http.post.mock.calls.at(-1)[1].get('uploadKey')).toBe('key-123')
   })
 })

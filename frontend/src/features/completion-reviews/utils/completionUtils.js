@@ -208,3 +208,42 @@ export function toPhotoItems(files, currentValidCount) {
     return { id: `photo-${nextPhotoId}`, file, error, previewUrl: error ? null : createPreviewUrl(file) }
   })
 }
+
+// ---------------------------------------------------------------- photo upload retries (PR #89 F4)
+
+/** Identifies a selected file across retries (same file chosen again = same fingerprint). */
+export function photoFingerprint(file) {
+  return [file?.name, file?.size, file?.lastModified, file?.type].join('|')
+}
+
+/** Key the backend uses to return the same photo when the same file is sent again. */
+export function newUploadKey() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `k${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`
+}
+
+/**
+ * Uploads the selected files for one booking, reusing earlier successful uploads (PR #89 F4).
+ * `uploads` is a Map kept between submit attempts: fingerprint -> { key, ref }.
+ * A file that was uploaded before is not sent again; a file whose upload failed is sent again with the same
+ * key (the backend then returns the same photo if it was stored after all). Only the files selected now are
+ * returned, so removed or replaced files are never submitted.
+ */
+export async function uploadSelectedPhotos(api, bookingId, files, uploads) {
+  const refs = []
+  for (const file of files ?? []) {
+    const id = photoFingerprint(file)
+    let entry = uploads.get(id)
+    if (!entry) {
+      entry = { key: newUploadKey(), ref: null }
+      uploads.set(id, entry)
+    }
+    if (!entry.ref) {
+      entry.ref = await api.uploadCompletionPhoto(bookingId, file, entry.key)
+    }
+    refs.push(entry.ref)
+  }
+  return refs
+}

@@ -6,20 +6,32 @@ import org.springframework.data.annotation.Id;
 import org.springframework.data.mongodb.core.mapping.Document;
 
 /**
- * A photo the provider uploaded for a booking. Only its storage reference and metadata are kept (never the image or
- * the original file name). Mark-completed accepts only references recorded here for the same booking and provider.
+ * One completion photo upload of a booking. Only the storage reference and metadata are kept (never the image or
+ * the original file name).
+ *
+ * <p>{@code id} is the storage reference (Cloudinary public id {@code completion/<bookingId>/<uuid>}). It is chosen
+ * before the photo is sent, so a partly finished upload can always be found and cleaned up. {@code uploadKey} is the
+ * client's key for one selected file: a retry with the same key returns the same photo instead of uploading it
+ * again (unique per booking and provider while set; removed when the upload is discarded).
  */
 @Document(collection = "completion_photo_uploads")
 public class CompletionPhotoUpload {
 
-    /** The storage reference (public id), e.g. {@code completion/<bookingId>/<uuid>}. */
     @Id
     private String id;
     private String bookingId;
     private String providerId;
+    private String uploadKey;
+    private CompletionPhotoUploadStatus status;
     private String format;
     private long sizeBytes;
+    private Instant createdAt;
+    /** When the upload became READY. */
     private Instant uploadedAt;
+    /** PENDING only: from this time the cleanup job may resolve the upload. */
+    private Instant cleanupAfter;
+    private int cleanupAttempts;
+    private Instant updatedAt;
 
     public String getId() {
         return id;
@@ -45,6 +57,22 @@ public class CompletionPhotoUpload {
         this.providerId = providerId;
     }
 
+    public String getUploadKey() {
+        return uploadKey;
+    }
+
+    public void setUploadKey(String uploadKey) {
+        this.uploadKey = uploadKey;
+    }
+
+    public CompletionPhotoUploadStatus getStatus() {
+        return status;
+    }
+
+    public void setStatus(CompletionPhotoUploadStatus status) {
+        this.status = status;
+    }
+
     public String getFormat() {
         return format;
     }
@@ -61,11 +89,43 @@ public class CompletionPhotoUpload {
         this.sizeBytes = sizeBytes;
     }
 
+    public Instant getCreatedAt() {
+        return createdAt;
+    }
+
+    public void setCreatedAt(Instant createdAt) {
+        this.createdAt = createdAt;
+    }
+
     public Instant getUploadedAt() {
         return uploadedAt;
     }
 
     public void setUploadedAt(Instant uploadedAt) {
         this.uploadedAt = uploadedAt;
+    }
+
+    public Instant getCleanupAfter() {
+        return cleanupAfter;
+    }
+
+    public void setCleanupAfter(Instant cleanupAfter) {
+        this.cleanupAfter = cleanupAfter;
+    }
+
+    public int getCleanupAttempts() {
+        return cleanupAttempts;
+    }
+
+    public void setCleanupAttempts(int cleanupAttempts) {
+        this.cleanupAttempts = cleanupAttempts;
+    }
+
+    public Instant getUpdatedAt() {
+        return updatedAt;
+    }
+
+    public void setUpdatedAt(Instant updatedAt) {
+        this.updatedAt = updatedAt;
     }
 }

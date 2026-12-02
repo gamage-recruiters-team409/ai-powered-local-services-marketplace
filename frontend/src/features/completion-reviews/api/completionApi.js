@@ -74,10 +74,17 @@ export async function uploadEvidence() {
  */
 export const supportsCompletionPhotos = true
 
-/** Uploads one photo for the booking and returns its reference for mark-completed. */
-export async function uploadCompletionPhoto(bookingId, file) {
+/**
+ * Uploads one photo for the booking and returns its reference for mark-completed.
+ * `uploadKey` identifies the selected file: sending the same file again with the same key returns the
+ * same photo instead of a new upload (PR #89 F3/F4).
+ */
+export async function uploadCompletionPhoto(bookingId, file, uploadKey) {
   const form = new FormData()
   form.append('file', file)
+  if (uploadKey) {
+    form.append('uploadKey', uploadKey)
+  }
   const { data } = await http.post(`${base(bookingId)}/photos`, form, {
     headers: { 'Content-Type': 'multipart/form-data' },
   })

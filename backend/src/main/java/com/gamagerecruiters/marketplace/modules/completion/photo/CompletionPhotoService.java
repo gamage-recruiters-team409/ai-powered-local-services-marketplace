@@ -5,18 +5,19 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.data.mongodb.core.MongoTemplate;
-import org.springframework.data.mongodb.core.query.Criteria;
-import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
@@ -32,61 +33,83 @@ import com.gamagerecruiters.marketplace.modules.completion.repository.ServiceCom
 import com.gamagerecruiters.marketplace.modules.completion.service.CompletionPhotos;
 
 /**
- * S02 completion photos (FR-COMP-002): the provider uploads up to the photo limit while the service is IN_PROGRESS,
- * then sends the returned references with mark-completed.
+ * S02 completion photos (FR-COMP-002): the provider uploads photos while the service is IN_PROGRESS, then sends the
+ * returned references with mark-completed.
  *
- * <ul>
- *   <li>Upload: only the booking's provider, booking IN_PROGRESS and not yet marked completed; JPEG, PNG or WEBP
- *       checked by content; at most 5 MB; at most {@value #MAX_UPLOADS_PER_BOOKING} uploads per booking.</li>
- *   <li>Mark completed: every reference must have been uploaded for that booking by that provider, so no outside
- *       link or another booking's photo can be attached.</li>
- *   <li>Reading: references become private links that expire after {@link #LINK_LIFETIME}.</li>
- * </ul>
+ * <p>One upload, in order (PR #89 F1–F3):
+ * <ol>
+ *   <li>Checks: the booking's provider, booking IN_PROGRESS, not marked completed; JPEG, PNG or WEBP by content,
+ *       at most 5 MB.</li>
+ *   <li>A PENDING record with a reference chosen here ({@code completion/<bookingId>/<uuid>}) and the client's
+ *       optional upload key. A retry with the same key returns the same photo (no second asset, no second slot).</li>
+ *   <li>A slot is reserved atomically on the completion document – at most {@value #MAX_UPLOADS_PER_BOOKING} per
+ *       booking, also with concurrent requests and several instances (F1).</li>
+ *   <li>The photo is sent to storage (no database transaction is open meanwhile).</li>
+ *   <li>The upload is attached atomically, only if the service is still not marked completed and no issue was raised
+ *       (F2). If the completion moved on, the photo is deleted, the slot released and 409 returned.</li>
+ *   <li>READY, and a preview link (a link failure does not fail the upload; the reference is still returned).</li>
+ * </ol>
+ * A failure after step 2 deletes what may have been stored and releases the slot. When that cannot be confirmed –
+ * or the outcome of a step is unknown – the record stays PENDING and {@link #cleanUp} resolves it later; an asset
+ * that was attached is never deleted (F3).
  */
 @Service
 public class CompletionPhotoService implements CompletionPhotos {
 
     static final long MAX_PHOTO_BYTES = 5L * 1024 * 1024;
-    /** 5 can be attached; a few extra uploads allow a retry after a failed submit. */
+    /** 5 can be attached; a few extra uploads allow replacing photos. Retries with the same upload key are free. */
     static final int MAX_UPLOADS_PER_BOOKING = 10;
     static final Duration LINK_LIFETIME = Duration.ofHours(1);
+    /** A PENDING upload older than this is treated as abandoned by the cleanup job. */
+    static final Duration PENDING_LEASE = Duration.ofMinutes(15);
+    static final Duration CLEANUP_FIRST_RETRY = Duration.ofMinutes(10);
+    static final Duration CLEANUP_MAX_RETRY = Duration.ofHours(6);
+    static final String REFERENCE_PREFIX = "completion/";
 
+    private static final Pattern UPLOAD_KEY = Pattern.compile("[A-Za-z0-9_-]{8,64}");
     private static final Logger log = LoggerFactory.getLogger(CompletionPhotoService.class);
 
     private final BookingFacade bookingFacade;
     private final ServiceCompletionRepository completionRepository;
-    private final MongoTemplate mongoTemplate;
+    private final CompletionPhotoRecords records;
     private final CompletionPhotoStorage storage;
     private final Clock clock;
 
     @Autowired
     public CompletionPhotoService(BookingFacade bookingFacade, ServiceCompletionRepository completionRepository,
-                                  MongoTemplate mongoTemplate, CompletionPhotoStorage storage) {
-        this(bookingFacade, completionRepository, mongoTemplate, storage, Clock.systemUTC());
+                                  CompletionPhotoRecords records, CompletionPhotoStorage storage) {
+        this(bookingFacade, completionRepository, records, storage, Clock.systemUTC());
     }
 
     CompletionPhotoService(BookingFacade bookingFacade, ServiceCompletionRepository completionRepository,
-                           MongoTemplate mongoTemplate, CompletionPhotoStorage storage, Clock clock) {
+                           CompletionPhotoRecords records, CompletionPhotoStorage storage, Clock clock) {
         this.bookingFacade = bookingFacade;
         this.completionRepository = completionRepository;
-        this.mongoTemplate = mongoTemplate;
+        this.records = records;
         this.storage = storage;
         this.clock = clock;
     }
 
-    public CompletionPhotoResponse upload(String bookingId, String providerId, MultipartFile file) {
+    // ------------------------------------------------------------------ upload
+
+    public CompletionPhotoResponse upload(String bookingId, String providerId, String uploadKey, MultipartFile file) {
         BookingParticipants booking = bookingFacade.getBookingParticipants(bookingId);
         if (providerId == null || !providerId.equals(booking.providerId())) {
             throw new AccessDeniedException("Access denied: only the booking's provider can add completion photos");
         }
         if (booking.status() != BookingStatus.IN_PROGRESS) {
-            throw new ResourceConflictException("COMPLETION_PHOTO_NOT_ALLOWED",
-                    "Photos can only be added while the service is in progress");
+            throw notAllowed();
         }
         ServiceCompletion completion = completionRepository.findByBookingId(bookingId).orElse(null);
-        if (completion == null || completion.getMarkedCompletedAt() != null) {
-            throw new ResourceConflictException("COMPLETION_PHOTO_NOT_ALLOWED",
-                    "Photos can only be added while the service is in progress");
+        if (completion == null || completion.getMarkedCompletedAt() != null || completion.getIssueRaisedAt() != null) {
+            throw notAllowed();
+        }
+        String key = normalizeKey(uploadKey);
+        if (key != null) {
+            Optional<CompletionPhotoUpload> earlier = records.findByKey(bookingId, providerId, key);
+            if (earlier.isPresent()) {
+                return replay(earlier.get());
+            }
         }
         if (file == null || file.isEmpty()) {
             throw badRequest("COMPLETION_PHOTO_REQUIRED", "Please choose a photo");
@@ -103,49 +126,190 @@ public class CompletionPhotoService implements CompletionPhotos {
         CompletionPhotoType type = CompletionPhotoType.detect(content)
                 .orElseThrow(() -> badRequest("COMPLETION_PHOTO_TYPE_NOT_ALLOWED",
                         "Only JPG, PNG or WEBP photos can be added"));
-        long uploaded = mongoTemplate.count(new Query(Criteria.where("bookingId").is(bookingId)), CompletionPhotoUpload.class);
-        if (uploaded >= MAX_UPLOADS_PER_BOOKING) {
-            throw new ResourceConflictException("COMPLETION_PHOTO_LIMIT_REACHED",
-                    "No more photos can be added to this booking");
-        }
         if (!storage.isAvailable()) {
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "COMPLETION_PHOTO_STORAGE_UNAVAILABLE",
                     "Photo upload is not available right now. You can mark the service completed without photos");
         }
 
-        CompletionPhotoStorage.StoredPhoto stored;
+        // 1. PENDING record first: from now on a partly finished upload can always be found and cleaned up
+        Instant now = clock.instant();
+        CompletionPhotoUpload record = new CompletionPhotoUpload();
+        record.setId(REFERENCE_PREFIX + bookingId + "/" + UUID.randomUUID());
+        record.setBookingId(bookingId);
+        record.setProviderId(providerId);
+        record.setUploadKey(key);
+        record.setStatus(CompletionPhotoUploadStatus.PENDING);
+        record.setFormat(type.format());
+        record.setSizeBytes(content.length);
+        record.setCreatedAt(now);
+        record.setCleanupAfter(now.plus(PENDING_LEASE));
+        record.setUpdatedAt(now);
+        if (!records.insertPending(record)) {
+            // The same upload key arrived twice at the same moment: answer like the earlier request
+            if (key == null) {
+                throw inProgress();
+            }
+            return records.findByKey(bookingId, providerId, key).map(this::replay)
+                    .orElseThrow(CompletionPhotoService::inProgress);
+        }
+        String photoRef = record.getId();
+
+        // 2. Atomic slot reservation (F1) – nothing is stored when the limit is reached
+        CompletionPhotoRecords.Reservation reservation =
+                records.reserveSlot(bookingId, photoRef, MAX_UPLOADS_PER_BOOKING, now);
+        if (reservation != CompletionPhotoRecords.Reservation.RESERVED) {
+            records.markDiscarded(photoRef, clock.instant());
+            throw reservation == CompletionPhotoRecords.Reservation.LIMIT_REACHED
+                    ? new ResourceConflictException("COMPLETION_PHOTO_LIMIT_REACHED",
+                            "No more photos can be added to this booking")
+                    : notAllowed();
+        }
+
+        // 3. Storage (no transaction open). A failure may still have created the asset, so it is deleted.
         try {
-            stored = storage.store(bookingId, content, type);
+            storage.store(photoRef, content, type);
         } catch (RuntimeException ex) {
+            discardOrLeaveToCleanup(record, "STORE_FAILED");
             throw new ApiException(HttpStatus.BAD_GATEWAY, "COMPLETION_PHOTO_UPLOAD_FAILED",
                     "The photo could not be uploaded. Please try again");
         }
 
-        Instant now = clock.instant();
-        CompletionPhotoUpload record = new CompletionPhotoUpload();
-        record.setId(stored.publicId());
-        record.setBookingId(bookingId);
-        record.setProviderId(providerId);
-        record.setFormat(stored.format());
-        record.setSizeBytes(content.length);
-        record.setUploadedAt(now);
-        mongoTemplate.insert(record);
-        log.info("event=COMPLETION_PHOTO_UPLOADED bookingId={} photoRef={}", bookingId, stored.publicId());
+        // 4. Attach only while the service is still in progress (F2)
+        boolean attached;
+        try {
+            attached = records.attach(bookingId, photoRef, clock.instant());
+        } catch (RuntimeException ex) {
+            // Unknown outcome: it may be attached already, so the asset is not deleted here (F3)
+            log.warn("event=COMPLETION_PHOTO_ATTACH_UNKNOWN bookingId={} photoRef={} cause={}",
+                    bookingId, photoRef, ex.getClass().getSimpleName());
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "COMPLETION_PHOTO_UPLOAD_PENDING",
+                    "The photo is still being saved. Please try again in a moment");
+        }
+        if (!attached) {
+            discardOrLeaveToCleanup(record, "COMPLETION_MOVED_ON");
+            throw notAllowed();
+        }
 
-        Instant expiresAt = now.plus(LINK_LIFETIME);
-        return new CompletionPhotoResponse(stored.publicId(),
-                storage.signedUrl(stored.publicId(), stored.format(), expiresAt), expiresAt);
+        // 5. READY. If the cleanup job discarded it meanwhile (abandoned for longer than the lease), it is not kept.
+        boolean ready;
+        try {
+            ready = records.markReady(photoRef, clock.instant());
+        } catch (RuntimeException ex) {
+            // Attached already: the photo can be used; the cleanup job marks it READY later
+            log.warn("event=COMPLETION_PHOTO_READY_DEFERRED bookingId={} photoRef={} cause={}",
+                    bookingId, photoRef, ex.getClass().getSimpleName());
+            ready = true;
+        }
+        if (!ready) {
+            records.releaseSlot(bookingId, photoRef);
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "COMPLETION_PHOTO_UPLOAD_EXPIRED",
+                    "The photo took too long to upload. Please add it again");
+        }
+        log.info("event=COMPLETION_PHOTO_UPLOADED bookingId={} photoRef={}", bookingId, photoRef);
+        return response(photoRef, record.getFormat());
     }
+
+    /** The answer for a retry with an upload key that was already used. */
+    private CompletionPhotoResponse replay(CompletionPhotoUpload earlier) {
+        if (earlier.getStatus() == CompletionPhotoUploadStatus.READY) {
+            return response(earlier.getId(), earlier.getFormat());
+        }
+        if (earlier.getStatus() == CompletionPhotoUploadStatus.PENDING
+                && records.isAttached(earlier.getBookingId(), earlier.getId())) {
+            // Attached, but READY was not saved (for example after a failure): finish it now
+            records.markReady(earlier.getId(), clock.instant());
+            return response(earlier.getId(), earlier.getFormat());
+        }
+        throw inProgress();
+    }
+
+    /** Reference plus a preview link; when the link cannot be made the upload still succeeds (url null). */
+    private CompletionPhotoResponse response(String photoRef, String format) {
+        Instant expiresAt = clock.instant().plus(LINK_LIFETIME);
+        try {
+            return new CompletionPhotoResponse(photoRef, storage.signedUrl(photoRef, format, expiresAt), expiresAt);
+        } catch (RuntimeException ex) {
+            log.warn("event=COMPLETION_PHOTO_LINK_FAILED photoRef={} cause={}", photoRef, ex.getClass().getSimpleName());
+            return new CompletionPhotoResponse(photoRef, null, null);
+        }
+    }
+
+    // ------------------------------------------------------------------ cleanup (F3)
+
+    /**
+     * Deletes the asset (it may exist), then releases the slot and marks the upload DISCARDED. When the delete or the
+     * database step fails, the upload stays PENDING for the cleanup job – nothing is lost or counted twice.
+     */
+    private void discardOrLeaveToCleanup(CompletionPhotoUpload record, String reason) {
+        String photoRef = record.getId();
+        try {
+            storage.delete(photoRef);
+            records.releaseSlot(record.getBookingId(), photoRef);
+            records.markDiscarded(photoRef, clock.instant());
+            log.info("event=COMPLETION_PHOTO_DISCARDED bookingId={} photoRef={} reason={}",
+                    record.getBookingId(), photoRef, reason);
+        } catch (RuntimeException ex) {
+            log.warn("event=COMPLETION_PHOTO_CLEANUP_DEFERRED bookingId={} photoRef={} reason={} cause={}",
+                    record.getBookingId(), photoRef, reason, ex.getClass().getSimpleName());
+            try {
+                records.scheduleCleanup(photoRef, clock.instant(), clock.instant());
+            } catch (RuntimeException ignored) {
+                // cleanupAfter from the insert still applies (the lease)
+            }
+        }
+    }
+
+    /**
+     * Resolves abandoned or failed PENDING uploads (called by {@link CompletionPhotoCleanupJob}): attached ones become
+     * READY; the others are deleted from storage, their slot released and marked DISCARDED. A failed delete is
+     * retried later (10 min, doubling, at most 6 h). Returns how many uploads were resolved.
+     */
+    public int cleanUp(Instant now, int limit) {
+        int resolved = 0;
+        for (CompletionPhotoUpload due : records.findDueForCleanup(now, limit)) {
+            Optional<CompletionPhotoUpload> claimed = records.claimForCleanup(due.getId(), now, now.plus(PENDING_LEASE));
+            if (claimed.isEmpty()) {
+                continue; // another instance took it, or it finished meanwhile
+            }
+            CompletionPhotoUpload upload = claimed.get();
+            try {
+                if (records.isAttached(upload.getBookingId(), upload.getId())) {
+                    records.markReady(upload.getId(), now);
+                    resolved++;
+                    continue;
+                }
+                storage.delete(upload.getId());
+                records.releaseSlot(upload.getBookingId(), upload.getId());
+                records.markDiscarded(upload.getId(), now);
+                log.info("event=COMPLETION_PHOTO_CLEANED bookingId={} photoRef={}", upload.getBookingId(), upload.getId());
+                resolved++;
+            } catch (RuntimeException ex) {
+                int attempts = upload.getCleanupAttempts() + 1;
+                records.scheduleCleanup(upload.getId(), now.plus(retryDelay(attempts)), now);
+                log.warn("event=COMPLETION_PHOTO_CLEANUP_FAILED bookingId={} photoRef={} attempts={} cause={}",
+                        upload.getBookingId(), upload.getId(), attempts, ex.getClass().getSimpleName());
+            }
+        }
+        return resolved;
+    }
+
+    static Duration retryDelay(int attempts) {
+        Duration delay = CLEANUP_FIRST_RETRY;
+        for (int i = 1; i < attempts && delay.compareTo(CLEANUP_MAX_RETRY) < 0; i++) {
+            delay = delay.multipliedBy(2);
+        }
+        return delay.compareTo(CLEANUP_MAX_RETRY) > 0 ? CLEANUP_MAX_RETRY : delay;
+    }
+
+    // ------------------------------------------------------------------ CompletionPhotos (mark-completed, reading)
 
     @Override
     public void requireUploaded(String bookingId, String providerId, List<String> photoRefs) {
         if (photoRefs == null || photoRefs.isEmpty()) {
             return;
         }
-        List<String> distinct = List.copyOf(new LinkedHashSet<>(photoRefs));
-        long known = mongoTemplate.count(new Query(Criteria.where("_id").in(distinct)
-                .and("bookingId").is(bookingId).and("providerId").is(providerId)), CompletionPhotoUpload.class);
-        if (known != distinct.size() || distinct.size() != photoRefs.size()) {
+        boolean distinct = new LinkedHashSet<>(photoRefs).size() == photoRefs.size();
+        if (!distinct || !new HashSet<>(records.attachedIds(bookingId)).containsAll(photoRefs)) {
             throw badRequest("INVALID_COMPLETION_PHOTO",
                     "Some photos were not uploaded for this booking. Please add them again");
         }
@@ -156,8 +320,7 @@ public class CompletionPhotoService implements CompletionPhotos {
         if (photoRefs == null || photoRefs.isEmpty()) {
             return List.of();
         }
-        Map<String, CompletionPhotoUpload> uploads = mongoTemplate.find(new Query(Criteria.where("_id").in(photoRefs)
-                        .and("bookingId").is(bookingId)), CompletionPhotoUpload.class).stream()
+        Map<String, CompletionPhotoUpload> uploads = records.findKept(bookingId, photoRefs).stream()
                 .collect(Collectors.toMap(CompletionPhotoUpload::getId, Function.identity()));
         Instant expiresAt = clock.instant().plus(LINK_LIFETIME);
         List<String> links = new ArrayList<>();
@@ -174,6 +337,29 @@ public class CompletionPhotoService implements CompletionPhotos {
             }
         }
         return links;
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private static String normalizeKey(String uploadKey) {
+        if (uploadKey == null || uploadKey.isBlank()) {
+            return null;
+        }
+        String key = uploadKey.trim();
+        if (!UPLOAD_KEY.matcher(key).matches()) {
+            throw badRequest("INVALID_UPLOAD_KEY", "The upload key is not valid");
+        }
+        return key;
+    }
+
+    private static ResourceConflictException notAllowed() {
+        return new ResourceConflictException("COMPLETION_PHOTO_NOT_ALLOWED",
+                "Photos can only be added while the service is in progress");
+    }
+
+    private static ResourceConflictException inProgress() {
+        return new ResourceConflictException("COMPLETION_PHOTO_UPLOAD_IN_PROGRESS",
+                "This photo is still being uploaded. Please try again in a moment");
     }
 
     private static ApiException badRequest(String code, String message) {
