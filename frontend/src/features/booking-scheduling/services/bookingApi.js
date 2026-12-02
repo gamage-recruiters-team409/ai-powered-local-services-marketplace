@@ -88,10 +88,15 @@ export async function getCancellationPreview(bookingId, signal) {
   return data
 }
 
-export async function cancelBooking(bookingId, { reason, note }) {
+/**
+ * {@code paidTermsId}: for a paid booking, the {@code paid.termsId} of the preview the user saw. The server checks it
+ * against the amounts that apply now and answers 409 CANCELLATION_TERMS_CHANGED if they differ.
+ */
+export async function cancelBooking(bookingId, { reason, note, paidTermsId = null }) {
   const { data } = await apiClient.post(`/bookings/${encodeURIComponent(bookingId)}/cancel`, {
     reason,
     note: note?.trim() ? note.trim() : null,
+    paidTermsId,
   })
   return data
 }
