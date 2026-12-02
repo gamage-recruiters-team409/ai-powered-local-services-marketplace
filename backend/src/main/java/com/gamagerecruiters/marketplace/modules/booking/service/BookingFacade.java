@@ -131,8 +131,10 @@ public interface BookingFacade {
 
     /**
      * Trusted cancellation facts from the booking timeline, so WP07 can tell an unpaid cancellation (no payment
-     * was ever applied: refund a late capture in full) from a cancellation after payment. Same caller rule as
-     * {@link #getPaymentSnapshot}. 404 BOOKING_NOT_FOUND.
+     * was ever applied: refund a late capture in full) from a cancellation after payment. For a paid cancellation
+     * it also carries the {@code financialSnapshot} (basis, refund / penalty amounts and the policy used), which
+     * WP07 validates instead of re-reading current settings; it is null until paid cancellation is enabled.
+     * Same caller rule as {@link #getPaymentSnapshot}. 404 BOOKING_NOT_FOUND.
      */
     BookingCancellationInfo getCancellationInfo(String bookingId);
 

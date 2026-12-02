@@ -22,6 +22,7 @@ function policyRowFor(slotStart) {
 }
 
 const UNAVAILABLE_TEXT = {
+  DECLINE_INSTEAD: 'This is a pending request – decline it instead of cancelling.',
   PAID_CANCELLATION_UNAVAILABLE:
     'Cancelling a paid booking online is not available yet. Please contact Help & Support and we will cancel it for you under the refund rules below.',
   BOOKING_NOT_CANCELLABLE: 'This booking can no longer be cancelled.',
@@ -71,6 +72,9 @@ export function CancelBookingModal({ booking, isOpen, onClose, onCancelled }) {
   const reasons = data?.reasons ?? []
   const selected = reasons.find((r) => r.code === reason)
   const withdraw = data?.withdraw ?? false
+  const provider = data?.party === 'PROVIDER'
+  // A provider cancelling before payment is free (C-01): it reads as "Cancel", not "Withdraw".
+  const withdrawWording = withdraw && !provider
   const reasonMissing = touched && !reason
   const noteMissing = touched && selected?.noteRequired && !note.trim()
 
@@ -114,7 +118,7 @@ export function CancelBookingModal({ booking, isOpen, onClose, onCancelled }) {
     : ''
 
   const canSubmit = loaded && data?.canCancel
-  const title = !loaded || canSubmit ? (withdraw ? 'Withdraw this request?' : 'Cancel this booking?') : 'Cancel booking'
+  const title = !loaded || canSubmit ? (withdrawWording ? 'Withdraw this request?' : 'Cancel this booking?') : 'Cancel booking'
 
   const warnCount = data && data.countsTowardsLimit ? data.cancellationsInWindow + 1 : 0
   const showLimitWarning = canSubmit && data.warningThreshold > 0 && warnCount >= data.warningThreshold
@@ -122,10 +126,10 @@ export function CancelBookingModal({ booking, isOpen, onClose, onCancelled }) {
   const footer = canSubmit ? (
     <div className={styles.modalActions}>
       <Button variant="outline" onClick={close} disabled={submitting}>
-        {withdraw ? 'Keep request' : 'Keep booking'}
+        {withdrawWording ? 'Keep request' : 'Keep booking'}
       </Button>
       <Button variant="destructive" onClick={submit} loading={submitting}>
-        {withdraw ? 'Withdraw' : 'Cancel booking'}
+        {withdrawWording ? 'Withdraw' : 'Cancel booking'}
       </Button>
     </div>
   ) : (
@@ -165,9 +169,13 @@ export function CancelBookingModal({ booking, isOpen, onClose, onCancelled }) {
 
         {canSubmit && (
           <>
-            {withdraw ? (
-              <p className={styles.muted}>You haven&apos;t paid yet, so there&apos;s no charge.</p>
-            ) : (
+            {withdraw && provider && (
+              <p className={styles.muted}>
+                The customer hasn&apos;t paid yet, so there is <strong>no penalty</strong>. The time becomes free again.
+              </p>
+            )}
+            {withdrawWording && <p className={styles.muted}>You haven&apos;t paid yet, so there&apos;s no charge.</p>}
+            {!withdraw && (
               <CancellationPolicyList highlight={policyRowFor(booking?.slotStart)} short />
             )}
 
@@ -179,7 +187,7 @@ export function CancelBookingModal({ booking, isOpen, onClose, onCancelled }) {
 
             <div>
               <Select
-                label={withdraw ? 'Reason' : 'Reason for cancelling'}
+                label={withdrawWording ? 'Reason' : 'Reason for cancelling'}
                 required
                 placeholder="Select a reason"
                 value={reason}
@@ -192,11 +200,11 @@ export function CancelBookingModal({ booking, isOpen, onClose, onCancelled }) {
             {selected?.noteRequired && (
               <div>
                 <Textarea
-                  label="Tell the provider why"
+                  label={provider ? 'Tell the customer why' : 'Tell the provider why'}
                   required
                   rows={3}
                   maxLength={BOOKING_LIMITS.CANCEL_NOTE_MAX}
-                  placeholder="A short note for the provider…"
+                  placeholder={provider ? 'A short note for the customer…' : 'A short note for the provider…'}
                   value={note}
                   onChange={(event) => setNote(event.target.value)}
                   error={noteMissing ? 'Please add a short note' : undefined}
