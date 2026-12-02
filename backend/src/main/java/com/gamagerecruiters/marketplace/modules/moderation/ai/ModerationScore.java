@@ -14,10 +14,17 @@ public record ModerationScore(
         double score,
         String category,
         boolean regexMatched,
-        List<String> matchedPatterns
+        List<String> matchedPatterns,
+        boolean fallbackUsed,
+        String path,
+        String modelVersion
 ) {
     public ModerationScore {
         matchedPatterns = matchedPatterns == null ? List.of() : List.copyOf(matchedPatterns);
+    }
+
+    public ModerationScore(double score, String category, boolean regexMatched, List<String> matchedPatterns) {
+        this(score, category, regexMatched, matchedPatterns, false, "rule-based", null);
     }
 
     /** True when the output passes the AI-004 schema (score in range, category present). */

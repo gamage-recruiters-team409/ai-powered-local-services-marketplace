@@ -30,6 +30,8 @@ public class AiInteractionLog {
     private long latencyMs;
     private Outcome outcome;
     private boolean fallbackUsed;
+    private String path;
+    private String modelVersion;
     private Instant createdAt;
 
     protected AiInteractionLog() {
@@ -37,11 +39,18 @@ public class AiInteractionLog {
 
     public AiInteractionLog(String feature, String inputHash, long latencyMs, Outcome outcome, boolean fallbackUsed,
                             Instant createdAt) {
+        this(feature, inputHash, latencyMs, outcome, fallbackUsed, null, null, createdAt);
+    }
+
+    public AiInteractionLog(String feature, String inputHash, long latencyMs, Outcome outcome, boolean fallbackUsed,
+                            String path, String modelVersion, Instant createdAt) {
         this.feature = feature;
         this.inputHash = inputHash;
         this.latencyMs = latencyMs;
         this.outcome = outcome;
         this.fallbackUsed = fallbackUsed;
+        this.path = path;
+        this.modelVersion = modelVersion;
         this.createdAt = createdAt;
     }
 
@@ -67,6 +76,14 @@ public class AiInteractionLog {
 
     public boolean isFallbackUsed() {
         return fallbackUsed;
+    }
+
+    public String getPath() {
+        return path;
+    }
+
+    public String getModelVersion() {
+        return modelVersion;
     }
 
     public Instant getCreatedAt() {
