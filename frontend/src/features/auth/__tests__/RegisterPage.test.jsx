@@ -210,4 +210,38 @@ describe('RegisterPage', () => {
       });
     });
   });
+
+  it('shows friendly error when Google sign-up returns GOOGLE_EMAIL_NOT_AUTHORITATIVE', async () => {
+    vi.stubEnv('VITE_GOOGLE_CLIENT_ID', 'test-client-id');
+    let gisCallback;
+    window.google = {
+      accounts: {
+        id: {
+          initialize: (cfg) => {
+            gisCallback = cfg.callback;
+          },
+          renderButton: vi.fn(),
+        },
+      },
+    };
+
+    mockLoginWithGoogle.mockRejectedValue({
+      code: 'GOOGLE_EMAIL_NOT_AUTHORITATIVE',
+      status: 403,
+      message: 'Not authoritative',
+    });
+
+    render(
+      <MemoryRouter>
+        <RegisterPage />
+      </MemoryRouter>
+    );
+
+    gisCallback({ credential: 'google-nonauth-token' });
+
+    await waitFor(() => {
+      expect(mockLoginWithGoogle).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(/google can't confirm ownership of this email address\./i)).toBeTruthy();
+    });
+  });
 });

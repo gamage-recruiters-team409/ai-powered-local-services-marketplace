@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 const GIS_SCRIPT_SRC = 'https://accounts.google.com/gsi/client';
 
@@ -26,6 +26,7 @@ function loadGisScript() {
       }
       existing.addEventListener('load', () => resolve(), { once: true });
       existing.addEventListener('error', () => {
+        existing.remove();
         gisLoadPromise = null;
         reject(new Error('Failed to load Google Identity Services'));
       }, { once: true });
@@ -38,6 +39,7 @@ function loadGisScript() {
     script.defer = true;
     script.onload = () => resolve();
     script.onerror = () => {
+      script.remove();
       gisLoadPromise = null;
       reject(new Error('Failed to load Google Identity Services'));
     };
@@ -52,6 +54,8 @@ export default function GoogleSignInButton({ onCredential, disabled = false, onU
   const onCredentialRef = useRef(onCredential);
   const onUnavailableRef = useRef(onUnavailable);
   const disabledRef = useRef(disabled);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
 
   useEffect(() => {
     onCredentialRef.current = onCredential;
@@ -101,11 +105,13 @@ export default function GoogleSignInButton({ onCredential, disabled = false, onU
       loadGisScript()
         .then(() => {
           if (!cancelled) {
+            setLoadFailed(false);
             initGis();
           }
         })
         .catch(() => {
           if (!cancelled) {
+            setLoadFailed(true);
             onUnavailableRef.current?.();
           }
         });
@@ -114,7 +120,7 @@ export default function GoogleSignInButton({ onCredential, disabled = false, onU
     return () => {
       cancelled = true;
     };
-  }, [clientId]);
+  }, [clientId, retryCount]);
 
   if (!clientId) {
     return (
@@ -127,6 +133,34 @@ export default function GoogleSignInButton({ onCredential, disabled = false, onU
       >
         Continue with Google
       </button>
+    );
+  }
+
+  if (loadFailed) {
+    return (
+      <div style={{ width: '100%' }}>
+        <button
+          type="button"
+          className="auth-google-btn"
+          disabled
+          aria-label="Continue with Google"
+        >
+          Continue with Google
+        </button>
+        <p role="status" className="auth-card__description" style={{ marginTop: '8px', marginBottom: '4px' }}>
+          Google sign-in is temporarily unavailable.
+        </p>
+        <button
+          type="button"
+          className="fb-link-btn"
+          onClick={() => {
+            setLoadFailed(false);
+            setRetryCount((c) => c + 1);
+          }}
+        >
+          Try again
+        </button>
+      </div>
     );
   }
 

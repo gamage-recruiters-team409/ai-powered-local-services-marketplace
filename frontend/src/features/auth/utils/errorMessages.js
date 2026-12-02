@@ -20,6 +20,7 @@ export const ERROR_MESSAGES = {
   GOOGLE_TOKEN_INVALID: 'Google sign-in failed. Please try again.',
   GOOGLE_SIGN_IN_NOT_ALLOWED: 'Administrator accounts must sign in with email and password.',
   GOOGLE_SIGN_IN_UNAVAILABLE: 'Google sign-in is temporarily unavailable. Please use email and password.',
+  GOOGLE_EMAIL_NOT_AUTHORITATIVE: "Google can't confirm ownership of this email address. Please sign up or log in with your email and password instead.",
   ACCOUNT_CONFLICT: "We couldn't complete sign-in because of an account conflict. Please try again.",
   PASSWORD_NOT_SET: 'Your account uses Google sign-in and has no password to change.',
 };

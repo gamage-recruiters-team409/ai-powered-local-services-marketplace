@@ -901,41 +901,6 @@
     width: 100%;
     min-width: 0;
   }
-
-  :global(.fb-dialog-backdrop) {
-    padding: 16px;
-    box-sizing: border-box;
-    overflow-x: hidden;
-  }
-
-  :global(.fb-dialog) {
-    box-sizing: border-box;
-    width: min(100%, 480px);
-    max-width: calc(100vw - 32px);
-    margin: auto;
-    max-height: calc(100dvh - 32px);
-    overflow-y: auto;
-  }
-
-  :global(.fb-dialog__title) {
-    color: #0f172a;
-    overflow-wrap: anywhere;
-  }
-
-  :global(.fb-dialog__text) {
-    overflow-wrap: anywhere;
-  }
-
-  :global(.fb-dialog__actions) {
-    flex-direction: column;
-    width: 100%;
-    gap: 8px;
-  }
-
-  :global(.fb-dialog__actions) button {
-    width: 100%;
-    min-height: 44px;
-  }
 }
 
 @media (max-width: 380px) {

@@ -223,6 +223,7 @@ describe('LoginPage', () => {
   it.each([
     ['GOOGLE_TOKEN_INVALID', 401, /google sign-in failed\. please try again\./i],
     ['GOOGLE_SIGN_IN_UNAVAILABLE', 503, /google sign-in is temporarily unavailable\. please use email and password\./i],
+    ['GOOGLE_EMAIL_NOT_AUTHORITATIVE', 403, /google can't confirm ownership of this email address\./i],
     ['ACCOUNT_CONFLICT', 409, /we couldn't complete sign-in because of an account conflict\. please try again\./i],
   ])('shows friendly error when Google sign-in returns %s', async (code, status, expectedText) => {
     vi.stubEnv('VITE_GOOGLE_CLIENT_ID', 'test-client-id');

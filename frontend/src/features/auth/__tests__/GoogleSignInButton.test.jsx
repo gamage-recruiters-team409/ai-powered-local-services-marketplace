@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import GoogleSignInButton from '../components/GoogleSignInButton';
 
 describe('GoogleSignInButton', () => {
@@ -53,5 +53,40 @@ describe('GoogleSignInButton', () => {
 
     config.callback({ credential: 'mock-id-token' });
     expect(onCredential).toHaveBeenCalledWith('mock-id-token');
+  });
+
+  it('removes failed script, shows unavailable fallback, and recovers on retry', async () => {
+    vi.stubEnv('VITE_GOOGLE_CLIENT_ID', 'test-client-id.apps.googleusercontent.com');
+    const onUnavailable = vi.fn();
+    render(<GoogleSignInButton onCredential={vi.fn()} onUnavailable={onUnavailable} />);
+
+    const firstScript = document.head.querySelector('script[src*="accounts.google.com/gsi/client"]');
+    expect(firstScript).toBeTruthy();
+
+    firstScript.dispatchEvent(new Event('error'));
+
+    await waitFor(() => {
+      expect(screen.getByRole('status').textContent).toMatch(/google sign-in is temporarily unavailable\./i);
+    });
+    expect(screen.getByRole('button', { name: /continue with google/i }).disabled).toBe(true);
+    expect(document.head.querySelector('script[src*="accounts.google.com/gsi/client"]')).toBeNull();
+    expect(onUnavailable).toHaveBeenCalledTimes(1);
+
+    const initialize = vi.fn();
+    const renderButton = vi.fn();
+    window.google = {
+      accounts: {
+        id: {
+          initialize,
+          renderButton,
+        },
+      },
+    };
+
+    fireEvent.click(screen.getByRole('button', { name: /try again/i }));
+
+    await waitFor(() => {
+      expect(initialize).toHaveBeenCalledTimes(1);
+    });
   });
 });
