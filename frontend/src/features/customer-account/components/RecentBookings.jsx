@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { getRecentBookings } from '../services/customerAccountApi';
 import { getBookingStatusInfo } from '../config/bookingStatus';
+import { CUSTOMER_BOOKINGS_PATH } from '../../booking-scheduling/routes/bookingPaths';
 import { StatusBadge } from './StatusBadge';
 import styles from '../customerAccount.module.css';
 
@@ -51,6 +53,11 @@ export function RecentBookings() {
     <div className={styles.card}>
       <div className={styles.cardHeader}>
         <h2 className={styles.cardTitle}>Recent bookings</h2>
+        {!loading && !error && (
+          <Link to={CUSTOMER_BOOKINGS_PATH} className={styles.btnSecondary}>
+            View all bookings
+          </Link>
+        )}
       </div>
 
       {loading && (
@@ -71,8 +78,6 @@ export function RecentBookings() {
         </p>
       )}
 
-      {/* Note: A "View all bookings" link or per-row links pointing to CUSTOMER_BOOKINGS_PATH
-          should be added when the /customer/bookings route is delivered. */}
       {!loading && !error && bookings.length > 0 && (
         <div className={styles.tableWrapper}>
           <table className={styles.table} aria-label="Recent bookings">

@@ -27,6 +27,7 @@ public class User {
     private Instant lastActiveAt;
     private String profileImageUrl;
     private String profileImagePublicId;
+    private String googleId;
 
     public User() {
     }
@@ -173,5 +174,13 @@ public class User {
 
     public void setProfileImagePublicId(String profileImagePublicId) {
         this.profileImagePublicId = profileImagePublicId;
+    }
+
+    public String getGoogleId() {
+        return googleId;
+    }
+
+    public void setGoogleId(String googleId) {
+        this.googleId = googleId;
     }
 }

@@ -235,7 +235,7 @@ public class EmailTokenServiceImpl implements EmailTokenService {
             throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_OR_EXPIRED_TOKEN", INVALID_TOKEN_MSG);
         }
 
-        if (passwordEncoder.matches(newPassword, user.getPasswordHash())) {
+        if (user.getPasswordHash() != null && passwordEncoder.matches(newPassword, user.getPasswordHash())) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "SAME_PASSWORD", "New password cannot be the same as the current password");
         }
 
