@@ -4,6 +4,7 @@ import apiClient from '../../../shared/services/apiClient';
 
 import {
   getProviderEarningsSummary,
+  getProviderPayoutPolicy,
   getProviderEarningsTransactions,
   getProviderItemizedEarnings,
   requestProviderPayout,
@@ -27,6 +28,34 @@ describe('paymentsEarningsApi', () => {
   // --------------------------------------------------
   // Provider earnings
   // --------------------------------------------------
+
+  it.each([5000, 7500.50, 2500, 0.01])(
+    'retrieves the configured payout minimum: %s',
+    async (minimumAmount) => {
+      const mockData = {
+        currency: 'LKR',
+        minimumAmount,
+      };
+
+      apiClient.get.mockResolvedValueOnce({ data: mockData });
+
+      const result = await getProviderPayoutPolicy();
+
+      expect(apiClient.get).toHaveBeenCalledExactlyOnceWith(
+        '/provider/payouts/policy',
+      );
+
+      expect(result).toEqual(mockData);
+    },
+  );
+
+  it('propagates payout policy retrieval failures', async () => {
+    const error = new Error('Policy unavailable');
+
+    apiClient.get.mockRejectedValueOnce(error);
+
+    await expect(getProviderPayoutPolicy()).rejects.toBe(error);
+  });
 
   it('retrieves the authenticated provider earnings summary', async () => {
     const mockData = {

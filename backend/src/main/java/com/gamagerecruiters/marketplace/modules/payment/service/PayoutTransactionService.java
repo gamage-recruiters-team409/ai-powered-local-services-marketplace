@@ -20,6 +20,7 @@ import com.gamagerecruiters.marketplace.common.exception.ApiException;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
 import com.gamagerecruiters.marketplace.modules.booking.service.BookingFacade;
 import com.gamagerecruiters.marketplace.modules.completion.service.CompletionLookup;
+import com.gamagerecruiters.marketplace.modules.payment.config.PayoutProperties;
 import com.gamagerecruiters.marketplace.modules.payment.domain.DisputePayoutHold;
 import com.gamagerecruiters.marketplace.modules.payment.domain.EarningsLedgerEntry;
 import com.gamagerecruiters.marketplace.modules.payment.domain.EarningsLedgerEventType;
@@ -48,6 +49,7 @@ public class PayoutTransactionService {
     private final TransactionTemplate transactionTemplate;
     private final Clock clock;
     private final Duration payoutMaturityDuration;
+    private final PayoutProperties payoutProperties;
 
     @Autowired
     public PayoutTransactionService(
@@ -60,11 +62,13 @@ public class PayoutTransactionService {
             DisputePayoutHoldRepository holdRepository,
             BookingFacade bookingFacade,
             CompletionLookup completionLookup,
-            PlatformTransactionManager transactionManager) {
+            PlatformTransactionManager transactionManager,
+            PayoutProperties payoutProperties) {
         this(payoutRepository, allocationRepository, ledgerRepository,
                 earningsLedgerService, allocationCalculator, snapshotService,
                 holdRepository, bookingFacade, completionLookup,
-                transactionManager, Clock.systemUTC(), Duration.ofHours(72));
+                transactionManager, Clock.systemUTC(), Duration.ofHours(72),
+                payoutProperties);
     }
 
     PayoutTransactionService(
@@ -79,7 +83,8 @@ public class PayoutTransactionService {
             CompletionLookup completionLookup,
             PlatformTransactionManager transactionManager,
             Clock clock,
-            Duration payoutMaturityDuration) {
+            Duration payoutMaturityDuration,
+            PayoutProperties payoutProperties) {
 
         this.payoutRepository = Objects.requireNonNull(payoutRepository);
         this.allocationRepository = Objects.requireNonNull(allocationRepository);
@@ -94,6 +99,7 @@ public class PayoutTransactionService {
                 Objects.requireNonNull(transactionManager));
         this.clock = Objects.requireNonNull(clock);
         this.payoutMaturityDuration = Objects.requireNonNull(payoutMaturityDuration);
+        this.payoutProperties = Objects.requireNonNull(payoutProperties);
     }
 
     /**
@@ -118,6 +124,16 @@ public class PayoutTransactionService {
 
                 return existing.get();
             }
+            // Apply the current minimum only to new payout requests.
+            BigDecimal minimumAmount = payoutProperties.getMinimumAmount();
+            if (requested.getAmount().compareTo(minimumAmount) < 0) {
+                throw new ApiException(
+                        HttpStatus.BAD_REQUEST,
+                        "PAYOUT_BELOW_MINIMUM",
+                        "Payout amount must be at least LKR "
+                                + minimumAmount.toPlainString());
+            }
+
             Payout payout = payoutRepository.save(requested);
             requirePersistedId(payout);
 

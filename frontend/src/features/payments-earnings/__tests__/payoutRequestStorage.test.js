@@ -155,7 +155,7 @@ describe("payoutRequestStorage", () => {
   it.each([
     0,
     -5000,
-    4999.99,
+    0.001,
     5000.001,
     1000000000000,
     NaN,
@@ -192,7 +192,23 @@ describe("payoutRequestStorage", () => {
     ).toThrow("Invalid payout request recovery data.");
   });
 
-  it("accepts the minimum supported payout amount", () => {
+  it.each([0.01, 2500, 4999.99, 5000, 7500.50])(
+    "preserves a structurally valid recovery amount: %s",
+    (amount) => {
+      const payload = {
+        ...PAYLOAD,
+        amount,
+      };
+
+      savePendingPayoutRequest(PROVIDER_ID, payload);
+
+      expect(
+        loadPendingPayoutRequest(PROVIDER_ID),
+      ).toEqual(payload);
+    },
+  );
+
+  it("accepts the previous default minimum payout amount", () => {
     const payload = {
       ...PAYLOAD,
       amount: 5000,
@@ -253,7 +269,7 @@ describe("payoutRequestStorage", () => {
   it("rejects invalid stored payloads without deleting them", () => {
     const invalidValue = JSON.stringify({
       requestKey: PAYLOAD.requestKey,
-      amount: 100,
+      amount: 0,
     });
 
     window.localStorage.setItem(

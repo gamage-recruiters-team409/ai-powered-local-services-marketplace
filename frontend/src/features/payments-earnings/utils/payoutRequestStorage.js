@@ -14,7 +14,6 @@
 
 const STORAGE_PREFIX = 'localserve.wp07.payout.pending.v1';
 
-const MINIMUM_PAYOUT_AMOUNT = 5000;
 
 const MAXIMUM_PAYOUT_AMOUNT = 999999999999.99;
 
@@ -55,7 +54,8 @@ function getStorage() {
 }
 
 /**
- * Validates a persisted payout payload against the backend contract.
+ * Validates the structure of a persisted payout payload.
+ * Current payout policy must not invalidate unresolved requests.
  *
  * @param {object} payload Payout request payload.
  * @returns {boolean} Whether the payload is structurally valid.
@@ -75,7 +75,7 @@ function isValidPayload(payload) {
   const validAmount =
     typeof amount === 'number' &&
     Number.isFinite(amount) &&
-    amount >= MINIMUM_PAYOUT_AMOUNT &&
+    amount > 0 &&
     amount <= MAXIMUM_PAYOUT_AMOUNT &&
     /^\d{1,12}(\.\d{1,2})?$/.test(String(amount));
 

@@ -27,6 +27,18 @@ export async function getProviderEarningsTransactions(page = 0, size = 10) {
 }
 
 /**
+ * Retrieves the configured policy for new manual payout requests.
+ * Final financial validation remains backend-authoritative.
+ */
+export async function getProviderPayoutPolicy() {
+  const { data } = await apiClient.get(
+    `${PROVIDER_PAYOUTS_PATH}/policy`,
+  );
+
+  return data;
+}
+
+/**
  * Creates a payout request for the authenticated provider.
  *
  * The caller must preserve the same request key when retrying

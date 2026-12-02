@@ -9,5 +9,5 @@ import jakarta.validation.constraints.NotNull;
 
 public record CreatePayoutRequest(
         @NotBlank String requestKey,
-        @NotNull @DecimalMin("5000.00") @Digits(integer = 12, fraction = 2) BigDecimal amount) {
+        @NotNull @DecimalMin("0.01") @Digits(integer = 12, fraction = 2) BigDecimal amount) {
 }
