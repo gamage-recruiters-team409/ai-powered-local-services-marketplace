@@ -17,6 +17,7 @@ import {
 } from '../config/providerBooking'
 import { useAcceptRequest } from '../hooks/useAcceptRequest'
 import { useBookingDetails } from '../hooks/useBookingDetails'
+import { deadlineState, useNow } from '../hooks/useNow'
 import { paymentStateOf } from '../utils/paymentState'
 import { isRequestCancelled } from '../services/bookingApi'
 import { getCalendar, getCustomerNames, getSeries } from '../services/providerBookingApi'
@@ -30,7 +31,6 @@ import {
   formatTimeRange,
   initialsOf,
   minutesOf,
-  minutesUntil,
   timeLeft,
 } from '../utils/format'
 import styles from '../booking.module.css'
@@ -146,6 +146,7 @@ export function ProviderBookingDetailsPage() {
   const [cancelOpen, setCancelOpen] = useState(false)
   const { accept, busyId } = useAcceptRequest(() => reload())
   const day = useYourDay(status === 'ready' && booking?.status === S.PENDING_PROVIDER ? booking : null)
+  const now = useNow()
 
   useEffect(() => {
     if (status !== 'ready') return undefined
@@ -201,9 +202,8 @@ export function ProviderBookingDetailsPage() {
   const price = booking.price ?? {}
   const visits = series.key === seriesId ? series.visits : 0
   const request = { ...booking, customerName: name, seriesId: booking.seriesId ?? null }
-  const left = timeLeft(booking.responseDeadline)
-  const minutesLeft = minutesUntil(booking.responseDeadline)
-  const soon = minutesLeft !== null && minutesLeft <= DEADLINE_SOON_MINUTES
+  const left = timeLeft(booking.responseDeadline, now)
+  const { expired, soon } = deadlineState(booking.responseDeadline, now, DEADLINE_SOON_MINUTES)
   const cancellable = [S.AWAITING_PAYMENT, S.CONFIRMED, S.IN_PROGRESS].includes(booking.status)
   const area = booking.addressVisible ? formatAddress(booking.address) : booking.address?.district
 
@@ -230,7 +230,16 @@ export function ProviderBookingDetailsPage() {
           <span aria-current="page">{booking.ref}</span>
         </nav>
 
-        {pending && booking.responseDeadline && (
+        {pending && expired && (
+          <Alert
+            variant="warning"
+            title="Response time has passed"
+            action={{ label: 'Refresh', onClick: reload }}
+          >
+            This request can no longer be accepted or declined. Refresh to see its latest status.
+          </Alert>
+        )}
+        {pending && booking.responseDeadline && !expired && (
           <Alert variant={soon ? 'warning' : 'info'} title={soon ? 'Deadline soon' : 'Waiting for your answer'}>
             Respond by <strong>{formatDateTime(booking.responseDeadline)}</strong>
             {left ? ` · ${left} left` : ''}. Unanswered requests expire automatically.
@@ -305,7 +314,7 @@ export function ProviderBookingDetailsPage() {
               )}
             </section>
 
-            {pending && (
+            {pending && !expired && (
               <section className={`${styles.card} ${styles.decisionBar}`} aria-label="Decision">
                 <div>
                   <p className={styles.small} style={{ margin: 0 }}>
@@ -406,7 +415,7 @@ export function ProviderBookingDetailsPage() {
                         {booking.status !== S.AWAITING_PAYMENT && (
                           <p className={`${styles.hint} ${styles.noteWarn}`} style={{ justifyContent: 'center', marginTop: 0 }}>
                             <BookingIcon name="warning" size={16} />
-                            <span>30% penalty applies</span>
+                            <span>A penalty applies – shown before you confirm</span>
                           </p>
                         )}
                       </>

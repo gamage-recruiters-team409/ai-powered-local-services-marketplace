@@ -81,7 +81,10 @@ export function BlockedDatesPanel() {
   const [month, setMonth] = useState({ year: Number(today.slice(0, 4)), month: Number(today.slice(5, 7)) - 1 })
   const [selected, setSelected] = useState(null)
   const [impact, setImpact] = useState({ key: null, data: null, names: {}, error: null })
-  const [decisions, setDecisions] = useState({})
+  // Decisions belong to one impact check (date + attempt). A new check (e.g. after a failed submit) starts empty,
+  // so a choice made against old data (a reschedule that is no longer allowed, a time now taken) is never resent.
+  const [decisionState, setDecisionState] = useState({ key: null, map: {} })
+  const [recheckedKey, setRecheckedKey] = useState(null)
   const [reason, setReason] = useState('PERSONAL')
   const [note, setNote] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -122,7 +125,8 @@ export function BlockedDatesPanel() {
 
   const choose = (dateKey) => {
     setSelected(dateKey)
-    setDecisions({})
+    setDecisionState({ key: null, map: {} })
+    setRecheckedKey(null)
     setSubmitError(null)
   }
 
@@ -132,14 +136,18 @@ export function BlockedDatesPanel() {
   const confirmed = data?.confirmedBookings ?? []
   const pending = data?.pendingRequests ?? []
   const paying = data?.awaitingPayment ?? []
+  const decisions = decisionState.key === impactKey ? decisionState.map : {}
   const missing = confirmed.filter((b) => {
     const d = decisions[b.bookingId]
-    return !d || (d.action === 'REQUEST_NEW_TIME' && !d.newSlotStart)
+    return !d || (d.action === 'REQUEST_NEW_TIME' && (!b.canRequestNewTime || !d.newSlotStart))
   })
   const canSubmit = ready && data && !impact.error && paying.length === 0 && missing.length === 0 && !alreadyBlocked
 
   const setDecision = (bookingId, patch) =>
-    setDecisions((current) => ({ ...current, [bookingId]: { ...current[bookingId], ...patch } }))
+    setDecisionState((current) => {
+      const map = current.key === impactKey ? current.map : {}
+      return { key: impactKey, map: { ...map, [bookingId]: { ...map[bookingId], ...patch } } }
+    })
 
   const submit = async () => {
     setSubmitting(true)
@@ -161,12 +169,16 @@ export function BlockedDatesPanel() {
       )
       setSelected(null)
       setNote('')
-      setDecisions({})
+      setDecisionState({ key: null, map: {} })
+      setRecheckedKey(null)
       setListAttempt((n) => n + 1)
     } catch (error) {
       const parsed = parseBookingError(error)
       setSubmitError(BLOCK_ERRORS[parsed.code] ?? parsed.message ?? 'The date could not be blocked. Please try again.')
-      setImpactAttempt((n) => n + 1)
+      // Check the date again; the earlier choices are cleared with it (they were made for the old check).
+      const next = impactAttempt + 1
+      setImpactAttempt(next)
+      setRecheckedKey(`${selected}#${next}`)
     } finally {
       setSubmitting(false)
     }
@@ -247,6 +259,11 @@ export function BlockedDatesPanel() {
                 </h2>
                 {confirmed.length === 0 && pending.length === 0 && paying.length === 0 && (
                   <p className={styles.muted}>No bookings on this day. You can block it straight away.</p>
+                )}
+                {confirmed.length > 0 && recheckedKey === impactKey && (
+                  <Alert variant="warning" title="Choose again">
+                    We checked this date again. Your earlier choices were cleared because the bookings may have changed.
+                  </Alert>
                 )}
                 {confirmed.length > 0 && (
                   <p className={styles.muted}>Choose what to do with each confirmed booking before blocking.</p>

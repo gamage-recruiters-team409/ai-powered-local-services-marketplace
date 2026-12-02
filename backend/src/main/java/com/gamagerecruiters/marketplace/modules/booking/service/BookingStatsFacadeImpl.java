@@ -163,7 +163,7 @@ public class BookingStatsFacadeImpl implements BookingStatsFacade {
 
     @Override
     public List<BookingSummary> findOverdueBookings(int limit) {
-        return findOverdueBookings(limit, (String) null);
+        return findOverdueBookings(limit, null);
     }
 
     @Override
@@ -172,25 +172,6 @@ public class BookingStatsFacadeImpl implements BookingStatsFacade {
         assertLimit(limit);
         Criteria criteria = Criteria.where("status").in(OVERDUE_STATUSES).and("slotEnd").lt(clock.instant());
         withCategory(criteria, categoryId);
-        Query query = new Query(criteria)
-                .with(Sort.by(Sort.Order.asc("slotEnd"), Sort.Order.asc("id")))
-                .limit(limit);
-        return mongoTemplate.find(query, Booking.class).stream().map(BookingStatsFacadeImpl::toSummary).toList();
-    }
-
-    @Override
-    public List<BookingSummary> findOverdueBookings(int limit, Instant slotEndedAfter) {
-        assertStatsAccess();
-        assertLimit(limit);
-        Instant now = clock.instant();
-        if (slotEndedAfter != null && !slotEndedAfter.isBefore(now)) {
-            return List.of();
-        }
-        Criteria slotEnd = Criteria.where("slotEnd").lt(now);
-        if (slotEndedAfter != null) {
-            slotEnd = Criteria.where("slotEnd").gt(slotEndedAfter).lt(now);
-        }
-        Criteria criteria = new Criteria().andOperator(Criteria.where("status").in(OVERDUE_STATUSES), slotEnd);
         Query query = new Query(criteria)
                 .with(Sort.by(Sort.Order.asc("slotEnd"), Sort.Order.asc("id")))
                 .limit(limit);

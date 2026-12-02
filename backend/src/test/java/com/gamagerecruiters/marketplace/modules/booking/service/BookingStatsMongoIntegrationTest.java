@@ -214,26 +214,6 @@ class BookingStatsMongoIntegrationTest {
     }
 
     @Test
-    @DisplayName("Overdue after a time (WP08): only slots that ended after it, oldest first, old stuck ones skipped")
-    void overdueEndedAfter() {
-        save("c", "p", BookingStatus.CONFIRMED, daysAgo(30), daysAgo(40)); // old, stuck
-        Booking twoDays = save("c", "p", BookingStatus.CONFIRMED, daysAgo(2), daysAgo(5));
-        Booking yesterday = save("c", "p", BookingStatus.IN_PROGRESS, daysAgo(1), daysAgo(5));
-        save("c", "p", BookingStatus.COMPLETED, daysAgo(1), daysAgo(5));
-        save("c", "p", BookingStatus.CONFIRMED, NOW.minus(Duration.ofHours(1)), daysAgo(5)); // still running
-
-        assertThat(stats.findOverdueBookings(1, daysAgo(7))).extracting(BookingSummary::bookingId)
-                .containsExactly(twoDays.getId());
-        assertThat(stats.findOverdueBookings(10, daysAgo(7))).extracting(BookingSummary::bookingId)
-                .containsExactly(twoDays.getId(), yesterday.getId());
-        // exclusive lower bound: a slot that ended exactly at the given time is left out
-        Instant twoDaysEnd = twoDays.getSlotEnd();
-        assertThat(stats.findOverdueBookings(10, twoDaysEnd)).extracting(BookingSummary::bookingId)
-                .containsExactly(yesterday.getId());
-        assertThat(stats.findOverdueBookings(10, (Instant) null)).hasSize(3);
-    }
-
-    @Test
     @DisplayName("Repeat cancellations: counted per canceller inside the window, most first")
     void repeatCancellations() {
         for (int i = 0; i < 3; i++) {

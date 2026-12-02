@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../services/providerBookingApi', () => ({
@@ -68,6 +68,8 @@ function item(id, overrides = {}) {
     totalPrice: 6500,
     currency: 'LKR',
     district: 'Colombo',
+    seriesId: null,
+    responseDeadline: '2026-12-01T14:00:00Z',
     ...overrides,
   }
 }
@@ -90,18 +92,14 @@ afterEach(() => {
 
 describe('Booking Requests (provider)', () => {
   beforeEach(() => {
+    // Series and deadline come with the list rows (no detail call per request).
     api.listProviderBookings.mockResolvedValue(
       page([
-        item('r1'),
-        item('r2', { localDate: '2026-12-09', slotStart: '2026-12-09T04:30:00Z' }),
-        item('r3', { localDate: '2026-12-02', slotStart: '2026-12-02T03:30:00Z', localStart: '09:00' }),
+        item('r1', { responseDeadline: '2026-12-01T05:30:00Z' }),
+        item('r2', { localDate: '2026-12-09', slotStart: '2026-12-09T04:30:00Z', seriesId: 's1' }),
+        item('r3', { localDate: '2026-12-02', slotStart: '2026-12-02T03:30:00Z', localStart: '09:00', seriesId: 's1' }),
       ]),
     )
-    bookingApi.getBooking.mockImplementation(async (id) => ({
-      r1: { seriesId: null, responseDeadline: '2026-12-01T05:30:00Z' },
-      r2: { seriesId: 's1', responseDeadline: '2026-12-01T14:00:00Z' },
-      r3: { seriesId: 's1', responseDeadline: '2026-12-01T14:00:00Z' },
-    })[id])
   })
 
   it('shows single requests and one card per recurring series, soonest deadline first', async () => {
@@ -115,7 +113,11 @@ describe('Booking Requests (provider)', () => {
     expect(within(cards[0]).getByText('Customer r1 · Colombo · BK-r1')).toBeTruthy()
     expect(within(cards[1]).getByText('Recurring request · 2 visits (accept or decline all)')).toBeTruthy()
     expect(within(cards[1]).getByText(/From Wed, 2 Dec · 9:00 AM/)).toBeTruthy()
-    expect(api.listProviderBookings).toHaveBeenCalledWith({ statuses: ['PENDING_PROVIDER'], size: 50 }, expect.anything())
+    expect(api.listProviderBookings).toHaveBeenCalledWith(
+      { statuses: ['PENDING_PROVIDER'], page: 0, size: 50 },
+      expect.anything(),
+    )
+    expect(bookingApi.getBooking).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole('button', { name: /Series/ }))
     expect(within(screen.getByRole('list', { name: 'Booking requests' })).getAllByRole('listitem')).toHaveLength(1)
@@ -166,6 +168,189 @@ describe('Booking Requests (provider)', () => {
 
     await waitFor(() => expect(api.declineBooking).toHaveBeenCalledWith('r1', { reason: 'OTHER', note: 'Van is broken' }))
     expect(await screen.findByText('Request declined. The customer has been told.')).toBeTruthy()
+  })
+})
+
+// ---- PR #86 review (F1–F4) ----------------------------------------------------------------------------------------
+
+/** n pending single requests r0..r(n-1), deadlines 1 h apart starting at 20:00 today, slots on later days. */
+function manyRequests(n) {
+  return Array.from({ length: n }, (_, i) =>
+    item(`r${i}`, {
+      slotStart: new Date(Date.UTC(2026, 11, 3 + (i % 20), 4, 30) + i * 1000).toISOString(),
+      responseDeadline: new Date(Date.UTC(2026, 11, 1, 14, 30) + i * 60_000).toISOString(),
+    }),
+  )
+}
+
+/** The list API, 50 per page, over the given rows (in the order given = the API's order). */
+function pagedApi(rows) {
+  api.listProviderBookings.mockImplementation(async ({ page: p = 0, size = 10 }) => ({
+    content: rows.slice(p * size, (p + 1) * size),
+    page: p,
+    size,
+    totalElements: rows.length,
+    totalPages: Math.ceil(rows.length / size),
+  }))
+}
+
+describe('Booking Requests – all pages (F1)', () => {
+  it('loads more than 50 requests and puts an urgent request from page 2 first', async () => {
+    const rows = manyRequests(120)
+    // The urgent one sits on the last page in the API order (the API sorts by slot, not by deadline).
+    rows[110] = item('urgent', { responseDeadline: '2026-12-01T04:45:00Z', slotStart: '2026-12-30T04:30:00Z' })
+    pagedApi(rows)
+
+    renderRoutes(ROUTES, '/provider/bookings')
+
+    const list = await screen.findByRole('list', { name: 'Booking requests' })
+    const cards = within(list).getAllByRole('listitem')
+    expect(cards).toHaveLength(120)
+    expect(within(cards[0]).getByText('Customer urgent · Colombo · BK-urgent')).toBeTruthy()
+    expect(api.listProviderBookings).toHaveBeenCalledTimes(3)
+    expect(api.listProviderBookings.mock.calls.map(([q]) => q.page)).toEqual([0, 1, 2])
+    // Names are read in chunks of 50 (the endpoint limit).
+    expect(api.getCustomerNames.mock.calls.map(([ids]) => ids.length)).toEqual([50, 50, 20])
+  })
+
+  it('shows a recurring request that spans a page boundary as one card with all its visits', async () => {
+    const rows = manyRequests(60)
+    rows[49] = item('s-a', { seriesId: 'ser', slotStart: '2026-12-10T04:30:00Z', localDate: '2026-12-10' })
+    rows[50] = item('s-b', { seriesId: 'ser', slotStart: '2026-12-03T04:30:00Z', localDate: '2026-12-03', responseDeadline: '2026-12-01T05:00:00Z' })
+    rows[51] = item('s-c', { seriesId: 'ser', slotStart: '2026-12-17T04:30:00Z', localDate: '2026-12-17' })
+    pagedApi(rows)
+    api.acceptSeries.mockResolvedValue({ seriesId: 'ser' })
+
+    renderRoutes(ROUTES, '/provider/bookings')
+
+    const list = await screen.findByRole('list', { name: 'Booking requests' })
+    const cards = within(list).getAllByRole('listitem')
+    expect(cards).toHaveLength(58)
+    // Earliest deadline of the series (from page 2) puts it first; earliest visit is shown.
+    expect(within(cards[0]).getByText('Recurring request · 3 visits (accept or decline all)')).toBeTruthy()
+    expect(within(cards[0]).getByText(/From Thu, 3 Dec/)).toBeTruthy()
+
+    fireEvent.click(within(cards[0]).getByRole('button', { name: 'Accept' }))
+    await waitFor(() => expect(api.acceptSeries).toHaveBeenCalledWith('ser'))
+    expect(api.acceptBooking).not.toHaveBeenCalled()
+  })
+
+  it('shows the error state, not a partial list, when a later page fails', async () => {
+    const rows = manyRequests(60)
+    api.listProviderBookings.mockImplementation(async ({ page: p, size }) => {
+      if (p === 1) throw { response: { status: 503, data: { error: 'SERVICE_UNAVAILABLE', message: 'Try later' } } }
+      return { content: rows.slice(0, size), page: 0, size, totalElements: 60, totalPages: 2 }
+    })
+
+    renderRoutes(ROUTES, '/provider/bookings')
+
+    expect(await screen.findByText('Requests could not be loaded')).toBeTruthy()
+    expect(screen.queryByRole('list', { name: 'Booking requests' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Accept' })).toBeNull()
+  })
+})
+
+describe('Booking Requests – no unsafe single-booking decision (F2)', () => {
+  it('keeps a request without series information visible but undecidable, and Retry restores the series', async () => {
+    const withoutSeries = { ...item('v1', { slotStart: '2026-12-03T04:30:00Z' }) }
+    delete withoutSeries.seriesId
+    api.listProviderBookings
+      .mockResolvedValueOnce(page([withoutSeries]))
+      .mockResolvedValue(
+        page([
+          item('v1', { slotStart: '2026-12-03T04:30:00Z', seriesId: 's9' }),
+          item('v2', { slotStart: '2026-12-10T04:30:00Z', seriesId: 's9' }),
+        ]),
+      )
+    api.acceptSeries.mockResolvedValue({ seriesId: 's9' })
+
+    renderRoutes(ROUTES, '/provider/bookings')
+
+    const list = await screen.findByRole('list', { name: 'Booking requests' })
+    const card = within(list).getByRole('listitem')
+    expect(within(card).getByText('Details unavailable')).toBeTruthy()
+    expect(within(card).queryByRole('button', { name: 'Accept' })).toBeNull()
+    expect(within(card).queryByRole('button', { name: 'Decline' })).toBeNull()
+
+    fireEvent.click(within(card).getByRole('button', { name: 'Retry' }))
+
+    expect(await screen.findByText('Recurring request · 2 visits (accept or decline all)')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Accept' }))
+    await waitFor(() => expect(api.acceptSeries).toHaveBeenCalledWith('s9'))
+    expect(api.acceptBooking).not.toHaveBeenCalled()
+    expect(bookingApi.getBooking).not.toHaveBeenCalled()
+  })
+})
+
+describe('Response deadline countdown (F4)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.setSystemTime(NOW)
+  })
+
+  it('Requests: counts down and disables Accept/Decline when the deadline passes', async () => {
+    api.listProviderBookings.mockResolvedValue(page([item('d1', { responseDeadline: '2026-12-01T04:31:00Z' })]))
+
+    renderRoutes(ROUTES, '/provider/bookings')
+
+    const card = within(await screen.findByRole('list', { name: 'Booking requests' })).getByRole('listitem')
+    expect(within(card).getByText('Respond in 1m')).toBeTruthy()
+    expect(within(card).getByRole('button', { name: 'Accept' })).toBeTruthy()
+
+    act(() => {
+      vi.advanceTimersByTime(60_000)
+    })
+
+    expect(within(card).getByText('Response time has passed')).toBeTruthy()
+    expect(within(card).queryByRole('button', { name: 'Accept' })).toBeNull()
+    expect(within(card).queryByRole('button', { name: 'Decline' })).toBeNull()
+
+    fireEvent.click(within(card).getByRole('button', { name: 'Refresh' }))
+    await waitFor(() => expect(api.listProviderBookings).toHaveBeenCalledTimes(2))
+  })
+
+  it('Request details: hides the decision when the deadline passes and offers a refresh', async () => {
+    bookingApi.getBooking.mockResolvedValue({
+      ...item('d2'),
+      viewerRole: 'PROVIDER',
+      durationMinutes: 180,
+      addressVisible: false,
+      address: { district: 'Colombo' },
+      price: { totalPrice: 6500, currency: 'LKR' },
+      responseDeadline: '2026-12-01T04:32:00Z',
+      timeline: [],
+    })
+
+    renderRoutes(ROUTES, '/provider/bookings/d2')
+
+    expect(await screen.findByRole('button', { name: 'Accept request' })).toBeTruthy()
+    expect(screen.getByText(/2m left/)).toBeTruthy()
+
+    act(() => {
+      vi.advanceTimersByTime(60_000)
+    })
+    expect(screen.getByText(/1m left/)).toBeTruthy()
+
+    act(() => {
+      vi.advanceTimersByTime(60_000)
+    })
+    expect(screen.getByText('Response time has passed')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Accept request' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Decline' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    await waitFor(() => expect(bookingApi.getBooking).toHaveBeenCalledTimes(2))
+  })
+
+  it('stops the clock when the page is left (no timer after unmount)', async () => {
+    api.listProviderBookings.mockResolvedValue(page([item('d3')]))
+    renderRoutes(ROUTES, '/provider/bookings')
+    await screen.findByRole('list', { name: 'Booking requests' })
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
+
+    cleanup()
+
+    expect(vi.getTimerCount()).toBe(0)
   })
 })
 
@@ -367,6 +552,43 @@ describe('Availability (provider)', () => {
       }),
     )
     expect(await screen.findByText('Thu, 10 Dec is blocked. 1 pending request was declined.')).toBeTruthy()
+  })
+
+  it('clears decisions after a failed block; a reschedule no longer allowed cannot be resent (F3)', async () => {
+    api.getBlockedDates.mockResolvedValue([])
+    const booking = { bookingId: 'b1', ref: 'BK-1', status: 'CONFIRMED', serviceTitle: 'Sofa Cleaning', localStart: '09:00', localEnd: '11:00' }
+    api.getBlockDateImpact
+      .mockResolvedValueOnce({ confirmedBookings: [{ ...booking, canRequestNewTime: true }], pendingRequests: [], awaitingPayment: [] })
+      .mockResolvedValue({ confirmedBookings: [{ ...booking, canRequestNewTime: false }], pendingRequests: [], awaitingPayment: [] })
+    api.getRescheduleSlots.mockResolvedValue({ slots: [{ start: '2026-12-11T03:30:00Z', localStart: '09:00' }] })
+    api.blockDate.mockRejectedValue({ response: { status: 409, data: { error: 'DECISION_REQUIRED' } } })
+
+    renderRoutes(ROUTES, '/provider/availability?tab=blocked')
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Thu, 10 Dec 2026' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Request new time' }))
+    fireEvent.change(screen.getByLabelText('New date'), { target: { value: '2026-12-11' } })
+    await waitFor(() => expect(screen.getByLabelText('New time').disabled).toBe(false))
+    fireEvent.change(screen.getByLabelText('New time'), { target: { value: '2026-12-11T03:30:00Z' } })
+    const block = screen.getByRole('button', { name: 'Block Thu, 10 Dec' })
+    expect(block.disabled).toBe(false)
+
+    fireEvent.click(block)
+
+    // A conflict: the date is checked again and the reschedule is no longer allowed.
+    expect(await screen.findByText('Something changed on this date. Choose again for each booking.')).toBeTruthy()
+    expect(await screen.findByText('Choose again')).toBeTruthy()
+    expect(api.getBlockDateImpact).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('button', { name: 'Request new time' }).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: 'Request new time' }).getAttribute('aria-pressed')).toBe('false')
+    expect(screen.queryByLabelText('New time')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Block Thu, 10 Dec' }).disabled).toBe(true)
+
+    // The provider must choose again; only the new choice is sent.
+    fireEvent.click(screen.getByRole('button', { name: 'Keep' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Block Thu, 10 Dec' }))
+    await waitFor(() => expect(api.blockDate).toHaveBeenCalledTimes(2))
+    expect(api.blockDate.mock.calls[1][0].decisions).toEqual([{ bookingId: 'b1', action: 'KEEP', newSlotStart: null }])
   })
 
   it('cannot block while a payment is in progress, and can unblock a date', async () => {
