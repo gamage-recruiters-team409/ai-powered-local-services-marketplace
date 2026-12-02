@@ -53,8 +53,15 @@ class NotificationIndexInitializerTest {
         return result;
     }
 
+    private static Document deliveryKeyIndex() {
+        return new Document("key", new Document("deliveryKey", 1))
+                .append("name", NotificationIndexInitializer.DELIVERY_KEY_INDEX)
+                .append("unique", true)
+                .append("partialFilterExpression", NotificationIndexInitializer.DELIVERY_KEY_FILTER);
+    }
+
     @Test
-    void createsBothIndexesOnFreshDatabase() {
+    void createsAllIndexesOnFreshDatabase() {
         Document history = new Document("key", new Document("userId", 1)
                 .append("createdAt", -1)
                 .append("_id", -1))
@@ -67,6 +74,8 @@ class NotificationIndexInitializerTest {
         ListIndexesIterable<Document> historyOnlyAfterCreate = indexes(history);
         ListIndexesIterable<Document> historyOnlyBeforeUnreadCreate = indexes(history);
         ListIndexesIterable<Document> bothIndexesAfterCreate = indexes(history, unread);
+        ListIndexesIterable<Document> bothIndexesBeforeDeliveryCreate = indexes(history, unread);
+        ListIndexesIterable<Document> allIndexesAfterCreate = indexes(history, unread, deliveryKeyIndex());
 
         when(mongoTemplate.collectionExists(NotificationIndexInitializer.COLLECTION))
                 .thenReturn(false, true);
@@ -76,11 +85,14 @@ class NotificationIndexInitializerTest {
                 emptyIndexes,
                 historyOnlyAfterCreate,
                 historyOnlyBeforeUnreadCreate,
-                bothIndexesAfterCreate);
+                bothIndexesAfterCreate,
+                bothIndexesBeforeDeliveryCreate,
+                allIndexesAfterCreate);
 
         assertThatCode(initializer::initializeIndexes).doesNotThrowAnyException();
 
-        verify(notifications, times(2)).createIndex(any(Bson.class), any(IndexOptions.class));
+        // history, unread and the unique partial deliveryKey index
+        verify(notifications, times(3)).createIndex(any(Bson.class), any(IndexOptions.class));
     }
 
     @Test
@@ -93,7 +105,7 @@ class NotificationIndexInitializerTest {
                 .append("readAt", 1))
                 .append("name", NotificationIndexInitializer.UNREAD_INDEX);
 
-        ListIndexesIterable<Document> bothIndexes = indexes(history, unread);
+        ListIndexesIterable<Document> bothIndexes = indexes(history, unread, deliveryKeyIndex());
 
         when(mongoTemplate.collectionExists(anyString())).thenReturn(true);
         when(mongoTemplate.getCollection(anyString())).thenReturn(notifications);
@@ -121,5 +133,23 @@ class NotificationIndexInitializerTest {
                 .isInstanceOf(IllegalStateException.class);
 
         verify(notifications, never()).dropIndex(anyString());
+    }
+
+    @Test
+    void nonUniqueDeliveryKeyIndexThrowsInsteadOfDroppingIt() {
+        Document notUnique = new Document("key", new Document("deliveryKey", 1))
+                .append("name", NotificationIndexInitializer.DELIVERY_KEY_INDEX);
+
+        ListIndexesIterable<Document> notUniqueOnly = indexes(notUnique);
+
+        when(mongoTemplate.collectionExists(anyString())).thenReturn(true);
+        when(mongoTemplate.getCollection(anyString())).thenReturn(notifications);
+        when(notifications.listIndexes()).thenReturn(notUniqueOnly);
+
+        assertThatThrownBy(initializer::ensureDeliveryKeyIndex)
+                .isInstanceOf(IllegalStateException.class);
+
+        verify(notifications, never()).dropIndex(anyString());
+        verify(notifications, never()).createIndex(any(Bson.class), any(IndexOptions.class));
     }
 }

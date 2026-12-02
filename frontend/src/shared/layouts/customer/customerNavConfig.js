@@ -15,15 +15,18 @@
  *     tone: 'danger',                // optional, footer items only (e.g. Deactivate Account)
  *   }
  *
- * Agreed items still to be added by their owners:
- *   MY ACTIVITY: Messages (/customer/messages) and Notifications (/customer/notifications) – WP06,
+ * Agreed navigation items and ownership:
+ *   MY ACTIVITY: Messages (/customer/messages) and Notifications (/customer/notifications) – WP06 now added;
  *                Payments (/customer/account/payments) – WP01, My Reviews (/customer/reviews) – WP08,
  *                My Disputes (/customer/disputes) – WP09
  *   MY ACCOUNT:  Profile & Addresses (/customer/account/profile), Favorites (/customer/account/favorites),
  *                Settings (/customer/account/settings) – WP01
  *   FOOTER:      Deactivate Account (/customer/account/deactivate, tone 'danger') – WP01
- *   BOTTOM NAV:  Messages (/customer/messages) – WP06
+ *   BOTTOM NAV:  Messages (/customer/messages) – WP06 now added
  */
+
+import { MessagesUnreadBadge } from '../../../features/messaging-notifications/components/MessagesUnreadBadge'
+import { NotificationsUnreadBadge } from '../../../features/messaging-notifications/components/NotificationsUnreadBadge'
 
 export const CUSTOMER_ACCOUNT_PATH = '/customer/account'
 
@@ -46,6 +49,20 @@ export const CUSTOMER_NAV_SECTIONS = Object.freeze([
         label: 'My Bookings',
         to: '/customer/bookings',
         icon: 'bookings',
+      },
+      {
+        id: 'messages',
+        label: 'Messages',
+        to: '/customer/messages',
+        icon: 'messages',
+        badge: MessagesUnreadBadge,
+      },
+      {
+        id: 'notifications',
+        label: 'Notifications',
+        to: '/customer/notifications',
+        icon: 'notifications',
+        badge: NotificationsUnreadBadge,
       },
       {
         id: 'payments',
@@ -135,5 +152,6 @@ export const CUSTOMER_BOTTOM_NAV_ITEMS = Object.freeze([
   { id: 'home', label: 'Home', to: '/', icon: 'home', end: true },
   { id: 'search', label: 'Search', to: '/search', icon: 'search' },
   { id: 'bookings', label: 'Bookings', to: '/customer/bookings', icon: 'bookings' },
+  { id: 'messages', label: 'Messages', to: '/customer/messages', icon: 'messages', badge: MessagesUnreadBadge },
   { id: 'account', label: 'Account', to: CUSTOMER_ACCOUNT_PATH, icon: 'profile' },
 ])

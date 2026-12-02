@@ -136,6 +136,91 @@ export function HBars({ rows, summary }) {
   )
 }
 
+/**
+ * Vertical bar chart for a single distribution, with a per-bar tone, the count labelled
+ * above each bar and the percentage shown inside tall bars. Built from HTML/CSS (no chart
+ * library). Includes a hover/focus tooltip and a screen-reader table.
+ *
+ * @param {{ label: string, value: number, pct?: number, tone?: 'primary'|'danger', unit?: string }[]} rows
+ */
+export function VBars({ rows, summary, caption, height = 190 }) {
+  const tableId = useId()
+  const [active, setActive] = useState(null)
+  const max = Math.max(1, ...rows.map((r) => r.value ?? 0))
+
+  return (
+    <figure className={`${styles.chart} ${styles.vbarsChart}`} aria-label={summary} role="group">
+      <div className={styles.chartPlot} style={{ height }}>
+        {[0.25, 0.5, 0.75, 1].map((line) => (
+          <span key={line} className={styles.gridLine} style={{ bottom: `${line * 100}%` }} aria-hidden="true" />
+        ))}
+        {rows.map((r, index) => {
+          const value = r.value ?? 0
+          const unit = r.unit ?? (value === 1 ? 'case' : 'cases')
+          const heightPct = (value / max) * 100
+          const toneClass = r.tone === 'danger' ? styles.bar_danger : ''
+          const showPct = r.pct != null && heightPct >= 32
+          const spoken = `${r.label}: ${formatNumber(value)} ${unit}${r.pct != null ? `, ${r.pct}%` : ''}`
+          return (
+            <button
+              key={r.label + index}
+              type="button"
+              aria-label={spoken}
+              className={styles.barGroup}
+              onMouseEnter={() => setActive(index)}
+              onMouseLeave={() => setActive(null)}
+              onFocus={() => setActive(index)}
+              onBlur={() => setActive(null)}
+            >
+              <span className={`${styles.bar} ${toneClass}`} style={{ height: `${heightPct}%` }} aria-hidden="true">
+                <span className={styles.barValue}>
+                  {formatNumber(value)} {unit}
+                </span>
+                {showPct && <span className={styles.vbarPct}>{r.pct}%</span>}
+              </span>
+              {active === index && (
+                <span className={styles.tooltip} aria-hidden="true">
+                  <strong>{r.label}</strong>
+                  <span>
+                    {formatNumber(value)} {unit}
+                    {r.pct != null ? ` · ${r.pct}%` : ''}
+                  </span>
+                </span>
+              )}
+            </button>
+          )
+        })}
+      </div>
+      <div className={styles.chartAxis} aria-hidden="true">
+        {rows.map((r, index) => (
+          <span key={r.label + index} className={r.tone === 'danger' ? styles.axisDanger : ''}>
+            {r.label}
+          </span>
+        ))}
+      </div>
+      <table id={tableId} className="fb-sr-only">
+        {caption && <caption>{caption}</caption>}
+        <thead>
+          <tr>
+            <th scope="col">Category</th>
+            <th scope="col">Count</th>
+            <th scope="col">Percentage</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r, index) => (
+            <tr key={r.label + index}>
+              <th scope="row">{r.label}</th>
+              <td>{r.value ?? 0}</td>
+              <td>{r.pct != null ? `${r.pct}%` : '—'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </figure>
+  )
+}
+
 export function Legend({ items }) {
   return (
     <ul className={styles.legend} aria-hidden="true">

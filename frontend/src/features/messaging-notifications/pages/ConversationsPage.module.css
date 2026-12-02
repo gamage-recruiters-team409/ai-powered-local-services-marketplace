@@ -1,0 +1,5 @@
+.loadingCard { min-height: 200px; display: flex; align-items: center; justify-content: center; }
+.list { margin: 0; padding: 0; list-style: none; }
+.row { display: flex; justify-content: space-between; gap: 16px; padding: 18px 0; border-bottom: 1px solid var(--cus-color-border); color: var(--cus-color-heading); text-decoration: none; }
+.row:hover, .row:focus-visible { color: var(--cus-color-primary); }
+.row time { flex-shrink: 0; color: var(--cus-color-muted); font-size: 13px; }

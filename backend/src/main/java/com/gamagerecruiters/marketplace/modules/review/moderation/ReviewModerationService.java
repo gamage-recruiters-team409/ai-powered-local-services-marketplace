@@ -3,6 +3,7 @@ package com.gamagerecruiters.marketplace.modules.review.moderation;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -24,21 +25,25 @@ import com.gamagerecruiters.marketplace.common.exception.ResourceNotFoundExcepti
 import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
 import com.gamagerecruiters.marketplace.modules.review.domain.ModerationAction;
 import com.gamagerecruiters.marketplace.modules.review.domain.ModerationEntry;
+import com.gamagerecruiters.marketplace.modules.review.domain.ProviderReply;
 import com.gamagerecruiters.marketplace.modules.review.domain.RemovalReason;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReportStatus;
 import com.gamagerecruiters.marketplace.modules.review.domain.Review;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReviewReport;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReviewStatus;
 import com.gamagerecruiters.marketplace.modules.review.dto.ModerationPageResponse;
+import com.gamagerecruiters.marketplace.modules.review.dto.ModerationReplyResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ModerationReviewDetailResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ModerationReviewResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.PublishReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.RemoveReviewRequest;
+import com.gamagerecruiters.marketplace.modules.review.dto.RestoreReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReportReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewReportResponse;
 import com.gamagerecruiters.marketplace.modules.review.mapper.ReviewMapper;
 import com.gamagerecruiters.marketplace.modules.review.repository.ReviewRepository;
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewAtomicUpdates;
+import com.gamagerecruiters.marketplace.modules.review.service.ReviewNotifier;
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewPeople;
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewRatingStatsService;
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewTransactions;
@@ -58,10 +63,14 @@ import com.gamagerecruiters.marketplace.modules.review.service.ReviewTransaction
  *       the status does not change, e.g. dismissing reports), is recorded in the
  *       review's moderation history (BR-014), closes the open reports in the same transaction, and recalculates
  *       the stored ratings (FR-REV-004). Providers can never delete reviews (BR-012).</li>
+ *   <li>Restore: a moderator can put a removed review back (REMOVED -> PUBLISHED), with the same revision rule.</li>
+ *   <li>Provider replies: a moderator can hide a provider's reply and show it again (same revision rule). The
+ *       review, its status and the ratings do not change; the decision is recorded in the review's history.</li>
+ *   <li>Other modules (WP09 Admin Console) use the same rules through {@link ReviewModerationFacade}.</li>
  * </ul>
  */
 @Service
-public class ReviewModerationService {
+public class ReviewModerationService implements ReviewModerationFacade {
 
     static final int DEFAULT_PAGE_SIZE = 20;
     static final int MAX_PAGE_SIZE = 50;
@@ -74,24 +83,29 @@ public class ReviewModerationService {
     private final ReviewTransactions transactions;
     private final ReviewRatingStatsService ratingStats;
     private final ReviewPeople people;
+    private final ReviewNotifier notifier;
     private final Clock clock;
 
     @Autowired
     public ReviewModerationService(ReviewRepository reviewRepository, MongoTemplate mongoTemplate,
                                    ReviewAtomicUpdates reviewUpdates, ReviewTransactions transactions,
-                                   ReviewRatingStatsService ratingStats, ReviewPeople people) {
-        this(reviewRepository, mongoTemplate, reviewUpdates, transactions, ratingStats, people, Clock.systemUTC());
+                                   ReviewRatingStatsService ratingStats, ReviewPeople people,
+                                   ReviewNotifier notifier) {
+        this(reviewRepository, mongoTemplate, reviewUpdates, transactions, ratingStats, people, notifier,
+                Clock.systemUTC());
     }
 
     ReviewModerationService(ReviewRepository reviewRepository, MongoTemplate mongoTemplate,
                             ReviewAtomicUpdates reviewUpdates, ReviewTransactions transactions,
-                            ReviewRatingStatsService ratingStats, ReviewPeople people, Clock clock) {
+                            ReviewRatingStatsService ratingStats, ReviewPeople people, ReviewNotifier notifier,
+                            Clock clock) {
         this.reviewRepository = reviewRepository;
         this.mongoTemplate = mongoTemplate;
         this.reviewUpdates = reviewUpdates;
         this.transactions = transactions;
         this.ratingStats = ratingStats;
         this.people = people;
+        this.notifier = notifier;
         this.clock = clock;
     }
 
@@ -190,6 +204,10 @@ public class ReviewModerationService {
 
         Review decided = decide(review, revision, requireReports, ReviewStatus.PUBLISHED, null, entry, action,
                 moderatorId, now);
+        if (action == ModerationAction.PUBLISHED) {
+            // A held review became visible; keeping a reported review changes nothing for author or provider
+            notifier.published(decided);
+        }
         return toModerationResponses(List.of(decided)).get(0);
     }
 
@@ -209,7 +227,134 @@ public class ReviewModerationService {
 
         Review decided = decide(review, revision, false, ReviewStatus.REMOVED, request.reasonCode(), entry,
                 ModerationAction.REMOVED, moderatorId, now);
+        notifier.removed(decided);
         return toModerationResponses(List.of(decided)).get(0);
+    }
+
+    /** Restores a removed review (REMOVED -> PUBLISHED); the removal reason is cleared. */
+    public ModerationReviewResponse restore(String moderatorId, String reviewId, RestoreReviewRequest request) {
+        long revision = requireRevision(request == null ? null : request.revision());
+        Review review = findReview(reviewId);
+        if (review.getStatus() != ReviewStatus.REMOVED) {
+            throw new ResourceConflictException("REVIEW_NOT_REMOVED", "Only a removed review can be restored");
+        }
+
+        Instant now = clock.instant();
+        ModerationEntry entry = ModerationEntry.of(ModerationAction.RESTORED, ReviewStatus.REMOVED,
+                ReviewStatus.PUBLISHED, moderatorId, now);
+        entry.setNote(trimToNull(request.note()));
+
+        Review decided = decide(review, revision, false, ReviewStatus.PUBLISHED, null, entry,
+                ModerationAction.RESTORED, moderatorId, now);
+        notifier.restored(decided);
+        return toModerationResponses(List.of(decided)).get(0);
+    }
+
+    // ------------------------------------------------------------------ ReviewModerationFacade (WP09)
+
+    @Override
+    public ModerationReviewDetailResponse getReviewForModeration(String reviewId) {
+        return getDetail(reviewId);
+    }
+
+    @Override
+    public ModerationReviewResponse hideReview(String moderatorId, String reviewId, RemovalReason reasonCode,
+                                               String note, Long revision) {
+        // Same validation as the REST request (RemoveReviewRequest), because a Java call skips Bean Validation
+        if (reasonCode == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Please choose a reason");
+        }
+        return remove(moderatorId, reviewId, new RemoveReviewRequest(reasonCode, requireNoteLength(note), revision));
+    }
+
+    @Override
+    public ModerationReviewResponse restoreReview(String moderatorId, String reviewId, String note, Long revision) {
+        return restore(moderatorId, reviewId, new RestoreReviewRequest(requireNoteLength(note), revision));
+    }
+
+    @Override
+    public ModerationReplyResponse getReplyForModeration(String reviewId) {
+        Review review = findReview(reviewId);
+        requireReply(review);
+        return toReplyModerationResponse(review);
+    }
+
+    @Override
+    public ModerationReplyResponse hideReply(String moderatorId, String reviewId, RemovalReason reasonCode,
+                                             String note, Long revision) {
+        if (reasonCode == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Please choose a reason");
+        }
+        return decideReply(moderatorId, reviewId, true, reasonCode, requireNoteLength(note), revision);
+    }
+
+    @Override
+    public ModerationReplyResponse restoreReply(String moderatorId, String reviewId, String note, Long revision) {
+        return decideReply(moderatorId, reviewId, false, null, requireNoteLength(note), revision);
+    }
+
+    private ModerationReplyResponse decideReply(String moderatorId, String reviewId, boolean hide,
+                                                RemovalReason reasonCode, String note, Long revision) {
+        long expectedRevision = requireRevision(revision);
+        Review review = findReview(reviewId);
+        ProviderReply reply = requireReply(review);
+        if (hide && reply.isHidden()) {
+            throw new ResourceConflictException("REPLY_ALREADY_HIDDEN", "This reply has already been hidden");
+        }
+        if (!hide && !reply.isHidden()) {
+            throw new ResourceConflictException("REPLY_NOT_HIDDEN", "Only a hidden reply can be restored");
+        }
+        if (review.getModerationRevision() != expectedRevision) {
+            throw staleRevision();
+        }
+
+        Instant now = clock.instant();
+        ModerationAction action = hide ? ModerationAction.REPLY_HIDDEN : ModerationAction.REPLY_RESTORED;
+        // The review's status does not change: from and to are the current status
+        ModerationEntry entry = ModerationEntry.of(action, review.getStatus(), review.getStatus(), moderatorId, now);
+        entry.setReasonCode(reasonCode);
+        entry.setNote(trimToNull(note));
+
+        Review decided = reviewUpdates.applyReplyModeration(reviewId, expectedRevision, hide, reasonCode, moderatorId,
+                        entry, now)
+                .orElseThrow(ReviewModerationService::staleRevision);
+        log.info("event=REVIEW_REPLY_MODERATED reviewId={} action={} moderatorId={}", reviewId, action, moderatorId);
+        return toReplyModerationResponse(decided);
+    }
+
+    private static ProviderReply requireReply(Review review) {
+        ProviderReply reply = review.getProviderReply();
+        if (reply == null) {
+            throw new ResourceNotFoundException("REPLY_NOT_FOUND", "This review has no provider reply");
+        }
+        return reply;
+    }
+
+    private ModerationReplyResponse toReplyModerationResponse(Review review) {
+        Map<String, String> names = people.namesOf(Arrays.asList(review.getProviderId(), review.getCustomerId()));
+        ProviderReply reply = review.getProviderReply();
+        return new ModerationReplyResponse(
+                review.getId(),
+                review.getProviderId(),
+                names.get(review.getProviderId()),
+                review.getCustomerId(),
+                names.get(review.getCustomerId()),
+                review.getStatus(),
+                review.getComment(),
+                reply.getText(),
+                reply.getRepliedAt(),
+                reply.isHidden(),
+                reply.getHiddenAt(),
+                reply.getHiddenBy(),
+                reply.getHiddenReason(),
+                review.getModerationRevision());
+    }
+
+    private static String requireNoteLength(String note) {
+        if (note != null && note.length() > 500) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "The note must not exceed 500 characters");
+        }
+        return note;
     }
 
     private Review decide(Review review, long revision, boolean requireReports, ReviewStatus newStatus,
@@ -237,7 +382,8 @@ public class ReviewModerationService {
 
     // ------------------------------------------------------------------ helpers
 
-    static Criteria queueCriteria(ModerationQueueFilter filter) {
+    /** Reviews in the moderation queue for the filter; also used for the Admin Console "Reported Content" count. */
+    public static Criteria queueCriteria(ModerationQueueFilter filter) {
         Criteria flagged = Criteria.where("status").is(ReviewStatus.AWAITING_MODERATION.name());
         Criteria reported = Criteria.where("status").is(ReviewStatus.PUBLISHED.name()).and("openReportCount").gt(0);
         return switch (filter) {
