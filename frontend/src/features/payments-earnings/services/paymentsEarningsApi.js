@@ -66,6 +66,142 @@ export async function getProviderPayoutHistory(page = 0, size = 10) {
 }
 
 /**
+ * Retrieves filtered payout history and matching financial summaries
+ * for the authenticated provider.
+ *
+ * Pagination is zero-based. Date boundaries are inclusive from
+ * and exclusive to. Search matches the payout reference.
+ */
+export async function getFilteredProviderPayoutHistory(
+  page = 0,
+  size = 10,
+  filters = {},
+) {
+  const params = { page, size };
+
+  const search = filters.search?.trim();
+
+  if (search) {
+    params.search = search;
+  }
+
+  if (filters.status) {
+    params.status = filters.status;
+  }
+
+  if (filters.from) {
+    params.from = filters.from;
+  }
+
+  if (filters.to) {
+    params.to = filters.to;
+  }
+
+  const { data } = await apiClient.get(
+    `${PROVIDER_PAYOUTS_PATH}/history`,
+    { params },
+  );
+
+  return data;
+}
+
+/**
+ * Retrieves a verified statement for a provider-owned payout.
+ * Financial values and download eligibility are backend-authoritative.
+ */
+export async function getProviderPayoutStatement(payoutId) {
+  if (typeof payoutId !== 'string' || !payoutId.trim()) {
+    throw new Error('payoutId is required');
+  }
+
+  const { data } = await apiClient.get(
+    `${PROVIDER_PAYOUTS_PATH}/${encodeURIComponent(payoutId)}/statement`,
+  );
+
+  return data;
+}
+
+/**
+ * Downloads the backend-generated PDF for a confirmed paid payout.
+ *
+ * Structured JSON errors may arrive as blobs because the request
+ * explicitly accepts PDF content.
+ *
+ * @returns {Promise<Blob>} Verified PDF response.
+ */
+export async function downloadProviderPayoutStatement(payoutId) {
+  if (typeof payoutId !== 'string' || !payoutId.trim()) {
+    throw new Error('payoutId is required');
+  }
+
+  let response;
+
+  try {
+    response = await apiClient.get(
+      `${PROVIDER_PAYOUTS_PATH}/${encodeURIComponent(payoutId)}/statement/download`,
+      {
+        headers: {
+          Accept: 'application/pdf',
+        },
+        responseType: 'blob',
+      },
+    );
+  } catch (error) {
+    const rawResponse =
+      error?.originalError?.response ?? error?.response;
+
+    const data = rawResponse?.data;
+
+    const status =
+      error?.status ?? rawResponse?.status ?? null;
+
+    let code = error?.code || 'HTTP_ERROR';
+
+    if (data && typeof data.text === 'function') {
+      try {
+        const json = JSON.parse(await data.text());
+
+        if (json && typeof json === 'object') {
+          code = json.code || json.error || code;
+        }
+      } catch {
+        // Preserve fallback error information for non-JSON responses.
+      }
+    } else if (data && typeof data === 'object') {
+      code = data.code || data.error || code;
+    }
+
+    const normalized = new Error(
+      'Failed to download payout statement',
+    );
+
+    normalized.status = status;
+    normalized.code = code;
+
+    throw normalized;
+  }
+
+  const pdf = response.data;
+
+  if (
+    !(pdf instanceof Blob) ||
+    pdf.size === 0 ||
+    pdf.type.toLowerCase().split(';')[0].trim() !== 'application/pdf'
+  ) {
+    const error = new Error(
+      'Invalid payout statement PDF response',
+    );
+
+    error.code = 'INVALID_PAYOUT_STATEMENT_PDF';
+
+    throw error;
+  }
+
+  return pdf;
+}
+
+
+/**
  * Retrieves a payout owned by the authenticated provider.
  * Ownership is enforced by the backend.
  */

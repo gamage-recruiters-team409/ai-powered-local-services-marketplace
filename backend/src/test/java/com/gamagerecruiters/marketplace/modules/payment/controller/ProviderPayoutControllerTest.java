@@ -29,6 +29,8 @@ import com.gamagerecruiters.marketplace.modules.payment.dto.CreatePayoutRequest;
 import com.gamagerecruiters.marketplace.modules.payment.domain.Payout;
 import com.gamagerecruiters.marketplace.modules.payment.service.PayoutService;
 import com.gamagerecruiters.marketplace.modules.payment.service.ProviderPayoutHistoryService;
+import com.gamagerecruiters.marketplace.modules.payment.service.ProviderPayoutStatementService;
+import com.gamagerecruiters.marketplace.modules.payment.service.ProviderPayoutStatementPdfService;
 import com.gamagerecruiters.marketplace.modules.payment.dto.ProviderPayoutHistoryResponse;
 import com.gamagerecruiters.marketplace.modules.payment.domain.PayoutStatus;
 
@@ -38,6 +40,8 @@ class ProviderPayoutControllerTest {
 
     private PayoutService payoutService;
     private ProviderPayoutHistoryService payoutHistoryService;
+    private ProviderPayoutStatementService payoutStatementService;
+    private ProviderPayoutStatementPdfService payoutStatementPdfService;
     private ProviderPayoutController controller;
 
     @BeforeEach
@@ -45,10 +49,14 @@ class ProviderPayoutControllerTest {
         SecurityContextHolder.clearContext();
         payoutService = mock(PayoutService.class);
         payoutHistoryService = mock(ProviderPayoutHistoryService.class);
+        payoutStatementService = mock(ProviderPayoutStatementService.class);
+        payoutStatementPdfService = mock(ProviderPayoutStatementPdfService.class);
         controller = new ProviderPayoutController(
                 payoutService,
                 new PayoutProperties(new BigDecimal("5000.00")),
-                payoutHistoryService);
+                payoutHistoryService,
+                payoutStatementService,
+                payoutStatementPdfService);
     }
 
     @AfterEach
@@ -121,7 +129,9 @@ class ProviderPayoutControllerTest {
         var customController = new ProviderPayoutController(
                 payoutService,
                 new PayoutProperties(new BigDecimal("7500.50")),
-                payoutHistoryService);
+                payoutHistoryService,
+                payoutStatementService,
+                payoutStatementPdfService);
 
         var response = customController.getPayoutPolicy();
 

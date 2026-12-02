@@ -4,6 +4,9 @@ import java.time.Instant;
 
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.CacheControl;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -14,6 +17,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
 import com.gamagerecruiters.marketplace.common.util.ApiPaths;
@@ -27,8 +32,11 @@ import com.gamagerecruiters.marketplace.modules.payment.dto.PayoutPolicyResponse
 import com.gamagerecruiters.marketplace.modules.payment.dto.PayoutResponse;
 import com.gamagerecruiters.marketplace.modules.payment.dto.ProviderPayoutHistoryResponse;
 import com.gamagerecruiters.marketplace.modules.payment.dto.ProviderPayoutResponse;
+import com.gamagerecruiters.marketplace.modules.payment.dto.ProviderPayoutStatementResponse;
 import com.gamagerecruiters.marketplace.modules.payment.service.PayoutService;
 import com.gamagerecruiters.marketplace.modules.payment.service.ProviderPayoutHistoryService;
+import com.gamagerecruiters.marketplace.modules.payment.service.ProviderPayoutStatementService;
+import com.gamagerecruiters.marketplace.modules.payment.service.ProviderPayoutStatementPdfService;
 
 import jakarta.validation.Valid;
 
@@ -40,14 +48,20 @@ public class ProviderPayoutController {
     private final PayoutService payoutService;
     private final PayoutProperties payoutProperties;
     private final ProviderPayoutHistoryService payoutHistoryService;
+    private final ProviderPayoutStatementService payoutStatementService;
+    private final ProviderPayoutStatementPdfService payoutStatementPdfService;
 
     public ProviderPayoutController(
             PayoutService payoutService,
             PayoutProperties payoutProperties,
-            ProviderPayoutHistoryService payoutHistoryService) {
+            ProviderPayoutHistoryService payoutHistoryService,
+            ProviderPayoutStatementService payoutStatementService,
+            ProviderPayoutStatementPdfService payoutStatementPdfService) {
         this.payoutService = payoutService;
         this.payoutProperties = payoutProperties;
         this.payoutHistoryService = payoutHistoryService;
+        this.payoutStatementService = payoutStatementService;
+        this.payoutStatementPdfService = payoutStatementPdfService;
     }
 
     /**
@@ -128,6 +142,66 @@ public class ProviderPayoutController {
         var payout = payoutService.getMyPayout(
                 requireAuthenticatedUserId(), payoutId);
         return ResponseEntity.ok(PayoutResponse.from(payout).toProviderView());
+    }
+
+    /**
+     * Returns a verified statement belonging to the authenticated provider.
+     */
+    @GetMapping("/{payoutId}/statement")
+    public ResponseEntity<ProviderPayoutStatementResponse> getPayoutStatement(
+            @PathVariable String payoutId) {
+
+        var statement = payoutStatementService.getStatement(
+                requireAuthenticatedUserId(), payoutId);
+
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .body(statement);
+    }
+
+    /**
+     * Downloads a verified PDF statement for a confirmed paid payout.
+     */
+    @GetMapping(
+            value = "/{payoutId}/statement/download",
+            produces = MediaType.APPLICATION_PDF_VALUE)
+    public ResponseEntity<byte[]> downloadPayoutStatement(
+            @PathVariable String payoutId) {
+
+        byte[] pdf;
+
+        try {
+            pdf = payoutStatementPdfService.generate(
+                    requireAuthenticatedUserId(), payoutId);
+
+        } catch (ApiException exception) {
+
+            // Preserve structured JSON errors for PDF-only requests.
+            var attributes =
+                    RequestContextHolder.getRequestAttributes();
+
+            if (attributes instanceof ServletRequestAttributes servletAttributes
+                    && servletAttributes.getResponse() != null) {
+
+                servletAttributes.getResponse()
+                        .setContentType(MediaType.APPLICATION_JSON_VALUE);
+            }
+
+            throw exception;
+        }
+
+        return ResponseEntity.ok()
+                .contentType(MediaType.APPLICATION_PDF)
+                .contentLength(pdf.length)
+                .cacheControl(CacheControl.noStore())
+                .header(
+                        HttpHeaders.CONTENT_DISPOSITION,
+                        ContentDisposition.attachment()
+                                .filename("payout-statement.pdf")
+                                .build()
+                                .toString())
+                .header("X-Content-Type-Options", "nosniff")
+                .body(pdf);
     }
 
     private static String requireAuthenticatedUserId() {

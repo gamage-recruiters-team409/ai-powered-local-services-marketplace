@@ -1,4 +1,4 @@
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
 
 import { ProviderPage } from "../../../shared/layouts/provider/ProviderPage";
@@ -255,6 +255,7 @@ function restoreRecoveryState(providerId) {
 
 /** Account-scoped provider earnings and payout content. */
 function ProviderEarningsContent({ providerId }) {
+  const navigate = useNavigate();
   const [recovery] = useState(() =>
     restoreRecoveryState(providerId),
   );
@@ -968,10 +969,7 @@ function ProviderEarningsContent({ providerId }) {
             <div className={styles.payoutActions}>
               <Button
                 variant="secondary"
-                onClick={() =>
-                  document.getElementById("wp07-payout-history")
-                    ?.scrollIntoView({ behavior: "smooth" })
-                }
+                onClick={() => navigate("/provider/earnings/payout-history")}
               >
                 View Payout History
               </Button>

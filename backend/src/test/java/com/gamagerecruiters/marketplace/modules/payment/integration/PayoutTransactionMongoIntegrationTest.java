@@ -36,6 +36,15 @@ import com.gamagerecruiters.marketplace.modules.booking.service.BookingFacade;
 import com.gamagerecruiters.marketplace.modules.completion.service.CompletionLookup;
 import com.gamagerecruiters.marketplace.modules.payment.config.PayoutProperties;
 import com.gamagerecruiters.marketplace.modules.payment.domain.Payout;
+import com.gamagerecruiters.marketplace.modules.payment.domain.PayoutStatus;
+import com.gamagerecruiters.marketplace.modules.payment.service.ProviderPayoutStatementService;
+import com.gamagerecruiters.marketplace.modules.payment.service.ProviderPayoutStatementPdfService;
+import com.gamagerecruiters.marketplace.modules.provider.domain.ProviderProfile;
+import com.gamagerecruiters.marketplace.modules.provider.repository.ProviderProfileRepository;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.text.PDFTextStripper;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import com.gamagerecruiters.marketplace.modules.payment.repository.DisputePayoutHoldRepository;
 import com.gamagerecruiters.marketplace.modules.payment.repository.EarningsLedgerRepository;
 import com.gamagerecruiters.marketplace.modules.payment.repository.PayoutAllocationRepository;
@@ -317,6 +326,290 @@ class PayoutTransactionMongoIntegrationTest {
 
                 assertEquals(
                         reservedState.getLastSequenceNumber(),
+                        finalState.getLastSequenceNumber());
+
+            } finally {
+                database.drop();
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true", "false"})
+    void statementReflectsPersistedPayoutLifecycle(boolean successful)
+            throws Exception {
+
+        String databaseName = "wp07_payout_statement_test_"
+                + UUID.randomUUID().toString().replace("-", "");
+
+        String providerId = "policy-test-provider";
+        String bookingId = "booking-1";
+        String paymentId = "payment-1";
+        String requestKey = "original-policy-request";
+
+        BigDecimal earnings = new BigDecimal("5000.00");
+        BigDecimal requestedAmount = new BigDecimal("2500.00");
+
+        Instant completedAt = Instant.now().minus(Duration.ofDays(5));
+
+        try (MongoClient client = MongoClients.create(mongoUri)) {
+
+            MongoDatabase database = client.getDatabase(databaseName);
+
+            try {
+                MongoTemplate template = new MongoTemplate(client, databaseName);
+
+                template.createCollection("provider_payouts");
+                template.createCollection("payout_allocations");
+                template.createCollection("earnings_ledger");
+                template.createCollection("provider_earnings_state");
+
+                MongoRepositoryFactory factory =
+                        new MongoRepositoryFactory(template);
+
+                PayoutRepository payouts =
+                        factory.getRepository(PayoutRepository.class);
+
+                PayoutAllocationRepository allocations =
+                        factory.getRepository(PayoutAllocationRepository.class);
+
+                EarningsLedgerRepository ledger =
+                        factory.getRepository(EarningsLedgerRepository.class);
+
+                ProviderEarningsStateRepository states =
+                        factory.getRepository(ProviderEarningsStateRepository.class);
+
+                MongoTransactionManager transactionManager =
+                        new MongoTransactionManager(
+                                template.getMongoDatabaseFactory());
+
+                EarningsLedgerTransactionService ledgerTransactions =
+                        new EarningsLedgerTransactionService(
+                                ledger, states, template, transactionManager);
+
+                EarningsLedgerService ledgerService =
+                        new EarningsLedgerService(ledger, ledgerTransactions);
+
+                BookingPayoutAllocationCalculator calculator =
+                        new BookingPayoutAllocationCalculator(
+                                new EarningsBalanceCalculator());
+
+                BookingFinancialSnapshotService snapshots =
+                        mock(BookingFinancialSnapshotService.class);
+
+                DisputePayoutHoldRepository holds =
+                        mock(DisputePayoutHoldRepository.class);
+
+                BookingFacade bookings = mock(BookingFacade.class);
+
+                CompletionLookup completion = mock(CompletionLookup.class);
+
+                when(snapshots.getSnapshot(bookingId)).thenReturn(
+                        new BookingFinancialSnapshotService.FinancialSnapshot(
+                                paymentId, bookingId, "customer-1",
+                                providerId, "LKR", PaymentStatus.CAPTURED,
+                                new BigDecimal("6000.00"),
+                                new BigDecimal("1000.00"),
+                                earnings, BigDecimal.ZERO));
+
+                when(bookings.getBookingParticipants(bookingId)).thenReturn(
+                        new BookingParticipants(
+                                bookingId, null, "listing-1", "customer-1",
+                                providerId, BookingStatus.COMPLETED,
+                                completedAt.minus(Duration.ofHours(1)),
+                                completedAt));
+
+                when(completion.findConfirmedAt(bookingId))
+                        .thenReturn(Optional.of(completedAt));
+
+                when(holds.findByBookingId(bookingId))
+                        .thenReturn(List.of());
+
+                // Seed recognized earnings through the actual ledger service.
+                ledgerService.appendEvent(policyTestEvent(
+                        "policy-test-pending",
+                        providerId, bookingId, paymentId,
+                        EarningsLedgerEventType.EARNING_PENDING,
+                        earnings, completedAt));
+
+                ledgerService.appendEvent(policyTestEvent(
+                        "policy-test-available",
+                        providerId, bookingId, paymentId,
+                        EarningsLedgerEventType.EARNING_AVAILABLE,
+                        earnings, completedAt.plus(Duration.ofHours(72))));
+
+                String stateId =
+                        new ProviderEarningsState(providerId, "LKR").getId();
+
+                ProviderEarningsState initialState =
+                        states.findById(stateId).orElseThrow();
+
+                assertEquals(0, earnings.compareTo(
+                        initialState.getAvailable()));
+
+                assertEquals(2L, ledger.count());
+
+                PayoutTransactionService originalService =
+                        new PayoutTransactionService(
+                                payouts, allocations, ledger, ledgerService,
+                                calculator, snapshots, holds, bookings,
+                                completion, transactionManager,
+                                new PayoutProperties(requestedAmount));
+
+                Payout original = originalService.reserve(
+                        new Payout(requestKey, providerId,
+                                requestedAmount, "LKR"));
+
+                ProviderProfileRepository profiles =
+                        mock(ProviderProfileRepository.class);
+
+                when(profiles.findByUserId(providerId))
+                        .thenReturn(Optional.of(mock(ProviderProfile.class)));
+
+                when(profiles.findByUserId("another-provider"))
+                        .thenReturn(Optional.of(mock(ProviderProfile.class)));
+
+                ProviderPayoutStatementService statements =
+                        new ProviderPayoutStatementService(
+                                payouts, allocations, ledger, profiles);
+
+                ProviderPayoutStatementPdfService pdfService =
+                        new ProviderPayoutStatementPdfService(statements);
+
+                String payoutId = original.getId();
+
+                // Verify persisted reservation evidence.
+                var pending = statements.getStatement(providerId, payoutId);
+
+                assertEquals(PayoutStatus.PENDING, pending.status());
+                assertEquals(requestedAmount, pending.requestedAmount());
+                assertEquals(requestedAmount, pending.totalAllocatedAmount());
+                assertEquals(1, pending.allocations().size());
+                assertEquals(bookingId, pending.allocations().get(0).bookingId());
+                assertEquals(paymentId, pending.allocations().get(0).paymentId());
+                assertEquals(requestedAmount,
+                        pending.allocations().get(0).allocatedAmount());
+
+                assertNull(pending.paidAmount());
+                assertFalse(pending.downloadAvailable());
+
+                ApiException pendingDownload = assertThrows(
+                        ApiException.class,
+                        () -> pdfService.generate(providerId, payoutId));
+
+                assertEquals("PAYOUT_STATEMENT_NOT_DOWNLOADABLE",
+                        pendingDownload.getErrorCode());
+
+                // Verify ownership before exposing financial records.
+                ApiException foreignAccess = assertThrows(
+                        ApiException.class,
+                        () -> statements.getStatement("another-provider", payoutId));
+
+                assertEquals(HttpStatus.NOT_FOUND, foreignAccess.getStatus());
+                assertEquals("PAYOUT_NOT_FOUND", foreignAccess.getErrorCode());
+
+                // Execute the actual processing transaction.
+                originalService.markProcessing(payoutId, "finance-admin-test");
+
+                var processing = statements.getStatement(providerId, payoutId);
+
+                assertEquals(PayoutStatus.PROCESSING, processing.status());
+                assertNull(processing.paidAmount());
+                assertFalse(processing.downloadAvailable());
+
+                ApiException processingDownload = assertThrows(
+                        ApiException.class,
+                        () -> pdfService.generate(providerId, payoutId));
+
+                assertEquals("PAYOUT_STATEMENT_NOT_DOWNLOADABLE",
+                        processingDownload.getErrorCode());
+
+                // Execute the actual terminal transaction.
+                if (successful) {
+                    originalService.markPaid(
+                            payoutId,
+                            "finance-admin-test",
+                            "test-bank-transfer-reference");
+                } else {
+                    originalService.markFailed(
+                            payoutId,
+                            "finance-admin-test",
+                            "Test transfer failure");
+                }
+
+                var terminal = statements.getStatement(providerId, payoutId);
+
+                assertEquals(
+                        successful ? PayoutStatus.PAID : PayoutStatus.FAILED,
+                        terminal.status());
+
+                assertEquals(requestedAmount, terminal.totalAllocatedAmount());
+                assertEquals(requestedAmount, terminal.requestedAmount());
+
+                assertEquals(
+                        successful ? requestedAmount : new BigDecimal("0.00"),
+                        terminal.paidAmount());
+
+                assertEquals(successful, terminal.downloadAvailable());
+
+                assertEquals(1L, payouts.count());
+                assertEquals(1L, allocations.count());
+                assertEquals(4L, ledger.count());
+
+                ProviderEarningsState terminalState =
+                        states.findById(stateId).orElseThrow();
+
+                assertEquals(0, terminalState.getPayoutReserved().signum());
+
+                assertEquals(0, terminalState.getAvailable().compareTo(
+                        successful ? earnings.subtract(requestedAmount) : earnings));
+
+                if (successful) {
+                    assertTrue(terminal.paidAt() != null);
+
+                    byte[] pdf = pdfService.generate(providerId, payoutId);
+
+                    assertTrue(pdf.length > 0);
+
+                    try (var document = Loader.loadPDF(pdf)) {
+                        assertTrue(document.getNumberOfPages() >= 1);
+
+                        String text = new PDFTextStripper().getText(document);
+
+                        assertTrue(text.contains(payoutId));
+                        assertTrue(text.contains(bookingId));
+                        assertTrue(text.contains(paymentId));
+                        assertTrue(text.contains("2,500.00"));
+                    }
+
+                    ApiException foreignDownload = assertThrows(
+                            ApiException.class,
+                            () -> pdfService.generate("another-provider", payoutId));
+
+                    assertEquals("PAYOUT_NOT_FOUND",
+                            foreignDownload.getErrorCode());
+                } else {
+                    assertNull(terminal.paidAt());
+
+                    ApiException failedDownload = assertThrows(
+                            ApiException.class,
+                            () -> pdfService.generate(providerId, payoutId));
+
+                    assertEquals("PAYOUT_STATEMENT_NOT_DOWNLOADABLE",
+                            failedDownload.getErrorCode());
+                }
+
+                // Statement retrieval and PDF generation must remain read-only.
+                assertEquals(1L, payouts.count());
+                assertEquals(1L, allocations.count());
+                assertEquals(4L, ledger.count());
+                assertEquals(1L, states.count());
+
+                ProviderEarningsState finalState =
+                        states.findById(stateId).orElseThrow();
+
+                assertEquals(
+                        terminalState.getLastSequenceNumber(),
                         finalState.getLastSequenceNumber());
 
             } finally {
