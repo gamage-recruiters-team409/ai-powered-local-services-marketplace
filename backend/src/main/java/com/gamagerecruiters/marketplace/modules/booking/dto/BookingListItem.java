@@ -5,7 +5,11 @@ import java.time.Instant;
 
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
 
-/** One row of My Bookings (customer or provider). No address. Local times are Asia/Colombo. */
+/**
+ * One row of My Bookings (customer or provider). No address. Local times are Asia/Colombo.
+ * {@code seriesId} and {@code responseDeadline} let the provider Requests list group recurring requests and order
+ * them by deadline from the list alone (no per-row detail call).
+ */
 public record BookingListItem(
         String id,
         String ref,
@@ -22,6 +26,8 @@ public record BookingListItem(
         BigDecimal totalPrice,
         String currency,
         String district,
-        Instant createdAt
+        Instant createdAt,
+        String seriesId,
+        Instant responseDeadline
 ) {
 }

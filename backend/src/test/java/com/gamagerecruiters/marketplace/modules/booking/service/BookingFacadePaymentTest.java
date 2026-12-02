@@ -41,9 +41,13 @@ import com.gamagerecruiters.marketplace.common.exception.ResourceNotFoundExcepti
 import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
 import com.gamagerecruiters.marketplace.modules.auth.security.UserPrincipal;
 import com.gamagerecruiters.marketplace.modules.booking.domain.Booking;
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingParty;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingPriceSnapshot;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatusChange;
+import com.gamagerecruiters.marketplace.modules.booking.domain.CancellationFinancialSnapshot;
+import com.gamagerecruiters.marketplace.modules.booking.domain.CancellationPolicySnapshot;
+import com.gamagerecruiters.marketplace.modules.booking.domain.CancellationSettlementStatus;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingParticipants;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingPaymentSnapshot;
 import com.gamagerecruiters.marketplace.modules.booking.repository.BookingRepository;
@@ -253,6 +257,7 @@ class BookingFacadePaymentTest {
         assertThat(info.cancelledAt()).isEqualTo(booking.getTimeline().get(0).getChangedAt());
         assertThat(info.everConfirmed()).isFalse();
         assertThat(info.unpaidCancellation()).isTrue();
+        assertThat(info.financialSnapshot()).isNull();
     }
 
     @Test
@@ -268,6 +273,40 @@ class BookingFacadePaymentTest {
         assertThat(info.cancelledFrom()).isEqualTo(BookingStatus.CONFIRMED);
         assertThat(info.everConfirmed()).isTrue();
         assertThat(info.unpaidCancellation()).isFalse();
+        // paid cancellation is not enabled yet: no snapshot is stored, so none is returned
+        assertThat(info.financialSnapshot()).isNull();
+    }
+
+    @Test
+    @DisplayName("Cancellation info: a paid cancellation returns its stored financial snapshot unchanged (WP07 contract)")
+    void paidCancellationFinancialSnapshot() {
+        Booking booking = withLastChange(awaitingPayment(), BookingStatus.AWAITING_PAYMENT, BookingStatus.CONFIRMED,
+                PAY_REF);
+        withLastChange(booking, BookingStatus.CONFIRMED, BookingStatus.CANCELLED_BY_CUSTOMER, null);
+        CancellationFinancialSnapshot snapshot = new CancellationFinancialSnapshot(BookingParty.CUSTOMER,
+                Instant.parse("2026-12-02T04:30:00Z"), new BigDecimal("12.00"), new BigDecimal("6500.00"), "LKR",
+                50, new BigDecimal("3250.00"), 0, new BigDecimal("0.00"),
+                new CancellationPolicySnapshot(24, 6, 50, 30), CancellationSettlementStatus.PENDING, null);
+        booking.setCancellationSettlement(snapshot);
+
+        var info = asPaymentModule(() -> facade.getCancellationInfo("b-1"));
+
+        assertThat(info.financialSnapshot()).isEqualTo(snapshot);
+    }
+
+    @Test
+    @DisplayName("Cancellation info: an unpaid cancellation never exposes a financial snapshot")
+    void unpaidCancellationHasNoSnapshot() {
+        Booking booking = withLastChange(awaitingPayment(), BookingStatus.AWAITING_PAYMENT,
+                BookingStatus.CANCELLED_BY_CUSTOMER, null);
+        booking.setCancellationSettlement(new CancellationFinancialSnapshot(BookingParty.CUSTOMER, Instant.EPOCH,
+                BigDecimal.ZERO, BigDecimal.ONE, "LKR", 100, BigDecimal.ONE, 0, BigDecimal.ZERO,
+                new CancellationPolicySnapshot(24, 6, 50, 30), CancellationSettlementStatus.PENDING, null));
+
+        var info = asPaymentModule(() -> facade.getCancellationInfo("b-1"));
+
+        assertThat(info.unpaidCancellation()).isTrue();
+        assertThat(info.financialSnapshot()).isNull();
     }
 
     @Test
@@ -280,6 +319,7 @@ class BookingFacadePaymentTest {
         assertThat(info.cancelled()).isFalse();
         assertThat(info.cancelledBy()).isNull();
         assertThat(info.unpaidCancellation()).isFalse();
+        assertThat(info.financialSnapshot()).isNull();
         assertThatThrownBy(() -> facade.getCancellationInfo("b-1")).isInstanceOf(ApiException.class);
     }
 

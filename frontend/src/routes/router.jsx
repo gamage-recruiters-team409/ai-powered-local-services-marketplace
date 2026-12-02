@@ -12,6 +12,7 @@ import AiSearchPage from '../features/search-discovery/pages/AiSearchPage'
 import CategoriesPage from '../features/search-discovery/pages/CategoriesPage'
 import ProviderProfilePage from '../features/search-discovery/pages/ProviderProfilePage'
 import SearchResultsPage from '../features/search-discovery/pages/SearchResultsPage'
+import { providerBookingRoutes } from '../features/booking-scheduling/routes/providerBookingRoutes'
 import { customerRoutes } from './customer/customerRoutes'
 import { NotFoundPage } from './NotFoundPage'
 
@@ -40,5 +41,7 @@ export const router = createBrowserRouter([
   ...paymentsEarningsRoutes,
   // WP05 – Customer area (Customer Common Layout + customer guards)
   customerRoutes,
+  // WP05 – Provider bookings (requests, list, calendar) and availability
+  providerBookingRoutes,
   { path: '*', element: <NotFoundPage /> },
 ])
