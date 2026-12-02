@@ -20,7 +20,8 @@ import com.gamagerecruiters.marketplace.modules.customer.repository.CustomerAddr
 import com.gamagerecruiters.marketplace.modules.availability.repository.AvailabilityRuleRepository;
 import com.gamagerecruiters.marketplace.modules.availability.repository.BlockedDateRepository;
 import com.gamagerecruiters.marketplace.modules.provider.repository.ProviderProfileRepository;
-
+import org.springframework.transaction.PlatformTransactionManager;
+import com.gamagerecruiters.marketplace.modules.verification.repository.ProviderVerificationRepository;
 
 @SpringBootTest
 @ActiveProfiles("test")
@@ -46,6 +47,12 @@ class ApplicationContextRealStartupTest {
 
     @MockitoBean
     private MongoTemplate mongoTemplate;
+
+    @MockitoBean
+    private ProviderVerificationRepository providerVerificationRepository;
+
+    @MockitoBean
+    private PlatformTransactionManager transactionManager;
 
     @Autowired
     private ApplicationContext applicationContext;
