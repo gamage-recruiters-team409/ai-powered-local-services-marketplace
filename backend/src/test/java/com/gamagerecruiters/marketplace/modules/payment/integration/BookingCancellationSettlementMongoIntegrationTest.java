@@ -2,6 +2,24 @@ package com.gamagerecruiters.marketplace.modules.payment.integration;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.anyInt;
+
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+
+import com.gamagerecruiters.marketplace.modules.admin.service.PlatformSettingsService;
+import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
+import com.gamagerecruiters.marketplace.modules.auth.security.UserPrincipal;
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingCancelReason;
+import com.gamagerecruiters.marketplace.modules.booking.dto.CancelBookingRequest;
+import com.gamagerecruiters.marketplace.modules.booking.service.BookingCancellationServiceImpl;
+import com.gamagerecruiters.marketplace.modules.booking.service.BookingNotifier;
+import com.gamagerecruiters.marketplace.modules.booking.service.CancellationPolicy;
+import com.gamagerecruiters.marketplace.modules.booking.service.CancellationTracker;
+import com.gamagerecruiters.marketplace.modules.booking.service.PaidCancellationPolicy;
+
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Duration;
@@ -235,6 +253,20 @@ class BookingCancellationSettlementMongoIntegrationTest {
 
         seedCapturedPayment(booking);
 
+        // The recovered payment must not bypass the retry back-off.
+        assertEquals(0, job.run().accepted());
+        assertEquals(0L, settlementRepository.count());
+
+        // Simulate the retry becoming due without sleeping.
+        template.updateFirst(
+                new org.springframework.data.mongodb.core.query.Query(
+                        org.springframework.data.mongodb.core.query.Criteria
+                                .where("id").is(booking.getId())),
+                new org.springframework.data.mongodb.core.query.Update()
+                        .set("settlementNextAttemptAt",
+                                Instant.now().minusSeconds(1)),
+                Booking.class);
+
         assertAccepted(booking, "10000.00", "0.00");
     }
 
@@ -250,6 +282,69 @@ class BookingCancellationSettlementMongoIntegrationTest {
 
         assertEquals(0, job.run().accepted());
         assertEquals(1L, settlementRepository.count());
+    }
+
+    @Test
+    void concurrentHandoffsCreateOnlyOneSettlement() throws Exception {
+
+        Booking booking = seedCancellation(
+                BookingParty.PROVIDER, 30, 100, 30);
+
+        seedCapturedPayment(booking);
+
+        var executor = java.util.concurrent.Executors
+                .newFixedThreadPool(2);
+
+        var ready = new java.util.concurrent.CountDownLatch(2);
+        var start = new java.util.concurrent.CountDownLatch(1);
+        var seconds = java.util.concurrent.TimeUnit.SECONDS;
+
+        java.util.concurrent.Callable<Void> handoff = () -> {
+            ready.countDown();
+
+            if (!start.await(10, seconds)) {
+                throw new IllegalStateException("Concurrent start timed out");
+            }
+
+            adapter.settleBookingCancellation(
+                    booking.getId(),
+                    AMOUNT,
+                    money("3000.00"),
+                    key(booking));
+
+            return null;
+        };
+
+        try {
+            var first = executor.submit(handoff);
+            var second = executor.submit(handoff);
+
+            assertTrue(ready.await(10, seconds));
+            start.countDown();
+
+            first.get(15, seconds);
+            second.get(15, seconds);
+
+            assertEquals(1L, settlementRepository.count());
+
+            BookingCancellationSettlement settlement =
+                    storedSettlement(booking);
+
+            assertEquals(key(booking), settlement.getIdempotencyKey());
+            assertMoney("10000.00", settlement.getRefundAmount());
+            assertMoney("3000.00", settlement.getPenaltyAmount());
+
+            // Recover the booking acknowledgment without another settlement.
+            assertAccepted(booking, "10000.00", "3000.00");
+
+            assertEquals(0, job.run().accepted());
+            assertEquals(1L, settlementRepository.count());
+
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10, seconds));
+        }
     }
 
     @Test
@@ -325,6 +420,109 @@ class BookingCancellationSettlementMongoIntegrationTest {
                 storedSnapshot(booking).settlementStatus());
 
         assertAccepted(booking, "5000.00", "0.00");
+    }
+
+    @Test
+    void acceptsActualCustomerCancellation() {
+
+        Booking booking = cancelThroughProductionService(
+                BookingParty.CUSTOMER);
+
+        assertAccepted(booking, "10000.00", "0.00");
+
+        assertEquals(0, job.run().accepted());
+        assertEquals(1L, settlementRepository.count());
+    }
+
+    @Test
+    void acceptsActualProviderCancellation() {
+
+        Booking booking = cancelThroughProductionService(
+                BookingParty.PROVIDER);
+
+        assertAccepted(booking, "10000.00", "3000.00");
+
+        assertEquals(0, job.run().accepted());
+        assertEquals(1L, settlementRepository.count());
+    }
+
+    private Booking cancelThroughProductionService(
+            BookingParty party) {
+
+        Booking booking = seedCancellation(party, 30, 100,
+                party == BookingParty.PROVIDER ? 30 : 0);
+
+        // Restore the fixture to its confirmed, pre-cancellation state.
+        booking.setStatus(BookingStatus.CONFIRMED);
+        booking.setCancellationSettlement(null);
+        booking.getTimeline().remove(
+                booking.getTimeline().size() - 1);
+
+        booking = bookingRepository.save(booking);
+
+        seedCapturedPayment(booking);
+
+        PlatformSettingsService settings =
+                mock(PlatformSettingsService.class);
+
+        when(settings.getInt(anyString(), anyInt()))
+                .thenReturn(30);
+
+        BookingCancellationServiceImpl cancellationService =
+                new BookingCancellationServiceImpl(
+                        bookingRepository,
+                        mock(CancellationTracker.class),
+                        new CancellationPolicy(30, 3, 5, 7, 1),
+                        mock(BookingNotifier.class),
+                        new PaidCancellationPolicy(settings));
+
+        String userId = party == BookingParty.CUSTOMER
+                ? CUSTOMER : PROVIDER;
+
+        Role role = party == BookingParty.CUSTOMER
+                ? Role.CUSTOMER : Role.PROVIDER;
+
+        UserPrincipal principal = new UserPrincipal(
+                userId, userId + "@test.local", role);
+
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(
+                        principal, null, principal.getAuthorities()));
+
+        try {
+            String termsId = cancellationService
+                    .preview(booking.getId())
+                    .paid().termsId();
+
+            cancellationService.cancel(
+                    booking.getId(),
+                    new CancelBookingRequest(
+                            BookingCancelReason.OTHER,
+                            "Integration test cancellation",
+                            termsId));
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+
+        Booking persisted = bookingRepository
+                .findById(booking.getId()).orElseThrow();
+
+        assertEquals(
+                party == BookingParty.CUSTOMER
+                        ? BookingStatus.CANCELLED_BY_CUSTOMER
+                        : BookingStatus.CANCELLED_BY_PROVIDER,
+                persisted.getStatus());
+
+        assertNotNull(persisted.getCancellationSettlement());
+
+        assertEquals(
+                CancellationSettlementStatus.PENDING,
+                persisted.getCancellationSettlement()
+                        .settlementStatus());
+
+        assertEquals(0L, settlementRepository.count());
+
+        return persisted;
     }
 
     private Booking seedCancellation(
