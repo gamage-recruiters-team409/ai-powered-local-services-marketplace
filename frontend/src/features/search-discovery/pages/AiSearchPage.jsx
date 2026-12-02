@@ -266,15 +266,18 @@ export function AiSearchPage() {
               </div>
             )}
 
-            {signedInUser && !keyLoading && !keyError && !keyStatus?.configured && (
+            {signedInUser && !keyLoading && !keyError && (!keyStatus?.configured || keyStatus?.decryptable === false) && (
               <AiKeySetup
                 authenticated
-                configured={false}
+                configured={Boolean(keyStatus?.configured)}
+                decryptable={keyStatus?.decryptable !== false}
+                hint={keyStatus?.hint}
+                updatedAt={keyStatus?.updatedAt}
                 onChange={handleKeyChange}
               />
             )}
 
-            {signedInUser && !keyLoading && !keyError && keyStatus?.configured && (
+            {signedInUser && !keyLoading && !keyError && keyStatus?.configured && keyStatus?.decryptable !== false && (
               <>
                 <div className="ai-connected-strip">
                   <span className="ai-connected-icon" aria-hidden="true">

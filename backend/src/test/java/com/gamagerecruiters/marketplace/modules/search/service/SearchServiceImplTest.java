@@ -42,6 +42,7 @@ import com.gamagerecruiters.marketplace.modules.listing.dto.ListingResponse;
 import com.gamagerecruiters.marketplace.modules.listing.service.ListingService;
 import com.gamagerecruiters.marketplace.modules.provider.domain.ProviderProfile;
 import com.gamagerecruiters.marketplace.modules.provider.repository.ProviderProfileRepository;
+import com.gamagerecruiters.marketplace.modules.provider.service.ProviderProfileModerationFacade;
 import com.gamagerecruiters.marketplace.modules.review.dto.RatingSummaryResponse;
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewService;
 import com.gamagerecruiters.marketplace.modules.search.dto.ProviderSearchResult;
@@ -270,7 +271,7 @@ class SearchServiceImplTest {
                         profile("profile-2", "user-2", "Ben Painting", null)));
         when(reviewService.getRatingSummaries(any()))
                 .thenReturn(Map.of("user-1", summary("user-1", 4.5, 2)));
-        when(rankingService.rank(any(), any(), any(), any())).thenAnswer(invocation -> {
+        when(rankingService.rankDeterministic(any(), any(), any(), any())).thenAnswer(invocation -> {
             @SuppressWarnings("unchecked")
             List<ProviderSearchResult> input = invocation.getArgument(0);
             return new ProviderRankingService.RankedResults(
@@ -285,7 +286,9 @@ class SearchServiceImplTest {
         assertThat(response.size()).isEqualTo(2);
         assertThat(response.totalCount()).isEqualTo(2L);
         assertThat(response.unsupportedFilters()).isEmpty();
-        verify(rankingService).rank(any(), any(), any(), any());
+        verify(rankingService).rankDeterministic(any(), any(), any(), any());
+        verify(rankingService, never()).rank(any(), any(), any(), any());
+        verify(rankingService, never()).rank(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -384,6 +387,51 @@ class SearchServiceImplTest {
         assertThat(result.pricing().currency()).isNull();
         assertThat(result.pricing().unit()).isNull();
         assertThat(result.coverageRadiusKm()).isNull();
+    }
+
+    @Test
+    @DisplayName("Moderation-hidden providers are excluded before pagination and totalCount, and restore preserves verification rules")
+    void excludesModerationHiddenProvidersBeforePaginationAndRestoresSafely() {
+        ProviderProfileModerationFacade moderationFacade = mock(ProviderProfileModerationFacade.class);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<ProviderProfileModerationFacade> moderationProvider = mock(ObjectProvider.class);
+        when(moderationProvider.getIfAvailable()).thenReturn(moderationFacade);
+        SearchServiceImpl moderatedSearch = new SearchServiceImpl(
+                listingService, providerProfileRepository, reviewService, verificationRepository,
+                rankingService, null, null, moderationProvider);
+
+        ListingResponse hiddenListing = listing("listing-hidden", "user-hidden", new BigDecimal("100"),
+                "Cleaning", "Hidden Cleaning", null, 10);
+        ListingResponse visibleListing1 = listing("listing-1", "user-1", new BigDecimal("100"),
+                "Cleaning", "Visible Cleaning 1", null, 10);
+        ListingResponse visibleListing2 = listing("listing-2", "user-2", new BigDecimal("120"),
+                "Cleaning", "Visible Cleaning 2", null, 10);
+
+        when(listingService.searchPublicListings(any(ListingService.PublicListingSearch.class), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(
+                        List.of(hiddenListing, visibleListing1, visibleListing2), PageRequest.of(0, 100), 3L));
+        when(moderationFacade.isProviderPubliclyVisible("user-hidden")).thenReturn(false);
+        when(moderationFacade.isProviderPubliclyVisible("user-1")).thenReturn(true);
+        when(moderationFacade.isProviderPubliclyVisible("user-2")).thenReturn(true);
+        when(providerProfileRepository.findAllByUserIdIn(any())).thenReturn(List.of(
+                profile("profile-1", "user-1", "Visible One", null),
+                profile("profile-2", "user-2", "Visible Two", null)));
+        when(reviewService.getRatingSummaries(any())).thenReturn(Map.of());
+
+        SearchResponse hiddenResponse = moderatedSearch.search(request("recommended", 0, 1).toSearchRequest());
+        assertThat(hiddenResponse.totalCount()).isEqualTo(2L);
+        assertThat(hiddenResponse.results()).extracting(ProviderSearchResult::listingId)
+                .containsExactly("listing-1");
+
+        // Restoring moderation visibility makes user-hidden discoverable without granting verified=true
+        when(moderationFacade.isProviderPubliclyVisible("user-hidden")).thenReturn(true);
+        when(providerProfileRepository.findAllByUserIdIn(any())).thenReturn(List.of(
+                profile("profile-hidden", "user-hidden", "Restored Provider", null)));
+        SearchResponse restoredResponse = moderatedSearch.search(request("recommended", 0, 1).toSearchRequest());
+        assertThat(restoredResponse.totalCount()).isEqualTo(3L);
+        assertThat(restoredResponse.results()).extracting(ProviderSearchResult::listingId)
+                .containsExactly("listing-hidden");
+        assertThat(restoredResponse.results().get(0).verified()).isFalse();
     }
 
     private void assertBadRequest(TestRequest request) {

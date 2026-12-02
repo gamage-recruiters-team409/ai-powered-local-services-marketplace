@@ -1,6 +1,7 @@
 package com.gamagerecruiters.marketplace.modules.search.service;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -8,28 +9,29 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CancellationException;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
+import com.gamagerecruiters.marketplace.modules.ai.gateway.AiExecutionCoordinator;
 import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGateway;
 import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGatewayErrorCode;
 import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGatewayException;
 import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGenerationRequest;
 import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGenerationResult;
+import com.gamagerecruiters.marketplace.modules.listing.domain.ListingStatus;
 import com.gamagerecruiters.marketplace.modules.listing.dto.ListingResponse;
 import com.gamagerecruiters.marketplace.modules.listing.service.ListingService;
 import com.gamagerecruiters.marketplace.modules.provider.domain.ProviderProfile;
+import com.gamagerecruiters.marketplace.modules.provider.domain.ProviderProfileActivityStatus;
 import com.gamagerecruiters.marketplace.modules.provider.repository.ProviderProfileRepository;
+import com.gamagerecruiters.marketplace.modules.provider.service.ProviderProfileModerationFacade;
 import com.gamagerecruiters.marketplace.modules.search.dto.ComparisonSummaryRequest;
 import com.gamagerecruiters.marketplace.modules.search.dto.ComparisonSummaryResponse;
 import com.gamagerecruiters.marketplace.modules.verification.domain.ProviderVerificationStatus;
@@ -52,6 +54,8 @@ public class ComparisonSummaryService {
     private final ProviderVerificationRepository verificationRepository;
     private final AiGateway aiGateway;
     private final ComparisonPromptBuilder promptBuilder;
+    private final AiExecutionCoordinator executionCoordinator;
+    private final ProviderProfileModerationFacade moderationFacade;
     private final int aiTimeoutSeconds;
 
     public ComparisonSummaryService(
@@ -62,11 +66,32 @@ public class ComparisonSummaryService {
             ComparisonPromptBuilder promptBuilder,
             @Value("${app.ai.comparison.timeout-seconds:10}") int aiTimeoutSeconds
     ) {
+        this(listingService, profileRepository, verificationRepository, aiGateway, promptBuilder,
+                AiExecutionCoordinator.withDefaultConcurrency(), null, aiTimeoutSeconds);
+    }
+
+    @Autowired
+    public ComparisonSummaryService(
+            ListingService listingService,
+            ProviderProfileRepository profileRepository,
+            ProviderVerificationRepository verificationRepository,
+            AiGateway aiGateway,
+            ComparisonPromptBuilder promptBuilder,
+            AiExecutionCoordinator executionCoordinator,
+            ObjectProvider<ProviderProfileModerationFacade> moderationFacadeProvider,
+            @Value("${app.ai.comparison.timeout-seconds:10}") int aiTimeoutSeconds
+    ) {
         this.listingService = listingService;
         this.profileRepository = profileRepository;
         this.verificationRepository = verificationRepository;
         this.aiGateway = aiGateway;
         this.promptBuilder = promptBuilder;
+        this.executionCoordinator = executionCoordinator == null
+                ? AiExecutionCoordinator.withDefaultConcurrency()
+                : executionCoordinator;
+        this.moderationFacade = moderationFacadeProvider == null
+                ? null
+                : moderationFacadeProvider.getIfAvailable();
         this.aiTimeoutSeconds = aiTimeoutSeconds;
     }
 
@@ -74,28 +99,15 @@ public class ComparisonSummaryService {
         List<ComparisonCandidate> candidates = loadCandidates(request);
         try {
             AiGenerationRequest generationRequest = promptBuilder.build(candidates);
-            AiGenerationResult generated = CompletableFuture
-                    .supplyAsync(() -> generate(generationRequest, apiKeyOverride))
-                    .get(aiTimeoutSeconds, TimeUnit.SECONDS);
+            AiGenerationResult generated = executionCoordinator.execute(
+                    Duration.ofSeconds(Math.max(1, aiTimeoutSeconds)),
+                    () -> generate(generationRequest, apiKeyOverride));
             String summary = ComparisonPromptBuilder.sanitizeSummary(generated.content());
-            if (summary == null) {
+            if (summary == null || !ComparisonPromptBuilder.isGrounded(summary, candidates)) {
+                log.warn("Comparison AI summary failed grounding check status={}", STATUS_FALLBACK);
                 return response(candidates, fallbackSummary(candidates), STATUS_FALLBACK);
             }
             return response(candidates, summary, STATUS_APPLIED);
-        } catch (TimeoutException failure) {
-            log.warn("Comparison AI summary timed out status={}", STATUS_FALLBACK);
-            return response(candidates, fallbackSummary(candidates), STATUS_FALLBACK);
-        } catch (InterruptedException failure) {
-            Thread.currentThread().interrupt();
-            return response(candidates, fallbackSummary(candidates), STATUS_FALLBACK);
-        } catch (CancellationException failure) {
-            return response(candidates, fallbackSummary(candidates), STATUS_FALLBACK);
-        } catch (ExecutionException failure) {
-            Throwable cause = failure.getCause();
-            String status = isRateLimited(cause) ? STATUS_FALLBACK_RATE_LIMITED : STATUS_FALLBACK;
-            log.warn("Comparison AI summary failed status={} cause={}", status,
-                    cause == null ? "unknown" : cause.getClass().getSimpleName());
-            return response(candidates, fallbackSummary(candidates), status);
         } catch (RuntimeException failure) {
             String status = isRateLimited(failure) ? STATUS_FALLBACK_RATE_LIMITED : STATUS_FALLBACK;
             log.warn("Comparison AI summary failed status={} cause={}", status,
@@ -118,7 +130,10 @@ public class ComparisonSummaryService {
         List<ListingResponse> listings = listingService.getListingsByIds(ids);
         Map<String, ListingResponse> byId = new HashMap<>();
         for (ListingResponse listing : listings) {
-            if (listing != null && listing.id() != null) {
+            if (listing != null
+                    && listing.id() != null
+                    && listing.status() != null
+                    && ListingStatus.PUBLIC_DISCOVERY_STATUSES.contains(listing.status())) {
                 byId.put(listing.id(), listing);
             }
         }
@@ -157,7 +172,11 @@ public class ComparisonSummaryService {
         for (String id : ids) {
             ListingResponse listing = byId.get(id);
             ProviderProfile profile = profileByUserId.get(listing.providerId());
-            if (profile == null || profile.getId() == null || !approvedProfileIds.contains(profile.getId())) {
+            if (profile == null
+                    || profile.getId() == null
+                    || profile.getActivityStatus() == ProviderProfileActivityStatus.PAUSED
+                    || !approvedProfileIds.contains(profile.getId())
+                    || (moderationFacade != null && !moderationFacade.isProfilePubliclyVisible(profile.getId()))) {
                 throw new ApiException(
                         HttpStatus.BAD_REQUEST,
                         "COMPARISON_UNAVAILABLE",

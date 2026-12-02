@@ -47,7 +47,21 @@ class AiApiKeyServiceTest {
         AiApiKeyService service = new AiApiKeyService(port, cipher);
 
         assertThat(service.status(USER_ID).configured()).isTrue();
+        assertThat(service.status(USER_ID).decryptable()).isTrue();
         assertThat(service.resolveApiKey(USER_ID)).isEqualTo(API_KEY);
+    }
+
+    @Test
+    void undecryptableStoredKeyReportsConfiguredTrueAndDecryptableFalse() {
+        AiApiKeyCipher oldCipher = new AiApiKeyCipher("old-secret-before-rotation", "");
+        String encryptedWithOld = oldCipher.encrypt(API_KEY);
+        when(port.find(USER_ID)).thenReturn(new StoredAiApiKey(encryptedWithOld, "****7890", Instant.now()));
+        AiApiKeyService service = new AiApiKeyService(port, cipher);
+
+        var status = service.status(USER_ID);
+        assertThat(status.configured()).isTrue();
+        assertThat(status.decryptable()).isFalse();
+        assertThat(service.resolveApiKey(USER_ID)).isNull();
     }
 
     @Test

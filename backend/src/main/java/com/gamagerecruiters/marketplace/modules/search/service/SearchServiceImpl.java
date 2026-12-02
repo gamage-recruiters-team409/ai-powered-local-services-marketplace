@@ -35,7 +35,9 @@ import com.gamagerecruiters.marketplace.modules.listing.domain.PricingModel;
 import com.gamagerecruiters.marketplace.modules.listing.dto.ListingResponse;
 import com.gamagerecruiters.marketplace.modules.listing.service.ListingService;
 import com.gamagerecruiters.marketplace.modules.provider.domain.ProviderProfile;
+import com.gamagerecruiters.marketplace.modules.provider.domain.ProviderProfileActivityStatus;
 import com.gamagerecruiters.marketplace.modules.provider.repository.ProviderProfileRepository;
+import com.gamagerecruiters.marketplace.modules.provider.service.ProviderProfileModerationFacade;
 import com.gamagerecruiters.marketplace.modules.review.dto.RatingSummaryResponse;
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewService;
 import com.gamagerecruiters.marketplace.modules.search.dto.PublicPricingResponse;
@@ -76,6 +78,7 @@ public class SearchServiceImpl implements SearchService {
     private final ProviderRankingService rankingService;
     private final SlotService slotService;
     private final BookingStatsFacade bookingStatsFacade;
+    private final ProviderProfileModerationFacade moderationFacade;
 
     public SearchServiceImpl(
             ListingService listingService,
@@ -85,7 +88,20 @@ public class SearchServiceImpl implements SearchService {
             ProviderRankingService rankingService
     ) {
         this(listingService, providerProfileRepository, reviewService, verificationRepository,
-                rankingService, null, null);
+                rankingService, null, null, null);
+    }
+
+    public SearchServiceImpl(
+            ListingService listingService,
+            ProviderProfileRepository providerProfileRepository,
+            ReviewService reviewService,
+            ProviderVerificationRepository verificationRepository,
+            ProviderRankingService rankingService,
+            ObjectProvider<SlotService> slotServiceProvider,
+            ObjectProvider<BookingStatsFacade> bookingStatsFacadeProvider
+    ) {
+        this(listingService, providerProfileRepository, reviewService, verificationRepository,
+                rankingService, slotServiceProvider, bookingStatsFacadeProvider, null);
     }
 
     @Autowired
@@ -96,7 +112,8 @@ public class SearchServiceImpl implements SearchService {
             ProviderVerificationRepository verificationRepository,
             ProviderRankingService rankingService,
             ObjectProvider<SlotService> slotServiceProvider,
-            ObjectProvider<BookingStatsFacade> bookingStatsFacadeProvider
+            ObjectProvider<BookingStatsFacade> bookingStatsFacadeProvider,
+            ObjectProvider<ProviderProfileModerationFacade> moderationFacadeProvider
     ) {
         this.listingService = listingService;
         this.providerProfileRepository = providerProfileRepository;
@@ -107,6 +124,9 @@ public class SearchServiceImpl implements SearchService {
         this.bookingStatsFacade = bookingStatsFacadeProvider == null
                 ? null
                 : bookingStatsFacadeProvider.getIfAvailable();
+        this.moderationFacade = moderationFacadeProvider == null
+                ? null
+                : moderationFacadeProvider.getIfAvailable();
     }
 
     @Override
@@ -169,7 +189,7 @@ public class SearchServiceImpl implements SearchService {
             ));
         }
         if ("best_match".equals(sort)) {
-            results = new ArrayList<>(rankingService.rank(
+            results = new ArrayList<>(rankingService.rankDeterministic(
                     results, request.q(), request.maxPrice(), request.location()).results());
         }
 
@@ -205,7 +225,9 @@ public class SearchServiceImpl implements SearchService {
                 && request.latitude() == null
                 && request.longitude() == null
                 && request.radiusKm() == null;
-        if (request.availableDate() == null) {
+        boolean needsPostScanFiltering = request.availableDate() != null
+                || (!request.verified() && moderationFacade != null);
+        if (!needsPostScanFiltering) {
             if (legacyShape) {
                 return listingService.searchPublicListings(
                         search.q(), search.location(), search.categoryId(), search.maxPrice(),
@@ -213,27 +235,40 @@ public class SearchServiceImpl implements SearchService {
             }
             return listingService.searchPublicListings(search, pageable);
         }
-        if (slotService == null) {
+        if (request.availableDate() != null && slotService == null) {
             return new PageImpl<>(List.of(), pageable, 0L);
         }
 
-        List<ListingResponse> available = new ArrayList<>();
+        List<ListingResponse> visible = new ArrayList<>();
+        Map<String, Boolean> visibilityCache = new HashMap<>();
         Map<String, Boolean> availabilityCache = new HashMap<>();
         for (int scanPage = 0; scanPage < MAX_AVAILABILITY_SCAN_PAGES; scanPage++) {
             Page<ListingResponse> page = listingService.searchPublicListings(
                     search, PageRequest.of(scanPage, AVAILABILITY_SCAN_SIZE, pageable.getSort()));
             for (ListingResponse listing : page.getContent()) {
-                if (hasAvailability(listing, request.availableDate(), availabilityCache)) {
-                    available.add(listing);
+                if (moderationFacade != null && !isProviderVisible(listing.providerId(), visibilityCache)) {
+                    continue;
                 }
+                if (request.availableDate() != null
+                        && !hasAvailability(listing, request.availableDate(), availabilityCache)) {
+                    continue;
+                }
+                visible.add(listing);
             }
             if (!page.hasNext()) {
                 break;
             }
         }
-        int from = (int) Math.min(pageable.getOffset(), available.size());
-        int to = Math.min(from + pageable.getPageSize(), available.size());
-        return new PageImpl<>(available.subList(from, to), pageable, available.size());
+        int from = (int) Math.min(pageable.getOffset(), visible.size());
+        int to = Math.min(from + pageable.getPageSize(), visible.size());
+        return new PageImpl<>(visible.subList(from, to), pageable, visible.size());
+    }
+
+    private boolean isProviderVisible(String providerId, Map<String, Boolean> visibilityCache) {
+        if (!hasText(providerId)) {
+            return false;
+        }
+        return visibilityCache.computeIfAbsent(providerId, moderationFacade::isProviderPubliclyVisible);
     }
 
     private boolean hasAvailability(
@@ -458,7 +493,10 @@ public class SearchServiceImpl implements SearchService {
             return approvedUserIds;
         }
         for (ProviderProfile profile : profiles) {
-            if (profile != null && hasText(profile.getUserId())) {
+            if (profile != null
+                    && hasText(profile.getUserId())
+                    && profile.getActivityStatus() != ProviderProfileActivityStatus.PAUSED
+                    && (moderationFacade == null || moderationFacade.isProfilePubliclyVisible(profile.getId()))) {
                 approvedUserIds.add(profile.getUserId());
             }
         }

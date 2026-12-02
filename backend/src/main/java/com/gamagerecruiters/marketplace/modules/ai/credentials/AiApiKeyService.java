@@ -30,7 +30,9 @@ public class AiApiKeyService {
         if (stored == null || stored.ciphertext() == null || stored.ciphertext().isBlank()) {
             return AiApiKeyStatusResponse.notConfigured();
         }
-        return new AiApiKeyStatusResponse(true, stored.hint(), stored.updatedAt());
+        String decrypted = cipher.decrypt(stored.ciphertext());
+        boolean decryptable = decrypted != null && !decrypted.isBlank();
+        return new AiApiKeyStatusResponse(true, stored.hint(), stored.updatedAt(), decryptable);
     }
 
     public AiApiKeyStatusResponse save(String userId, String apiKey) {

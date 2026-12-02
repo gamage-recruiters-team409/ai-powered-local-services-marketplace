@@ -67,6 +67,12 @@ public class DefaultAiGateway implements AiGateway {
 
     @Override
     public AiGenerationResult generate(AiGenerationRequest request, String apiKeyOverride) {
+        return generate(request, apiKeyOverride, AiExecutionCoordinator.currentTimeoutMs(requestTimeoutMs));
+    }
+
+    @Override
+    public AiGenerationResult generate(AiGenerationRequest request, String apiKeyOverride, long timeoutMs) {
+        long effectiveTimeoutMs = timeoutMs > 0 ? Math.min(requestTimeoutMs, timeoutMs) : requestTimeoutMs;
         long startedAt = System.currentTimeMillis();
         validate(request);
 
@@ -100,7 +106,7 @@ public class DefaultAiGateway implements AiGateway {
                     request.tone(),
                     request.length(),
                     model,
-                    requestTimeoutMs,
+                    effectiveTimeoutMs,
                     effectiveApiKey);
             AiProviderResult providerResult = client.generate(providerRequest);
             if (providerResult == null) {

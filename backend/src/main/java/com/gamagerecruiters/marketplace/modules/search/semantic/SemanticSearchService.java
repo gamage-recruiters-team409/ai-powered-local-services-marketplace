@@ -1,26 +1,24 @@
 package com.gamagerecruiters.marketplace.modules.search.semantic;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.concurrent.CancellationException;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import java.util.concurrent.TimeoutException;
 
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
+import com.gamagerecruiters.marketplace.modules.ai.gateway.AiExecutionCoordinator;
 import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGateway;
 import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGatewayErrorCode;
 import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGatewayException;
@@ -60,6 +58,7 @@ public class SemanticSearchService {
     private final IntentExtractionParser parser;
     private final ObjectProvider<CategoryLookupPort> categoryLookupPortProvider;
     private final ProviderRankingService rankingService;
+    private final AiExecutionCoordinator executionCoordinator;
     private final int aiTimeoutSeconds;
 
     public SemanticSearchService(
@@ -71,12 +70,30 @@ public class SemanticSearchService {
             ProviderRankingService rankingService,
             @Value("${app.ai.semantic.timeout-seconds:20}") int aiTimeoutSeconds
     ) {
+        this(aiGateway, searchService, promptBuilder, parser, categoryLookupPortProvider,
+                rankingService, AiExecutionCoordinator.withDefaultConcurrency(), aiTimeoutSeconds);
+    }
+
+    @Autowired
+    public SemanticSearchService(
+            AiGateway aiGateway,
+            SearchService searchService,
+            IntentPromptBuilder promptBuilder,
+            IntentExtractionParser parser,
+            ObjectProvider<CategoryLookupPort> categoryLookupPortProvider,
+            ProviderRankingService rankingService,
+            AiExecutionCoordinator executionCoordinator,
+            @Value("${app.ai.semantic.timeout-seconds:20}") int aiTimeoutSeconds
+    ) {
         this.aiGateway = aiGateway;
         this.searchService = searchService;
         this.promptBuilder = promptBuilder;
         this.parser = parser;
         this.categoryLookupPortProvider = categoryLookupPortProvider;
         this.rankingService = rankingService;
+        this.executionCoordinator = executionCoordinator == null
+                ? AiExecutionCoordinator.withDefaultConcurrency()
+                : executionCoordinator;
         this.aiTimeoutSeconds = aiTimeoutSeconds;
     }
 
@@ -132,8 +149,11 @@ public class SemanticSearchService {
                 parsedFilters.minRating(),
                 parsedFilters.date()
         );
-        ProviderRankingService.RankedResults ranked = rankingService.rank(
-                page.results(), normalizedQuery, parsedFilters.maxPrice(), location, apiKeyOverride);
+        ProviderRankingService.RankedResults ranked = STATUS_FALLBACK_RATE_LIMITED.equals(outcome.status())
+                ? rankingService.rankDeterministic(
+                        page.results(), normalizedQuery, parsedFilters.maxPrice(), location)
+                : rankingService.rank(
+                        page.results(), normalizedQuery, parsedFilters.maxPrice(), location, apiKeyOverride);
         return new SemanticSearchResponse(
                 ranked.results(),
                 page.page(),
@@ -167,7 +187,7 @@ public class SemanticSearchService {
                 assumptions
         );
         SemanticFilters filters = new SemanticFilters(null, location, null, true, null, null);
-        ProviderRankingService.RankedResults ranked = rankingService.rank(
+        ProviderRankingService.RankedResults ranked = rankingService.rankDeterministic(
                 page.results(), query, null, location);
         return new SemanticSearchResponse(
                 ranked.results(),
@@ -206,25 +226,12 @@ public class SemanticSearchService {
             String apiKeyOverride
     ) {
         try {
-            AiGenerationResult generated = CompletableFuture
-                    .supplyAsync(() -> generate(
-                            promptBuilder.build(query, categoryLabels(categories)), apiKeyOverride))
-                    .get(aiTimeoutSeconds, TimeUnit.SECONDS);
+            AiGenerationResult generated = executionCoordinator.execute(
+                    Duration.ofSeconds(Math.max(1, aiTimeoutSeconds)),
+                    () -> generate(
+                            promptBuilder.build(query, categoryLabels(categories)),
+                            apiKeyOverride));
             return new AiOutcome(parser.parse(generated.content()), STATUS_APPLIED);
-        } catch (TimeoutException failure) {
-            log.warn("Semantic AI extraction timed out; using keyword fallback");
-            return new AiOutcome(null, STATUS_FALLBACK);
-        } catch (InterruptedException failure) {
-            Thread.currentThread().interrupt();
-            return new AiOutcome(null, STATUS_FALLBACK);
-        } catch (CancellationException failure) {
-            return new AiOutcome(null, STATUS_FALLBACK);
-        } catch (ExecutionException failure) {
-            Throwable cause = failure.getCause();
-            String status = isRateLimited(cause) ? STATUS_FALLBACK_RATE_LIMITED : STATUS_FALLBACK;
-            log.warn("Semantic AI extraction failed status={} cause={}", status,
-                    cause == null ? "unknown" : cause.getClass().getSimpleName());
-            return new AiOutcome(null, status);
         } catch (RuntimeException failure) {
             String status = isRateLimited(failure) ? STATUS_FALLBACK_RATE_LIMITED : STATUS_FALLBACK;
             log.warn("Semantic AI extraction failed status={} cause={}", status,

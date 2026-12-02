@@ -7,4 +7,8 @@ public interface AiGateway {
     default AiGenerationResult generate(AiGenerationRequest request, String apiKeyOverride) {
         return generate(request);
     }
+
+    default AiGenerationResult generate(AiGenerationRequest request, String apiKeyOverride, long timeoutMs) {
+        return generate(request, apiKeyOverride);
+    }
 }

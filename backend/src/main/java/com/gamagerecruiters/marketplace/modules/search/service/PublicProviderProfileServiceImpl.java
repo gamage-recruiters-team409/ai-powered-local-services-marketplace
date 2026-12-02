@@ -35,6 +35,7 @@ import com.gamagerecruiters.marketplace.modules.listing.service.CategoryLookupPo
 import com.gamagerecruiters.marketplace.modules.listing.service.ListingService;
 import com.gamagerecruiters.marketplace.modules.provider.domain.ProviderProfile;
 import com.gamagerecruiters.marketplace.modules.provider.repository.ProviderProfileRepository;
+import com.gamagerecruiters.marketplace.modules.provider.service.ProviderProfileModerationFacade;
 import com.gamagerecruiters.marketplace.modules.review.dto.RatingSummaryResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewPageResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewResponse;
@@ -74,6 +75,7 @@ public class PublicProviderProfileServiceImpl implements PublicProviderProfileSe
     private final ObjectProvider<CategoryLookupPort> categoryLookupPortProvider;
     private final SlotService slotService;
     private final BookingStatsFacade bookingStatsFacade;
+    private final ProviderProfileModerationFacade moderationFacade;
 
     public PublicProviderProfileServiceImpl(
             ListingService listingService,
@@ -83,7 +85,20 @@ public class PublicProviderProfileServiceImpl implements PublicProviderProfileSe
             ObjectProvider<CategoryLookupPort> categoryLookupPortProvider
     ) {
         this(listingService, providerProfileRepository, reviewService, verificationRepository,
-                categoryLookupPortProvider, null, null);
+                categoryLookupPortProvider, null, null, null);
+    }
+
+    public PublicProviderProfileServiceImpl(
+            ListingService listingService,
+            ProviderProfileRepository providerProfileRepository,
+            ReviewService reviewService,
+            ProviderVerificationRepository verificationRepository,
+            ObjectProvider<CategoryLookupPort> categoryLookupPortProvider,
+            ObjectProvider<SlotService> slotServiceProvider,
+            ObjectProvider<BookingStatsFacade> bookingStatsFacadeProvider
+    ) {
+        this(listingService, providerProfileRepository, reviewService, verificationRepository,
+                categoryLookupPortProvider, slotServiceProvider, bookingStatsFacadeProvider, null);
     }
 
     @Autowired
@@ -94,7 +109,8 @@ public class PublicProviderProfileServiceImpl implements PublicProviderProfileSe
             ProviderVerificationRepository verificationRepository,
             ObjectProvider<CategoryLookupPort> categoryLookupPortProvider,
             ObjectProvider<SlotService> slotServiceProvider,
-            ObjectProvider<BookingStatsFacade> bookingStatsFacadeProvider
+            ObjectProvider<BookingStatsFacade> bookingStatsFacadeProvider,
+            ObjectProvider<ProviderProfileModerationFacade> moderationFacadeProvider
     ) {
         this.listingService = listingService;
         this.providerProfileRepository = providerProfileRepository;
@@ -105,6 +121,9 @@ public class PublicProviderProfileServiceImpl implements PublicProviderProfileSe
         this.bookingStatsFacade = bookingStatsFacadeProvider == null
                 ? null
                 : bookingStatsFacadeProvider.getIfAvailable();
+        this.moderationFacade = moderationFacadeProvider == null
+                ? null
+                : moderationFacadeProvider.getIfAvailable();
     }
 
     @Override
@@ -115,6 +134,9 @@ public class PublicProviderProfileServiceImpl implements PublicProviderProfileSe
     @Override
     public PublicProviderProfileResponse getPublicProfile(String providerIdOrProfileId, int reviewPage) {
         ProviderProfile profile = resolveProfile(providerIdOrProfileId);
+        if (moderationFacade != null && !moderationFacade.isProfilePubliclyVisible(profile.getId())) {
+            throw profileNotFound();
+        }
         String canonicalProviderId = hasText(profile.getUserId()) ? profile.getUserId() : profile.getId();
 
         List<ListingResponse> listings = listingService.getPublicListingsByProviderId(canonicalProviderId);

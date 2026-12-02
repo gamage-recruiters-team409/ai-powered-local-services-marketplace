@@ -43,4 +43,15 @@ class AiApiKeyCipherTest {
                 .isInstanceOf(ApiException.class)
                 .hasMessageContaining("not configured");
     }
+
+    @Test
+    void decryptsWithPreviousSecretDuringRotation() {
+        AiApiKeyCipher oldCipher = new AiApiKeyCipher("old-encryption-secret", "");
+        String ciphertext = oldCipher.encrypt("AIzaExampleKey_1234567890");
+
+        AiApiKeyCipher rotatedCipher = new AiApiKeyCipher(
+                "new-encryption-secret", "", "other-secret,old-encryption-secret");
+
+        assertThat(rotatedCipher.decrypt(ciphertext)).isEqualTo("AIzaExampleKey_1234567890");
+    }
 }

@@ -3,6 +3,7 @@ package com.gamagerecruiters.marketplace.modules.search.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -21,17 +22,21 @@ import org.mockito.ArgumentCaptor;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
+import com.gamagerecruiters.marketplace.modules.ai.gateway.AiExecutionCoordinator;
 import com.gamagerecruiters.marketplace.modules.ai.gateway.AiFeature;
 import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGateway;
 import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGatewayErrorCode;
 import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGatewayException;
 import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGenerationRequest;
 import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGenerationResult;
+import com.gamagerecruiters.marketplace.modules.listing.domain.ListingStatus;
 import com.gamagerecruiters.marketplace.modules.listing.domain.PricingModel;
 import com.gamagerecruiters.marketplace.modules.listing.dto.ListingResponse;
 import com.gamagerecruiters.marketplace.modules.listing.service.ListingService;
 import com.gamagerecruiters.marketplace.modules.provider.domain.ProviderProfile;
+import com.gamagerecruiters.marketplace.modules.provider.domain.ProviderProfileActivityStatus;
 import com.gamagerecruiters.marketplace.modules.provider.repository.ProviderProfileRepository;
+import com.gamagerecruiters.marketplace.modules.provider.service.ProviderProfileModerationFacade;
 import com.gamagerecruiters.marketplace.modules.search.dto.ComparisonSummaryRequest;
 import com.gamagerecruiters.marketplace.modules.search.dto.ComparisonSummaryResponse;
 import com.gamagerecruiters.marketplace.modules.verification.domain.ProviderVerificationStatus;
@@ -151,6 +156,83 @@ class ComparisonSummaryServiceTest {
         verifyNoInteractions(aiGateway);
     }
 
+    @Test
+    void rejectsPausedListingForBothAiAndFallbackSummaries() {
+        stubApprovedProviders();
+        ListingResponse paused = listing("listing-1", "user-1", "Ada Electrical");
+        when(paused.status()).thenReturn(ListingStatus.PAUSED);
+        ListingResponse active = listing("listing-2", "user-2", "Bright Spark");
+        when(listingService.getListingsByIds(any())).thenReturn(List.of(paused, active));
+
+        ComparisonSummaryRequest request = new ComparisonSummaryRequest(List.of("listing-1", "listing-2"));
+        assertThatThrownBy(() -> service.summarize(request, null))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).getErrorCode()).isEqualTo("COMPARISON_UNAVAILABLE"));
+        assertThatThrownBy(() -> service.fallback(request, ComparisonSummaryService.STATUS_FALLBACK_RATE_LIMITED))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).getErrorCode()).isEqualTo("COMPARISON_UNAVAILABLE"));
+        verifyNoInteractions(aiGateway);
+    }
+
+    @Test
+    void rejectsVoluntarilyPausedProviderForBothAiAndFallbackSummaries() {
+        stubApprovedProviders();
+        ProviderProfile pausedProfile = profile("profile-1", "user-1", "Ada Electrical");
+        pausedProfile.setActivityStatus(ProviderProfileActivityStatus.PAUSED);
+        when(profileRepository.findAllByUserIdIn(any())).thenReturn(List.of(
+                pausedProfile,
+                profile("profile-2", "user-2", "Bright Spark")));
+
+        ComparisonSummaryRequest request = new ComparisonSummaryRequest(List.of("listing-1", "listing-2"));
+        assertThatThrownBy(() -> service.summarize(request, null))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).getErrorCode()).isEqualTo("COMPARISON_UNAVAILABLE"));
+        assertThatThrownBy(() -> service.fallback(request, ComparisonSummaryService.STATUS_FALLBACK_RATE_LIMITED))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).getErrorCode()).isEqualTo("COMPARISON_UNAVAILABLE"));
+        verifyNoInteractions(aiGateway);
+    }
+
+    @Test
+    void rejectsModerationHiddenProviderForBothAiAndFallbackSummaries() {
+        ProviderProfileModerationFacade moderationFacade = mock(ProviderProfileModerationFacade.class);
+        @SuppressWarnings("unchecked")
+        org.springframework.beans.factory.ObjectProvider<ProviderProfileModerationFacade> provider =
+                mock(org.springframework.beans.factory.ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(moderationFacade);
+        ComparisonSummaryService moderatedService = new ComparisonSummaryService(
+                listingService, profileRepository, verificationRepository, aiGateway,
+                new ComparisonPromptBuilder(new ObjectMapper()),
+                AiExecutionCoordinator.withDefaultConcurrency(), provider, 1);
+
+        stubApprovedProviders();
+        when(moderationFacade.isProfilePubliclyVisible("profile-1")).thenReturn(false);
+        when(moderationFacade.isProfilePubliclyVisible("profile-2")).thenReturn(true);
+
+        ComparisonSummaryRequest request = new ComparisonSummaryRequest(List.of("listing-1", "listing-2"));
+        assertThatThrownBy(() -> moderatedService.summarize(request, null))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).getErrorCode()).isEqualTo("COMPARISON_UNAVAILABLE"));
+        assertThatThrownBy(() -> moderatedService.fallback(request, ComparisonSummaryService.STATUS_FALLBACK_RATE_LIMITED))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).getErrorCode()).isEqualTo("COMPARISON_UNAVAILABLE"));
+        verifyNoInteractions(aiGateway);
+    }
+
+    @Test
+    void fallsBackToDeterministicSummaryWhenAiOutputContainsFabricatedClaims() {
+        stubApprovedProviders();
+        when(aiGateway.generate(any())).thenReturn(new AiGenerationResult(
+                "Ada Electrical is available today for LKR 99999 and rated 2.1/5.",
+                null, "gemini", "test-model"));
+
+        ComparisonSummaryResponse response = service.summarize(
+                new ComparisonSummaryRequest(List.of("listing-1", "listing-2")), null);
+
+        assertThat(response.status()).isEqualTo(ComparisonSummaryService.STATUS_FALLBACK);
+        assertThat(response.summary()).contains("Comparing Ada Electrical, Bright Spark.");
+    }
+
     private void stubApprovedProviders() {
         ListingResponse first = listing("listing-1", "user-1", "Ada Electrical");
         when(first.description()).thenReturn("Wiring help. Email ada@example.com or call +94 77 123 4567.");
@@ -192,6 +274,7 @@ class ComparisonSummaryServiceTest {
         when(listing.title()).thenReturn(title);
         when(listing.categoryName()).thenReturn("Electrical");
         when(listing.district()).thenReturn("Colombo");
+        when(listing.status()).thenReturn(ListingStatus.ACTIVE);
         return listing;
     }
 

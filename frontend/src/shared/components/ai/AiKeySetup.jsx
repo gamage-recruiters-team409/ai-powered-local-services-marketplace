@@ -54,17 +54,19 @@ export function AiKeyInstructions() {
 export function AiKeySetup({
   authenticated = true,
   configured = false,
+  decryptable = true,
   hint = null,
   updatedAt = null,
   onChange,
   compact = false,
 }) {
+  const needsReconnect = configured && decryptable === false;
   const [apiKey, setApiKey] = useState('');
   const [saving, setSaving] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
-  const [showForm, setShowForm] = useState(!configured);
+  const [showForm, setShowForm] = useState(!configured || needsReconnect);
 
   const updatedLabel = formatUpdatedAt(updatedAt);
 
@@ -142,15 +144,21 @@ export function AiKeySetup({
           <span className={styles.eyebrow}>AI search access</span>
           <h2 id="ai-key-heading">Gemini API key</h2>
         </div>
-        <span className={`${styles.badge} ${configured ? styles.badgeOn : styles.badgeOff}`}>
-          {configured ? 'Connected' : 'Not connected'}
+        <span
+          className={`${styles.badge} ${
+            configured && !needsReconnect ? styles.badgeOn : styles.badgeOff
+          }`}
+        >
+          {needsReconnect ? 'Reconnect required' : configured ? 'Connected' : 'Not connected'}
         </span>
       </div>
 
       <p className={styles.lead}>
-        {configured
-          ? `Your key ${hint || ''} is saved on your account. It is only used for AI search and never shown again.`
-          : 'Add your own Gemini key to turn natural-language search into filters and an explained result order.'}
+        {needsReconnect
+          ? `Your saved key ${hint || ''} could not be decrypted (for example after an encryption key rotation) and is not active. Save a new key below or remove it.`
+          : configured
+            ? `Your key ${hint || ''} is saved on your account. It is only used for AI search and never shown again.`
+            : 'Add your own Gemini key to turn natural-language search into filters and an explained result order.'}
       </p>
 
       {configured && (

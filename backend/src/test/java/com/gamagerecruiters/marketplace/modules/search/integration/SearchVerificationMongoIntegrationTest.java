@@ -139,6 +139,16 @@ class SearchVerificationMongoIntegrationTest {
     void radiusFilterAndDistanceSortUseGeoJson() {
         Category category = mongoTemplate.insert(new Category(
                 "Electrical", "search-verification-radius", null, new BigDecimal("0.10")));
+        ProviderProfile colomboProfile = new ProviderProfile();
+        colomboProfile.setId("profile-colombo");
+        colomboProfile.setUserId("user-colombo");
+        colomboProfile.setDisplayName("Colombo Spark");
+        mongoTemplate.insert(colomboProfile);
+        ProviderProfile kandyProfile = new ProviderProfile();
+        kandyProfile.setId("profile-kandy");
+        kandyProfile.setUserId("user-kandy");
+        kandyProfile.setDisplayName("Kandy Spark");
+        mongoTemplate.insert(kandyProfile);
         listingRepository.save(sampleListing("user-colombo", category.getId(), 79.8612, 6.9271));
         listingRepository.save(sampleListing("user-kandy", category.getId(), 80.6337, 7.2906));
 

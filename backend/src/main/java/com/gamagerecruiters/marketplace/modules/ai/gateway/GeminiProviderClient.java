@@ -1,5 +1,6 @@
 package com.gamagerecruiters.marketplace.modules.ai.gateway;
 
+import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -14,7 +15,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.MediaType;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
@@ -123,8 +124,13 @@ class GeminiProviderClient implements AiProviderClient {
         if (client != null) {
             return client;
         }
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setReadTimeout(Duration.ofMillis(Math.max(timeoutMs, 1L)));
+        long effectiveTimeoutMs = Math.max(timeoutMs, 1L);
+        long connectTimeoutMs = Math.min(effectiveTimeoutMs, 5000L);
+        HttpClient httpClient = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofMillis(connectTimeoutMs))
+                .build();
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
+        factory.setReadTimeout(Duration.ofMillis(effectiveTimeoutMs));
         return builder.requestFactory(factory).build();
     }
 

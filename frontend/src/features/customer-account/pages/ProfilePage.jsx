@@ -455,6 +455,7 @@ export function ProfilePage() {
           <AiKeySetup
             authenticated
             configured={Boolean(aiKeyState.status.configured)}
+            decryptable={aiKeyState.status.decryptable !== false}
             hint={aiKeyState.status.hint}
             updatedAt={aiKeyState.status.updatedAt}
             onChange={(status) => setAiKeyState({ loading: false, status, error: '' })}

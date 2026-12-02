@@ -3,7 +3,9 @@ package com.gamagerecruiters.marketplace.modules.search.semantic;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -37,6 +39,7 @@ class SemanticSearchServiceTest {
 
     private AiGateway aiGateway;
     private SearchService searchService;
+    private ObjectProvider<CategoryLookupPort> categoryProvider;
     private SemanticSearchService service;
 
     @BeforeEach
@@ -44,7 +47,8 @@ class SemanticSearchServiceTest {
         aiGateway = mock(AiGateway.class);
         searchService = mock(SearchService.class);
         @SuppressWarnings("unchecked")
-        ObjectProvider<CategoryLookupPort> categoryProvider = mock(ObjectProvider.class);
+        ObjectProvider<CategoryLookupPort> provider = mock(ObjectProvider.class);
+        categoryProvider = provider;
         CategoryLookupPort categoryLookupPort = mock(CategoryLookupPort.class);
         when(categoryProvider.getIfAvailable()).thenReturn(categoryLookupPort);
         when(categoryLookupPort.findActiveCategories()).thenReturn(List.of(
@@ -231,6 +235,59 @@ class SemanticSearchServiceTest {
         assertThat(response.interpretation().filters().verified()).isTrue();
         assertThat(response.results()).hasSize(1);
         verifyNoInteractions(aiGateway);
+    }
+
+    @Test
+    void rateLimitFallbackRemainsDeterministicEvenWhenAiRankingIsEnabled() {
+        SemanticSearchService rankingEnabledService = new SemanticSearchService(
+                aiGateway,
+                searchService,
+                new IntentPromptBuilder(),
+                new IntentExtractionParser(new ObjectMapper()),
+                categoryProvider,
+                new ProviderRankingService(aiGateway, new ObjectMapper(), true),
+                1
+        );
+        when(searchService.search(any())).thenReturn(new SearchResponse(
+                List.of(result("listing-1", 3.2), result("listing-2", 4.9)), 0, 20, 2L, List.of()));
+
+        SemanticSearchResponse response = rankingEnabledService.fallbackSearch(
+                new SemanticSearchRequest("plumber", "Colombo", 0, 20),
+                SemanticSearchService.STATUS_FALLBACK_RATE_LIMITED);
+
+        assertThat(response.interpretation().status())
+                .isEqualTo(SemanticSearchService.STATUS_FALLBACK_RATE_LIMITED);
+        assertThat(response.ranking().mode()).isEqualTo("rule");
+        assertThat(response.results()).extracting(ProviderSearchResult::listingId)
+                .containsExactly("listing-2", "listing-1");
+        verifyNoInteractions(aiGateway);
+    }
+
+    @Test
+    void rateLimitedIntentExtractionSkipsAiRerankingAndKeepsDeterministicResults() {
+        SemanticSearchService rankingEnabledService = new SemanticSearchService(
+                aiGateway,
+                searchService,
+                new IntentPromptBuilder(),
+                new IntentExtractionParser(new ObjectMapper()),
+                categoryProvider,
+                new ProviderRankingService(aiGateway, new ObjectMapper(), true),
+                1
+        );
+        when(aiGateway.generate(any()))
+                .thenThrow(new AiGatewayException(AiGatewayErrorCode.RATE_LIMITED, "429"));
+        when(searchService.search(any())).thenReturn(new SearchResponse(
+                List.of(result("listing-1", 3.1), result("listing-2", 4.8)), 0, 20, 2L, List.of()));
+
+        SemanticSearchResponse response = rankingEnabledService.search(
+                new SemanticSearchRequest("plumber", "Colombo", 0, 20));
+
+        assertThat(response.interpretation().status())
+                .isEqualTo(SemanticSearchService.STATUS_FALLBACK_RATE_LIMITED);
+        assertThat(response.ranking().mode()).isEqualTo("rule");
+        assertThat(response.results()).extracting(ProviderSearchResult::listingId)
+                .containsExactly("listing-2", "listing-1");
+        verify(aiGateway).generate(any());
     }
 
     private AiGenerationResult generated(String content) {

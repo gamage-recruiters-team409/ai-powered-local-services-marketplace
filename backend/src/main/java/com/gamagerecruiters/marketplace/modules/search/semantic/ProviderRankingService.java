@@ -1,6 +1,7 @@
 package com.gamagerecruiters.marketplace.modules.search.semantic;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -8,14 +9,14 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.gamagerecruiters.marketplace.modules.ai.gateway.AiExecutionCoordinator;
 import com.gamagerecruiters.marketplace.modules.ai.gateway.AiFeature;
 import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGenerationRequest;
 import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGenerationResult;
@@ -41,15 +42,38 @@ public class ProviderRankingService {
     private final AiGateway aiGateway;
     private final ObjectMapper objectMapper;
     private final boolean enabled;
+    private final AiExecutionCoordinator executionCoordinator;
 
     public ProviderRankingService(
             AiGateway aiGateway,
             ObjectMapper objectMapper,
             @Value("${app.ai.ranking.enabled:false}") boolean enabled
     ) {
+        this(aiGateway, objectMapper, enabled, AiExecutionCoordinator.withDefaultConcurrency());
+    }
+
+    @Autowired
+    public ProviderRankingService(
+            AiGateway aiGateway,
+            ObjectMapper objectMapper,
+            @Value("${app.ai.ranking.enabled:false}") boolean enabled,
+            AiExecutionCoordinator executionCoordinator
+    ) {
         this.aiGateway = aiGateway;
         this.objectMapper = objectMapper;
         this.enabled = enabled;
+        this.executionCoordinator = executionCoordinator == null
+                ? AiExecutionCoordinator.withDefaultConcurrency()
+                : executionCoordinator;
+    }
+
+    public RankedResults rankDeterministic(
+            List<ProviderSearchResult> results,
+            String query,
+            BigDecimal maxPrice,
+            String location
+    ) {
+        return buildRuleRanking(results, maxPrice, location).toRankedResults();
     }
 
     public RankedResults rank(
@@ -68,6 +92,30 @@ public class ProviderRankingService {
             String location,
             String apiKeyOverride
     ) {
+        RuleRanking ruleRanking = buildRuleRanking(results, maxPrice, location);
+        List<ProviderSearchResult> ruleOrdered = ruleRanking.results();
+        Map<String, String> reasons = ruleRanking.reasons();
+
+        if (!enabled || ruleOrdered.size() < 2) {
+            return ruleRanking.toRankedResults();
+        }
+
+        List<ProviderSearchResult> aiOrdered = rerankWithAi(ruleOrdered, query, maxPrice, location, apiKeyOverride);
+        if (aiOrdered == null) {
+            return ruleRanking.toRankedResults();
+        }
+        Map<String, String> aiReasons = new LinkedHashMap<>(reasons);
+        for (String listingId : aiReasons.keySet()) {
+            aiReasons.put(listingId, aiReasons.get(listingId) + "; AI order accepted");
+        }
+        return new RankedResults(aiOrdered, new SemanticRanking(MODE_AI_RERANKED, aiReasons));
+    }
+
+    private RuleRanking buildRuleRanking(
+            List<ProviderSearchResult> results,
+            BigDecimal maxPrice,
+            String location
+    ) {
         List<ProviderSearchResult> safeResults = results == null ? List.of() : List.copyOf(results);
         List<ScoredResult> scored = new ArrayList<>();
         Map<String, String> reasons = new LinkedHashMap<>();
@@ -82,20 +130,7 @@ public class ProviderRankingService {
             return byScore != 0 ? byScore : Integer.compare(left.index(), right.index());
         });
         List<ProviderSearchResult> ruleOrdered = scored.stream().map(ScoredResult::result).toList();
-
-        if (!enabled || ruleOrdered.size() < 2) {
-            return new RankedResults(ruleOrdered, new SemanticRanking(MODE_RULE, reasons));
-        }
-
-        List<ProviderSearchResult> aiOrdered = rerankWithAi(ruleOrdered, query, maxPrice, location, apiKeyOverride);
-        if (aiOrdered == null) {
-            return new RankedResults(ruleOrdered, new SemanticRanking(MODE_RULE, reasons));
-        }
-        Map<String, String> aiReasons = new LinkedHashMap<>(reasons);
-        for (String listingId : aiReasons.keySet()) {
-            aiReasons.put(listingId, aiReasons.get(listingId) + "; AI order accepted");
-        }
-        return new RankedResults(aiOrdered, new SemanticRanking(MODE_AI_RERANKED, aiReasons));
+        return new RuleRanking(ruleOrdered, reasons);
     }
 
     private RuleScore ruleScore(
@@ -187,14 +222,14 @@ public class ProviderRankingService {
     ) {
         try {
             String payload = objectMapper.writeValueAsString(rankingPayload(results, query, maxPrice, location));
-            AiGenerationResult generated = CompletableFuture
-                    .supplyAsync(() -> generate(new AiGenerationRequest(
+            AiGenerationResult generated = executionCoordinator.execute(
+                    Duration.ofSeconds(AI_TIMEOUT_SECONDS),
+                    () -> generate(new AiGenerationRequest(
                             AiFeature.SMART_RANKING,
                             payload,
                             CONTEXT,
                             AiTone.CONCISE,
-                            AiLength.SHORT), apiKeyOverride))
-                    .get(AI_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                            AiLength.SHORT), apiKeyOverride));
             List<String> order = parseOrder(generated.content());
             if (order.isEmpty()) {
                 return null;
@@ -219,9 +254,6 @@ public class ProviderRankingService {
                 reordered.add(byId.get(listingId));
             }
             return reordered;
-        } catch (InterruptedException failure) {
-            Thread.currentThread().interrupt();
-            return null;
         } catch (Exception failure) {
             return null;
         }
@@ -291,5 +323,11 @@ public class ProviderRankingService {
     }
 
     private record RuleScore(int score, String reason) {
+    }
+
+    private record RuleRanking(List<ProviderSearchResult> results, Map<String, String> reasons) {
+        RankedResults toRankedResults() {
+            return new RankedResults(results, new SemanticRanking(MODE_RULE, reasons));
+        }
     }
 }

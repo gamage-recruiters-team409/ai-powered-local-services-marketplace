@@ -1,9 +1,13 @@
 package com.gamagerecruiters.marketplace.modules.search.service;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.springframework.stereotype.Component;
 
@@ -104,5 +108,101 @@ class ComparisonPromptBuilder {
             return null;
         }
         return cleaned.length() <= 1200 ? cleaned : cleaned.substring(0, 1200).trim();
+    }
+
+    private static final Pattern EMAIL_PATTERN =
+            Pattern.compile("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}");
+    private static final Pattern PHONE_PATTERN =
+            Pattern.compile("(?<!\\d)(?:\\+?\\d[\\d\\s().-]{7,}\\d)(?!\\d)");
+    private static final Pattern URL_PATTERN =
+            Pattern.compile("(?i)(?:https?://|www\\.)\\S+");
+    private static final Pattern AVAILABILITY_CLAIM_PATTERN =
+            Pattern.compile("(?i)\\b(?:available\\s+(?:today|tomorrow|this\\s+week|immediately|now)|open\\s+slots?|free\\s+slots?|next\\s+available)\\b");
+    private static final Pattern CURRENCY_AMOUNT_PATTERN =
+            Pattern.compile("(?i)(?:LKR|USD|RS\\.?|\\$)\\s*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)");
+    private static final Pattern RATING_CLAIM_PATTERN =
+            Pattern.compile("(?i)(?:rated\\s+|rating\\s+(?:of\\s+)?)([0-5](?:\\.[0-9]+)?)|([0-5](?:\\.[0-9]+)?)\\s*(?:/\\s*5|stars?)");
+
+    static boolean isGrounded(String summary, List<ComparisonCandidate> candidates) {
+        if (summary == null || summary.isBlank() || candidates == null || candidates.isEmpty()) {
+            return false;
+        }
+        if (EMAIL_PATTERN.matcher(summary).find()
+                || PHONE_PATTERN.matcher(summary).find()
+                || URL_PATTERN.matcher(summary).find()
+                || AVAILABILITY_CLAIM_PATTERN.matcher(summary).find()) {
+            return false;
+        }
+
+        String lowerSummary = summary.toLowerCase(Locale.ROOT);
+        boolean mentionsAnyCandidate = false;
+        for (ComparisonCandidate candidate : candidates) {
+            if (mentionsCandidate(lowerSummary, candidate.providerName())) {
+                mentionsAnyCandidate = true;
+                break;
+            }
+        }
+        if (!mentionsAnyCandidate) {
+            return false;
+        }
+
+        Matcher priceMatcher = CURRENCY_AMOUNT_PATTERN.matcher(summary);
+        while (priceMatcher.find()) {
+            String rawAmount = priceMatcher.group(1).replace(",", "");
+            try {
+                BigDecimal mentioned = new BigDecimal(rawAmount);
+                boolean matched = false;
+                for (ComparisonCandidate candidate : candidates) {
+                    if (candidate.startingPrice() != null
+                            && candidate.startingPrice().compareTo(mentioned) == 0) {
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) {
+                    return false;
+                }
+            } catch (NumberFormatException ignored) {
+                return false;
+            }
+        }
+
+        Matcher ratingMatcher = RATING_CLAIM_PATTERN.matcher(summary);
+        while (ratingMatcher.find()) {
+            String rawRating = ratingMatcher.group(1) != null ? ratingMatcher.group(1) : ratingMatcher.group(2);
+            try {
+                double mentioned = Double.parseDouble(rawRating);
+                boolean matched = false;
+                for (ComparisonCandidate candidate : candidates) {
+                    if (candidate.rating() != null && Math.abs(candidate.rating() - mentioned) < 0.05) {
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) {
+                    return false;
+                }
+            } catch (NumberFormatException ignored) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static boolean mentionsCandidate(String lowerSummary, String providerName) {
+        if (providerName == null || providerName.isBlank()) {
+            return false;
+        }
+        String normalized = providerName.trim().toLowerCase(Locale.ROOT);
+        if (lowerSummary.contains(normalized)) {
+            return true;
+        }
+        for (String token : normalized.split("\\s+")) {
+            if (token.length() >= 3 && lowerSummary.contains(token)) {
+                return true;
+            }
+        }
+        return false;
     }
 }

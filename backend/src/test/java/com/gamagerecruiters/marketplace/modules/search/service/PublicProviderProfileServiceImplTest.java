@@ -31,6 +31,7 @@ import com.gamagerecruiters.marketplace.modules.listing.service.CategoryLookupPo
 import com.gamagerecruiters.marketplace.modules.listing.service.ListingService;
 import com.gamagerecruiters.marketplace.modules.provider.domain.ProviderProfile;
 import com.gamagerecruiters.marketplace.modules.provider.repository.ProviderProfileRepository;
+import com.gamagerecruiters.marketplace.modules.provider.service.ProviderProfileModerationFacade;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReviewStatus;
 import com.gamagerecruiters.marketplace.modules.review.dto.ProviderReplyResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.RatingSummaryResponse;
@@ -258,6 +259,35 @@ class PublicProviderProfileServiceImplTest {
                 });
 
         verifyNoListingLookups();
+    }
+
+    @Test
+    @DisplayName("Hides moderation-hidden profile with 404 and restores without bypassing verification")
+    void enforcesModerationVisibilityOnDirectProfileLookup() {
+        ProviderProfileModerationFacade moderationFacade = mock(ProviderProfileModerationFacade.class);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<ProviderProfileModerationFacade> moderationProvider = mock(ObjectProvider.class);
+        when(moderationProvider.getIfAvailable()).thenReturn(moderationFacade);
+        PublicProviderProfileServiceImpl moderatedService = new PublicProviderProfileServiceImpl(
+                listingService, profileRepository, reviewService, verificationRepository,
+                categoryLookupPortProvider, null, null, moderationProvider);
+
+        ProviderProfile profile = profile("profile-1", "user-1", "Ada Electrical", null, List.of("cat-a"));
+        when(profileRepository.findById("profile-1")).thenReturn(Optional.of(profile));
+        when(moderationFacade.isProfilePubliclyVisible("profile-1")).thenReturn(false);
+
+        assertThatThrownBy(() -> moderatedService.getPublicProfile("profile-1"))
+                .isInstanceOf(ResourceNotFoundException.class);
+        verifyNoListingLookups();
+
+        when(moderationFacade.isProfilePubliclyVisible("profile-1")).thenReturn(true);
+        when(listingService.getPublicListingsByProviderId("user-1")).thenReturn(List.of());
+        when(reviewService.getRatingSummaries(List.of("user-1"))).thenReturn(Map.of());
+        when(verificationRepository.findAllByProviderIdIn(List.of("profile-1"))).thenReturn(List.of());
+
+        PublicProviderProfileResponse restored = moderatedService.getPublicProfile("profile-1");
+        assertThat(restored.profileId()).isEqualTo("profile-1");
+        assertThat(restored.verified()).isFalse();
     }
 
     private void verifyNoListingLookups() {
