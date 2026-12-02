@@ -1,4 +1,3 @@
-
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 
@@ -41,6 +40,7 @@ const STATUS_OPTIONS = [
   { value: 'UNDER_REVIEW', label: 'Under review' },
   { value: 'RESUBMISSION_REQUESTED', label: 'Resubmission requested' },
   { value: 'APPROVED', label: 'Approved' },
+  { value: 'REJECTED', label: 'Rejected' },
 ]
 
 const PROVIDER_TYPE_OPTIONS = [
@@ -57,10 +57,62 @@ const SORT_OPTIONS = [
 ]
 
 const SUMMARY_CARDS = [
-  { status: 'SUBMITTED', label: 'Submitted' },
-  { status: 'UNDER_REVIEW', label: 'Under review' },
-  { status: 'RESUBMISSION_REQUESTED', label: 'Resubmission requested' },
+  { status: 'SUBMITTED', label: 'Submitted', iconClass: 'iconSubmitted' },
+  { status: 'UNDER_REVIEW', label: 'Under review', iconClass: 'iconReview' },
+  {
+    status: 'RESUBMISSION_REQUESTED',
+    label: 'Resubmission requested',
+    iconClass: 'iconResubmission',
+  },
+  { status: 'APPROVED', label: 'Approved', iconClass: 'iconApproved' },
 ]
+
+// Inline SVG avoids introducing a new dependency to the shared frontend.
+function SummaryStatusIcon({ status }) {
+  const paths = {
+    SUBMITTED: (
+      <>
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
+        <path d="M14 2v6h6" />
+        <path d="M8 13h8M8 17h5" />
+      </>
+    ),
+    UNDER_REVIEW: (
+      <>
+        <circle cx="11" cy="11" r="7" />
+        <path d="m20 20-4-4M8 11l2 2 4-4" />
+      </>
+    ),
+    RESUBMISSION_REQUESTED: (
+      <>
+        <path d="M20 7v5h-5M4 17v-5h5" />
+        <path d="M6.3 9A7 7 0 0 1 18 7l2 5M4 12l2 5a7 7 0 0 0 11.7-2" />
+      </>
+    ),
+    APPROVED: (
+      <>
+        <path d="m9 12 2 2 4-4" />
+        <path d="M12 2 14.5 4.2l3.3-.2.9 3.2L22 9l-1.3 3 1.3 3-3.3 1.8-.9 3.2-3.3-.2L12 22l-2.5-2.2-3.3.2-.9-3.2L2 15l1.3-3L2 9l3.3-1.8.9-3.2 3.3.2Z" />
+      </>
+    ),
+  }
+
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      width="22"
+      height="22"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      {paths[status] || paths.SUBMITTED}
+    </svg>
+  )
+}
 
 export default function AdminVerificationQueuePage() {
   const navigate = useNavigate()
@@ -317,11 +369,18 @@ export default function AdminVerificationQueuePage() {
               className={styles.summaryCard}
               data-testid={`summary-${card.status.toLowerCase()}`}
             >
-              <span className={styles.summaryLabel}>
-                {card.label}
-              </span>
+              <div className={styles.summaryHeading}>
+                <span className={styles.summaryLabel}>
+                  {card.label}
+                </span>
+                <span
+                  className={`${styles.summaryIcon} ${styles[card.iconClass]}`}
+                >
+                  <SummaryStatusIcon status={card.status} />
+                </span>
+              </div>
               <strong className={styles.summaryValue}>
-                {loading ? '—' : counts[card.status]}
+                {loading ? '—' : (counts[card.status] ?? 0)}
               </strong>
             </div>
           ))}

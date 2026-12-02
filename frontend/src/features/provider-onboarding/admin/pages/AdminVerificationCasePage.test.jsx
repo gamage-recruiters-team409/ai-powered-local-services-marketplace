@@ -78,6 +78,8 @@ const baseDetails = {
   providerId: 'provider-1',
   verificationId: 'verification-1',
   displayName: 'Himaya Services',
+
+  categoryIds: ['cat-1'],
   providerType: 'INDIVIDUAL',
   district: 'Colombo',
   city: 'Maharagama',

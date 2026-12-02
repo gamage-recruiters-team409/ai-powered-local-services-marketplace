@@ -1,4 +1,3 @@
-
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 
@@ -17,7 +16,6 @@ import { useAreaAccess } from '../../../disputes-admin/access/useAdminAccess'
 import {
   approveAdminVerification,
   getAdminVerificationDetails,
-  getAdminVerificationReviewQueue,
   rejectAdminVerification,
   requestAdminVerificationResubmission,
   startAdminVerificationReview,
@@ -53,13 +51,33 @@ const QUEUE_PATH = areaPath(
   'provider-verification',
 )
 
+// Backend document dates are LocalDate strings (YYYY-MM-DD).
+// Interpret them in UTC so the displayed calendar day does not shift.
+function formatDocumentDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return '—'
+  }
+
+  const parsed = new Date(`${value}T00:00:00Z`)
+  if (Number.isNaN(parsed.getTime())
+    || parsed.toISOString().slice(0, 10) !== value) {
+    return '—'
+  }
+
+  return new Intl.DateTimeFormat('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(parsed)
+}
+
 export default function AdminVerificationCasePage() {
   const { providerId } = useParams()
   const toast = useToast()
   const { canEdit } = useAreaAccess()
 
   const [details, setDetails] = useState(null)
-  const [queueRecord, setQueueRecord] = useState(null)
   const [categoryNames, setCategoryNames] = useState(new Map())
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -78,18 +96,15 @@ export default function AdminVerificationCasePage() {
       setLoading(true)
       setError('')
       setDetails(null)
-      setQueueRecord(null)
 
-      const [detailsResult, queueResult, categoriesResult] =
-        await Promise.allSettled([
-          getAdminVerificationDetails(providerId, {
-            signal: controller.signal,
-          }),
-          getAdminVerificationReviewQueue({
-            signal: controller.signal,
-          }),
-          getProviderCategories(),
-        ])
+      // Case details now contain the provider's email, categories and photo.
+      // Do not query the entire review queue again for a single provider.
+      const [detailsResult, categoriesResult] = await Promise.allSettled([
+        getAdminVerificationDetails(providerId, {
+          signal: controller.signal,
+        }),
+        getProviderCategories(),
+      ])
 
       if (controller.signal.aborted) return
 
@@ -102,17 +117,6 @@ export default function AdminVerificationCasePage() {
         setError('The requested verification case is unavailable.')
       } else {
         setDetails(detailsResult.value)
-      }
-
-      if (
-        queueResult.status === 'fulfilled'
-        && Array.isArray(queueResult.value)
-      ) {
-        setQueueRecord(
-          queueResult.value.find(
-            (item) => item.providerId === providerId,
-          ) || null,
-        )
       }
 
       if (categoriesResult.status === 'fulfilled') {
@@ -208,7 +212,7 @@ export default function AdminVerificationCasePage() {
   const currentStatus = details?.status
 
   const categories = formatCategoryNames(
-    queueRecord?.categoryIds,
+    details?.categoryIds,
     categoryNames,
   )
 
@@ -268,12 +272,25 @@ export default function AdminVerificationCasePage() {
                         .map((part) => part[0] || '')
                         .join('')
                         .toUpperCase()}
+                      {typeof details.profileImageUrl === 'string'
+                        && details.profileImageUrl.startsWith('https://') && (
+                          <img
+                            className={styles.avatarImage}
+                            src={details.profileImageUrl}
+                            alt=""
+                            referrerPolicy="no-referrer"
+                            onError={(event) => {
+                              // Keep the existing initials as an image fallback.
+                              event.currentTarget.hidden = true
+                            }}
+                          />
+                      )}
                     </div>
 
                     <div>
                       <strong>{providerName}</strong>
                       <span>
-                        {queueRecord?.email || 'Email unavailable'}
+                        {details.email || 'Email unavailable'}
                       </span>
                     </div>
                   </div>
@@ -380,6 +397,14 @@ export default function AdminVerificationCasePage() {
                               {' · '}
                               {document.status || 'Status unavailable'}
                             </small>
+                            <div className={styles.documentDates}>
+                              <small>
+                                Issue date: {formatDocumentDate(document.issueDate)}
+                              </small>
+                              <small>
+                                Expiry date: {formatDocumentDate(document.expiryDate)}
+                              </small>
+                            </div>
                           </div>
 
                           <Button
