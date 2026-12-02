@@ -279,58 +279,48 @@ public class MessageSafetyService {
     }
 
     private void mutateUserStateAtomically(String userId, Instant now, Consumer<UserSafetyState> mutator) {
-        boolean[] mutatedExisting = new boolean[1];
-        userStates.computeIfPresent(userId, (key, existing) -> {
-            mutatedExisting[0] = true;
-            mutator.accept(existing);
-            return existing;
-        });
-        if (mutatedExisting[0]) {
-            return;
-        }
-        insertAndMutateWithCapacityReservation(userId, now, mutator);
-    }
-
-    private void insertAndMutateWithCapacityReservation(
-            String userId,
-            Instant now,
-            Consumer<UserSafetyState> mutator
-    ) {
-        if (trackedUserSlots.get() >= maxTrackedUsers) {
+        if (!userStates.containsKey(userId) && trackedUserSlots.get() >= maxTrackedUsers) {
             purgeExpired(now);
         }
 
+        boolean[] capacityExceeded = new boolean[1];
+        userStates.compute(userId, (key, existing) -> {
+            if (existing != null) {
+                mutator.accept(existing);
+                return existing;
+            }
+            if (!tryReserveUserSlot()) {
+                capacityExceeded[0] = true;
+                return null;
+            }
+            try {
+                UserSafetyState created = new UserSafetyState(now);
+                mutator.accept(created);
+                return created;
+            } catch (RuntimeException ex) {
+                trackedUserSlots.updateAndGet(c -> Math.max(0, c - 1));
+                throw ex;
+            }
+        });
+
+        if (capacityExceeded[0]) {
+            long retryAfter = earliestRateLimitRetrySeconds(now);
+            throw new ApiException(
+                    HttpStatus.TOO_MANY_REQUESTS,
+                    "MESSAGE_RATE_LIMITED",
+                    "Messaging service is temporarily busy. Please retry after " + retryAfter + " seconds."
+            );
+        }
+    }
+
+    private boolean tryReserveUserSlot() {
         while (true) {
             int current = trackedUserSlots.get();
             if (current >= maxTrackedUsers) {
-                long retryAfter = earliestRateLimitRetrySeconds(now);
-                throw new ApiException(
-                        HttpStatus.TOO_MANY_REQUESTS,
-                        "MESSAGE_RATE_LIMITED",
-                        "Messaging service is temporarily busy. Please retry after " + retryAfter + " seconds."
-                );
+                return false;
             }
             if (trackedUserSlots.compareAndSet(current, current + 1)) {
-                break;
-            }
-        }
-
-        boolean[] newlyInserted = new boolean[1];
-        try {
-            userStates.compute(userId, (key, existing) -> {
-                if (existing == null) {
-                    newlyInserted[0] = true;
-                    UserSafetyState created = new UserSafetyState(now);
-                    mutator.accept(created);
-                    return created;
-                }
-                newlyInserted[0] = false;
-                mutator.accept(existing);
-                return existing;
-            });
-        } finally {
-            if (!newlyInserted[0]) {
-                trackedUserSlots.updateAndGet(c -> Math.max(0, c - 1));
+                return true;
             }
         }
     }

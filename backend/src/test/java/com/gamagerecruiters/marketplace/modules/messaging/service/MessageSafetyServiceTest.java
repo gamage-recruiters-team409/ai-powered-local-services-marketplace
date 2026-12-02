@@ -237,6 +237,41 @@ class MessageSafetyServiceTest {
     }
 
     @Test
+    void sameUserRequestsAtMaxCapacityAreAdmittedOnceFirstSlotExists() throws Exception {
+        MutableClock clock = new MutableClock(START);
+        MessageSafetyService safety = MessageSafetyService.createForTest(true, 10, 60L, 1, true, clock);
+
+        int threads = 8;
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        AtomicInteger admitted = new AtomicInteger();
+        try {
+            List<Future<Void>> futures = new ArrayList<>();
+            for (int i = 0; i < threads; i++) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await(5, TimeUnit.SECONDS);
+                    safety.checkRateLimit("shared-user");
+                    admitted.incrementAndGet();
+                    return null;
+                }));
+            }
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            for (Future<Void> future : futures) {
+                future.get(5, TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(admitted.get()).isEqualTo(threads);
+        assertThat(safety.trackedUserCount()).isEqualTo(1);
+        assertThat(safety.reservedSlotCount()).isEqualTo(1);
+    }
+
+    @Test
     void concurrentPurgeAndActiveSendNeverLoseTrackingState() throws Exception {
         MutableClock clock = new MutableClock(START);
         MessageSafetyService safety = MessageSafetyService.createForTest(true, 5, 60L, 1000, true, clock);
