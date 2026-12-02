@@ -7,6 +7,15 @@ export async function login({ email, password }) {
   return response.data;
 }
 
+export async function googleSignIn({ idToken, role, acceptedTerms, policyVersion }) {
+  const payload = { idToken };
+  if (role !== undefined) payload.role = role;
+  if (acceptedTerms !== undefined) payload.acceptedTerms = acceptedTerms;
+  if (policyVersion !== undefined) payload.policyVersion = policyVersion;
+  const response = await apiClient.post(`${AUTH_BASE}/google`, payload);
+  return response.data;
+}
+
 export async function register({ name, email, phone, password, role, acceptedTerms, policyVersion }) {
   const response = await apiClient.post(`${AUTH_BASE}/register`, {
     name,

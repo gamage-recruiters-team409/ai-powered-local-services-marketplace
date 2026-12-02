@@ -77,6 +77,8 @@ describe('booking price estimate (PR #81 F2)', () => {
       durationMinutes: 180,
       pricingModel: 'FIXED',
       isEstimate: true,
+      platformFee: null,
+      commissionRate: null,
     })
   })
 

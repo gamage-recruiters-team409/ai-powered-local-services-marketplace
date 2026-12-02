@@ -70,6 +70,9 @@ public class AdminReportsService {
             return generateDisputesReport(from, to, page, size);
         } else if ("bookings".equals(normalizedType) || "bookings-summary".equals(normalizedType) || "bookings_summary".equals(normalizedType)) {
             return generateBookingsSummaryReport(from, to, page, size);
+        } else if ("search-and-ai".equals(normalizedType) || "search-ai".equals(normalizedType)
+                || "search_and_ai".equals(normalizedType)) {
+            return generateSearchAndAiReport(from, to, page, size);
         }
 
         return getUnavailableReportResponse(normalizedType);
@@ -82,6 +85,9 @@ public class AdminReportsService {
             return exportDisputesCsv(actorId, from, to);
         } else if ("bookings".equals(normalizedType) || "bookings-summary".equals(normalizedType) || "bookings_summary".equals(normalizedType)) {
             return exportBookingsSummaryCsv(actorId, from, to);
+        } else if ("search-and-ai".equals(normalizedType) || "search-ai".equals(normalizedType)
+                || "search_and_ai".equals(normalizedType)) {
+            return exportSearchAndAiCsv(actorId, from, to);
         }
 
         AdminReportResponse unavail = getUnavailableReportResponse(normalizedType);
@@ -192,6 +198,133 @@ public class AdminReportsService {
             return new BigDecimal(value.toString());
         } catch (Exception e) {
             return null;
+        }
+    }
+
+    private AdminReportResponse generateSearchAndAiReport(LocalDate from, LocalDate to, int page, int size) {
+        LocalDate effectiveTo = to != null ? to : LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC);
+        LocalDate effectiveFrom = from != null ? from : effectiveTo.minusDays(30);
+        if (effectiveFrom.isAfter(effectiveTo)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_DATE_RANGE", "from date must not be after to date");
+        }
+        Criteria dateCrit = Criteria.where("createdAt")
+                .gte(effectiveFrom.atStartOfDay().toInstant(ZoneOffset.UTC))
+                .lt(effectiveTo.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC));
+        List<Document> docs;
+        try {
+            docs = mongoTemplate.find(Query.query(dateCrit), Document.class, "search_analytics");
+        } catch (Exception e) {
+            log.error("event=SEARCH_ANALYTICS_QUERY_FAILED cause={}", e.getMessage());
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "DATABASE_ERROR",
+                    "Failed to retrieve search analytics: " + e.getMessage());
+        }
+
+        Map<String, SearchDayAggregator> byDate = new TreeMap<>(Comparator.reverseOrder());
+        Map<String, Long> topQueries = new LinkedHashMap<>();
+        for (Document doc : docs) {
+            Instant createdAt = extractInstant(doc.get("createdAt"));
+            if (createdAt == null) {
+                continue;
+            }
+            String dateStr = DateTimeFormatter.ISO_LOCAL_DATE.format(LocalDate.ofInstant(createdAt, ZoneOffset.UTC));
+            byDate.computeIfAbsent(dateStr, SearchDayAggregator::new).add(doc);
+            Object query = doc.get("query");
+            if (query != null && !query.toString().isBlank()) {
+                topQueries.merge(query.toString(), 1L, Long::sum);
+            }
+        }
+
+        List<Map<String, Object>> allRows = new ArrayList<>();
+        long searches = 0;
+        long aiSearches = 0;
+        long zeroResults = 0;
+        long durationTotal = 0;
+        long durationCount = 0;
+        for (SearchDayAggregator agg : byDate.values()) {
+            allRows.add(agg.toMap());
+            searches += agg.searches;
+            aiSearches += agg.aiSearches;
+            zeroResults += agg.zeroResults;
+            durationTotal += agg.durationTotal;
+            durationCount += agg.durationCount;
+        }
+        Map<String, Object> totals = new LinkedHashMap<>();
+        totals.put("totalSearches", searches);
+        totals.put("aiSearches", aiSearches);
+        totals.put("zeroResultSearches", zeroResults);
+        totals.put("averageDurationMs", durationCount == 0 ? null : durationTotal / durationCount);
+        totals.put("topQueries", topQueries.entrySet().stream()
+                .sorted(Map.Entry.<String, Long>comparingByValue().reversed())
+                .limit(10)
+                .collect(LinkedHashMap::new, (map, entry) -> map.put(entry.getKey(), entry.getValue()), Map::putAll));
+
+        int validPage = Math.max(0, page);
+        int validSize = size > 0 ? size : 20;
+        int totalElements = allRows.size();
+        int totalPages = Math.max(1, (int) Math.ceil((double) totalElements / validSize));
+        int fromIndex = Math.min(validPage * validSize, totalElements);
+        int toIndex = Math.min(fromIndex + validSize, totalElements);
+        return AdminReportResponse.available(
+                "search-and-ai", "WP04 Search and AI Module", allRows.subList(fromIndex, toIndex), totals,
+                validPage, validSize, totalElements, totalPages);
+    }
+
+    private CsvExport exportSearchAndAiCsv(String actorId, LocalDate from, LocalDate to) {
+        LocalDate effectiveTo = to != null ? to : LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC);
+        LocalDate effectiveFrom = from != null ? from : effectiveTo.minusDays(30);
+        AdminReportResponse report = generateSearchAndAiReport(
+                effectiveFrom, effectiveTo, 0, Integer.MAX_VALUE);
+        StringBuilder sb = new StringBuilder(BOM);
+        sb.append("Date,Searches,AI Searches,Zero Result Searches,Average Duration (ms)\r\n");
+        for (Map<String, Object> row : report.rows()) {
+            sb.append(cell(String.valueOf(row.get("date")))).append(',')
+              .append(cell(String.valueOf(row.get("searches")))).append(',')
+              .append(cell(String.valueOf(row.get("aiSearches")))).append(',')
+              .append(cell(String.valueOf(row.get("zeroResultSearches")))).append(',')
+              .append(cell(String.valueOf(row.get("averageDurationMs")))).append("\r\n");
+        }
+        byte[] bytes = sb.toString().getBytes(StandardCharsets.UTF_8);
+        String filename = String.format("search-and-ai-%s-to-%s.csv", effectiveFrom, effectiveTo);
+        log.info("event=SEARCH_AI_REPORT_EXPORTED actorId={} rows={}", actorId, report.rows().size());
+        return new CsvExport(bytes, filename, report.rows().size());
+    }
+
+    private static final class SearchDayAggregator {
+        private final String date;
+        private long searches;
+        private long aiSearches;
+        private long zeroResults;
+        private long durationTotal;
+        private long durationCount;
+
+        private SearchDayAggregator(String date) {
+            this.date = date;
+        }
+
+        private void add(Document doc) {
+            searches++;
+            if ("AI_SEMANTIC".equals(String.valueOf(doc.get("type")))) {
+                aiSearches++;
+            }
+            Object total = doc.get("totalCount");
+            if (total instanceof Number number && number.longValue() == 0) {
+                zeroResults++;
+            }
+            Object duration = doc.get("durationMs");
+            if (duration instanceof Number number) {
+                durationTotal += number.longValue();
+                durationCount++;
+            }
+        }
+
+        private Map<String, Object> toMap() {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("date", date);
+            row.put("searches", searches);
+            row.put("aiSearches", aiSearches);
+            row.put("zeroResultSearches", zeroResults);
+            row.put("averageDurationMs", durationCount == 0 ? null : durationTotal / durationCount);
+            return row;
         }
     }
 
