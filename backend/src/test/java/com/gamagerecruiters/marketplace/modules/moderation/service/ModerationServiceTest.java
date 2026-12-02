@@ -167,9 +167,9 @@ class ModerationServiceTest {
         assertThatThrownBy(() -> service.decide("mod-1", "case-1", req))
                 .isInstanceOf(ContentModerationUnavailableException.class);
 
-        // The take-down failed -> the case is released back to a clean PENDING, never HIDDEN.
+        // F3-R3: Ambiguous HIDE failure preserves the HIDE claim for reconciliation, never HIDDEN or freely REJECTed.
         assertThat(c.getStatus()).isEqualTo(CaseStatus.PENDING);
-        assertThat(c.getPendingAction()).isNull();
+        assertThat(c.getPendingAction()).isEqualTo(ModerationActionType.HIDE);
         assertThat(c.isOwnerActionApplied()).isFalse();
     }
 
@@ -441,5 +441,68 @@ class ModerationServiceTest {
 
         verify(repository, never()).deleteById(any());
         verify(mongoTemplate).remove(any(org.springframework.data.mongodb.core.query.Query.class), eq(ModerationCase.class));
+    }
+
+    @Test
+    void f3r3_initialHideFailurePreservesHideClaimInsteadOfReleasingToPending() {
+        ModerationCase c = pendingCase();
+        when(repository.findById("case-1")).thenReturn(Optional.of(c));
+        when(repository.save(any(ModerationCase.class))).thenAnswer(inv -> inv.getArgument(0));
+        doThrow(new IllegalStateException("committed then timed out"))
+                .when(gateway).hide(ContentType.MESSAGE, "msg-1", "mod-1", "SPAM", "Note");
+
+        assertThatThrownBy(() -> service.decide("mod-1", "case-1",
+                new ModerationDecisionRequest(ModerationActionType.HIDE, "SPAM", "Note")))
+                .isInstanceOf(IllegalStateException.class);
+
+        // Claim must be preserved (not released) so a subsequent REJECT cannot overwrite an ambiguous HIDE
+        assertThat(c.getStatus()).isEqualTo(CaseStatus.PENDING);
+        assertThat(c.getPendingAction()).isEqualTo(ModerationActionType.HIDE);
+        assertThat(c.getPendingReason()).isEqualTo("SPAM");
+        assertThat(c.getDecisionBy()).isEqualTo("mod-1");
+    }
+
+    @Test
+    void f6r3_newlyDetectedPendingReportRejectedBeforeReflagClearsFlagAgain() {
+        ModerationCase c = pendingCase();
+        when(repository.findById("case-1")).thenReturn(Optional.of(c));
+        when(repository.save(any(ModerationCase.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(repository.countByContentTypeAndContentRefAndStatus(ContentType.MESSAGE, "msg-1", CaseStatus.PENDING))
+                .thenReturn(0L)
+                .thenReturn(1L)
+                .thenReturn(0L);
+        when(repository.countByContentTypeAndContentRefAndStatus(ContentType.MESSAGE, "msg-1", CaseStatus.HIDDEN))
+                .thenReturn(0L);
+        when(gateway.fetchExcerpt(any(), any()))
+                .thenReturn(new ContentExcerpt(true, "MESSAGE", "x", "author-1", "VISIBLE"));
+        when(scorer.thresholds()).thenReturn(new ModerationThresholds(0.6, 0.85));
+        when(repository.countByTargetIdAndStatus(any(), any())).thenReturn(0L);
+
+        service.decide("mod-1", "case-1", new ModerationDecisionRequest(ModerationActionType.REJECT, null, "Not upheld"));
+
+        verify(gateway, org.mockito.Mockito.times(2)).onReject(ContentType.MESSAGE, "msg-1");
+        verify(gateway).flagReportedContent(ContentType.MESSAGE, "msg-1");
+    }
+
+    @Test
+    void f6r3_reflagFailureDoesNotPropagateAfterRejectIsPersisted() {
+        ModerationCase c = pendingCase();
+        when(repository.findById("case-1")).thenReturn(Optional.of(c));
+        when(repository.save(any(ModerationCase.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(repository.countByContentTypeAndContentRefAndStatus(ContentType.MESSAGE, "msg-1", CaseStatus.PENDING))
+                .thenReturn(0L)
+                .thenReturn(1L);
+        when(repository.countByContentTypeAndContentRefAndStatus(ContentType.MESSAGE, "msg-1", CaseStatus.HIDDEN))
+                .thenReturn(0L);
+        when(gateway.fetchExcerpt(any(), any()))
+                .thenReturn(new ContentExcerpt(true, "MESSAGE", "x", "author-1", "VISIBLE"));
+        when(scorer.thresholds()).thenReturn(new ModerationThresholds(0.6, 0.85));
+        when(repository.countByTargetIdAndStatus(any(), any())).thenReturn(0L);
+        doThrow(new IllegalStateException("WP06 down")).when(gateway).flagReportedContent(ContentType.MESSAGE, "msg-1");
+
+        ModerationCaseDetailResponse detail = service.decide("mod-1", "case-1",
+                new ModerationDecisionRequest(ModerationActionType.REJECT, null, "Not upheld"));
+
+        assertThat(detail.status()).isEqualTo(CaseStatus.REJECTED);
     }
 }

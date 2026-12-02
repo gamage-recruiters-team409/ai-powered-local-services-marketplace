@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.bson.Document;
 import org.slf4j.Logger;
@@ -78,6 +79,7 @@ public class ModerationService {
     private final ContentModerationGateway contentGateway;
     private final AiModerationScorer scorer;
     private final Clock clock;
+    private final ConcurrentHashMap<String, Object> contentFlagLocks = new ConcurrentHashMap<>();
 
     @org.springframework.beans.factory.annotation.Autowired
     public ModerationService(ModerationCaseRepository repository, MongoTemplate mongoTemplate,
@@ -138,10 +140,12 @@ public class ModerationService {
             throw alreadyReported();
         }
 
-        // F6-R1 / F6-R2: flag the owning content ONLY after the case is durably stored. If flagging fails, compensate
-        // conditionally ONLY if the case is still unprocessed (PENDING and unclaimed) so we never delete a claimed case.
+        // F6-R1 / F6-R2 / F6-R3: flag the owning content ONLY after the case is durably stored, serialized per content
+        // key so it cannot interleave with a concurrent REJECT's count-and-clear.
         try {
-            contentGateway.flagReportedContent(contentType, contentRef);
+            synchronized (contentFlagLock(contentType, contentRef)) {
+                contentGateway.flagReportedContent(contentType, contentRef);
+            }
         } catch (RuntimeException ex) {
             Query conditionalDelete = Query.query(new Criteria().andOperator(
                     Criteria.where("_id").is(saved.getId()),
@@ -262,13 +266,9 @@ public class ModerationService {
             return finalize(claimed, CaseStatus.REJECTED, ModerationActionType.REJECT);
         }
 
-        // Step 2 — HIDE: mutate the owning module. On failure, release the claim so the (un-hidden) case stays PENDING.
-        try {
-            contentGateway.hide(claimed.getContentType(), claimed.getContentRef(), moderatorId, request.reason(), note);
-        } catch (RuntimeException ex) {
-            releaseClaim(claimed);
-            throw ex;
-        }
+        // Step 2 — HIDE: mutate the owning module. On failure, keep the HIDE claim in place (F3-R3) so an
+        // ambiguous owning-module outcome cannot be overwritten by a subsequent REJECT; recovery reconciles it.
+        contentGateway.hide(claimed.getContentType(), claimed.getContentRef(), moderatorId, request.reason(), note);
         // Durable: record the take-down succeeded before finalizing, so a crash now is recoverable (never re-applied).
         claimed.markOwnerActionApplied();
         ModerationCase applied = persist(claimed);
@@ -284,19 +284,32 @@ public class ModerationService {
         ModerationCase saved = persist(claimed);
 
         if (action == ModerationActionType.REJECT) {
-            // F6: Only clear a WP06 message flag when no other PENDING reports and no HIDDEN decisions remain.
-            long remainingPending = repository.countByContentTypeAndContentRefAndStatus(
-                    saved.getContentType(), saved.getContentRef(), CaseStatus.PENDING);
-            long hiddenDecisions = repository.countByContentTypeAndContentRefAndStatus(
-                    saved.getContentType(), saved.getContentRef(), CaseStatus.HIDDEN);
-            if (remainingPending == 0 && hiddenDecisions == 0) {
-                contentGateway.onReject(saved.getContentType(), saved.getContentRef());
-                // F6-R2: Re-check after clearing flag in case a concurrent report() inserted a new PENDING case
-                // between our count and onReject(). If so, re-apply the flag so the active case is never unflagged.
-                long postClearPending = repository.countByContentTypeAndContentRefAndStatus(
+            // F6 / F6-R2 / F6-R3: Serialize flag reconciliation per content key so concurrent report()/REJECT
+            // operations cannot interleave between count and flag mutation.
+            long remainingPending;
+            synchronized (contentFlagLock(saved.getContentType(), saved.getContentRef())) {
+                remainingPending = repository.countByContentTypeAndContentRefAndStatus(
                         saved.getContentType(), saved.getContentRef(), CaseStatus.PENDING);
-                if (postClearPending > 0) {
-                    contentGateway.flagReportedContent(saved.getContentType(), saved.getContentRef());
+                long hiddenDecisions = repository.countByContentTypeAndContentRefAndStatus(
+                        saved.getContentType(), saved.getContentRef(), CaseStatus.HIDDEN);
+                if (remainingPending == 0 && hiddenDecisions == 0) {
+                    contentGateway.onReject(saved.getContentType(), saved.getContentRef());
+                    long postClearPending = repository.countByContentTypeAndContentRefAndStatus(
+                            saved.getContentType(), saved.getContentRef(), CaseStatus.PENDING);
+                    if (postClearPending > 0) {
+                        try {
+                            contentGateway.flagReportedContent(saved.getContentType(), saved.getContentRef());
+                            // Re-check in case the newly detected pending report was itself rejected before re-flagging.
+                            long finalPending = repository.countByContentTypeAndContentRefAndStatus(
+                                    saved.getContentType(), saved.getContentRef(), CaseStatus.PENDING);
+                            if (finalPending == 0) {
+                                contentGateway.onReject(saved.getContentType(), saved.getContentRef());
+                            }
+                        } catch (RuntimeException ex) {
+                            log.warn("event=MODERATION_REFLAG_FAILED caseId={} contentType={} cause={}",
+                                    saved.getId(), saved.getContentType(), ex.getClass().getSimpleName());
+                        }
+                    }
                 }
             }
             log.info("event=MODERATION_REPORT_NOT_UPHELD caseId={} reporterId={} contentType={} remainingPending={}",
@@ -309,6 +322,10 @@ public class ModerationService {
 
         ContentExcerpt excerpt = contentGateway.fetchExcerpt(saved.getContentType(), saved.getContentRef());
         return toDetail(saved, excerpt);
+    }
+
+    private Object contentFlagLock(ContentType contentType, String contentRef) {
+        return contentFlagLocks.computeIfAbsent(contentType + ":" + contentRef, k -> new Object());
     }
 
     /** Persists a version-guarded claim; a concurrent decision losing the race surfaces as a 409. */
