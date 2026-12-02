@@ -390,7 +390,7 @@ class SearchServiceImplTest {
     }
 
     @Test
-    @DisplayName("Moderation-hidden providers are excluded before pagination and totalCount, and restore preserves verification rules")
+    @DisplayName("Moderation-hidden providers are excluded before repository pagination and restore preserves verification rules")
     void excludesModerationHiddenProvidersBeforePaginationAndRestoresSafely() {
         ProviderProfileModerationFacade moderationFacade = mock(ProviderProfileModerationFacade.class);
         @SuppressWarnings("unchecked")
@@ -400,22 +400,19 @@ class SearchServiceImplTest {
                 listingService, providerProfileRepository, reviewService, verificationRepository,
                 rankingService, null, null, moderationProvider);
 
-        ListingResponse hiddenListing = listing("listing-hidden", "user-hidden", new BigDecimal("100"),
-                "Cleaning", "Hidden Cleaning", null, 10);
+        ProviderProfile hiddenProfile = profile("profile-hidden", "user-hidden", "Hidden Provider", null);
+        ProviderProfile visibleProfile1 = profile("profile-1", "user-1", "Visible One", null);
+        ProviderProfile visibleProfile2 = profile("profile-2", "user-2", "Visible Two", null);
         ListingResponse visibleListing1 = listing("listing-1", "user-1", new BigDecimal("100"),
                 "Cleaning", "Visible Cleaning 1", null, 10);
-        ListingResponse visibleListing2 = listing("listing-2", "user-2", new BigDecimal("120"),
-                "Cleaning", "Visible Cleaning 2", null, 10);
 
-        when(listingService.searchPublicListings(any(ListingService.PublicListingSearch.class), any(Pageable.class)))
-                .thenReturn(new PageImpl<>(
-                        List.of(hiddenListing, visibleListing1, visibleListing2), PageRequest.of(0, 100), 3L));
-        when(moderationFacade.isProviderPubliclyVisible("user-hidden")).thenReturn(false);
-        when(moderationFacade.isProviderPubliclyVisible("user-1")).thenReturn(true);
-        when(moderationFacade.isProviderPubliclyVisible("user-2")).thenReturn(true);
-        when(providerProfileRepository.findAllByUserIdIn(any())).thenReturn(List.of(
-                profile("profile-1", "user-1", "Visible One", null),
-                profile("profile-2", "user-2", "Visible Two", null)));
+        when(providerProfileRepository.findAll()).thenReturn(List.of(hiddenProfile, visibleProfile1, visibleProfile2));
+        when(moderationFacade.isProfilePubliclyVisible("profile-hidden")).thenReturn(false);
+        when(moderationFacade.isProfilePubliclyVisible("profile-1")).thenReturn(true);
+        when(moderationFacade.isProfilePubliclyVisible("profile-2")).thenReturn(true);
+        when(listingService.searchPublicListings(any(), any(), any(), any(), anyCollection(), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(visibleListing1), PageRequest.of(0, 1), 2L));
+        when(providerProfileRepository.findAllByUserIdIn(any())).thenReturn(List.of(visibleProfile1));
         when(reviewService.getRatingSummaries(any())).thenReturn(Map.of());
 
         SearchResponse hiddenResponse = moderatedSearch.search(request("recommended", 0, 1).toSearchRequest());
@@ -423,15 +420,61 @@ class SearchServiceImplTest {
         assertThat(hiddenResponse.results()).extracting(ProviderSearchResult::listingId)
                 .containsExactly("listing-1");
 
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<java.util.Collection<String>> hiddenIdsCaptor = ArgumentCaptor.forClass(java.util.Collection.class);
+        verify(listingService).searchPublicListings(any(), any(), any(), any(), hiddenIdsCaptor.capture(), eq(PageRequest.of(0, 1, Sort.by(Sort.Order.desc("updatedAt"), Sort.Order.asc("id")))));
+        assertThat(hiddenIdsCaptor.getValue()).containsExactly("user-1", "user-2");
+
         // Restoring moderation visibility makes user-hidden discoverable without granting verified=true
-        when(moderationFacade.isProviderPubliclyVisible("user-hidden")).thenReturn(true);
-        when(providerProfileRepository.findAllByUserIdIn(any())).thenReturn(List.of(
-                profile("profile-hidden", "user-hidden", "Restored Provider", null)));
+        ListingResponse restoredListing = listing("listing-hidden", "user-hidden", new BigDecimal("100"),
+                "Cleaning", "Restored Cleaning", null, 10);
+        when(moderationFacade.isProfilePubliclyVisible("profile-hidden")).thenReturn(true);
+        when(listingService.searchPublicListings(any(), any(), any(), any(), anyCollection(), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(restoredListing), PageRequest.of(0, 1), 3L));
+        when(providerProfileRepository.findAllByUserIdIn(any())).thenReturn(List.of(hiddenProfile));
         SearchResponse restoredResponse = moderatedSearch.search(request("recommended", 0, 1).toSearchRequest());
         assertThat(restoredResponse.totalCount()).isEqualTo(3L);
         assertThat(restoredResponse.results()).extracting(ProviderSearchResult::listingId)
                 .containsExactly("listing-hidden");
         assertThat(restoredResponse.results().get(0).verified()).isFalse();
+    }
+
+    @Test
+    @DisplayName("Ordinary search with moderation visibility preserves repository pagination beyond 2000 listings")
+    void ordinarySearchWithModerationFacadePreservesPaginationBeyondScanLimit() {
+        ProviderProfileModerationFacade moderationFacade = mock(ProviderProfileModerationFacade.class);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<ProviderProfileModerationFacade> moderationProvider = mock(ObjectProvider.class);
+        when(moderationProvider.getIfAvailable()).thenReturn(moderationFacade);
+        SearchServiceImpl moderatedSearch = new SearchServiceImpl(
+                listingService, providerProfileRepository, reviewService, verificationRepository,
+                rankingService, null, null, moderationProvider);
+
+        ProviderProfile visibleProfile = profile("profile-2500", "user-2500", "Tail Provider", null);
+        ProviderProfile hiddenProfile = profile("profile-hidden", "user-hidden", "Hidden Provider", null);
+        ListingResponse tailListing = listing("listing-2500", "user-2500", new BigDecimal("150"),
+                "Plumbing", "Tail Plumbing", null, 10);
+
+        when(providerProfileRepository.findAll()).thenReturn(List.of(hiddenProfile, visibleProfile));
+        when(moderationFacade.isProfilePubliclyVisible("profile-hidden")).thenReturn(false);
+        when(moderationFacade.isProfilePubliclyVisible("profile-2500")).thenReturn(true);
+
+        Pageable requestedPage = PageRequest.of(104, 24, Sort.by(Sort.Order.desc("updatedAt"), Sort.Order.asc("id")));
+        when(listingService.searchPublicListings(any(), any(), any(), any(), anyCollection(), eq(requestedPage)))
+                .thenReturn(new PageImpl<>(List.of(tailListing), requestedPage, 2500L));
+        when(providerProfileRepository.findAllByUserIdIn(Set.of("user-2500")))
+                .thenReturn(List.of(visibleProfile));
+        when(reviewService.getRatingSummaries(any())).thenReturn(Map.of());
+
+        SearchResponse response = moderatedSearch.search(request("recommended", 104, 24).toSearchRequest());
+
+        assertThat(response.page()).isEqualTo(104);
+        assertThat(response.size()).isEqualTo(24);
+        assertThat(response.totalCount()).isEqualTo(2497L);
+        assertThat(response.results()).extracting(ProviderSearchResult::listingId)
+                .containsExactly("listing-2500");
+        verify(listingService).searchPublicListings(
+                any(), any(), any(), any(), eq(Set.of("user-2500")), eq(requestedPage));
     }
 
     private void assertBadRequest(TestRequest request) {

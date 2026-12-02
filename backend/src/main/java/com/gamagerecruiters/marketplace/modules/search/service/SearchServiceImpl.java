@@ -137,9 +137,16 @@ public class SearchServiceImpl implements SearchService {
         String sort = normalizeSort(request.sort());
         Pageable pageable = PageRequest.of(request.page(), request.size(), pageSort(sort));
         Set<String> approvedProviderIds = new LinkedHashSet<>(findApprovedProviderIds());
-        Collection<String> verifiedProviderIds = request.verified() ? approvedProviderIds : null;
+        Collection<String> eligibleProviderIds;
+        if (request.verified()) {
+            eligibleProviderIds = approvedProviderIds;
+        } else if (moderationFacade != null) {
+            eligibleProviderIds = findVisibleProviderIds();
+        } else {
+            eligibleProviderIds = null;
+        }
 
-        if (request.verified() && approvedProviderIds.isEmpty()) {
+        if (eligibleProviderIds != null && eligibleProviderIds.isEmpty()) {
             return new SearchResponse(
                     List.of(),
                     request.page(),
@@ -149,7 +156,7 @@ public class SearchServiceImpl implements SearchService {
             );
         }
 
-        Page<ListingResponse> listingPage = searchListings(request, sort, pageable, verifiedProviderIds);
+        Page<ListingResponse> listingPage = searchListings(request, sort, pageable, eligibleProviderIds);
 
         List<ListingResponse> listings = listingPage.getContent();
         Set<String> providerIds = distinctProviderIds(listings);
@@ -225,9 +232,7 @@ public class SearchServiceImpl implements SearchService {
                 && request.latitude() == null
                 && request.longitude() == null
                 && request.radiusKm() == null;
-        boolean needsPostScanFiltering = request.availableDate() != null
-                || (!request.verified() && moderationFacade != null);
-        if (!needsPostScanFiltering) {
+        if (request.availableDate() == null) {
             if (legacyShape) {
                 return listingService.searchPublicListings(
                         search.q(), search.location(), search.categoryId(), search.maxPrice(),
@@ -235,40 +240,27 @@ public class SearchServiceImpl implements SearchService {
             }
             return listingService.searchPublicListings(search, pageable);
         }
-        if (request.availableDate() != null && slotService == null) {
+        if (slotService == null) {
             return new PageImpl<>(List.of(), pageable, 0L);
         }
 
-        List<ListingResponse> visible = new ArrayList<>();
-        Map<String, Boolean> visibilityCache = new HashMap<>();
+        List<ListingResponse> available = new ArrayList<>();
         Map<String, Boolean> availabilityCache = new HashMap<>();
         for (int scanPage = 0; scanPage < MAX_AVAILABILITY_SCAN_PAGES; scanPage++) {
             Page<ListingResponse> page = listingService.searchPublicListings(
                     search, PageRequest.of(scanPage, AVAILABILITY_SCAN_SIZE, pageable.getSort()));
             for (ListingResponse listing : page.getContent()) {
-                if (moderationFacade != null && !isProviderVisible(listing.providerId(), visibilityCache)) {
-                    continue;
+                if (hasAvailability(listing, request.availableDate(), availabilityCache)) {
+                    available.add(listing);
                 }
-                if (request.availableDate() != null
-                        && !hasAvailability(listing, request.availableDate(), availabilityCache)) {
-                    continue;
-                }
-                visible.add(listing);
             }
             if (!page.hasNext()) {
                 break;
             }
         }
-        int from = (int) Math.min(pageable.getOffset(), visible.size());
-        int to = Math.min(from + pageable.getPageSize(), visible.size());
-        return new PageImpl<>(visible.subList(from, to), pageable, visible.size());
-    }
-
-    private boolean isProviderVisible(String providerId, Map<String, Boolean> visibilityCache) {
-        if (!hasText(providerId)) {
-            return false;
-        }
-        return visibilityCache.computeIfAbsent(providerId, moderationFacade::isProviderPubliclyVisible);
+        int from = (int) Math.min(pageable.getOffset(), available.size());
+        int to = Math.min(from + pageable.getPageSize(), available.size());
+        return new PageImpl<>(available.subList(from, to), pageable, available.size());
     }
 
     private boolean hasAvailability(
@@ -501,6 +493,23 @@ public class SearchServiceImpl implements SearchService {
             }
         }
         return approvedUserIds;
+    }
+
+    private Collection<String> findVisibleProviderIds() {
+        List<ProviderProfile> profiles = providerProfileRepository.findAll();
+        if (profiles == null || profiles.isEmpty()) {
+            return Set.of();
+        }
+        Set<String> visibleUserIds = new LinkedHashSet<>();
+        for (ProviderProfile profile : profiles) {
+            if (profile != null
+                    && hasText(profile.getUserId())
+                    && profile.getActivityStatus() != ProviderProfileActivityStatus.PAUSED
+                    && moderationFacade.isProfilePubliclyVisible(profile.getId())) {
+                visibleUserIds.add(profile.getUserId());
+            }
+        }
+        return visibleUserIds;
     }
 
     private Set<String> distinctProviderIds(List<ListingResponse> listings) {

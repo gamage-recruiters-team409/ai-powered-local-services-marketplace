@@ -146,7 +146,32 @@ class ComparisonPromptBuilder {
             return false;
         }
 
-        Matcher priceMatcher = CURRENCY_AMOUNT_PATTERN.matcher(summary);
+        for (String sentence : summary.split("(?<=[.!?])\\s+")) {
+            List<ComparisonCandidate> scopedCandidates = mentionedInSentence(sentence, candidates);
+            if (!pricesGrounded(sentence, scopedCandidates) || !ratingsGrounded(sentence, scopedCandidates)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static List<ComparisonCandidate> mentionedInSentence(
+            String sentence,
+            List<ComparisonCandidate> allCandidates
+    ) {
+        String lowerSentence = sentence.toLowerCase(Locale.ROOT);
+        List<ComparisonCandidate> mentioned = new ArrayList<>();
+        for (ComparisonCandidate candidate : allCandidates) {
+            if (mentionsCandidate(lowerSentence, candidate.providerName())) {
+                mentioned.add(candidate);
+            }
+        }
+        return mentioned.size() == 1 ? mentioned : allCandidates;
+    }
+
+    private static boolean pricesGrounded(String text, List<ComparisonCandidate> candidates) {
+        Matcher priceMatcher = CURRENCY_AMOUNT_PATTERN.matcher(text);
         while (priceMatcher.find()) {
             String rawAmount = priceMatcher.group(1).replace(",", "");
             try {
@@ -166,8 +191,11 @@ class ComparisonPromptBuilder {
                 return false;
             }
         }
+        return true;
+    }
 
-        Matcher ratingMatcher = RATING_CLAIM_PATTERN.matcher(summary);
+    private static boolean ratingsGrounded(String text, List<ComparisonCandidate> candidates) {
+        Matcher ratingMatcher = RATING_CLAIM_PATTERN.matcher(text);
         while (ratingMatcher.find()) {
             String rawRating = ratingMatcher.group(1) != null ? ratingMatcher.group(1) : ratingMatcher.group(2);
             try {
@@ -186,7 +214,6 @@ class ComparisonPromptBuilder {
                 return false;
             }
         }
-
         return true;
     }
 

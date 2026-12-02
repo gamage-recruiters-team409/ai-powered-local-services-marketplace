@@ -233,6 +233,21 @@ class ComparisonSummaryServiceTest {
         assertThat(response.summary()).contains("Comparing Ada Electrical, Bright Spark.");
     }
 
+    @Test
+    void fallsBackWhenPriceOrRatingIsAttributedToWrongProvider() {
+        stubApprovedProviders();
+        // 4200 belongs to Bright Spark, not Ada Electrical
+        when(aiGateway.generate(any())).thenReturn(new AiGenerationResult(
+                "Ada Electrical starts at LKR 4200 with a rating of 4.6/5.",
+                null, "gemini", "test-model"));
+
+        ComparisonSummaryResponse response = service.summarize(
+                new ComparisonSummaryRequest(List.of("listing-1", "listing-2")), null);
+
+        assertThat(response.status()).isEqualTo(ComparisonSummaryService.STATUS_FALLBACK);
+        assertThat(response.summary()).contains("Comparing Ada Electrical, Bright Spark.");
+    }
+
     private void stubApprovedProviders() {
         ListingResponse first = listing("listing-1", "user-1", "Ada Electrical");
         when(first.description()).thenReturn("Wiring help. Email ada@example.com or call +94 77 123 4567.");
