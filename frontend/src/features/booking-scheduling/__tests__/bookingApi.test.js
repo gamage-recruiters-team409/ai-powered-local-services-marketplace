@@ -43,7 +43,11 @@ describe('bookingApi', () => {
   it('cancels with the reason code and an optional note', async () => {
     const post = vi.spyOn(apiClient, 'post').mockResolvedValue({ data: {} })
     await cancelBooking('b 1', { reason: 'OTHER', note: ' Moving house ' })
-    expect(post).toHaveBeenCalledWith('/bookings/b%201/cancel', { reason: 'OTHER', note: 'Moving house' })
+    expect(post).toHaveBeenCalledWith('/bookings/b%201/cancel', { reason: 'OTHER', note: 'Moving house', paidTermsId: null })
+
+    // Paid booking: the confirmed preview terms are sent back (PR #90 F2).
+    await cancelBooking('b1', { reason: 'CHANGE_OF_PLANS', paidTermsId: 'terms-50' })
+    expect(post).toHaveBeenLastCalledWith('/bookings/b1/cancel', { reason: 'CHANGE_OF_PLANS', note: null, paidTermsId: 'terms-50' })
   })
 
   it('loads a provider name once and returns null (not an error) when it cannot be loaded', async () => {

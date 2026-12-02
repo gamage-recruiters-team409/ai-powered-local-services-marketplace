@@ -215,6 +215,38 @@ class BookingStatsMongoIntegrationTest {
     }
 
     @Test
+    @DisplayName("Bookings by slot end (WP08 reminder): status + window filter, keyset pages split a slotEnd tie safely")
+    void findBookingsBySlotEndPagesThroughEveryBooking() {
+        Instant from = daysAgo(3);
+        Instant to = NOW;
+        Instant t1 = daysAgo(2);
+        Instant t2 = daysAgo(1);
+        Instant t3 = NOW.minus(Duration.ofHours(1));
+        Booking first = save("c", "p", BookingStatus.CONFIRMED, t1.minus(Duration.ofHours(2)), daysAgo(9));
+        Booking tieA = save("c", "p", BookingStatus.CONFIRMED, t2.minus(Duration.ofHours(2)), daysAgo(9));
+        Booking tieB = save("c", "p", BookingStatus.CONFIRMED, t2.minus(Duration.ofHours(2)), daysAgo(9));
+        Booking last = save("c", "p", BookingStatus.CONFIRMED, t3.minus(Duration.ofHours(2)), daysAgo(9));
+        // Not returned: other status, slot ended before the window, slot ends exactly at the (exclusive) upper bound.
+        save("c", "p", BookingStatus.COMPLETED, t2.minus(Duration.ofHours(2)), daysAgo(9));
+        save("c", "p", BookingStatus.CONFIRMED, from.minus(Duration.ofHours(3)), daysAgo(9));
+        save("c", "p", BookingStatus.CONFIRMED, to.minus(Duration.ofHours(2)), daysAgo(9));
+
+        List<BookingSummary> page1 = stats.findBookingsBySlotEnd(BookingStatus.CONFIRMED, from, to, null, null, 2);
+        BookingSummary end1 = page1.get(page1.size() - 1);
+        List<BookingSummary> page2 = stats.findBookingsBySlotEnd(BookingStatus.CONFIRMED, from, to,
+                end1.slotEnd(), end1.bookingId(), 2);
+        BookingSummary end2 = page2.get(page2.size() - 1);
+        List<BookingSummary> page3 = stats.findBookingsBySlotEnd(BookingStatus.CONFIRMED, from, to,
+                end2.slotEnd(), end2.bookingId(), 2);
+
+        // The two bookings sharing slotEnd t2 fall on different pages; the id tie-break keeps both, once each.
+        assertThat(page1).extracting(BookingSummary::bookingId).containsExactly(first.getId(), tieA.getId());
+        assertThat(page2).extracting(BookingSummary::bookingId).containsExactly(tieB.getId(), last.getId());
+        assertThat(page3).isEmpty();
+        assertThat(page1).allSatisfy(b -> assertThat(b.status()).isEqualTo(BookingStatus.CONFIRMED));
+    }
+
+    @Test
     @DisplayName("Repeat cancellations: counted per canceller inside the window, most first")
     void repeatCancellations() {
         for (int i = 0; i < 3; i++) {
