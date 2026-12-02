@@ -497,4 +497,30 @@ public class BookingStatsFacadeImpl implements BookingStatsFacade {
                 b.getPriceSnapshot() == null ? null : b.getPriceSnapshot().categoryId(),
                 b.getSlotStart(), b.getSlotEnd());
     }
+
+    @Override
+    public List<BookingSummary> findBookingsBySlotEnd(BookingStatus status, Instant slotEndFrom, Instant slotEndTo,
+                                                      Instant afterSlotEnd, String afterBookingId, int limit) {
+        assertStatsAccess();
+        assertLimit(limit);
+        if (status == null || slotEndFrom == null || slotEndTo == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST",
+                    "status, slotEndFrom and slotEndTo are required");
+        }
+        Criteria window = Criteria.where("status").is(status).and("slotEnd").gte(slotEndFrom).lt(slotEndTo);
+        Criteria criteria = window;
+        if (afterSlotEnd != null) {
+            Criteria after = afterBookingId == null
+                    ? Criteria.where("slotEnd").gt(afterSlotEnd)
+                    : new Criteria().orOperator(
+                            Criteria.where("slotEnd").gt(afterSlotEnd),
+                            new Criteria().andOperator(Criteria.where("slotEnd").is(afterSlotEnd),
+                                    Criteria.where("id").gt(afterBookingId)));
+            criteria = new Criteria().andOperator(window, after);
+        }
+        Query query = new Query(criteria)
+                .with(Sort.by(Sort.Order.asc("slotEnd"), Sort.Order.asc("id")))
+                .limit(limit);
+        return mongoTemplate.find(query, Booking.class).stream().map(BookingStatsFacadeImpl::toSummary).toList();
+    }
 }

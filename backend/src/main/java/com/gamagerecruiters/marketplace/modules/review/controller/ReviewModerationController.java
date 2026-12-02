@@ -21,13 +21,14 @@ import com.gamagerecruiters.marketplace.modules.review.dto.ModerationReviewDetai
 import com.gamagerecruiters.marketplace.modules.review.dto.ModerationReviewResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.PublishReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.RemoveReviewRequest;
+import com.gamagerecruiters.marketplace.modules.review.dto.RestoreReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.moderation.ModerationQueueFilter;
 import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewModerationService;
 import com.gamagerecruiters.marketplace.modules.review.security.ReviewModerationAccess;
 
 import jakarta.validation.Valid;
 
-/** S14–S16 – review moderation for the MODERATOR admin area (FR-REV-003, BR-016). */
+/** S14–S16 – review moderation for the MODERATOR admin area (FR-REV-003, BR-016), plus restoring a removed review. */
 @RestController
 @RequestMapping(ApiPaths.API_V1 + "/admin/reviews")
 public class ReviewModerationController {
@@ -69,6 +70,14 @@ public class ReviewModerationController {
     public ResponseEntity<ModerationReviewResponse> remove(@PathVariable String reviewId,
                                                            @Valid @RequestBody RemoveReviewRequest request) {
         return ResponseEntity.ok(moderationService.remove(CurrentUser.getUserId(), reviewId, request));
+    }
+
+    /** Restore a removed review (REMOVED -> PUBLISHED). */
+    @PostMapping("/{reviewId}/restore")
+    @PreAuthorize(ReviewModerationAccess.AREA_EDIT)
+    public ResponseEntity<ModerationReviewResponse> restore(@PathVariable String reviewId,
+                                                            @Valid @RequestBody RestoreReviewRequest request) {
+        return ResponseEntity.ok(moderationService.restore(CurrentUser.getUserId(), reviewId, request));
     }
 
     private static ModerationQueueFilter parseFilter(String value) {

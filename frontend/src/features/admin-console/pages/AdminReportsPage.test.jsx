@@ -94,7 +94,7 @@ describe('AdminReportsPage', () => {
   })
 
   it('F9: opens print dialog when clicking Print / Save PDF', async () => {
-    const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {})
+    const printSpy = vi.spyOn(window, 'print').mockImplementation(() => { })
     renderAdminConsolePage(AdminReportsPage)
 
     const printBtn = await screen.findByRole('button', { name: /Print \/ Save PDF/ })

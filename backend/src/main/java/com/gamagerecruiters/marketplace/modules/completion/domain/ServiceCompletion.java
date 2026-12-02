@@ -32,6 +32,10 @@ public class ServiceCompletion {
     private String disputeId;
     private int disputeLinkAttempts;
     private Instant disputeLinkNextAttemptAt;
+    /** WP08 reminders: set once the reminder for this booking is finished (sent, skipped or no longer needed). */
+    private Instant confirmReminderDoneAt;
+    private Instant providerCompleteReminderDoneAt;
+    private Instant reviewInvitationDoneAt;
     private Instant createdAt;
     private Instant updatedAt;
 
@@ -164,5 +168,29 @@ public class ServiceCompletion {
 
     public void setDisputeLinkNextAttemptAt(Instant disputeLinkNextAttemptAt) {
         this.disputeLinkNextAttemptAt = disputeLinkNextAttemptAt;
+    }
+
+    public Instant getConfirmReminderDoneAt() {
+        return confirmReminderDoneAt;
+    }
+
+    public void setConfirmReminderDoneAt(Instant confirmReminderDoneAt) {
+        this.confirmReminderDoneAt = confirmReminderDoneAt;
+    }
+
+    public Instant getProviderCompleteReminderDoneAt() {
+        return providerCompleteReminderDoneAt;
+    }
+
+    public void setProviderCompleteReminderDoneAt(Instant providerCompleteReminderDoneAt) {
+        this.providerCompleteReminderDoneAt = providerCompleteReminderDoneAt;
+    }
+
+    public Instant getReviewInvitationDoneAt() {
+        return reviewInvitationDoneAt;
+    }
+
+    public void setReviewInvitationDoneAt(Instant reviewInvitationDoneAt) {
+        this.reviewInvitationDoneAt = reviewInvitationDoneAt;
     }
 }

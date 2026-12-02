@@ -6,7 +6,7 @@ import { Button, DataTable, Pagination } from '../../../shared/components/forms'
 import { AdminPage, Icon } from '../../../shared/layouts/admin'
 import { useAreaAccess } from '../../disputes-admin/access/useAdminAccess'
 import { useDebouncedValue } from '../../admin-announcements/hooks/useDebouncedValue'
-import { HBars } from '../components/Charts'
+import { VBars, Legend } from '../components/Charts'
 import { ActionModal } from '../components/ActionModal'
 import { ActionRequiredChip, CaseStatusChip, DaysOverdueChip } from '../components/Chips'
 import { SummaryCards } from '../components/SummaryCards'
@@ -195,11 +195,12 @@ export default function OverdueBookingsPage() {
                 </h2>
                 <p className={styles.cardSubtitle}>Distribution of overdue duration across active delayed bookings</p>
               </div>
+              <Legend items={[{ label: 'Delayed (1–2 days)', tone: 'primary' }, { label: 'Severe (>2 days)', tone: 'danger' }]} />
             </div>
             {loading ? (
               <div className={styles.chartSkeleton} aria-hidden="true" />
             ) : (
-              <HBars
+              <VBars
                 summary="Overdue bookings by number of days overdue"
                 rows={DIST.map((d) => {
                   const count = data?.distribution?.[d.key] ?? 0
@@ -211,7 +212,7 @@ export default function OverdueBookingsPage() {
                         (data?.distribution?.threeDays ?? 0) +
                         (data?.distribution?.fourPlusDays ?? 0)
                   const pct = distTotal > 0 ? Math.round((count / distTotal) * 1000) / 10 : 0
-                  return { label: d.label, value: count, max: distTotal, pct, tone: d.tone }
+                  return { label: d.label, value: count, pct, tone: d.tone }
                 })}
               />
             )}
