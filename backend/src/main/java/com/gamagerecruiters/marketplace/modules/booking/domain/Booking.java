@@ -3,6 +3,7 @@ package com.gamagerecruiters.marketplace.modules.booking.domain;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 import org.springframework.data.annotation.Id;
 import org.springframework.data.annotation.Version;
@@ -56,6 +57,19 @@ public class Booking {
 
     private BookingStatus status;
     private List<BookingStatusChange> timeline = new ArrayList<>();
+
+    /** Reschedule history (FR-BOOK-007); at most one PENDING at a time. */
+    private List<RescheduleRequest> rescheduleRequests = new ArrayList<>();
+
+    /** Paid cancellation money facts for WP07 (null until a paid booking is cancelled). */
+    private CancellationFinancialSnapshot cancellationSettlement;
+
+    /**
+     * WP07 hand-over retry state (kept outside the snapshot, which is the WP07 contract): failed hand-over attempts
+     * so far, and when the settlement job may try again. Set when a paid cancellation is saved; null otherwise.
+     */
+    private Integer settlementAttempts;
+    private Instant settlementNextAttemptAt;
 
     private Instant createdAt;
     private Instant updatedAt;
@@ -215,6 +229,30 @@ public class Booking {
         this.version = version;
     }
 
+    public CancellationFinancialSnapshot getCancellationSettlement() {
+        return cancellationSettlement;
+    }
+
+    public void setCancellationSettlement(CancellationFinancialSnapshot cancellationSettlement) {
+        this.cancellationSettlement = cancellationSettlement;
+    }
+
+    public Integer getSettlementAttempts() {
+        return settlementAttempts;
+    }
+
+    public void setSettlementAttempts(Integer settlementAttempts) {
+        this.settlementAttempts = settlementAttempts;
+    }
+
+    public Instant getSettlementNextAttemptAt() {
+        return settlementNextAttemptAt;
+    }
+
+    public void setSettlementNextAttemptAt(Instant settlementNextAttemptAt) {
+        this.settlementNextAttemptAt = settlementNextAttemptAt;
+    }
+
     public BookingPriceSnapshot getPriceSnapshot() {
         return priceSnapshot;
     }
@@ -237,5 +275,25 @@ public class Booking {
 
     public void setPaymentDueAt(Instant paymentDueAt) {
         this.paymentDueAt = paymentDueAt;
+    }
+
+    public List<RescheduleRequest> getRescheduleRequests() {
+        return rescheduleRequests;
+    }
+
+    public void setRescheduleRequests(List<RescheduleRequest> rescheduleRequests) {
+        this.rescheduleRequests = rescheduleRequests == null ? new ArrayList<>() : rescheduleRequests;
+    }
+
+    /** The open reschedule request, if any. */
+    public Optional<RescheduleRequest> pendingReschedule() {
+        return rescheduleRequests == null ? Optional.empty()
+                : rescheduleRequests.stream().filter(RescheduleRequest::isPending).findFirst();
+    }
+
+    /** How many times this booking has actually been moved. */
+    public long approvedRescheduleCount() {
+        return rescheduleRequests == null ? 0
+                : rescheduleRequests.stream().filter(r -> r.getStatus() == RescheduleStatus.APPROVED).count();
     }
 }

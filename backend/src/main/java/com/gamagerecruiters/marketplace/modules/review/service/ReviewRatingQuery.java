@@ -19,7 +19,8 @@ import com.gamagerecruiters.marketplace.modules.review.dto.RatingSummaryResponse
 
 /**
  * Counts PUBLISHED reviews per star value with one MongoDB aggregation, instead of loading every review.
- * Provider counts use the providerId+status+createdAt index; listing counts the listingId+status index.
+ * Provider counts use the providerId+status+createdAt index; listing counts the listingId+status index;
+ * the marketplace-wide count uses the status+createdAt index.
  */
 @Component
 public class ReviewRatingQuery {
@@ -83,10 +84,18 @@ public class ReviewRatingQuery {
         return countPublished("listingId", listingId);
     }
 
+    /** Star value (1–5) -> number of all published reviews in the marketplace (Admin Console average). */
+    public Map<Integer, Long> countAllPublishedByRating() {
+        return countByRating(Criteria.where("status").is(ReviewStatus.PUBLISHED.name()));
+    }
+
     private Map<Integer, Long> countPublished(String field, String value) {
+        return countByRating(Criteria.where(field).is(value).and("status").is(ReviewStatus.PUBLISHED.name()));
+    }
+
+    private Map<Integer, Long> countByRating(Criteria match) {
         Aggregation aggregation = Aggregation.newAggregation(
-                Aggregation.match(Criteria.where(field).is(value)
-                        .and("status").is(ReviewStatus.PUBLISHED.name())),
+                Aggregation.match(match),
                 Aggregation.group("rating").count().as("count"));
 
         Map<Integer, Long> counts = new HashMap<>();

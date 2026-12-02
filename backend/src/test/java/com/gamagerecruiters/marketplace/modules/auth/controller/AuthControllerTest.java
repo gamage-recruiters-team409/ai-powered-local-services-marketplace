@@ -18,6 +18,9 @@ import java.util.Optional;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.context.annotation.Import;
@@ -36,6 +39,7 @@ import com.gamagerecruiters.marketplace.modules.auth.domain.UserStatus;
 import com.gamagerecruiters.marketplace.modules.auth.dto.AuthResponse;
 import com.gamagerecruiters.marketplace.modules.auth.dto.ChangePasswordRequest;
 import com.gamagerecruiters.marketplace.modules.auth.dto.ForgotPasswordRequest;
+import com.gamagerecruiters.marketplace.modules.auth.dto.GoogleAuthRequest;
 import com.gamagerecruiters.marketplace.modules.auth.dto.LoginRequest;
 import com.gamagerecruiters.marketplace.modules.auth.dto.RegisterRequest;
 import com.gamagerecruiters.marketplace.modules.auth.dto.ResendVerificationRequest;
@@ -48,6 +52,7 @@ import com.gamagerecruiters.marketplace.modules.auth.security.RateLimitExceededE
 import com.gamagerecruiters.marketplace.modules.auth.security.RateLimitService;
 import com.gamagerecruiters.marketplace.modules.auth.service.AuthService;
 import com.gamagerecruiters.marketplace.modules.auth.service.EmailTokenService;
+import com.gamagerecruiters.marketplace.modules.auth.service.GoogleAuthService;
 import com.gamagerecruiters.marketplace.modules.auth.service.TokenService;
 import com.gamagerecruiters.marketplace.modules.auth.service.UserInternalService;
 
@@ -72,6 +77,9 @@ class AuthControllerTest {
     private AuthService authService;
 
     @MockitoBean
+    private GoogleAuthService googleAuthService;
+
+    @MockitoBean
     private TokenService tokenService;
 
     @MockitoBean
@@ -94,6 +102,7 @@ class AuthControllerTest {
         activeUser.setEmail(userId + "@marketplace.local");
         activeUser.setRole(role);
         activeUser.setStatus(UserStatus.ACTIVE);
+        activeUser.setPasswordHash("hashed-password");
         when(userInternalService.getById(userId)).thenReturn(activeUser);
     }
 
@@ -117,6 +126,152 @@ class AuthControllerTest {
                 .andExpect(jsonPath("$.status").value(400))
                 .andExpect(jsonPath("$.error").value("VALIDATION_FAILED"))
                 .andExpect(jsonPath("$.fieldErrors").isArray());
+    }
+
+    @Test
+    @DisplayName("Should return 400 VALIDATION_FAILED when full name contains digits")
+    void shouldRejectRegistrationWhenFullNameContainsDigits() throws Exception {
+        RegisterRequest request = new RegisterRequest(
+                "kalana test 14444",
+                "valid@marketplace.lk",
+                "+94771234567",
+                "SecurePass123",
+                Role.CUSTOMER,
+                true,
+                "v1.0"
+        );
+
+        mockMvc.perform(post("/api/v1/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("name"));
+    }
+
+    @Test
+    @DisplayName("Should return 400 VALIDATION_FAILED when password exceeds 72 characters")
+    void shouldRejectRegistrationWhenPasswordExceeds72Chars() throws Exception {
+        String longPassword = "A1a" + "b".repeat(70); // 73 chars
+        RegisterRequest request = new RegisterRequest(
+                "Kalana Dinuja",
+                "valid@marketplace.lk",
+                "+94771234567",
+                longPassword,
+                Role.CUSTOMER,
+                true,
+                "v1.0"
+        );
+
+        mockMvc.perform(post("/api/v1/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("password"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"e\u0301", "\u0301\u0301", "A.", "a\u0301 "})
+    @DisplayName("F1: Should return 400 VALIDATION_FAILED when registration name has fewer than 2 letters")
+    void shouldRejectRegistrationNameWithFewerThanTwoLetters(String invalidName) throws Exception {
+        RegisterRequest request = new RegisterRequest(
+                invalidName,
+                "valid@marketplace.lk",
+                "+94771234567",
+                "SecurePass123",
+                Role.CUSTOMER,
+                true,
+                "v1.0"
+        );
+
+        mockMvc.perform(post("/api/v1/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("name"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "කමල් පෙරේරා",
+            "கமல் பெரேரா",
+            "José",
+            "Zoë",
+            "Anne-Marie",
+            "O'Brien",
+            "Kalana   Dinuja"
+    })
+    @DisplayName("F1: Should accept registration with valid diverse full names and collapse whitespace")
+    void shouldAcceptRegistrationWithValidDiverseNames(String validName) throws Exception {
+        RegisterRequest request = new RegisterRequest(
+                validName,
+                "valid@marketplace.lk",
+                "+94771234567",
+                "SecurePass123",
+                Role.CUSTOMER,
+                true,
+                "v1.0"
+        );
+
+        mockMvc.perform(post("/api/v1/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isCreated());
+
+        ArgumentCaptor<RegisterRequest> captor = ArgumentCaptor.forClass(RegisterRequest.class);
+        verify(authService).register(captor.capture());
+        if (validName.equals("Kalana   Dinuja")) {
+            assertEquals("Kalana Dinuja", captor.getValue().name());
+        }
+    }
+
+    @Test
+    @DisplayName("F2: Should accept registration password with exactly 72 UTF-8 bytes")
+    void shouldAcceptRegistrationPasswordWithExactly72Bytes() throws Exception {
+        String exact72Bytes = "Aa1!" + "€".repeat(22) + "ab"; // 4 + 66 + 2 = 72 bytes
+        RegisterRequest request = new RegisterRequest(
+                "Kalana Dinuja",
+                "valid@marketplace.lk",
+                "+94771234567",
+                exact72Bytes,
+                Role.CUSTOMER,
+                true,
+                "v1.0"
+        );
+
+        mockMvc.perform(post("/api/v1/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isCreated());
+    }
+
+    @Test
+    @DisplayName("F2: Should reject registration password with 73 UTF-8 bytes even if few characters")
+    void shouldRejectRegistrationPasswordWith73Bytes() throws Exception {
+        String pw73Bytes = "Aa1!" + "€".repeat(23); // 4 + 69 = 73 bytes, only 27 characters
+        RegisterRequest request = new RegisterRequest(
+                "Kalana Dinuja",
+                "valid@marketplace.lk",
+                "+94771234567",
+                pw73Bytes,
+                Role.CUSTOMER,
+                true,
+                "v1.0"
+        );
+
+        mockMvc.perform(post("/api/v1/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("password"))
+                .andExpect(jsonPath("$.fieldErrors[0].message").value("Password must not exceed 72 bytes (some characters, such as emoji or symbols, use more than one byte)."));
     }
 
     @Test
@@ -180,7 +335,7 @@ class AuthControllerTest {
                 {
                     "name": "Jane Doe",
                     "email": "jane@example.com",
-                    "phone": "+1234567890",
+                    "phone": "+94771234567",
                     "password": "Password123",
                     "role": "NOT_A_VALID_ROLE",
                     "acceptedTerms": true,
@@ -232,6 +387,57 @@ class AuthControllerTest {
 
         verify(userInternalService).changePassword(eq("u-123"), eq("OldPass123"), eq("NewPass123"));
         verify(userInternalService, never()).changePassword(eq("attacker-id"), any(), any());
+    }
+
+    @Test
+    @DisplayName("F2: POST /api/v1/auth/change-password rejects new password exceeding 72 UTF-8 bytes")
+    void shouldRejectChangePasswordWhenNewPasswordExceeds72Bytes() throws Exception {
+        mockAuth("valid-token", "u-123", Role.CUSTOMER);
+        String pw73Bytes = "Aa1!" + "€".repeat(23); // 73 bytes, 27 chars
+        ChangePasswordRequest request = new ChangePasswordRequest("OldPass123", pw73Bytes);
+
+        mockMvc.perform(post("/api/v1/auth/change-password")
+                        .header("Authorization", "Bearer valid-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("newPassword"));
+    }
+
+    @Test
+    @DisplayName("F3: POST /api/v1/auth/change-password allows current password longer than 72 characters when valid")
+    void shouldAllowOverLongCurrentPasswordOnChangePasswordWhenValid() throws Exception {
+        mockAuth("valid-token", "u-123", Role.CUSTOMER);
+        String longCurrentPassword = "Old" + "a".repeat(100) + "123!"; // 107 characters
+        ChangePasswordRequest request = new ChangePasswordRequest(longCurrentPassword, "NewValidPass123!");
+
+        mockMvc.perform(post("/api/v1/auth/change-password")
+                        .header("Authorization", "Bearer valid-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isNoContent());
+
+        verify(userInternalService).changePassword("u-123", longCurrentPassword, "NewValidPass123!");
+    }
+
+    @Test
+    @DisplayName("F3: POST /api/v1/auth/change-password returns 400 INVALID_CURRENT_PASSWORD (never 500) when over-long current password is wrong")
+    void shouldReturnBadRequestWhenOverLongCurrentPasswordIsIncorrect() throws Exception {
+        mockAuth("valid-token", "u-123", Role.CUSTOMER);
+        String longCurrentPassword = "Wrong" + "a".repeat(100) + "123!";
+        doThrow(new com.gamagerecruiters.marketplace.common.exception.ApiException(
+                org.springframework.http.HttpStatus.BAD_REQUEST, "INVALID_CURRENT_PASSWORD", "Current password is incorrect"
+        )).when(userInternalService).changePassword(eq("u-123"), eq(longCurrentPassword), anyString());
+
+        ChangePasswordRequest request = new ChangePasswordRequest(longCurrentPassword, "NewValidPass123!");
+
+        mockMvc.perform(post("/api/v1/auth/change-password")
+                        .header("Authorization", "Bearer valid-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("INVALID_CURRENT_PASSWORD"));
     }
 
     @Test
@@ -756,5 +962,114 @@ class AuthControllerTest {
                 .andExpect(jsonPath("$.error").value("RATE_LIMITED"));
 
         verify(emailTokenService, never()).resetPassword(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/auth/google is public and returns 200 AuthResponse on valid request")
+    void googleSignIn_success() throws Exception {
+        AuthResponse authResponse = AuthResponse.of(
+                "acc-tok",
+                "ref-tok",
+                900L,
+                new com.gamagerecruiters.marketplace.modules.auth.dto.UserSummaryResponse(
+                        "u-1", "Jane Doe", "jane@example.com", Role.CUSTOMER, UserStatus.ACTIVE
+                )
+        );
+        when(googleAuthService.authenticate(any(GoogleAuthRequest.class))).thenReturn(authResponse);
+
+        GoogleAuthRequest request = new GoogleAuthRequest("valid-google-id-token", null, null, null);
+        mockMvc.perform(post("/api/v1/auth/google")
+                        .with(r -> { r.setRemoteAddr("192.168.1.50"); return r; })
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accessToken").value("acc-tok"))
+                .andExpect(jsonPath("$.mustChangePassword").value(false));
+
+        verify(rateLimitService).checkGoogle("192.168.1.50");
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/auth/google returns 400 VALIDATION_FAILED when idToken is blank")
+    void googleSignIn_missingIdToken_returns400() throws Exception {
+        GoogleAuthRequest request = new GoogleAuthRequest("   ", null, null, null);
+        mockMvc.perform(post("/api/v1/auth/google")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("VALIDATION_FAILED"));
+
+        verify(googleAuthService, never()).authenticate(any());
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/auth/google maps GOOGLE_SIGNUP_REQUIRED to 409")
+    void googleSignIn_signupRequired_returns409() throws Exception {
+        doThrow(new com.gamagerecruiters.marketplace.common.exception.ResourceConflictException(
+                "GOOGLE_SIGNUP_REQUIRED", "Role and terms required"
+        )).when(googleAuthService).authenticate(any(GoogleAuthRequest.class));
+
+        GoogleAuthRequest request = new GoogleAuthRequest("valid-token", null, null, null);
+        mockMvc.perform(post("/api/v1/auth/google")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error").value("GOOGLE_SIGNUP_REQUIRED"));
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/auth/google maps GOOGLE_EMAIL_NOT_AUTHORITATIVE to 403")
+    void googleSignIn_nonAuthoritativeEmail_returns403() throws Exception {
+        doThrow(new com.gamagerecruiters.marketplace.common.exception.ApiException(
+                org.springframework.http.HttpStatus.FORBIDDEN,
+                "GOOGLE_EMAIL_NOT_AUTHORITATIVE",
+                "Google cannot confirm ownership of this email address."
+        )).when(googleAuthService).authenticate(any(GoogleAuthRequest.class));
+
+        GoogleAuthRequest request = new GoogleAuthRequest("valid-token", null, null, null);
+        mockMvc.perform(post("/api/v1/auth/google")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value("GOOGLE_EMAIL_NOT_AUTHORITATIVE"));
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/auth/google returns 429 RATE_LIMITED when rate limit exceeded")
+    void googleSignIn_rateLimited_returns429() throws Exception {
+        doThrow(new RateLimitExceededException(30L))
+                .when(rateLimitService).checkGoogle(anyString());
+
+        GoogleAuthRequest request = new GoogleAuthRequest("valid-token", null, null, null);
+        mockMvc.perform(post("/api/v1/auth/google")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().string("Retry-After", "30"))
+                .andExpect(jsonPath("$.error").value("RATE_LIMITED"));
+
+        verify(googleAuthService, never()).authenticate(any());
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/auth/change-password returns 400 PASSWORD_NOT_SET for Google-only user")
+    void changePassword_googleOnlyUser_returns400PasswordNotSet() throws Exception {
+        mockAuth("valid-token", "u-google", Role.CUSTOMER);
+        User googleUser = new User();
+        googleUser.setId("u-google");
+        googleUser.setRole(Role.CUSTOMER);
+        googleUser.setStatus(UserStatus.ACTIVE);
+        googleUser.setPasswordHash(null);
+        when(userInternalService.getById("u-google")).thenReturn(googleUser);
+
+        ChangePasswordRequest request = new ChangePasswordRequest("OldPass123", "NewStrongPass1!");
+        mockMvc.perform(post("/api/v1/auth/change-password")
+                        .header("Authorization", "Bearer valid-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("PASSWORD_NOT_SET"));
+
+        verify(userInternalService, never()).changePassword(any(), any(), any());
     }
 }

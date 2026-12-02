@@ -11,6 +11,7 @@ public class VerificationDocumentResponse {
     private final String id;
     private final VerificationDocumentType documentType;
     private final String originalFileName;
+    private final String documentName;
     private final String format;
     private final long bytes;
     private final LocalDate issueDate;
@@ -18,6 +19,7 @@ public class VerificationDocumentResponse {
     private final VerificationDocumentStatus status;
     private final Instant uploadedAt;
 
+    // Preserve the existing nine-argument constructor for older callers/tests.
     public VerificationDocumentResponse(
             String id,
             VerificationDocumentType documentType,
@@ -29,7 +31,24 @@ public class VerificationDocumentResponse {
             VerificationDocumentStatus status,
             Instant uploadedAt
     ) {
+        this(id, documentType, originalFileName, null, format, bytes,
+                issueDate, expiryDate, status, uploadedAt);
+    }
+
+    public VerificationDocumentResponse(
+            String id,
+            VerificationDocumentType documentType,
+            String originalFileName,
+            String documentName,
+            String format,
+            long bytes,
+            LocalDate issueDate,
+            LocalDate expiryDate,
+            VerificationDocumentStatus status,
+            Instant uploadedAt
+    ) {
         this.id = id;
+        this.documentName = documentName;
         this.documentType = documentType;
         this.originalFileName = originalFileName;
         this.format = format;
@@ -50,6 +69,10 @@ public class VerificationDocumentResponse {
 
     public String getOriginalFileName() {
         return originalFileName;
+    }
+
+    public String getDocumentName() {
+        return documentName;
     }
 
     public String getFormat() {

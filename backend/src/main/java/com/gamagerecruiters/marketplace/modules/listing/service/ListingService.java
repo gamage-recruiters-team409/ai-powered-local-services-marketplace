@@ -6,10 +6,12 @@ import java.util.List;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.web.multipart.MultipartFile;
 
 import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
 import com.gamagerecruiters.marketplace.modules.listing.domain.ListingStatus;
 import com.gamagerecruiters.marketplace.modules.listing.dto.CreateListingRequest;
+import com.gamagerecruiters.marketplace.modules.listing.dto.ListingMediaUploadResponse;
 import com.gamagerecruiters.marketplace.modules.listing.dto.ListingModerationRequest;
 import com.gamagerecruiters.marketplace.modules.listing.dto.ListingResponse;
 import com.gamagerecruiters.marketplace.modules.listing.dto.ListingSummaryResponse;
@@ -34,6 +36,16 @@ public interface ListingService {
 
     Page<ListingSummaryResponse> getMyListings(String providerUserId, ListingStatus status, String search, Pageable pageable);
 
+    default Page<ListingSummaryResponse> getMyListings(
+            String providerUserId,
+            ListingStatus status,
+            String search,
+            Boolean categoryInactive,
+            Pageable pageable
+    ) {
+        return getMyListings(providerUserId, status, search, pageable);
+    }
+
     ProviderListingDashboardSummaryResponse getMyListingsSummary(String providerUserId);
 
     /**
@@ -52,6 +64,20 @@ public interface ListingService {
      */
     List<ListingResponse> getListingsByIds(Collection<String> ids);
 
+    record PublicListingSearch(
+            String q,
+            String location,
+            String categoryId,
+            BigDecimal minPrice,
+            BigDecimal maxPrice,
+            Integer minRating,
+            Double latitude,
+            Double longitude,
+            Double radiusKm,
+            Collection<String> providerIds
+    ) {
+    }
+
     default Page<ListingResponse> searchPublicListings(
             String q,
             String location,
@@ -62,14 +88,19 @@ public interface ListingService {
         return searchPublicListings(q, location, categoryId, maxPrice, null, pageable);
     }
 
-    Page<ListingResponse> searchPublicListings(
+    default Page<ListingResponse> searchPublicListings(
             String q,
             String location,
             String categoryId,
             BigDecimal maxPrice,
             Collection<String> providerIds,
             Pageable pageable
-    );
+    ) {
+        return searchPublicListings(new PublicListingSearch(
+                q, location, categoryId, null, maxPrice, null, null, null, null, providerIds), pageable);
+    }
+
+    Page<ListingResponse> searchPublicListings(PublicListingSearch search, Pageable pageable);
 
     List<ListingResponse> getPublicListingsByProviderId(String providerId);
 
@@ -110,4 +141,19 @@ public interface ListingService {
     boolean hasBlockingListingsForCategory(String categoryId);
 
     List<ProvinceGeoDto> getDistrictLocations();
+
+    /**
+     * Uploads a validated portfolio image for an active provider account with rate limiting.
+     */
+    default ListingMediaUploadResponse uploadListingMedia(String providerUserId, MultipartFile file) {
+        throw new UnsupportedOperationException("Direct listing media upload is not implemented");
+    }
+
+    /**
+     * Deletes a freshly uploaded, unsaved Cloudinary portfolio image belonging to the provider
+     * only if no persisted listing of that provider currently references it.
+     */
+    default void deleteUnusedListingMedia(String providerUserId, String publicId) {
+        // Default no-op for lightweight test doubles
+    }
 }

@@ -3,6 +3,7 @@ package com.gamagerecruiters.marketplace.modules.auth.service;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
+import java.util.Set;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -20,6 +21,8 @@ import com.gamagerecruiters.marketplace.common.exception.AccountStatusException;
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
 import com.gamagerecruiters.marketplace.common.exception.ResourceConflictException;
 import com.gamagerecruiters.marketplace.common.exception.ResourceNotFoundException;
+import com.gamagerecruiters.marketplace.common.util.ValidationUtils;
+import com.gamagerecruiters.marketplace.modules.customer.util.SriLankanPhoneUtil;
 import com.gamagerecruiters.marketplace.modules.auth.domain.AuthToken;
 import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
 import com.gamagerecruiters.marketplace.modules.auth.domain.TokenType;
@@ -92,18 +95,27 @@ public class AuthServiceImpl implements AuthService {
         }
 
         String normalizedEmail = request.email().toLowerCase().trim();
-        String normalizedPhone = request.phone().trim();
+        String normalizedPhone = SriLankanPhoneUtil.normalize(request.phone());
 
         if (userRepository.existsByEmail(normalizedEmail)) {
             throw new ResourceConflictException("EMAIL_ALREADY_EXISTS", "A user with this email already exists");
         }
 
-        if (userRepository.existsByPhone(normalizedPhone)) {
+        Set<String> phoneForms = SriLankanPhoneUtil.equivalentForms(normalizedPhone);
+        if (userRepository.existsByPhoneIn(phoneForms)) {
             throw new ResourceConflictException("PHONE_ALREADY_EXISTS", "A user with this phone number already exists");
         }
 
+        if (request.password() == null || !ValidationUtils.isValidPasswordLength(request.password())) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "WEAK_PASSWORD",
+                    "Password must be at least 8 characters long and contain at least one uppercase letter, one lowercase letter, and one digit"
+            );
+        }
+
         User user = new User();
-        user.setName(request.name().trim());
+        user.setName(ValidationUtils.normalizeFullName(request.name()));
         user.setEmail(normalizedEmail);
         user.setPhone(normalizedPhone);
         user.setPasswordHash(passwordEncoder.encode(request.password()));
@@ -150,54 +162,30 @@ public class AuthServiceImpl implements AuthService {
                 .orElseThrow(() -> new BadCredentialsException(GENERIC_BAD_CREDENTIALS_MSG));
 
         // Issue 1: Auto-unlock ONLY applies if status is LOCKED from failed attempts
-        if (user.getStatus() == UserStatus.LOCKED) {
-            if (user.getLockStartedAt() != null) {
-                long minutesLocked = Duration.between(user.getLockStartedAt(), Instant.now()).toMinutes();
-                if (minutesLocked >= lockDurationMinutes) {
-                    user.setStatus(UserStatus.ACTIVE);
-                    user.setFailedLoginCount(0);
-                    user.setLockStartedAt(null);
-                    userRepository.save(user);
-                } else {
-                    throw new AccountStatusException(
-                            "ACCOUNT_LOCKED",
-                            "Your account is temporarily locked due to multiple failed login attempts. Please try again later."
-                    );
-                }
-            } else {
-                throw new AccountStatusException(
-                        "ACCOUNT_LOCKED",
-                        "Your account is temporarily locked. Please contact support."
-                );
-            }
-        }
+        AuthAccountSupport.checkLockAndAutoUnlock(user, userRepository, lockDurationMinutes);
 
         // Issue 1: Handle non-ACTIVE accounts (SUSPENDED, DEACTIVATED, PENDING_VERIFICATION)
         // If wrong password: do NOT change status or counter, and return the same generic 401.
         // If correct password: throw corresponding 403.
         if (user.getStatus() != UserStatus.ACTIVE) {
-            boolean passwordMatch = passwordEncoder.matches(request.password(), user.getPasswordHash());
+            boolean passwordMatch = user.getPasswordHash() != null
+                    && passwordEncoder.matches(request.password(), user.getPasswordHash());
             if (!passwordMatch) {
                 // Do not increment counter, do not change status, do not leak account state
                 throw new BadCredentialsException(GENERIC_BAD_CREDENTIALS_MSG);
             }
 
             // Correct password, reveal appropriate account status error
-            switch (user.getStatus()) {
-                case PENDING_VERIFICATION -> throw new AccountStatusException(
-                        "EMAIL_NOT_VERIFIED",
-                        "Email verification is required before logging in."
-                );
-                case SUSPENDED -> throw new AccountStatusException(
-                        "ACCOUNT_SUSPENDED",
-                        "Your account has been suspended. Please contact support."
-                );
-                case DEACTIVATED -> throw new AccountStatusException(
-                        "ACCOUNT_DEACTIVATED",
-                        "Your account has been deactivated."
-                );
-                default -> throw new BadCredentialsException(GENERIC_BAD_CREDENTIALS_MSG);
-            }
+            AuthAccountSupport.throwForNonActiveStatus(user.getStatus());
+        }
+
+        // Google-only accounts (no local password) must never be locked by password attempts
+        if (user.getPasswordHash() == null) {
+            passwordEncoder.matches(
+                    request.password(),
+                    "$2a$10$7EqJtq98hPqEX7fNZaFWoOhi5E2j9Q6M8mT0N1e5e5e5e5e5e5e5e"
+            );
+            throw new BadCredentialsException(GENERIC_BAD_CREDENTIALS_MSG);
         }
 
         // User is ACTIVE: verify password and apply lockout counting strictly here
@@ -215,17 +203,13 @@ public class AuthServiceImpl implements AuthService {
         }
 
         // Successful login for ACTIVE user: reset failed login tracking
-        if (user.getFailedLoginCount() > 0 || user.getLockStartedAt() != null) {
-            user.setFailedLoginCount(0);
-            user.setLockStartedAt(null);
-            userRepository.save(user);
-        }
+        AuthAccountSupport.resetFailedLoginTrackingIfNeeded(user, userRepository);
 
         // Record last activity timestamp via targeted update without overwriting the whole document
         user.setLastActiveAt(Instant.now());
-        recordLastActiveAt(user.getId());
+        AuthAccountSupport.recordLastActiveAt(mongoTemplate, user.getId(), log);
 
-        return issueTokens(user);
+        return AuthAccountSupport.issueTokens(user, tokenService, authTokenRepository);
     }
 
     @Override

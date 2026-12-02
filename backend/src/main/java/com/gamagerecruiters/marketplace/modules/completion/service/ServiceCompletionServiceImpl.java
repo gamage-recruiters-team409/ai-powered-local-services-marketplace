@@ -69,13 +69,14 @@ public class ServiceCompletionServiceImpl implements ServiceCompletionService {
     private final CompletionAtomicUpdates atomicUpdates;
     private final CompletionTransactions transactions;
     private final CompletionDisputes disputes;
+    private final CompletionNotifier notifier;
     private final Clock clock;
 
     @Autowired
     public ServiceCompletionServiceImpl(ServiceCompletionRepository completionRepository, BookingFacade bookingFacade,
                                         CompletionAtomicUpdates atomicUpdates, CompletionTransactions transactions,
-                                        CompletionDisputes disputes) {
-        this(completionRepository, bookingFacade, atomicUpdates, transactions, disputes, Clock.systemUTC());
+                                        CompletionDisputes disputes, CompletionNotifier notifier) {
+        this(completionRepository, bookingFacade, atomicUpdates, transactions, disputes, notifier, Clock.systemUTC());
     }
 
     /** Without the WP09 dispute link (unit tests of the completion rules). */
@@ -85,14 +86,22 @@ public class ServiceCompletionServiceImpl implements ServiceCompletionService {
         this(completionRepository, bookingFacade, atomicUpdates, transactions, CompletionDisputes.none(), clock);
     }
 
+    /** Without notifications (unit tests of the dispute link). */
     ServiceCompletionServiceImpl(ServiceCompletionRepository completionRepository, BookingFacade bookingFacade,
                                  CompletionAtomicUpdates atomicUpdates, CompletionTransactions transactions,
                                  CompletionDisputes disputes, Clock clock) {
+        this(completionRepository, bookingFacade, atomicUpdates, transactions, disputes, CompletionNotifier.none(), clock);
+    }
+
+    ServiceCompletionServiceImpl(ServiceCompletionRepository completionRepository, BookingFacade bookingFacade,
+                                 CompletionAtomicUpdates atomicUpdates, CompletionTransactions transactions,
+                                 CompletionDisputes disputes, CompletionNotifier notifier, Clock clock) {
         this.completionRepository = completionRepository;
         this.bookingFacade = bookingFacade;
         this.atomicUpdates = atomicUpdates;
         this.transactions = transactions;
         this.disputes = disputes;
+        this.notifier = notifier;
         this.clock = clock;
     }
 
@@ -148,6 +157,8 @@ public class ServiceCompletionServiceImpl implements ServiceCompletionService {
                     .orElseThrow(ServiceCompletionServiceImpl::alreadyMarkedCompleted);
 
             bookingFacade.markCompletionPending(bookingId, providerId);
+            // Saved by NotificationService after this transaction commits (nothing is sent on a rollback)
+            notifier.serviceCompleted(booking);
             return ServiceCompletionMapper.toResponse(saved);
         });
     }
@@ -166,14 +177,17 @@ public class ServiceCompletionServiceImpl implements ServiceCompletionService {
                     .orElseThrow(() -> rejectedByLatestState(bookingId));
 
             bookingFacade.markCompleted(bookingId, customerId);
+            notifier.completionConfirmed(booking);
             return ServiceCompletionMapper.toResponse(saved);
         });
     }
 
     @Override
     public ServiceCompletionResponse raiseIssue(String bookingId, String customerId, RaiseIssueRequest request) {
+        BookingParticipants[] seen = new BookingParticipants[1];
         ServiceCompletionResponse raised = transactions.inTransaction(() -> {
             BookingParticipants booking = bookingFacade.getBookingParticipants(bookingId);
+            seen[0] = booking;
             requireCustomer(booking, customerId);
             requireStatus(booking, BookingStatus.COMPLETION_PENDING, "An issue can only be raised while completion is pending");
 
@@ -194,12 +208,16 @@ public class ServiceCompletionServiceImpl implements ServiceCompletionService {
         });
 
         // After commit: open the WP09 dispute case for the now DISPUTED booking and keep its ID
-        String disputeId = disputes.openDispute(bookingId, customerId, Role.CUSTOMER,
-                disputeCategoryFor(request.issueType()), request.reason().trim());
-        if (disputeId == null) {
+        DisputeOpening opening = orNotOpened(disputes.openDispute(bookingId, customerId, Role.CUSTOMER,
+                disputeCategoryFor(request.issueType()), request.reason().trim()));
+        if (opening.wp08MustNotify()) {
+            // No case, so WP09 sends no DISPUTE_OPENED: WP08 tells the provider (agreed rule)
+            notifier.issueRaised(seen[0]);
+        }
+        if (opening.disputeId() == null) {
             return raised;
         }
-        return linkDispute(raised, disputeId);
+        return linkDispute(raised, opening.disputeId());
     }
 
     /**
@@ -228,6 +246,11 @@ public class ServiceCompletionServiceImpl implements ServiceCompletionService {
                 response.confirmationType(), response.issueRaisedAt(), disputeId);
     }
 
+    /** A missing result (should not happen) is treated as "no case", so the other party is still told. */
+    private static DisputeOpening orNotOpened(DisputeOpening opening) {
+        return opening == null ? DisputeOpening.notOpened() : opening;
+    }
+
     /** Agreed with WP09: DIFFERENT_SERVICE has no own category yet and is sent as OTHER. */
     static DisputeCategory disputeCategoryFor(IssueType issueType) {
         if (issueType == null) {
@@ -243,8 +266,10 @@ public class ServiceCompletionServiceImpl implements ServiceCompletionService {
 
     @Override
     public NoShowReportResponse reportNoShow(String bookingId, String userId, ReportNoShowRequest request) {
+        BookingParticipants[] seen = new BookingParticipants[1];
         NoShowReportResponse reported = transactions.inTransaction(() -> {
             BookingParticipants booking = bookingFacade.getBookingParticipants(bookingId);
+            seen[0] = booking;
 
             String type;
             if (userId != null && userId.equals(booking.providerId())) {
@@ -281,10 +306,14 @@ public class ServiceCompletionServiceImpl implements ServiceCompletionService {
         String description = note != null ? note
                 : byProvider ? "The customer was not available for the booking."
                 : "The provider did not arrive for the booking.";
-        String disputeId = disputes.openDispute(bookingId, userId, byProvider ? Role.PROVIDER : Role.CUSTOMER,
-                DisputeCategory.NO_SHOW, description);
+        DisputeOpening opening = orNotOpened(disputes.openDispute(bookingId, userId,
+                byProvider ? Role.PROVIDER : Role.CUSTOMER, DisputeCategory.NO_SHOW, description));
+        if (opening.wp08MustNotify()) {
+            // No case, so WP09 sends no DISPUTE_OPENED: WP08 tells the other party (agreed rule)
+            notifier.noShowReported(seen[0], userId);
+        }
         return new NoShowReportResponse(reported.bookingId(), reported.type(), reported.bookingStatus(),
-                reported.reportedAt(), disputeId);
+                reported.reportedAt(), opening.disputeId());
     }
 
     @Override
@@ -337,6 +366,7 @@ public class ServiceCompletionServiceImpl implements ServiceCompletionService {
 
         // Trusted system path (scheduled job only); booking checks the 48 h from its own timeline
         bookingFacade.markCompletedBySystem(bookingId);
+        notifier.completionConfirmed(booking);
         return true;
     }
 

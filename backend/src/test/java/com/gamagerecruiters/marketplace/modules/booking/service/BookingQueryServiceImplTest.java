@@ -15,11 +15,11 @@ import java.util.Optional;
 import java.util.Set;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.PageImpl;
@@ -54,8 +54,12 @@ class BookingQueryServiceImplTest {
     @Mock
     private BookingRepository bookingRepository;
 
-    @InjectMocks
     private BookingQueryServiceImpl service;
+
+    @BeforeEach
+    void setUp() {
+        service = new BookingQueryServiceImpl(bookingRepository, new ReschedulePolicy(2, 6, 12));
+    }
 
     @AfterEach
     void clearSecurity() {
@@ -149,6 +153,27 @@ class BookingQueryServiceImplTest {
     }
 
     @Test
+    @DisplayName("Provider list row carries seriesId and responseDeadline (Requests view groups and orders without detail calls)")
+    void providerListCarriesSeriesAndDeadline() {
+        loginAs(PROVIDER, Role.PROVIDER);
+        Booking series = booking(BookingStatus.PENDING_PROVIDER);
+        series.setSeriesId("ser-1");
+        series.setResponseDeadline(Instant.parse("2026-11-20T15:00:00Z"));
+        Booking single = booking(BookingStatus.PENDING_PROVIDER);
+        single.setId("b-2");
+        when(bookingRepository.findByProviderIdAndStatusIn(eq(PROVIDER), eq(Set.of(BookingStatus.PENDING_PROVIDER)),
+                any(Pageable.class)))
+                .thenAnswer(inv -> new PageImpl<>(List.of(series, single), inv.getArgument(2), 2));
+
+        BookingPageResponse<BookingListItem> page =
+                service.listProviderBookings(Set.of(BookingStatus.PENDING_PROVIDER), 0, 50);
+
+        assertThat(page.content()).extracting(BookingListItem::seriesId).containsExactly("ser-1", null);
+        assertThat(page.content()).extracting(BookingListItem::responseDeadline)
+                .containsExactly(Instant.parse("2026-11-20T15:00:00Z"), null);
+    }
+
+    @Test
     @DisplayName("Invalid page or size → 400 and the database is not called")
     void invalidPaging() {
         loginAs(CUSTOMER, Role.CUSTOMER);
@@ -187,6 +212,8 @@ class BookingQueryServiceImplTest {
         assertThat(d.price().totalPrice()).isEqualByComparingTo("6500");
         assertThat(d.timeline()).extracting(BookingDetailsResponse.TimelineEntry::actor)
                 .containsExactly("CUSTOMER", "PROVIDER");
+        assertThat(d.pendingReschedule()).isNull();
+        assertThat(d.remainingReschedules()).isEqualTo(2);
     }
 
     @Test

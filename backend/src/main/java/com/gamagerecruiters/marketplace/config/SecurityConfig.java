@@ -36,6 +36,7 @@ public class SecurityConfig {
             "/api/health",
             ApiPaths.API_V1 + "/auth/register",
             ApiPaths.API_V1 + "/auth/login",
+            ApiPaths.API_V1 + "/auth/google",
             ApiPaths.API_V1 + "/auth/refresh",
             ApiPaths.API_V1 + "/auth/verify-email",
             ApiPaths.API_V1 + "/auth/resend-verification",
@@ -78,6 +79,8 @@ public class SecurityConfig {
                 )
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(PUBLIC_ENDPOINTS).permitAll()
+                        .requestMatchers(HttpMethod.POST, ApiPaths.API_V1 + "/search/semantic").permitAll()
+                        .requestMatchers(HttpMethod.POST, ApiPaths.API_V1 + "/search/comparison-summary").permitAll()
                         .requestMatchers(HttpMethod.GET, ApiPaths.API_V1 + "/providers/me").authenticated()
                         .requestMatchers(
                                 HttpMethod.GET,
@@ -96,6 +99,8 @@ public class SecurityConfig {
                                 ApiPaths.API_V1 + "/listings/*"
                         ).permitAll()
                         .requestMatchers(HttpMethod.GET, "/ws").permitAll()
+                        // Booking calendar feed: calendar apps cannot log in; the secret in the link is the key.
+                        .requestMatchers(HttpMethod.GET, ApiPaths.API_V1 + "/calendar/feed/*").permitAll()
                         .anyRequest().authenticated()
                 )
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);

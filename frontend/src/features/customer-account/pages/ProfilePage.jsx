@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { CustomerPage } from '../../../shared/layouts/customer/CustomerPage';
 import { useAuth } from '../../auth/hooks/useAuth';
 import { useToast } from '../../../shared/components/feedback/useToast';
+import AiKeySetup from '../../../shared/components/ai/AiKeySetup';
+import { getAiKeyStatus } from '../../../shared/services/aiKeyApi';
+import { validateFullName, normalizeFullName } from '../../auth/utils/validators';
 import {
   getProfile,
   removeProfilePhoto,
@@ -51,6 +54,8 @@ export function ProfilePage() {
   const [photoPreview, setPhotoPreview] = useState(null);
   const [photoLoading, setPhotoLoading] = useState(false);
   const [photoError, setPhotoError] = useState('');
+  const [aiKeyState, setAiKeyState] = useState({ loading: true, status: null, error: '' });
+  const [aiKeyNonce, setAiKeyNonce] = useState(0);
   const fileInputRef = useRef(null);
   const previewUrlRef = useRef(null);
 
@@ -85,6 +90,28 @@ export function ProfilePage() {
     };
   }, []);
 
+  useEffect(() => {
+    let mounted = true;
+
+    getAiKeyStatus()
+      .then((status) => {
+        if (mounted) setAiKeyState({ loading: false, status, error: '' });
+      })
+      .catch(() => {
+        if (mounted) {
+          setAiKeyState({
+            loading: false,
+            status: null,
+            error: 'We could not load your Gemini key status.',
+          });
+        }
+      });
+
+    return () => {
+      mounted = false;
+    };
+  }, [aiKeyNonce]);
+
   const handleReset = () => {
     if (profile) {
       setFullName(profile.fullName || '');
@@ -95,19 +122,20 @@ export function ProfilePage() {
     setErrorMessage('');
   };
 
+  const handleNameBlur = () => {
+    const err = validateFullName(fullName, { requiredMessage: 'Full name is required' });
+    setNameError(err || '');
+  };
+
   const handleSave = async (e) => {
     e.preventDefault();
     setErrorMessage('');
     setNameError('');
     setPhoneError('');
 
-    const trimmedName = fullName.trim();
-    if (!trimmedName) {
-      setNameError('Full name is required');
-      return;
-    }
-    if (trimmedName.length > 100) {
-      setNameError('Full name must be 100 characters or fewer');
+    const nameValidation = validateFullName(fullName, { requiredMessage: 'Full name is required' });
+    if (nameValidation) {
+      setNameError(nameValidation);
       return;
     }
 
@@ -120,7 +148,7 @@ export function ProfilePage() {
     setSaving(true);
     try {
       const updated = await updateProfile({
-        fullName: trimmedName,
+        fullName: normalizeFullName(fullName),
         phone: phone.trim(),
       });
       setProfile(updated);
@@ -136,6 +164,14 @@ export function ProfilePage() {
       }
       toast.success('Profile updated successfully');
     } catch (err) {
+      if (err?.fieldErrors && typeof err.fieldErrors === 'object') {
+        if (err.fieldErrors.fullName) {
+          setNameError(err.fieldErrors.fullName);
+        }
+        if (err.fieldErrors.phone) {
+          setPhoneError(err.fieldErrors.phone);
+        }
+      }
       setErrorMessage(err.message || 'Failed to update profile');
     } finally {
       setSaving(false);
@@ -314,6 +350,7 @@ export function ProfilePage() {
                 className={styles.input}
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
+                onBlur={handleNameBlur}
                 disabled={saving}
               />
               {nameError && <span className={styles.inputError}>{nameError}</span>}
@@ -382,6 +419,48 @@ export function ProfilePage() {
             </div>
           </form>
         </div>
+
+        {aiKeyState.loading && (
+          <div className={styles.card}>
+            <div className={styles.cardHeader}>
+              <h2 className={styles.cardTitle}>AI search access</h2>
+            </div>
+            <p className={styles.inputHint}>Checking Gemini key status...</p>
+          </div>
+        )}
+
+        {!aiKeyState.loading && aiKeyState.error && (
+          <div className={styles.card}>
+            <div className={styles.cardHeader}>
+              <h2 className={styles.cardTitle}>AI search access</h2>
+            </div>
+            <div className={styles.alertWarning} role="alert">
+              {aiKeyState.error}
+            </div>
+            <button
+              type="button"
+              className={styles.btnSecondary}
+              onClick={() => {
+                setAiKeyState({ loading: true, status: null, error: '' });
+                setAiKeyNonce((current) => current + 1);
+              }}
+              style={{ marginTop: '12px' }}
+            >
+              Try again
+            </button>
+          </div>
+        )}
+
+        {!aiKeyState.loading && !aiKeyState.error && aiKeyState.status && (
+          <AiKeySetup
+            authenticated
+            configured={Boolean(aiKeyState.status.configured)}
+            decryptable={aiKeyState.status.decryptable !== false}
+            hint={aiKeyState.status.hint}
+            updatedAt={aiKeyState.status.updatedAt}
+            onChange={(status) => setAiKeyState({ loading: false, status, error: '' })}
+          />
+        )}
 
         <RecentBookings />
       </div>

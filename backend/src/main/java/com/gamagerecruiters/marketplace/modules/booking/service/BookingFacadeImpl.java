@@ -24,7 +24,9 @@ import com.gamagerecruiters.marketplace.modules.auth.security.CurrentUser;
 import com.gamagerecruiters.marketplace.modules.auth.security.OwnershipChecker;
 import com.gamagerecruiters.marketplace.modules.booking.domain.Booking;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingParty;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatusChange;
+import com.gamagerecruiters.marketplace.modules.booking.dto.BookingCancellationInfo;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingPriceSnapshot;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingParticipants;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingPaymentSnapshot;
@@ -72,15 +74,27 @@ public class BookingFacadeImpl implements BookingFacade {
 
     private final BookingRepository bookingRepository;
     private final BookingPaymentPolicy paymentPolicy;
+    private final BookingNotifier notifier;
     private final Clock clock;
 
     @Autowired
-    public BookingFacadeImpl(BookingRepository bookingRepository, BookingPaymentPolicy paymentPolicy) {
-        this(bookingRepository, paymentPolicy, Clock.systemUTC());
+    public BookingFacadeImpl(BookingRepository bookingRepository, BookingPaymentPolicy paymentPolicy,
+                             BookingNotifier notifier) {
+        this(bookingRepository, paymentPolicy, notifier, Clock.systemUTC());
     }
 
-    BookingFacadeImpl(BookingRepository bookingRepository, BookingPaymentPolicy paymentPolicy, Clock clock) {
+    /**
+     * Without booking notifications. Kept so code that built the facade before notifications were
+     * added (e.g. WP07 payment tests) still works; Spring always uses the constructor above.
+     */
+    public BookingFacadeImpl(BookingRepository bookingRepository, BookingPaymentPolicy paymentPolicy) {
+        this(bookingRepository, paymentPolicy, BookingNotifier.silent(), Clock.systemUTC());
+    }
+
+    BookingFacadeImpl(BookingRepository bookingRepository, BookingPaymentPolicy paymentPolicy,
+                      BookingNotifier notifier, Clock clock) {
         this.bookingRepository = bookingRepository;
+        this.notifier = notifier;
         this.paymentPolicy = paymentPolicy;
         this.clock = clock;
     }
@@ -207,13 +221,69 @@ public class BookingFacadeImpl implements BookingFacade {
         if (!trusted && !PAYMENT_READ_ROLES.contains(CurrentUser.getRole())) {
             OwnershipChecker.assertOwner(CurrentUser.getUserId(), booking.getCustomerId());
         }
+        return toPaymentSnapshot(booking);
+    }
+
+    @Override
+    public List<BookingPaymentSnapshot> getSeriesPaymentSnapshots(String seriesId) {
+        boolean trusted = assertPaymentReader();
+        List<Booking> visits = seriesId == null || seriesId.isBlank() ? List.of()
+                : bookingRepository.findBySeriesIdOrderBySlotStartAsc(seriesId);
+        if (visits.isEmpty()) {
+            throw new ResourceNotFoundException("SERIES_NOT_FOUND", "Recurring booking not found");
+        }
+        if (!trusted && !PAYMENT_READ_ROLES.contains(CurrentUser.getRole())) {
+            OwnershipChecker.assertOwner(CurrentUser.getUserId(), visits.get(0).getCustomerId());
+        }
+        return visits.stream().filter(b -> b.getStatus() == BookingStatus.AWAITING_PAYMENT)
+                .map(this::toPaymentSnapshot).toList();
+    }
+
+    @Override
+    public BookingCancellationInfo getCancellationInfo(String bookingId) {
+        boolean trusted = assertPaymentReader();
+        Booking booking = findBooking(bookingId);
+        if (!trusted && !PAYMENT_READ_ROLES.contains(CurrentUser.getRole())) {
+            OwnershipChecker.assertOwner(CurrentUser.getUserId(), booking.getCustomerId());
+        }
+        boolean everConfirmed = booking.getTimeline().stream()
+                .anyMatch(c -> c.getToStatus() == BookingStatus.CONFIRMED);
+        BookingStatusChange cancellation = null;
+        for (BookingStatusChange change : booking.getTimeline()) {
+            if (change.getToStatus() == BookingStatus.CANCELLED_BY_CUSTOMER
+                    || change.getToStatus() == BookingStatus.CANCELLED_BY_PROVIDER) {
+                cancellation = change;
+            }
+        }
+        boolean cancelled = booking.getStatus() == BookingStatus.CANCELLED_BY_CUSTOMER
+                || booking.getStatus() == BookingStatus.CANCELLED_BY_PROVIDER;
+        BookingParty by = !cancelled ? null : booking.getStatus() == BookingStatus.CANCELLED_BY_CUSTOMER
+                ? BookingParty.CUSTOMER : BookingParty.PROVIDER;
+        return new BookingCancellationInfo(booking.getId(), booking.getStatus(), cancelled, by,
+                cancelled && cancellation != null ? cancellation.getFromStatus() : null,
+                cancelled && cancellation != null ? cancellation.getChangedAt() : null,
+                everConfirmed, cancelled && !everConfirmed,
+                cancelled && everConfirmed ? booking.getCancellationSettlement() : null);
+    }
+
+    /** Same caller rule as getPaymentSnapshot; returns whether this is a trusted WP07 call. */
+    private static boolean assertPaymentReader() {
+        boolean trusted = TrustedBookingSystemCall.isActive(TrustedBookingSystemCall.Purpose.PAYMENT_PROCESSING);
+        if (!trusted && !CurrentUser.isAuthenticated()) {
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Authentication is required");
+        }
+        return trusted;
+    }
+
+    private BookingPaymentSnapshot toPaymentSnapshot(Booking booking) {
         BookingPriceSnapshot price = booking.getPriceSnapshot();
         if (price == null) {
             throw new ResourceConflictException("PRICE_SNAPSHOT_MISSING",
                     "This booking has no captured price and cannot be paid");
         }
         return new BookingPaymentSnapshot(booking.getId(), booking.getRef(), booking.getCustomerId(),
-                booking.getProviderId(), booking.getListingId(), booking.getStatus(), price.totalPrice(),
+                booking.getProviderId(), booking.getListingId(), price.categoryId(), booking.getStatus(),
+                price.totalPrice(),
                 price.currency(), price.commissionRate(), price.capturedAt(), booking.getAcceptedAt(),
                 booking.getPaymentDueAt());
     }
@@ -238,7 +308,9 @@ public class BookingFacadeImpl implements BookingFacade {
         booking.changeStatus(BookingStatus.CONFIRMED, BookingStatusChange.SYSTEM, "Payment confirmed",
                 Instant.now(clock));
         booking.getTimeline().get(booking.getTimeline().size() - 1).setReference(paymentReference);
-        return save(booking);
+        BookingParticipants result = save(booking);
+        notifier.confirmed(booking);
+        return result;
     }
 
     @Override
@@ -261,7 +333,9 @@ public class BookingFacadeImpl implements BookingFacade {
 
         booking.changeStatus(BookingStatus.EXPIRED, BookingStatusChange.SYSTEM, "Payment not completed", now);
         booking.getTimeline().get(booking.getTimeline().size() - 1).setReference(paymentReference);
-        return save(booking);
+        BookingParticipants result = save(booking);
+        notifier.paymentExpired(booking);
+        return result;
     }
 
     /** Payment changes only from WP07 inside a PAYMENT_PROCESSING trusted call; reference must be valid. */

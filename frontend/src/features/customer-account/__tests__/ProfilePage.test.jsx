@@ -7,6 +7,14 @@ import * as customerAccountApi from '../services/customerAccountApi';
 
 vi.mock('../services/customerAccountApi');
 
+vi.mock('../../../shared/services/aiKeyApi', () => ({
+  getAiKeyStatus: vi.fn(),
+  saveAiKey: vi.fn(),
+  removeAiKey: vi.fn(),
+}));
+
+import { getAiKeyStatus } from '../../../shared/services/aiKeyApi';
+
 const mockRefreshUser = vi.fn().mockResolvedValue({ id: 'cust-1' });
 const mockUpdateCurrentUser = vi.fn();
 vi.mock('../../auth/hooks/useAuth', () => ({
@@ -34,6 +42,12 @@ afterEach(() => {
 
 describe('ProfilePage', () => {
   beforeEach(() => {
+    getAiKeyStatus.mockResolvedValue({
+      configured: true,
+      hint: '****abcd',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    });
+
     if (!window.URL.createObjectURL) {
       window.URL.createObjectURL = vi.fn(() => 'blob:http://localhost/test-blob');
     } else {
@@ -135,6 +149,91 @@ describe('ProfilePage', () => {
     expect(customerAccountApi.updateProfile).not.toHaveBeenCalled();
     expect(mockRefreshUser).not.toHaveBeenCalled();
     expect(mockUpdateCurrentUser).not.toHaveBeenCalled();
+  });
+
+  it('validates name with digits and shows error on blur and submit', async () => {
+    render(
+      <MemoryRouter>
+        <ProfilePage />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByDisplayValue('Nimal Perera')).toBeTruthy();
+    });
+
+    const nameInput = screen.getByDisplayValue('Nimal Perera');
+    const saveBtn = screen.getByRole('button', { name: /save changes/i });
+
+    // Blur validation
+    fireEvent.change(nameInput, { target: { value: 'kalana test 14444' } });
+    fireEvent.blur(nameInput);
+    expect(
+      screen.getByText(/full name can only contain letters, spaces, apostrophes, hyphens and dots/i)
+    ).toBeTruthy();
+
+    // Submit blocked
+    fireEvent.click(saveBtn);
+    expect(customerAccountApi.updateProfile).not.toHaveBeenCalled();
+  });
+
+  it('validates name length over 100 characters instead of silently truncating', async () => {
+    render(
+      <MemoryRouter>
+        <ProfilePage />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByDisplayValue('Nimal Perera')).toBeTruthy();
+    });
+
+    const nameInput = screen.getByDisplayValue('Nimal Perera');
+    expect(nameInput.getAttribute('maxlength')).toBeNull();
+
+    const longName = 'Kasun ' + 'A'.repeat(96); // 102 chars
+    fireEvent.change(nameInput, { target: { value: longName } });
+    fireEvent.blur(nameInput);
+
+    expect(screen.getByText(/full name must be 100 characters or fewer/i)).toBeTruthy();
+
+    const saveBtn = screen.getByRole('button', { name: /save changes/i });
+    fireEvent.click(saveBtn);
+    expect(customerAccountApi.updateProfile).not.toHaveBeenCalled();
+  });
+
+  it('normalizes multiple spaces in name when saving profile', async () => {
+    customerAccountApi.updateProfile.mockResolvedValueOnce({
+      id: 'cust-1',
+      fullName: 'Nimal Marie Perera',
+      email: 'nimal@email.com',
+      phone: '+94771234567',
+      emailVerified: true,
+    });
+
+    render(
+      <MemoryRouter>
+        <ProfilePage />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByDisplayValue('Nimal Perera')).toBeTruthy();
+    });
+
+    const nameInput = screen.getByDisplayValue('Nimal Perera');
+    const saveBtn = screen.getByRole('button', { name: /save changes/i });
+
+    fireEvent.change(nameInput, { target: { value: '  Nimal    Marie   Perera  ' } });
+    fireEvent.click(saveBtn);
+
+    await waitFor(() => {
+      expect(customerAccountApi.updateProfile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          fullName: 'Nimal Marie Perera',
+        })
+      );
+    });
   });
 
   it('saves updated profile successfully, updates input from server response, and shows success toast', async () => {

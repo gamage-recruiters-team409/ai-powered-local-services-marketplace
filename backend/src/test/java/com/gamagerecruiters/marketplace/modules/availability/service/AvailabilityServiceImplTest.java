@@ -12,10 +12,12 @@ import static org.mockito.Mockito.when;
 
 import java.time.Clock;
 import java.time.DayOfWeek;
+import java.time.LocalDate;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 import org.bson.Document;
 import org.junit.jupiter.api.BeforeEach;
@@ -72,7 +74,16 @@ class AvailabilityServiceImplTest {
     @BeforeEach
     void setUp() {
         service = new AvailabilityServiceImpl(availabilityRuleRepository, blockedDateRepository, mongoTemplate, FIXED_CLOCK);
+        service.setBlockedDateBookingCheck(PASS_THROUGH_CHECK);
     }
+
+    /** Stands in for the booking module's check: no bookings on the date, so it just runs the save. */
+    private static final BlockedDateBookingCheck PASS_THROUGH_CHECK = new BlockedDateBookingCheck() {
+        @Override
+        public <T> T createIfNoBookingsToHandle(String providerId, LocalDate date, Supplier<T> createBlockedDate) {
+            return createBlockedDate.get();
+        }
+    };
 
     private static List<WeeklyHoursRequest> fullWeek() {
         List<WeeklyHoursRequest> days = new ArrayList<>();
@@ -247,6 +258,21 @@ class AvailabilityServiceImplTest {
                 new CreateBlockedDateRequest("2026-02-30", BlockReason.PERSONAL, null)))
                 .isInstanceOf(ApiException.class)
                 .satisfies(e -> assertThat(((ApiException) e).getErrorCode()).isEqualTo("INVALID_DATE"));
+    }
+
+    @Test
+    @DisplayName("Booking check missing → 503 BLOCK_DATE_UNAVAILABLE, nothing saved (fail closed, PR #65 review R1)")
+    void createBlockedDateFailsClosedWithoutBookingCheck() {
+        service.setBlockedDateBookingCheck(null);
+        when(blockedDateRepository.existsByProviderIdAndDate(PROVIDER_ID, "2026-11-20")).thenReturn(false);
+
+        assertThatThrownBy(() -> service.createBlockedDate(PROVIDER_ID,
+                new CreateBlockedDateRequest("2026-11-20", BlockReason.PERSONAL, null)))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+                    assertThat(e.getErrorCode()).isEqualTo("BLOCK_DATE_UNAVAILABLE");
+                });
+        verify(blockedDateRepository, never()).save(any());
     }
 
     @Test

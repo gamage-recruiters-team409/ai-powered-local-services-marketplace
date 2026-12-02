@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
 import {
@@ -6,9 +6,11 @@ import {
   PageError,
   PageLoader,
 } from '../../../shared/components/feedback/index.js';
+import { PublicLayout } from '../../../shared/layouts/public';
+import { resolveAccountNavigation } from '../../../shared/layouts/public/accountNavigation';
+import { AuthContext } from '../../auth/context/authContextValue';
+import { bookServicePath } from '../../booking-scheduling/routes/bookingPaths';
 import FeaturePendingModal from '../components/FeaturePendingModal';
-import LocalServeFooter from '../components/LocalServeFooter';
-import LocalServeNavbar from '../components/LocalServeNavbar';
 import { FALLBACK_PROVIDER_IMAGE } from '../fixtures/providerImages.js';
 import {
   fetchProviderProfile,
@@ -39,19 +41,47 @@ import {
 import '../styles/search-discovery.css';
 import '../styles/provider-profile.css';
 
-const BOOKING_PENDING_ACTION = {
-  badgeText: 'MILESTONE BOUNDARY',
-  title: 'Booking is not available yet',
-  message:
-    'Provider booking and scheduling will be connected in a later milestone. You can still review services, pricing, and next availability.',
-};
-
 const MESSAGE_PENDING_ACTION = {
   badgeText: 'MILESTONE BOUNDARY',
   title: 'Messaging is not available yet',
   message:
-    'Direct messaging will be connected in a later milestone. For now, review the provider details and request booking when it becomes available.',
+    'Direct messaging will be connected in a later milestone. For now, review the provider details and request a booking when you are ready.',
 };
+
+function resolvePrimaryListingId(provider, isFixture) {
+  const firstListingId = Array.isArray(provider?.listings)
+    ? provider.listings
+        .find((listing) => typeof listing?.id === 'string' && listing.id.trim())
+        ?.id?.trim()
+    : null;
+  if (firstListingId) {
+    return firstListingId;
+  }
+  if (typeof provider?.listingId === 'string' && provider.listingId.trim()) {
+    return provider.listingId.trim();
+  }
+  if (isFixture && typeof provider?.id === 'string' && provider.id.trim()) {
+    return provider.id.trim();
+  }
+  return null;
+}
+
+const MAX_REVIEW_PAGE = 2147483647;
+
+function normalizeReviewPage(value) {
+  const page = Number(value);
+  if (!Number.isInteger(page) || page < 0) {
+    return 0;
+  }
+  return Math.min(page, MAX_REVIEW_PAGE);
+}
+
+function formatReviewDate(value) {
+  if (typeof value !== 'string' || value.length < 10) {
+    return null;
+  }
+  return value.slice(0, 10);
+}
 
 function RatingStars({ rating }) {
   const stars = getRatingStarStates(rating);
@@ -249,7 +279,7 @@ function ProfileTabs({ activeTab, buildTabHref, reviewCount }) {
   );
 }
 
-function BookingCard({ provider, onBook, onMessage }) {
+function BookingCard({ provider, onBook, onMessage, canBook }) {
   return (
     <aside
       className="provider-profile-booking"
@@ -279,7 +309,8 @@ function BookingCard({ provider, onBook, onMessage }) {
         <button
           type="button"
           className="provider-profile-primary-btn"
-          onClick={onBook}
+          onClick={() => onBook()}
+          disabled={!canBook}
         >
           Request booking
         </button>
@@ -293,7 +324,9 @@ function BookingCard({ provider, onBook, onMessage }) {
       </div>
 
       <p className="provider-profile-booking-note">
-        Booking and messaging are not connected yet.
+        {canBook
+          ? 'Messaging is not connected yet.'
+          : 'No bookable service listings are published yet. Messaging is not connected yet.'}
       </p>
 
       <dl className="provider-profile-facts">
@@ -396,7 +429,7 @@ function OverviewPanel({
   );
 }
 
-function ServicesPanel({ provider, serviceOptions, onBook }) {
+function ServicesPanel({ provider, serviceOptions, primaryListingId, onBook }) {
   const providerPrice = formatPrice(provider.pricing);
   const providerInclusions = formatInclusions(provider.inclusions);
 
@@ -447,6 +480,7 @@ function ServicesPanel({ provider, serviceOptions, onBook }) {
           const serviceInclusions = formatInclusions(service.inclusions);
           const hasServicePrice = servicePrice !== NOT_PROVIDED;
           const hasServiceInclusions = serviceInclusions !== NOT_PROVIDED;
+          const targetListingId = service.listingId || primaryListingId;
 
           return (
             <article
@@ -482,7 +516,8 @@ function ServicesPanel({ provider, serviceOptions, onBook }) {
                 <button
                   type="button"
                   className="provider-profile-secondary-btn"
-                  onClick={onBook}
+                  onClick={() => onBook(targetListingId)}
+                  disabled={!targetListingId}
                 >
                   Request {service.label}
                 </button>
@@ -500,7 +535,14 @@ function ServicesPanel({ provider, serviceOptions, onBook }) {
   );
 }
 
-function ReviewsPanel({ provider, reviewState }) {
+function ReviewsPanel({
+  provider,
+  reviewState,
+  onRetryReviews,
+  previousReviewPageHref,
+  nextReviewPageHref,
+  firstReviewPageHref,
+}) {
   return (
     <section
       className="provider-profile-panel"
@@ -526,32 +568,101 @@ function ReviewsPanel({ provider, reviewState }) {
       </div>
 
       {reviewState.hasReviewContent ? (
-        <ul className="provider-profile-review-list">
-          {reviewState.reviews.map((review, index) => (
-            <li
-              key={review.id ?? index}
-              className="provider-profile-review-item"
-            >
-              <div className="provider-profile-review-meta">
-                <strong>{review.authorName || 'Customer'}</strong>
-                {typeof review.rating === 'number' && (
-                  <span>{formatRating(review.rating)}</span>
-                )}
-              </div>
-              {review.text && <p>{review.text}</p>}
-            </li>
-          ))}
-        </ul>
+        <>
+          <ul className="provider-profile-review-list">
+            {reviewState.reviews.map((review, index) => {
+              const reviewDate = formatReviewDate(review.createdAt);
+
+              return (
+                <li
+                  key={review.id ?? index}
+                  className="provider-profile-review-item"
+                >
+                  <div className="provider-profile-review-meta">
+                    {typeof review.rating === 'number' && (
+                      <span>{formatRating(review.rating)}</span>
+                    )}
+                    {reviewDate && (
+                      <time dateTime={review.createdAt}>{reviewDate}</time>
+                    )}
+                  </div>
+                  {review.text && <p>{review.text}</p>}
+                  {review.providerReply?.text && (
+                    <p className="provider-profile-review-reply">
+                      Provider reply: {review.providerReply.text}
+                    </p>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+
+          <div className="provider-profile-review-pagination">
+            {reviewState.page > 0 && previousReviewPageHref && (
+              <Link
+                className="provider-profile-secondary-btn"
+                to={previousReviewPageHref}
+                data-testid="review-prev-page"
+              >
+                Previous page
+              </Link>
+            )}
+            {reviewState.hasMore && nextReviewPageHref && (
+              <Link
+                className="provider-profile-primary-btn"
+                to={nextReviewPageHref}
+                data-testid="review-next-page"
+              >
+                Next page
+              </Link>
+            )}
+          </div>
+        </>
       ) : (
-        <p className="provider-profile-unavailable-note" role="status">
-          {reviewState.message}
-        </p>
+        <>
+          <p className="provider-profile-unavailable-note" role="status">
+            {reviewState.message}
+          </p>
+          {reviewState.status === 'unavailable' && (
+            <p className="provider-profile-panel-actions">
+              <button
+                type="button"
+                className="provider-profile-primary-btn"
+                onClick={onRetryReviews}
+              >
+                Retry reviews
+              </button>
+            </p>
+          )}
+          {reviewState.status !== 'unavailable' && reviewState.page > 0 && (
+            <div className="provider-profile-review-pagination">
+              {previousReviewPageHref && (
+                <Link
+                  className="provider-profile-secondary-btn"
+                  to={previousReviewPageHref}
+                  data-testid="review-prev-page"
+                >
+                  Previous page
+                </Link>
+              )}
+              {firstReviewPageHref && (
+                <Link
+                  className="provider-profile-text-link"
+                  to={firstReviewPageHref}
+                  data-testid="review-first-page"
+                >
+                  Back to first page
+                </Link>
+              )}
+            </div>
+          )}
+        </>
       )}
     </section>
   );
 }
 
-function AvailabilityPanel({ availability, onBook }) {
+function AvailabilityPanel({ availability, onBook, canBook }) {
   return (
     <section
       className="provider-profile-panel"
@@ -599,7 +710,8 @@ function AvailabilityPanel({ availability, onBook }) {
         <button
           type="button"
           className="provider-profile-primary-btn"
-          onClick={onBook}
+          onClick={() => onBook()}
+          disabled={!canBook}
         >
           Request booking
         </button>
@@ -619,13 +731,25 @@ function AvailabilityPanel({ availability, onBook }) {
  * provider endpoint, so this page never presents sample data as live.
  */
 export function ProviderProfilePage() {
+  const auth = useContext(AuthContext);
+  const signedInUser = auth?.isAuthenticated && auth?.user ? auth.user : null;
+  const { items: accountMenuItems, showBecomeProvider } = useMemo(
+    () => resolveAccountNavigation(signedInUser, Boolean(auth?.mustChangePassword)),
+    [auth?.mustChangePassword, signedInUser],
+  );
+  const [selectedCity, setSelectedCity] = useState('Colombo');
+
   const { providerId } = useParams();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const activeTab = normalizeProfileTab(searchParams.get('tab'));
+  const reviewPage = normalizeReviewPage(searchParams.get('reviewPage'));
+  const profileKey = `${providerId ?? ''}|${reviewPage}`;
 
   const [profileState, setProfileState] = useState({
+    key: null,
     providerId: null,
+    reviewPage: 0,
     status: 'loading',
     provider: null,
     isFixture: false,
@@ -640,11 +764,13 @@ export function ProviderProfilePage() {
 
     async function loadProfile() {
       try {
-        const data = await fetchProviderProfile(providerId);
+        const data = await fetchProviderProfile(providerId, reviewPage);
 
         if (!isCancelled) {
           setProfileState({
+            key: profileKey,
             providerId,
+            reviewPage,
             status: 'ready',
             provider: data.provider,
             isFixture: Boolean(data.isFixture),
@@ -658,7 +784,9 @@ export function ProviderProfilePage() {
 
         if (error?.code === 'PROVIDER_PROFILE_NOT_FOUND') {
           setProfileState({
+            key: profileKey,
             providerId,
+            reviewPage,
             status: 'not-found',
             provider: null,
             isFixture: false,
@@ -666,7 +794,9 @@ export function ProviderProfilePage() {
           });
         } else if (error?.code === 'PROVIDER_PROFILE_UNAVAILABLE') {
           setProfileState({
+            key: profileKey,
             providerId,
+            reviewPage,
             status: 'unavailable',
             provider: null,
             isFixture: false,
@@ -675,7 +805,9 @@ export function ProviderProfilePage() {
         } else {
           console.error('[ProviderProfilePage] Provider profile error:', error);
           setProfileState({
+            key: profileKey,
             providerId,
+            reviewPage,
             status: 'error',
             provider: null,
             isFixture: false,
@@ -690,7 +822,7 @@ export function ProviderProfilePage() {
     return () => {
       isCancelled = true;
     };
-  }, [providerId, retryNonce]);
+  }, [providerId, profileKey, reviewPage, retryNonce]);
 
   useEffect(() => {
     if (typeof window !== 'undefined' && window.scrollY > 0) {
@@ -698,7 +830,7 @@ export function ProviderProfilePage() {
     }
   }, [providerId]);
 
-  const isCurrentProfile = profileState.providerId === providerId;
+  const isCurrentProfile = profileState.key === profileKey;
   const viewStatus = isCurrentProfile ? profileState.status : 'loading';
   const provider = isCurrentProfile ? profileState.provider : null;
   const isFixture = isCurrentProfile ? profileState.isFixture : false;
@@ -718,9 +850,28 @@ export function ProviderProfilePage() {
     return queryString ? `${path}?${queryString}` : path;
   };
 
-  const handleBookingClick = (event) => {
-    pendingTriggerRef.current = event.currentTarget;
-    setPendingAction(BOOKING_PENDING_ACTION);
+  const buildReviewPageHref = (page) => {
+    const params = new URLSearchParams(searchParams);
+
+    if (page <= 0) {
+      params.delete('reviewPage');
+    } else {
+      params.set('reviewPage', String(page));
+    }
+
+    const queryString = params.toString();
+    const path = `/providers/${encodeURIComponent(providerId ?? '')}`;
+
+    return queryString ? `${path}?${queryString}` : path;
+  };
+
+  const primaryListingId = resolvePrimaryListingId(provider, isFixture);
+
+  const handleBookingClick = (listingId = primaryListingId) => {
+    if (!listingId) {
+      return;
+    }
+    navigate(bookServicePath(listingId));
   };
 
   const handleMessageClick = (event) => {
@@ -732,7 +883,9 @@ export function ProviderProfilePage() {
 
   const handleRetry = () => {
     setProfileState({
+      key: profileKey,
       providerId,
+      reviewPage,
       status: 'loading',
       provider: null,
       isFixture: false,
@@ -753,12 +906,27 @@ export function ProviderProfilePage() {
     ? getProviderAvailabilityState(provider)
     : { nextAvailable: null, slots: [], hasSlotPreview: false, message: '' };
 
-  return (
-    <div className="localserve-page-wrapper">
-      <LocalServeNavbar />
+  const handleCityChange = (city) => {
+    setSelectedCity(city);
+    navigate(
+      city && city !== 'All Districts'
+        ? `/search?location=${encodeURIComponent(city)}`
+        : '/search',
+    );
+  };
 
-      <main className="localserve-main-content" id="main-content">
-        <div className="localserve-content-container">
+  return (
+    <PublicLayout
+      selectedCity={selectedCity}
+      onCityChange={handleCityChange}
+      user={signedInUser}
+      accountMenuItems={accountMenuItems}
+      showBecomeProvider={showBecomeProvider}
+      onLogout={auth?.logout}
+    >
+      <div className="localserve-page-wrapper search-page-shell">
+        <div className="localserve-main-content" id="main-content">
+          <div className="localserve-content-container">
           {viewStatus === 'loading' && (
             <PageLoader label="Loading provider profile..." />
           )}
@@ -859,6 +1027,7 @@ export function ProviderProfilePage() {
                     <ServicesPanel
                       provider={provider}
                       serviceOptions={serviceOptions}
+                      primaryListingId={primaryListingId}
                       onBook={handleBookingClick}
                     />
                   )}
@@ -867,6 +1036,10 @@ export function ProviderProfilePage() {
                     <ReviewsPanel
                       provider={provider}
                       reviewState={reviewState}
+                      onRetryReviews={handleRetry}
+                      previousReviewPageHref={buildReviewPageHref(reviewState.page - 1)}
+                      nextReviewPageHref={buildReviewPageHref(reviewState.page + 1)}
+                      firstReviewPageHref={buildReviewPageHref(0)}
                     />
                   )}
 
@@ -874,6 +1047,7 @@ export function ProviderProfilePage() {
                     <AvailabilityPanel
                       availability={availability}
                       onBook={handleBookingClick}
+                      canBook={Boolean(primaryListingId)}
                     />
                   )}
                 </div>
@@ -883,25 +1057,25 @@ export function ProviderProfilePage() {
                     provider={provider}
                     onBook={handleBookingClick}
                     onMessage={handleMessageClick}
+                    canBook={Boolean(primaryListingId)}
                   />
                 </div>
               </div>
             </>
           )}
+          </div>
         </div>
-      </main>
 
-      <LocalServeFooter />
-
-      <FeaturePendingModal
-        isOpen={Boolean(pendingAction)}
-        title={pendingAction?.title ?? ''}
-        message={pendingAction?.message ?? ''}
-        badgeText={pendingAction?.badgeText}
-        triggerRef={pendingTriggerRef}
-        onClose={handleClosePending}
-      />
-    </div>
+        <FeaturePendingModal
+          isOpen={Boolean(pendingAction)}
+          title={pendingAction?.title ?? ''}
+          message={pendingAction?.message ?? ''}
+          badgeText={pendingAction?.badgeText}
+          triggerRef={pendingTriggerRef}
+          onClose={handleClosePending}
+        />
+      </div>
+    </PublicLayout>
   );
 }
 

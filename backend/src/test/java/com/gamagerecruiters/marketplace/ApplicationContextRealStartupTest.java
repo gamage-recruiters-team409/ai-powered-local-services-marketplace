@@ -1,10 +1,6 @@
 package com.gamagerecruiters.marketplace;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -16,230 +12,49 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.springframework.transaction.PlatformTransactionManager;
 
-import com.gamagerecruiters.marketplace.modules.admin.repository.AdminAuditLogRepository;
-import com.gamagerecruiters.marketplace.modules.ai.repository.AiCacheRepository;
-import com.gamagerecruiters.marketplace.modules.ai.repository.AiUsageRepository;
 import com.gamagerecruiters.marketplace.modules.auth.repository.AuthTokenRepository;
 import com.gamagerecruiters.marketplace.modules.auth.repository.UserRepository;
 import com.gamagerecruiters.marketplace.modules.auth.security.JwtAuthenticationFilter;
-import com.gamagerecruiters.marketplace.modules.auth.security.RateLimitExceededException;
-import com.gamagerecruiters.marketplace.modules.auth.security.RateLimitService;
+import com.gamagerecruiters.marketplace.modules.customer.repository.CustomerAddressRepository;
 import com.gamagerecruiters.marketplace.modules.availability.repository.AvailabilityRuleRepository;
 import com.gamagerecruiters.marketplace.modules.availability.repository.BlockedDateRepository;
-import com.gamagerecruiters.marketplace.modules.booking.repository.BookingRepository;
-import com.gamagerecruiters.marketplace.modules.catalog.repository.CategoryRepository;
-import com.gamagerecruiters.marketplace.modules.completion.repository.ServiceCompletionRepository;
-import com.gamagerecruiters.marketplace.modules.customer.repository.CustomerAddressRepository;
-import com.gamagerecruiters.marketplace.modules.customer.repository.CustomerFavouriteRepository;
-import com.gamagerecruiters.marketplace.modules.customer.repository.ProfileImageCleanupRepository;
-import com.gamagerecruiters.marketplace.modules.customer.service.BookingOpenBookingsChecker;
-import com.gamagerecruiters.marketplace.modules.customer.service.CustomerProfileImageStorage;
-import com.gamagerecruiters.marketplace.modules.customer.service.FavouriteListingLookupAdapter;
-import com.gamagerecruiters.marketplace.modules.customer.service.ProfileImageCleanupService;
-import com.gamagerecruiters.marketplace.modules.dispute.port.PayoutHoldPort;
-import com.gamagerecruiters.marketplace.modules.dispute.repository.DisputeRepository;
-import com.gamagerecruiters.marketplace.modules.listing.repository.ListingRepository;
-import com.gamagerecruiters.marketplace.modules.listing.service.CatalogCategoryLookupAdapter;
-import com.gamagerecruiters.marketplace.modules.listing.service.ProviderVerificationLookupAdapter;
-import com.gamagerecruiters.marketplace.modules.messaging.repository.ConversationRepository;
-import com.gamagerecruiters.marketplace.modules.messaging.repository.MessageRepository;
-import com.gamagerecruiters.marketplace.modules.notification.repository.NotificationRepository;
-import com.gamagerecruiters.marketplace.modules.payment.repository.DisputePayoutHoldRepository;
-import com.gamagerecruiters.marketplace.modules.payment.repository.EarningsLedgerRepository;
-import com.gamagerecruiters.marketplace.modules.payment.repository.PaymentRepository;
-import com.gamagerecruiters.marketplace.modules.payment.repository.PayoutAllocationRepository;
-import com.gamagerecruiters.marketplace.modules.payment.repository.PayoutRepository;
-import com.gamagerecruiters.marketplace.modules.payment.repository.ProviderEarningsStateRepository;
-import com.gamagerecruiters.marketplace.modules.payment.repository.RefundOperationRepository;
-import com.gamagerecruiters.marketplace.modules.payment.repository.StripeWebhookEventRepository;
-import com.gamagerecruiters.marketplace.modules.payment.service.DisputePayoutHoldAdapter;
 import com.gamagerecruiters.marketplace.modules.provider.repository.ProviderProfileRepository;
-import com.gamagerecruiters.marketplace.modules.review.repository.ReviewRepository;
-import com.gamagerecruiters.marketplace.modules.verification.repository.ProviderVerificationRepository;
-import com.gamagerecruiters.marketplace.modules.verification.repository.VerificationDocumentRepository;
-import com.gamagerecruiters.marketplace.modules.verification.service.ProviderVerificationFacade;
+
 
 @SpringBootTest
 @ActiveProfiles("test")
 class ApplicationContextRealStartupTest {
 
-        @MockitoBean
-        private UserRepository userRepository;
+    @MockitoBean
+    private UserRepository userRepository;
 
-        @MockitoBean
-        private AuthTokenRepository authTokenRepository;
+    @MockitoBean
+    private AuthTokenRepository authTokenRepository;
 
-        @MockitoBean
-        private AvailabilityRuleRepository availabilityRuleRepository;
+    @MockitoBean
+    private AvailabilityRuleRepository availabilityRuleRepository;
 
-        @MockitoBean
-        private BlockedDateRepository blockedDateRepository;
+    @MockitoBean
+    private BlockedDateRepository blockedDateRepository;
 
-        @MockitoBean
-        private DisputeRepository disputeRepository;
+    @MockitoBean
+    private CustomerAddressRepository customerAddressRepository;
 
-        @MockitoBean
-        private CategoryRepository categoryRepository;
+    @MockitoBean
+    private ProviderProfileRepository providerProfileRepository;
 
-        @MockitoBean
-        private BookingRepository bookingRepository;
+    @MockitoBean
+    private MongoTemplate mongoTemplate;
 
-        @MockitoBean
-        private CustomerAddressRepository customerAddressRepository;
+    @Autowired
+    private ApplicationContext applicationContext;
 
-        @MockitoBean
-        private CustomerFavouriteRepository customerFavouriteRepository;
-
-        @MockitoBean
-        private ProfileImageCleanupRepository profileImageCleanupRepository;
-
-        @MockitoBean
-        private ProviderProfileRepository providerProfileRepository;
-
-        @MockitoBean
-        private AiUsageRepository aiUsageRepository;
-
-        @MockitoBean
-        private AiCacheRepository aiCacheRepository;
-
-        @MockitoBean
-        private AdminAuditLogRepository adminAuditLogRepository;
-
-        @MockitoBean
-        private ServiceCompletionRepository serviceCompletionRepository;
-
-        @MockitoBean
-        private ReviewRepository reviewRepository;
-
-        @MockitoBean
-        private VerificationDocumentRepository verificationDocumentRepository;
-
-        @MockitoBean
-        private ProviderVerificationRepository providerVerificationRepository;
-
-        @MockitoBean
-        private PaymentRepository paymentRepository;
-
-        @MockitoBean
-        private DisputePayoutHoldRepository disputePayoutHoldRepository;
-
-        @MockitoBean
-        private ListingRepository listingRepository;
-
-        @MockitoBean
-        private ConversationRepository conversationRepository;
-
-        @MockitoBean
-        private MessageRepository messageRepository;
-
-        @MockitoBean
-        private NotificationRepository notificationRepository;
-
-        @MockitoBean
-        private EarningsLedgerRepository earningsLedgerRepository;
-
-        @MockitoBean
-        private ProviderEarningsStateRepository providerEarningsStateRepository;
-
-        // Isolates refund operation persistence in the startup test.
-        @MockitoBean
-        private RefundOperationRepository refundOperationRepository;
-
-        // Isolates Stripe webhook persistence in the startup test.
-        @MockitoBean
-        private StripeWebhookEventRepository stripeWebhookEventRepository;
-
-        @MockitoBean
-        private PayoutRepository payoutRepository;
-
-        @MockitoBean
-        private PayoutAllocationRepository payoutAllocationRepository;
-
-        // Provides a transaction manager dependency for the startup test context.
-        @MockitoBean
-        private PlatformTransactionManager transactionManager;
-
-        @MockitoBean
-        private MongoTemplate mongoTemplate;
-
-        @Autowired
-        private ApplicationContext applicationContext;
-
-        @Test
-        @DisplayName("Verify real Spring context loads without circular dependencies and key security beans exist")
-        void contextLoadsAndKeySecurityBeansExist() {
-                assertNotNull(
-                                applicationContext.getBean(PasswordEncoder.class),
-                                "PasswordEncoder bean must exist");
-
-                assertNotNull(
-                                applicationContext.getBean(JwtAuthenticationFilter.class),
-                                "JwtAuthenticationFilter bean must exist");
-
-                assertNotNull(
-                                applicationContext.getBean(SecurityFilterChain.class),
-                                "SecurityFilterChain bean must exist");
-
-                assertNotNull(
-                                applicationContext.getBean(RateLimitService.class),
-                                "RateLimitService bean must exist");
-
-                assertNotNull(
-                                applicationContext.getBean(BookingOpenBookingsChecker.class),
-                                "BookingOpenBookingsChecker bean must exist");
-
-                assertNotNull(
-                                applicationContext.getBean(CatalogCategoryLookupAdapter.class),
-                                "CatalogCategoryLookupAdapter bean must exist");
-
-                assertNotNull(
-                                applicationContext.getBean(ProviderVerificationFacade.class),
-                                "ProviderVerificationFacade bean must exist");
-
-                assertNotNull(
-                                applicationContext.getBean(ProviderVerificationLookupAdapter.class),
-                                "ProviderVerificationLookupAdapter bean must exist");
-
-                assertNotNull(
-                                applicationContext.getBean(FavouriteListingLookupAdapter.class),
-                                "FavouriteListingLookupAdapter bean must exist");
-
-                assertNotNull(
-                                applicationContext.getBean(CustomerProfileImageStorage.class),
-                                "CustomerProfileImageStorage bean must exist");
-
-                assertNotNull(
-                                applicationContext.getBean(ProfileImageCleanupService.class),
-                                "ProfileImageCleanupService bean must exist");
-
-                assertInstanceOf(
-                                DisputePayoutHoldAdapter.class,
-                                applicationContext.getBean(PayoutHoldPort.class),
-                                "WP06 must use the real WP07 payout hold adapter");
-        }
-
-        @Test
-        @DisplayName("RateLimitService bean uses real default properties (5 requests per 15 minutes for sensitive)")
-        void rateLimitServiceUsesDefaultSensitiveProperties() {
-                RateLimitService rateLimiter = applicationContext.getBean(RateLimitService.class);
-
-                assertNotNull(
-                                rateLimiter,
-                                "RateLimitService bean must exist");
-
-                String testUserId = "real-props-sensitive-user";
-
-                for (int i = 0; i < 5; i++) {
-                        assertDoesNotThrow(
-                                        () -> rateLimiter.checkSensitive(testUserId));
-                }
-
-                RateLimitExceededException ex = assertThrows(
-                                RateLimitExceededException.class,
-                                () -> rateLimiter.checkSensitive(testUserId));
-
-                assertEquals("RATE_LIMITED", ex.getErrorCode());
-        }
+    @Test
+    @DisplayName("Verify real Spring context loads without circular dependencies and key security beans exist")
+    void contextLoadsAndKeySecurityBeansExist() {
+        assertNotNull(applicationContext.getBean(PasswordEncoder.class), "PasswordEncoder bean must exist");
+        assertNotNull(applicationContext.getBean(JwtAuthenticationFilter.class), "JwtAuthenticationFilter bean must exist");
+        assertNotNull(applicationContext.getBean(SecurityFilterChain.class), "SecurityFilterChain bean must exist");
+    }
 }

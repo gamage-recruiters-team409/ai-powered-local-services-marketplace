@@ -157,3 +157,40 @@ The user interface implements the 15 high-fidelity visual designs matching the L
   - **Step 3 (Post-Update Revocation):** After a successful status update, revokes refresh tokens once more best-effort to cover tokens issued between Step 1 and Step 2. Failure is logged safely (`userId` and exception class name only) and does not fail the request.
   - Both `JwtAuthenticationFilter` and `AuthServiceImpl.refresh()` explicitly verify `user.getStatus() == UserStatus.ACTIVE` on every request/refresh, ensuring inactive users cannot execute authenticated operations even during transient intermediate states.
   - When transitioned to `ACTIVE`, resets `failedLoginCount` to 0 and unsets `lockStartedAt`.
+
+## Input Validation Rules (WP01)
+
+- **Full Name Rule (Backend Authority & Frontend Mirror):**
+  - **Whitespace Normalization vs. Prohibited Control Characters:**
+    - *(a) Normalized Whitespace:* Leading and trailing whitespace is trimmed, and consecutive internal whitespace sequences (including Unicode whitespace `\p{Z}`, non-breaking spaces NBSP `\u00A0`, and zero-width BOM `\uFEFF`) are collapsed to a single ASCII space (`normalizeFullName`). Name length (2 to 100 characters) is evaluated **after** normalization.
+    - *(b) Prohibited Control Characters:* Characters matching Unicode control codes `\p{Cc}` (e.g., `\u0000-\u001F`, `\u007F-\u009F`) are strictly prohibited and **never** silently stripped or normalized away. Any input containing control characters fails validation (`ValidationConstants.NO_CONTROL_CHARS_REGEX` / `^[^\\p{Cc}]+$`), returning validation failure: `"Full name can only contain letters, spaces, apostrophes, hyphens and dots."`.
+  - **HTML Input Attribute vs. Validation Feedback:** Full-name `<input>` elements in `RegisterPage.jsx` and `ProfilePage.jsx` intentionally omit `maxLength={100}`. Setting raw HTML `maxLength={100}` would cause the browser to silently truncate pasted text exceeding 100 characters before normalization, preventing valid inputs (which normalize to $\le 100$ characters) from being processed or preventing users from seeing the descriptive validation message. Instead, inputs allow full entry and `validateFullName` / `@ValidFullName` reports `"Full name must be 100 characters or fewer"` when normalized length exceeds 100 characters.
+  - **Character Set:** Unicode letters (`\p{L}`), Unicode combining marks (`\p{M}`, supporting Sinhala and Tamil vowels/diacritics), single spaces, hyphens `-`, apostrophes `'` and `’`, and dots `.`.
+  - **Boundary Rules:** Must start and end with a Unicode letter or mark; no digits, emoji, or symbols allowed. Canonical regex: `^[\p{L}\p{M}][\p{L}\p{M} .'’-]*[\p{L}\p{M}]$`.
+  - **Letter Count:** Must contain at least 2 Unicode letters (`countLetters(name) >= 2`). Inputs with fewer than 2 letters (such as `"e\u0301"` with combining mark, or `"A."`) are rejected.
+  - **Application:** Applied on registration (`POST /api/v1/auth/register`) and customer profile updates (`PUT /api/v1/customers/me`) via the `@ValidFullName` bean validation constraint. Never applied to login or token refresh, preventing existing users with legacy names from being locked out.
+  - **Error Code / Message:** Returns `400 VALIDATION_FAILED` with message: `"Full name can only contain letters, spaces, apostrophes, hyphens and dots."`.
+- **Sri Lankan Phone Number:**
+  - Standard format: `^(\+94|0|94)[0-9]{9}$`. Strips whitespace, hyphens, and parentheses on submit and normalizes to `+94XXXXXXXXX`.
+  - **Equivalent-Form Duplicate Prevention:** Both registration and profile updates check existence across all equivalent forms (`+94XXXXXXXXX`, `0XXXXXXXXX`, `94XXXXXXXXX`) via `SriLankanPhoneUtil.equivalentForms` and `userRepository.existsByPhoneIn` / `findByPhoneIn`.
+- **Email:**
+  - Trimmed and lowercased. Maximum length is 254 characters (`@Size(max = 254)`).
+- **Password (BCrypt 72-Byte Boundary for NEW Passwords Only):**
+  - Minimum 8 characters with at least one uppercase letter, one lowercase letter, and one digit.
+  - Maximum size: 72 bytes (UTF-8 encoding). Passwords are never trimmed to preserve leading/trailing intentional spaces. Enforced via `@MaxUtf8Bytes(72)` with message `"Password must not exceed 72 bytes (some characters, such as emoji or symbols, use more than one byte)."` and in the service layer before password encoding and before token consumption.
+  - **Target Fields:** Strictly applied to **NEW** passwords only: `RegisterRequest.password`, `ResetPasswordRequest.newPassword`, auth `ChangePasswordRequest.newPassword`, and customer `ChangePasswordRequest.newPassword`.
+  - **Current & Confirmation Password Fields:** Current password and deactivation password confirmation fields intentionally omit the 72-byte limit (protected instead by a generous 1000-character request guard) to ensure backward compatibility for any legacy accounts with passwords exceeding 72 bytes.
+
+
+
+---
+
+## 7. Google Sign-In
+
+- **Configuration:** Set `VITE_GOOGLE_CLIENT_ID` in `frontend/.env` (see `frontend/.env.example`). When `VITE_GOOGLE_CLIENT_ID` is unset or the Google Identity Services script (`https://accounts.google.com/gsi/client`) fails to load, `GoogleSignInButton` renders a disabled fallback button.
+- **Runtime Script Loading:** `GoogleSignInButton` injects `https://accounts.google.com/gsi/client` at runtime without additional npm dependencies, initializes `window.google.accounts.id`, and renders the official Google button.
+- **Sign-In & New-User Completion:**
+  - `POST /api/v1/auth/google` accepts `{ idToken, role?, acceptedTerms?, policyVersion? }`.
+  - Returning users receive `200` with the standard `AuthResponse` (`loginWithGoogle` in `AuthContext.jsx`).
+  - New users receive `409 GOOGLE_SIGNUP_REQUIRED`; `LoginPage` and `RegisterPage` hold the `idToken` in component state only (never persisted to `localStorage`/`sessionStorage`) and render `GoogleFinishSignUp` to collect `role` (`CUSTOMER` or `PROVIDER`) and `acceptedTerms` (`policyVersion: '1.0'`).
+- **Password-Only Account Actions:** Google-only accounts without a password receive `400 PASSWORD_NOT_SET` on password change (`SettingsPage.jsx`) and account deactivation (`DeactivatePage.jsx`), displaying a clear message explaining that the account uses Google sign-in.

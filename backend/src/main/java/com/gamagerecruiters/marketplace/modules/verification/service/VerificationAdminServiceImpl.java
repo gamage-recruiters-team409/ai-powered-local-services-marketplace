@@ -332,6 +332,7 @@ public class VerificationAdminServiceImpl implements VerificationAdminService {
                 document.getId(),
                 document.getDocumentType(),
                 document.getOriginalFileName(),
+                document.getDocumentName(),
                 document.getFormat(),
                 document.getBytes(),
                 document.getIssueDate(),

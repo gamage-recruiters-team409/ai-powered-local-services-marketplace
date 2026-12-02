@@ -9,9 +9,13 @@ import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.springframework.beans.factory.annotation.Autowired;
@@ -61,6 +65,17 @@ public class AvailabilityServiceImpl implements AvailabilityService {
     private final MongoTemplate mongoTemplate;
     private final Clock clock;
 
+    /**
+     * Booking module check for bookings on the date. Injected through availability's own interface, so this module
+     * never depends on the booking module; blocking a date is refused while it is missing (fail closed).
+     */
+    private BlockedDateBookingCheck bookingCheck;
+
+    @Autowired(required = false)
+    void setBlockedDateBookingCheck(BlockedDateBookingCheck bookingCheck) {
+        this.bookingCheck = bookingCheck;
+    }
+
     @Autowired
     public AvailabilityServiceImpl(AvailabilityRuleRepository availabilityRuleRepository,
                                    BlockedDateRepository blockedDateRepository,
@@ -83,6 +98,31 @@ public class AvailabilityServiceImpl implements AvailabilityService {
         AvailabilityRule rule = availabilityRuleRepository.findByProviderId(providerId)
                 .orElseGet(() -> defaultRule(providerId));
         return AvailabilityMapper.toResponse(rule);
+    }
+
+    @Override
+    public Map<String, AvailabilityResponse> getAvailabilities(Collection<String> providerIds) {
+        if (providerIds == null || providerIds.isEmpty()) {
+            return Map.of();
+        }
+        Set<String> ids = new LinkedHashSet<>();
+        for (String providerId : providerIds) {
+            if (providerId != null && !providerId.isBlank()) {
+                ids.add(providerId.trim());
+            }
+        }
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, AvailabilityRule> saved = new LinkedHashMap<>();
+        for (AvailabilityRule rule : availabilityRuleRepository.findAllByProviderIdIn(ids)) {
+            saved.put(rule.getProviderId(), rule);
+        }
+        Map<String, AvailabilityResponse> result = new LinkedHashMap<>();
+        for (String id : ids) {
+            result.put(id, AvailabilityMapper.toResponse(saved.getOrDefault(id, defaultRule(id))));
+        }
+        return result;
     }
 
     /**
@@ -169,6 +209,12 @@ public class AvailabilityServiceImpl implements AvailabilityService {
             throw new ResourceConflictException("BLOCKED_DATE_EXISTS", "This date is already blocked");
         }
 
+        if (bookingCheck == null) {
+            // Fail closed: without the booking check a date with bookings could be blocked.
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "BLOCK_DATE_UNAVAILABLE",
+                    "Blocking dates is not available right now. Please try again later.");
+        }
+
         BlockedDate blockedDate = new BlockedDate();
         blockedDate.setProviderId(providerId);
         blockedDate.setDate(dateText);
@@ -177,7 +223,10 @@ public class AvailabilityServiceImpl implements AvailabilityService {
         blockedDate.setCreatedAt(Instant.now(clock));
 
         try {
-            return AvailabilityMapper.toResponse(blockedDateRepository.save(blockedDate));
+            // Checks the bookings and saves inside one guarded transaction (serialised with booking creation).
+            BlockedDate saved = bookingCheck.createIfNoBookingsToHandle(providerId, date,
+                    () -> blockedDateRepository.save(blockedDate));
+            return AvailabilityMapper.toResponse(saved);
         } catch (DuplicateKeyException e) {
             // Two requests for the same date at the same time: the unique index stops the second one.
             throw new ResourceConflictException("BLOCKED_DATE_EXISTS", "This date is already blocked");

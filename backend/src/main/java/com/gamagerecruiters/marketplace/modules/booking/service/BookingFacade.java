@@ -1,6 +1,9 @@
 package com.gamagerecruiters.marketplace.modules.booking.service;
 
+import java.util.List;
+
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
+import com.gamagerecruiters.marketplace.modules.booking.dto.BookingCancellationInfo;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingParticipants;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingPaymentSnapshot;
 
@@ -116,6 +119,24 @@ public interface BookingFacade {
      * 404 BOOKING_NOT_FOUND; 409 PRICE_SNAPSHOT_MISSING for bookings created before price snapshots.
      */
     BookingPaymentSnapshot getPaymentSnapshot(String bookingId);
+
+    /**
+     * Recurring booking (one checkout for the series): the payment snapshot of every visit still
+     * AWAITING_PAYMENT, earliest first. All of them share one {@code paymentDueAt}. WP07 charges the sum once,
+     * then confirms each visit with {@link #markPaymentConfirmed} (idempotent per booking). Same caller rule as
+     * {@link #getPaymentSnapshot} (the series' customer, a payment admin, or WP07 PAYMENT_PROCESSING).
+     * 404 SERIES_NOT_FOUND; an empty list when no visit is waiting for payment.
+     */
+    List<BookingPaymentSnapshot> getSeriesPaymentSnapshots(String seriesId);
+
+    /**
+     * Trusted cancellation facts from the booking timeline, so WP07 can tell an unpaid cancellation (no payment
+     * was ever applied: refund a late capture in full) from a cancellation after payment. For a paid cancellation
+     * it also carries the {@code financialSnapshot} (basis, refund / penalty amounts and the policy used), which
+     * WP07 validates instead of re-reading current settings; it is null until paid cancellation is enabled.
+     * Same caller rule as {@link #getPaymentSnapshot}. 404 BOOKING_NOT_FOUND.
+     */
+    BookingCancellationInfo getCancellationInfo(String bookingId);
 
     /**
      * Payment succeeded: AWAITING_PAYMENT → CONFIRMED (recorded as SYSTEM with the payment reference).

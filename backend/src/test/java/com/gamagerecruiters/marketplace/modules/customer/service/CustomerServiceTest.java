@@ -203,6 +203,40 @@ class CustomerServiceTest {
     }
 
     @Test
+    @DisplayName("changePassword: Throws 400 PASSWORD_NOT_SET for Google-only user without passwordHash")
+    void shouldRejectChangePasswordWhenPasswordNotSet() {
+        User googleUser = new User();
+        googleUser.setId("c-google");
+        googleUser.setPasswordHash(null);
+        when(userInternalService.getById("c-google")).thenReturn(googleUser);
+
+        ApiException ex = assertThrows(
+                ApiException.class,
+                () -> customerService.changePassword("c-google", new ChangePasswordRequest("OldPass123!", "NewPass123!"))
+        );
+        assertEquals(HttpStatus.BAD_REQUEST, ex.getStatus());
+        assertEquals("PASSWORD_NOT_SET", ex.getErrorCode());
+        verify(userInternalService, never()).changePassword(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("deactivateAccount: Throws 400 PASSWORD_NOT_SET for Google-only user without passwordHash")
+    void shouldRejectDeactivateWhenPasswordNotSet() {
+        User googleUser = new User();
+        googleUser.setId("c-google");
+        googleUser.setPasswordHash(null);
+        when(userInternalService.getById("c-google")).thenReturn(googleUser);
+
+        ApiException ex = assertThrows(
+                ApiException.class,
+                () -> customerService.deactivateAccount("c-google", new com.gamagerecruiters.marketplace.modules.customer.dto.DeactivateAccountRequest("AnyPass123!"))
+        );
+        assertEquals(HttpStatus.BAD_REQUEST, ex.getStatus());
+        assertEquals("PASSWORD_NOT_SET", ex.getErrorCode());
+        verify(userInternalService, never()).verifyPassword(any(), any());
+    }
+
+    @Test
     @DisplayName("createAddress: First address automatically becomes default and gets slot 1")
     void shouldMakeFirstAddressDefaultWithSlotOne() {
         when(districtCatalog.isValidDistrict("Colombo")).thenReturn(true);

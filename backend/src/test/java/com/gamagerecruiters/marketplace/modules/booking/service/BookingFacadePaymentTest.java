@@ -41,9 +41,13 @@ import com.gamagerecruiters.marketplace.common.exception.ResourceNotFoundExcepti
 import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
 import com.gamagerecruiters.marketplace.modules.auth.security.UserPrincipal;
 import com.gamagerecruiters.marketplace.modules.booking.domain.Booking;
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingParty;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingPriceSnapshot;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatusChange;
+import com.gamagerecruiters.marketplace.modules.booking.domain.CancellationFinancialSnapshot;
+import com.gamagerecruiters.marketplace.modules.booking.domain.CancellationPolicySnapshot;
+import com.gamagerecruiters.marketplace.modules.booking.domain.CancellationSettlementStatus;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingParticipants;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingPaymentSnapshot;
 import com.gamagerecruiters.marketplace.modules.booking.repository.BookingRepository;
@@ -62,11 +66,14 @@ class BookingFacadePaymentTest {
     @Mock
     private BookingRepository bookingRepository;
 
+    @Mock
+    private BookingNotifier notifier;
+
     private BookingFacadeImpl facade;
 
     @BeforeEach
     void setUp() {
-        facade = new BookingFacadeImpl(bookingRepository, new BookingPaymentPolicy(15, 15),
+        facade = new BookingFacadeImpl(bookingRepository, new BookingPaymentPolicy(15, 15), notifier,
                 Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
@@ -87,6 +94,12 @@ class BookingFacadePaymentTest {
     }
 
     private Booking awaitingPayment() {
+        Booking booking = awaitingBooking();
+        when(bookingRepository.findById("b-1")).thenReturn(Optional.of(booking));
+        return booking;
+    }
+
+    private static Booking awaitingBooking() {
         Booking booking = new Booking();
         booking.setId("b-1");
         booking.setRef("BK-20261120-ABCDEF");
@@ -99,7 +112,6 @@ class BookingFacadePaymentTest {
         booking.setPriceSnapshot(new BookingPriceSnapshot("Home Cleaning", "cat-1", "FIXED",
                 new BigDecimal("5000.00"), List.of(), new BigDecimal("6500.00"), "LKR", new BigDecimal("0.10"),
                 90, Instant.parse("2026-11-19T10:00:00Z")));
-        when(bookingRepository.findById("b-1")).thenReturn(Optional.of(booking));
         return booking;
     }
 
@@ -137,6 +149,7 @@ class BookingFacadePaymentTest {
         assertThat(snapshot.paymentDueAt()).isEqualTo(DUE);
         assertThat(snapshot.status()).isEqualTo(BookingStatus.AWAITING_PAYMENT);
         assertThat(snapshot.bookingRef()).isEqualTo("BK-20261120-ABCDEF");
+        assertThat(snapshot.categoryId()).isEqualTo("cat-1");
     }
 
     @Test
@@ -186,6 +199,130 @@ class BookingFacadePaymentTest {
                 .satisfies(e -> assertErrorCode(e, "PRICE_SNAPSHOT_MISSING"));
     }
 
+    // ---- getSeriesPaymentSnapshots (one checkout for a recurring booking) ----
+
+    private List<Booking> seriesVisits(BookingStatus... statuses) {
+        List<Booking> visits = new java.util.ArrayList<>();
+        for (int i = 0; i < statuses.length; i++) {
+            Booking b = awaitingBooking();
+            b.setId("v-" + (i + 1));
+            b.setSeriesId("series-1");
+            b.setStatus(statuses[i]);
+            visits.add(b);
+        }
+        when(bookingRepository.findBySeriesIdOrderBySlotStartAsc("series-1")).thenReturn(visits);
+        return visits;
+    }
+
+    @Test
+    @DisplayName("Series snapshots: only visits AWAITING_PAYMENT, earliest first, each with its own amount; WP07 trusted call")
+    void seriesSnapshots() {
+        seriesVisits(BookingStatus.AWAITING_PAYMENT, BookingStatus.CANCELLED_BY_CUSTOMER, BookingStatus.AWAITING_PAYMENT);
+
+        List<BookingPaymentSnapshot> snapshots = asPaymentModule(() -> facade.getSeriesPaymentSnapshots("series-1"));
+
+        assertThat(snapshots).extracting(BookingPaymentSnapshot::bookingId).containsExactly("v-1", "v-3");
+        assertThat(snapshots).allSatisfy(snap -> {
+            assertThat(snap.amount()).isEqualByComparingTo("6500.00");
+            assertThat(snap.paymentDueAt()).isEqualTo(DUE);
+        });
+    }
+
+    @Test
+    @DisplayName("Series snapshots: the series' customer may read; another customer → 403; unknown series → 404")
+    void seriesSnapshotsAccess() {
+        seriesVisits(BookingStatus.AWAITING_PAYMENT, BookingStatus.AWAITING_PAYMENT);
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        assertThat(facade.getSeriesPaymentSnapshots("series-1")).hasSize(2);
+
+        loginAs("c-other", Role.CUSTOMER);
+        assertThatThrownBy(() -> facade.getSeriesPaymentSnapshots("series-1")).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> facade.getSeriesPaymentSnapshots("missing"))
+                .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    // ---- getCancellationInfo (WP07 refund of late captures) ----
+
+    @Test
+    @DisplayName("Cancellation info: cancelled from AWAITING_PAYMENT, never confirmed → unpaidCancellation true")
+    void unpaidCancellationInfo() {
+        Booking booking = withLastChange(awaitingPayment(), BookingStatus.AWAITING_PAYMENT,
+                BookingStatus.CANCELLED_BY_CUSTOMER, null);
+
+        var info = asPaymentModule(() -> facade.getCancellationInfo("b-1"));
+
+        assertThat(info.cancelled()).isTrue();
+        assertThat(info.cancelledBy()).isEqualTo(com.gamagerecruiters.marketplace.modules.booking.domain.BookingParty.CUSTOMER);
+        assertThat(info.cancelledFrom()).isEqualTo(BookingStatus.AWAITING_PAYMENT);
+        assertThat(info.cancelledAt()).isEqualTo(booking.getTimeline().get(0).getChangedAt());
+        assertThat(info.everConfirmed()).isFalse();
+        assertThat(info.unpaidCancellation()).isTrue();
+        assertThat(info.financialSnapshot()).isNull();
+    }
+
+    @Test
+    @DisplayName("Cancellation info: confirmed (paid) before it was cancelled → unpaidCancellation false")
+    void paidCancellationInfo() {
+        Booking booking = withLastChange(awaitingPayment(), BookingStatus.AWAITING_PAYMENT, BookingStatus.CONFIRMED,
+                PAY_REF);
+        withLastChange(booking, BookingStatus.CONFIRMED, BookingStatus.CANCELLED_BY_PROVIDER, null);
+
+        var info = asPaymentModule(() -> facade.getCancellationInfo("b-1"));
+
+        assertThat(info.cancelledBy()).isEqualTo(com.gamagerecruiters.marketplace.modules.booking.domain.BookingParty.PROVIDER);
+        assertThat(info.cancelledFrom()).isEqualTo(BookingStatus.CONFIRMED);
+        assertThat(info.everConfirmed()).isTrue();
+        assertThat(info.unpaidCancellation()).isFalse();
+        // paid cancellation is not enabled yet: no snapshot is stored, so none is returned
+        assertThat(info.financialSnapshot()).isNull();
+    }
+
+    @Test
+    @DisplayName("Cancellation info: a paid cancellation returns its stored financial snapshot unchanged (WP07 contract)")
+    void paidCancellationFinancialSnapshot() {
+        Booking booking = withLastChange(awaitingPayment(), BookingStatus.AWAITING_PAYMENT, BookingStatus.CONFIRMED,
+                PAY_REF);
+        withLastChange(booking, BookingStatus.CONFIRMED, BookingStatus.CANCELLED_BY_CUSTOMER, null);
+        CancellationFinancialSnapshot snapshot = new CancellationFinancialSnapshot(BookingParty.CUSTOMER,
+                Instant.parse("2026-12-02T04:30:00Z"), new BigDecimal("12.00"), new BigDecimal("6500.00"), "LKR",
+                50, new BigDecimal("3250.00"), 0, new BigDecimal("0.00"),
+                new CancellationPolicySnapshot(24, 6, 50, 30), CancellationSettlementStatus.PENDING, null);
+        booking.setCancellationSettlement(snapshot);
+
+        var info = asPaymentModule(() -> facade.getCancellationInfo("b-1"));
+
+        assertThat(info.financialSnapshot()).isEqualTo(snapshot);
+    }
+
+    @Test
+    @DisplayName("Cancellation info: an unpaid cancellation never exposes a financial snapshot")
+    void unpaidCancellationHasNoSnapshot() {
+        Booking booking = withLastChange(awaitingPayment(), BookingStatus.AWAITING_PAYMENT,
+                BookingStatus.CANCELLED_BY_CUSTOMER, null);
+        booking.setCancellationSettlement(new CancellationFinancialSnapshot(BookingParty.CUSTOMER, Instant.EPOCH,
+                BigDecimal.ZERO, BigDecimal.ONE, "LKR", 100, BigDecimal.ONE, 0, BigDecimal.ZERO,
+                new CancellationPolicySnapshot(24, 6, 50, 30), CancellationSettlementStatus.PENDING, null));
+
+        var info = asPaymentModule(() -> facade.getCancellationInfo("b-1"));
+
+        assertThat(info.unpaidCancellation()).isTrue();
+        assertThat(info.financialSnapshot()).isNull();
+    }
+
+    @Test
+    @DisplayName("Cancellation info: not cancelled → cancelled false, no cancel fields; not logged in → 401")
+    void notCancelledInfo() {
+        awaitingPayment();
+
+        var info = asPaymentModule(() -> facade.getCancellationInfo("b-1"));
+
+        assertThat(info.cancelled()).isFalse();
+        assertThat(info.cancelledBy()).isNull();
+        assertThat(info.unpaidCancellation()).isFalse();
+        assertThat(info.financialSnapshot()).isNull();
+        assertThatThrownBy(() -> facade.getCancellationInfo("b-1")).isInstanceOf(ApiException.class);
+    }
+
     // ---- markPaymentConfirmed ----
 
     @Test
@@ -201,6 +338,7 @@ class BookingFacadePaymentTest {
         assertThat(change.getChangedBy()).isEqualTo(BookingStatusChange.SYSTEM);
         assertThat(change.getReference()).isEqualTo(PAY_REF);
         assertThat(change.getChangedAt()).isEqualTo(NOW);
+        verify(notifier).confirmed(booking);
     }
 
     @Test
@@ -223,6 +361,7 @@ class BookingFacadePaymentTest {
 
         assertThat(result.status()).isEqualTo(BookingStatus.CONFIRMED);
         verify(bookingRepository, never()).save(any(Booking.class));
+        verifyNoInteractions(notifier);
     }
 
     @Test
@@ -359,6 +498,7 @@ class BookingFacadePaymentTest {
 
         assertThat(result.status()).isEqualTo(BookingStatus.EXPIRED);
         assertThat(booking.getTimeline().get(0).getReference()).isEqualTo(PAY_REF);
+        verify(notifier).paymentExpired(booking);
     }
 
     @Test

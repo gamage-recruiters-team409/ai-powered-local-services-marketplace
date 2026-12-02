@@ -150,12 +150,13 @@
 .onboardingHeading { margin: 28px 0 22px; }
 .onboardingHeading h2 { font-size: 21px; color: #132034; margin: 0 0 6px; }
 .onboardingHeading p { color: #718093; font-size: 14px; margin: 0; }
-.progressSteps { display: grid; grid-template-columns: 1fr minmax(45px, 1fr) 1fr; align-items: start; width: min(100%, 690px); margin: 0 auto 32px; border-bottom: 1px solid #edf0f5; padding-bottom: 28px; }
-.progressStep { display: flex; align-items: center; flex-direction: column; gap: 7px; color: #94a3b8; font-size: 12px; white-space: nowrap; }
+.progressSteps { position: relative; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; width: min(100%, 690px); margin: 0 auto 32px; border-bottom: 1px solid #edf0f5; padding-bottom: 28px; }
+.progressSteps::before { content: ''; position: absolute; left: 25%; right: 25%; top: 16px; height: 3px; border-radius: 99px; background: linear-gradient(to right, #0f766e 0 50%, #e5e7eb 50% 100%); }
+.progressSteps.progressComplete::before { background: #0f766e; }
+.progressStep { position: relative; z-index: 1; display: flex; align-items: center; flex-direction: column; gap: 7px; color: #94a3b8; font-size: 12px; white-space: nowrap; }
 .stepCurrent { color: #0f172a; font-weight: 600; }
 .stepCircle, .stepCircleInactive { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; color: #fff; background: #087d75; font-size: 15px; font-weight: 700; }
 .stepCircleInactive { background: #fff; border: 2px solid #cbd5e1; color: #94a3b8; }
-.progressLine { height: 3px; background: linear-gradient(to right, #0f766e 75%, #e5e7eb 75%); margin-top: 16px; border-radius: 99px; }
 .profileForm :global(.shared-form__fields), .modalForm :global(.shared-form__fields) { display: block; }
 .profileForm :global(.shared-form__actions) { justify-content: flex-end; border-top: 1px solid #e2e8f0; padding-top: 26px; margin-top: 26px; }
 .profileForm :global(.shared-form__actions) button:first-child { color: #087d75; border-color: #087d75; }
@@ -170,7 +171,9 @@
 .selectionDropdown[open] { border-color: #0f766e; box-shadow: 0 0 0 2px rgb(15 118 110 / 10%); }
 .selectionDropdown > summary { display: flex; justify-content: space-between; align-items: center; padding: 11px 12px; min-height: 42px; box-sizing: border-box; cursor: pointer; list-style: none; color: #64748b; font-size: 14px; }
 .selectionDropdown > summary::-webkit-details-marker { display: none; }
-.selectionDropdown > summary::after { content: '⌄'; color: #475569; font-size: 19px; }
+.selectionDropdown > summary::after { content: ''; display: block; flex: 0 0 auto; width: 9px; height: 9px; margin: -4px 5px 0 12px; border: solid #64748b; border-width: 0 2px 2px 0; transform: rotate(45deg); transition: transform 150ms ease, margin 150ms ease; }
+.selectionDropdown[open] > summary::after { transform: rotate(225deg); margin-top: 5px; }
+.selectionDropdown > summary::marker { content: ''; }
 .dropdownContent { max-height: 240px; overflow: auto; padding: 14px; border-top: 1px solid #e2e8f0; display: grid; gap: 13px; }
 .provinceBlock { display: grid; gap: 8px; }
 .provinceBlock strong { color: #344054; font-size: 13px; }
@@ -206,7 +209,7 @@
 @media (max-width: 650px) {
   .onboardingCard { padding: 20px 16px; }
   .onboardingHeading { margin: 18px 0; }
-  .progressSteps { grid-template-columns: 1fr 35px 1fr; padding-bottom: 18px; }
+  .progressSteps { grid-template-columns: repeat(2, minmax(0, 1fr)); padding-bottom: 18px; }
   .progressStep { white-space: normal; text-align: center; }
   .twoColumn, .provinceOptions { grid-template-columns: 1fr; }
   .profileForm :global(.shared-form__actions) { flex-wrap: wrap; }
@@ -269,4 +272,13 @@
 
 @media (max-width: 650px) {
   .pageContent { max-width: 100%; }
+}
+
+
+/* WP02: Ensure destructive confirmation titles remain readable.
+   ConfirmDialog renders in a portal outside the Provider page. */
+:global(body):has(.pageShell)
+  :global(.fb-dialog.fb-v-error .fb-dialog-title) {
+  color: #0f172a !important;
+  opacity: 1;
 }
