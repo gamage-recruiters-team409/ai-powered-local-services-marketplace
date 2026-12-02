@@ -148,6 +148,9 @@
 .fb-dialog-head { display: flex; gap: 12px; align-items: flex-start; }
 .fb-dialog-icon { color: var(--fb-accent); flex: none; width: 24px; height: 24px; }
 .fb-dialog-title { margin: 0; font-size: 18px; font-weight: 700; line-height: 1.3; }
+@media (max-width: 640px) {
+  .fb-dialog .fb-dialog-title { color: #0f172a !important; }
+}
 .fb-dialog-text { margin: 8px 0 0; font-size: 14px; line-height: 1.5; color: var(--fb-body); }
 .fb-field { margin-top: 16px; }
 .fb-label { display: block; margin-bottom: 6px; font-size: 14px; font-weight: 600; }
