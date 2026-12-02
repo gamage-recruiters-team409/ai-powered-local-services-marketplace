@@ -124,11 +124,20 @@ class NotificationPreferenceServiceImplTest {
     }
 
     @Test
-    void isEmailEnabledFallsBackToDefaultsWhenLookupFailsAndAlwaysAllowsMandatory() {
-        when(repository.findByUserId(USER_ID)).thenThrow(new RuntimeException("Mongo timeout"));
+    void isEmailEnabledUsesDefaultsWhenPreferenceDocumentIsAbsent() {
+        when(repository.findByUserId(USER_ID)).thenReturn(Optional.empty());
 
         assertThat(service.isEmailEnabled(USER_ID, NotificationType.PAYMENT_SUCCESSFUL)).isTrue();
         assertThat(service.isEmailEnabled(USER_ID, NotificationType.BOOKING_RESPONSE_REMINDER)).isTrue();
+        assertThat(service.isEmailEnabled(USER_ID, NotificationType.REVIEW_INVITATION)).isFalse();
+    }
+
+    @Test
+    void isEmailEnabledSuppressesOptionalEmailsWhenLookupFailsWhileKeepingMandatory() {
+        when(repository.findByUserId(USER_ID)).thenThrow(new RuntimeException("Mongo timeout"));
+
+        assertThat(service.isEmailEnabled(USER_ID, NotificationType.PAYMENT_SUCCESSFUL)).isTrue();
+        assertThat(service.isEmailEnabled(USER_ID, NotificationType.BOOKING_RESPONSE_REMINDER)).isFalse();
         assertThat(service.isEmailEnabled(USER_ID, NotificationType.REVIEW_INVITATION)).isFalse();
     }
 

@@ -165,7 +165,6 @@ describe('NotificationPreferencesTab', () => {
 
     await waitFor(() => {
       expect(api.updateNotificationPreferences).toHaveBeenCalledWith({
-        BOOKING_RESPONSE_REMINDER: true,
         REVIEW_INVITATION: true,
       })
       expect(mockToast.success).toHaveBeenCalledWith('Notification preferences saved.')

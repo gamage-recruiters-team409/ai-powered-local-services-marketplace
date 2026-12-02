@@ -100,12 +100,27 @@ class NotificationServicePreferencesTest {
     }
 
     @Test
-    void preferenceLookupFailureFallsBackToDefaultAndDoesNotBlockNotify() {
+    void preferenceLookupFailureSuppressesOptionalEmailWithoutBlockingInAppNotification() {
         when(preferenceService.isEmailEnabled("user-1", NotificationType.BOOKING_RESPONSE_REMINDER))
                 .thenThrow(new RuntimeException("Preference store unavailable"));
 
         service.notify(new NotificationEvent(
                 NotificationType.BOOKING_RESPONSE_REMINDER, "user-1", "booking-1", Map.of()));
+
+        verify(repository).save(any(Notification.class));
+        verifyNoInteractions(emailSender);
+        ArgumentCaptor<Update> update = ArgumentCaptor.forClass(Update.class);
+        verify(mongoTemplate).updateFirst(any(), update.capture(), eq(Notification.class));
+        assertEquals("SKIPPED", update.getValue().getUpdateObject().get("$set", Document.class).getString("emailStatus"));
+    }
+
+    @Test
+    void preferenceLookupFailureDoesNotAffectMandatoryEmails() {
+        when(preferenceService.isEmailEnabled("user-1", NotificationType.PAYMENT_SUCCESSFUL))
+                .thenThrow(new RuntimeException("Preference store unavailable"));
+
+        service.notify(new NotificationEvent(
+                NotificationType.PAYMENT_SUCCESSFUL, "user-1", "booking-1", Map.of()));
 
         verify(repository).save(any(Notification.class));
         verify(emailSender).sendEmail(eq(EmailType.NOTIFICATION), eq("user@test.local"), any());

@@ -237,6 +237,30 @@ describe('useNotificationPreferences', () => {
     expect(result.current.preferences.REVIEW_INVITATION).toBe(false)
   })
 
+  it('submits only modified optional preferences so concurrent edits in another session are not overwritten', async () => {
+    api.getNotificationPreferences.mockResolvedValueOnce(makeResponse('user-1', false, true))
+    // Another browser session disabled BOOKING_RESPONSE_REMINDER while this session only toggled REVIEW_INVITATION.
+    api.updateNotificationPreferences.mockResolvedValueOnce(makeResponse('user-1', true, false))
+
+    const { result } = renderHook(() => useNotificationPreferences())
+    await waitFor(() => expect(result.current.loading).toBe(false))
+
+    act(() => {
+      result.current.togglePreference('REVIEW_INVITATION')
+    })
+
+    await act(async () => {
+      await result.current.saveChanges()
+    })
+
+    expect(api.updateNotificationPreferences).toHaveBeenCalledWith({
+      REVIEW_INVITATION: true,
+    })
+    expect(result.current.preferences.REVIEW_INVITATION).toBe(true)
+    expect(result.current.preferences.BOOKING_RESPONSE_REMINDER).toBe(false)
+    expect(result.current.hasUnsavedChanges).toBe(false)
+  })
+
   it('aborts in-flight fetch on unmount and ignores late resolution', async () => {
     const pending = deferred()
     let capturedSignal = null

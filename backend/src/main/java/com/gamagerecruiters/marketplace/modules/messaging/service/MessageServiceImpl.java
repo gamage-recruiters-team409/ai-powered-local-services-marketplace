@@ -121,22 +121,19 @@ public class MessageServiceImpl implements MessageService {
         Instant now = Instant.now();
         Conversation conversation = findOrCreateConversation(bookingId, participants, now);
 
+        boolean borderlineSpam = spamResult.verdict() == MessageSafetyService.SpamVerdict.FLAG_BORDERLINE;
         Message message = new Message();
         message.setConversationId(conversation.getId());
         message.setSenderId(userId);
         message.setBody(originalBody);
         message.setStatus(MessageStatus.VISIBLE);
-        message.setFlagged(false);
+        message.setFlagged(borderlineSpam);
+        if (borderlineSpam) {
+            message.setFlagSource(FlagSource.SPAM_RULE);
+            message.setFlaggedAt(now);
+        }
         message.setCreatedAt(now);
         Message saved = messageRepository.save(message);
-        if (spamResult.verdict() == MessageSafetyService.SpamVerdict.FLAG_BORDERLINE) {
-            try {
-                flagMessage(saved.getId(), FlagSource.SPAM_RULE);
-            } catch (Exception ex) {
-                log.warn("Borderline spam flag failed for messageId={} errorType={}",
-                        saved.getId(), ex.getClass().getSimpleName());
-            }
-        }
         notifyOtherParticipant(saved, participants, bookingId, userId);
         scheduleModerationScore(saved.getId());
 

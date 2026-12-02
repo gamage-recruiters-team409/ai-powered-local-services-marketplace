@@ -208,11 +208,17 @@ export function useNotificationPreferences() {
       return { ok: false, skipped: true }
     }
 
+    const optionalTypes = new Set(
+      items.filter((item) => !item.mandatory).map((item) => item.type),
+    )
     const optionalPayload = {}
-    for (const item of items) {
-      if (!item.mandatory) {
-        optionalPayload[item.type] = Boolean(draftPreferences[item.type])
+    for (const [type, value] of Object.entries(overrides)) {
+      if (optionalTypes.has(type) && savedMap[type] !== value) {
+        optionalPayload[type] = Boolean(value)
       }
+    }
+    if (Object.keys(optionalPayload).length === 0) {
+      return { ok: false, skipped: true }
     }
 
     const targetSessionKey = sessionKey
@@ -248,7 +254,7 @@ export function useNotificationPreferences() {
       setSavingState({ sessionKey: targetSessionKey, saving: false, saveError: message })
       return { ok: false, error: message }
     }
-  }, [sessionKey, currentData, hasUnsavedChanges, items, draftPreferences])
+  }, [sessionKey, currentData, hasUnsavedChanges, items, overrides, savedMap])
 
   return {
     loading,

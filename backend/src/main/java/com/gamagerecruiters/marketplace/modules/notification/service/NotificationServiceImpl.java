@@ -191,9 +191,10 @@ public class NotificationServiceImpl implements NotificationService {
         try {
             return preferenceService.isEmailEnabled(userId, type);
         } catch (Exception ex) {
+            // Fail closed for optional emails so lookup errors cannot override a recipient's opt-out.
             log.warn("Preference lookup failed during email decision for type={} errorType={}",
                     type.name(), ex.getClass().getSimpleName());
-            return NotificationPreferencePolicy.defaultEmailEnabled(type);
+            return false;
         }
     }
 

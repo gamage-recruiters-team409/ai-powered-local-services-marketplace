@@ -210,25 +210,22 @@ class MessageServiceSafetyAndModerationHookTest {
     }
 
     @Test
-    void borderlineSpamIsSavedFlaggedWithSpamRuleAndStillMasksContactsWhileUnconfirmed() {
-        Message savedEntity = new Message();
-        savedEntity.setId("msg-1");
-        savedEntity.setConversationId("conv-1");
-        savedEntity.setSenderId(CUSTOMER_ID);
-        savedEntity.setBody("Call 0771234567 https://a.com https://b.com https://c.com");
-        savedEntity.setStatus(MessageStatus.VISIBLE);
-        savedEntity.setVersion(0L);
-        when(messageRepository.findById("msg-1")).thenReturn(Optional.of(savedEntity));
-
+    void borderlineSpamIsSavedFlaggedWithSpamRuleInInitialWriteAndStillMasksContactsWhileUnconfirmed() {
         MessageResponse response = service.sendMessage(
                 BOOKING_ID,
                 "Call 0771234567 https://a.com https://b.com https://c.com"
         );
 
         assertThat(response.body()).isEqualTo("Call [contact hidden] https://a.com https://b.com https://c.com");
-        assertThat(savedEntity.isFlagged()).isTrue();
-        assertThat(savedEntity.getFlagSource()).isEqualTo(FlagSource.SPAM_RULE);
-        verify(messageRepository, org.mockito.Mockito.times(2)).save(any(Message.class));
+        assertThat(response.status()).isEqualTo(MessageStatus.VISIBLE);
+        org.mockito.ArgumentCaptor<Message> savedCaptor = org.mockito.ArgumentCaptor.forClass(Message.class);
+        verify(messageRepository, org.mockito.Mockito.times(1)).save(savedCaptor.capture());
+        verify(messageRepository, never()).findById(anyString());
+        Message saved = savedCaptor.getValue();
+        assertThat(saved.isFlagged()).isTrue();
+        assertThat(saved.getFlagSource()).isEqualTo(FlagSource.SPAM_RULE);
+        assertThat(saved.getFlaggedAt()).isNotNull();
+        assertThat(saved.getStatus()).isEqualTo(MessageStatus.VISIBLE);
     }
 
     private static void loginAs(String userId, Role role) {

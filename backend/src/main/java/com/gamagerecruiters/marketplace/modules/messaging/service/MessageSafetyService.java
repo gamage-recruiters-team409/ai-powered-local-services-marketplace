@@ -1,17 +1,24 @@
 package com.gamagerecruiters.marketplace.modules.messaging.service;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
+import java.util.HexFormat;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -24,7 +31,7 @@ import com.gamagerecruiters.marketplace.common.exception.ApiException;
 
 /**
  * Per-user sliding-window send rate limiting and deterministic spam safety checks (FR-MSG-007).
- * Never logs or exposes message bodies in error messages.
+ * Never logs, exposes, or retains readable message bodies in memory or error responses.
  */
 @Service
 public class MessageSafetyService {
@@ -35,6 +42,7 @@ public class MessageSafetyService {
     private static final Pattern URL_PATTERN = Pattern.compile(
             "(?i)(?:https?://[^\\s<>\"']+|www\\.[^\\s<>\"']+"
                     + "|(?<![\\w@.-])[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.(?:com|net|org|io|lk|co|info|biz|xyz|me)(?:/[^\\s<>\"']*)?(?![\\w.-]))");
+    private static final HexFormat HEX = HexFormat.of();
 
     public enum SpamVerdict {
         ALLOW,
@@ -74,6 +82,7 @@ public class MessageSafetyService {
 
     private final Clock clock;
     private final ConcurrentMap<String, UserSafetyState> userStates = new ConcurrentHashMap<>();
+    private final AtomicInteger trackedUserSlots = new AtomicInteger();
     private final AtomicLong operationCounter = new AtomicLong();
 
     @Autowired
@@ -141,26 +150,29 @@ public class MessageSafetyService {
         Instant now = clock.instant();
         maybePeriodicCleanup(now);
 
-        UserSafetyState state = getOrCreateState(userId, now);
-        synchronized (state) {
+        long[] retryAfterHolder = new long[1];
+        mutateUserStateAtomically(userId, now, state -> {
             state.pruneRateLimit(now, windowSeconds);
             if (state.sendTimestamps.size() >= maxMessagesPerWindow) {
-                Instant oldest = state.sendTimestamps.peekFirst();
-                long retryAfter = computeRetryAfterSeconds(now, oldest);
-                throw new ApiException(
-                        HttpStatus.TOO_MANY_REQUESTS,
-                        "MESSAGE_RATE_LIMITED",
-                        "Too many messages sent. Please retry after " + retryAfter + " seconds."
-                );
+                retryAfterHolder[0] = computeRetryAfterSeconds(now, state.sendTimestamps.peekFirst());
+                return;
             }
             state.sendTimestamps.addLast(now);
             state.lastActivityAt = now;
+        });
+
+        if (retryAfterHolder[0] > 0) {
+            throw new ApiException(
+                    HttpStatus.TOO_MANY_REQUESTS,
+                    "MESSAGE_RATE_LIMITED",
+                    "Too many messages sent. Please retry after " + retryAfterHolder[0] + " seconds."
+            );
         }
     }
 
     /**
      * Evaluates deterministic spam rules on the original (unmasked) trimmed body and records
-     * non-rejected messages for consecutive-duplicate detection.
+     * a SHA-256 fingerprint of non-rejected messages for consecutive-duplicate detection.
      */
     public SpamCheckResult checkAndRecordSpam(String userId, String body) {
         if (!spamEnabled || body == null) {
@@ -192,23 +204,27 @@ public class MessageSafetyService {
             );
         }
 
-        String normalized = normalizeForRepeatCheck(body);
-        UserSafetyState state = (userId == null || userId.isBlank()) ? null : getOrCreateState(userId, now);
-
-        int consecutiveMatches = 1;
-        if (state != null) {
-            synchronized (state) {
+        int[] consecutiveMatchesHolder = new int[]{1};
+        if (userId != null && !userId.isBlank()) {
+            String contentFingerprint = fingerprint(normalizeForRepeatCheck(body));
+            mutateUserStateAtomically(userId, now, state -> {
                 state.pruneRecentMessages(now, repeatWindowSeconds);
-                consecutiveMatches = 1 + state.countTrailingIdentical(normalized);
-                if (consecutiveMatches >= repeatMessageRejectThreshold) {
+                int consecutive = 1 + state.countTrailingIdentical(contentFingerprint);
+                consecutiveMatchesHolder[0] = consecutive;
+                if (consecutive >= repeatMessageRejectThreshold) {
                     state.lastActivityAt = now;
-                    return SpamCheckResult.reject(
-                            "MESSAGE_SPAM_REPEATED",
-                            "Message rejected by safety rules: repeated identical messages are not allowed."
-                    );
+                    return;
                 }
-                state.recordMessage(normalized, now);
-            }
+                state.recordMessage(contentFingerprint, now);
+            });
+        }
+
+        int consecutiveMatches = consecutiveMatchesHolder[0];
+        if (consecutiveMatches >= repeatMessageRejectThreshold) {
+            return SpamCheckResult.reject(
+                    "MESSAGE_SPAM_REPEATED",
+                    "Message rejected by safety rules: repeated identical messages are not allowed."
+            );
         }
 
         if (body.length() > spamBorderlineLength
@@ -225,20 +241,34 @@ public class MessageSafetyService {
         return userStates.size();
     }
 
+    int reservedSlotCount() {
+        return trackedUserSlots.get();
+    }
+
+    List<String> recentFingerprintsForUser(String userId) {
+        List<String> result = new ArrayList<>();
+        userStates.computeIfPresent(userId, (key, state) -> {
+            for (RecentMessage recent : state.recentMessages) {
+                result.add(recent.contentFingerprint());
+            }
+            return state;
+        });
+        return List.copyOf(result);
+    }
+
     void purgeExpired(Instant now) {
         long retentionSeconds = Math.max(windowSeconds, repeatWindowSeconds);
         Instant cutoff = now.minusSeconds(retentionSeconds);
-        Iterator<Map.Entry<String, UserSafetyState>> it = userStates.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<String, UserSafetyState> entry = it.next();
-            UserSafetyState state = entry.getValue();
-            synchronized (state) {
+        for (String userId : userStates.keySet()) {
+            userStates.computeIfPresent(userId, (key, state) -> {
                 state.pruneRateLimit(now, windowSeconds);
                 state.pruneRecentMessages(now, repeatWindowSeconds);
                 if (state.isIdleBefore(cutoff)) {
-                    userStates.remove(entry.getKey(), state);
+                    trackedUserSlots.updateAndGet(c -> Math.max(0, c - 1));
+                    return null;
                 }
-            }
+                return state;
+            });
         }
     }
 
@@ -248,14 +278,31 @@ public class MessageSafetyService {
         }
     }
 
-    private UserSafetyState getOrCreateState(String userId, Instant now) {
-        UserSafetyState existing = userStates.get(userId);
-        if (existing != null) {
+    private void mutateUserStateAtomically(String userId, Instant now, Consumer<UserSafetyState> mutator) {
+        boolean[] mutatedExisting = new boolean[1];
+        userStates.computeIfPresent(userId, (key, existing) -> {
+            mutatedExisting[0] = true;
+            mutator.accept(existing);
             return existing;
+        });
+        if (mutatedExisting[0]) {
+            return;
         }
-        if (userStates.size() >= maxTrackedUsers) {
+        insertAndMutateWithCapacityReservation(userId, now, mutator);
+    }
+
+    private void insertAndMutateWithCapacityReservation(
+            String userId,
+            Instant now,
+            Consumer<UserSafetyState> mutator
+    ) {
+        if (trackedUserSlots.get() >= maxTrackedUsers) {
             purgeExpired(now);
-            if (userStates.size() >= maxTrackedUsers) {
+        }
+
+        while (true) {
+            int current = trackedUserSlots.get();
+            if (current >= maxTrackedUsers) {
                 long retryAfter = earliestRateLimitRetrySeconds(now);
                 throw new ApiException(
                         HttpStatus.TOO_MANY_REQUESTS,
@@ -263,22 +310,44 @@ public class MessageSafetyService {
                         "Messaging service is temporarily busy. Please retry after " + retryAfter + " seconds."
                 );
             }
+            if (trackedUserSlots.compareAndSet(current, current + 1)) {
+                break;
+            }
         }
-        return userStates.computeIfAbsent(userId, ignored -> new UserSafetyState(now));
+
+        boolean[] newlyInserted = new boolean[1];
+        try {
+            userStates.compute(userId, (key, existing) -> {
+                if (existing == null) {
+                    newlyInserted[0] = true;
+                    UserSafetyState created = new UserSafetyState(now);
+                    mutator.accept(created);
+                    return created;
+                }
+                newlyInserted[0] = false;
+                mutator.accept(existing);
+                return existing;
+            });
+        } finally {
+            if (!newlyInserted[0]) {
+                trackedUserSlots.updateAndGet(c -> Math.max(0, c - 1));
+            }
+        }
     }
 
     private long earliestRateLimitRetrySeconds(Instant now) {
-        Instant earliest = null;
-        for (UserSafetyState state : userStates.values()) {
-            synchronized (state) {
+        Instant[] earliestHolder = new Instant[1];
+        for (String userId : userStates.keySet()) {
+            userStates.computeIfPresent(userId, (key, state) -> {
                 state.pruneRateLimit(now, windowSeconds);
                 Instant head = state.sendTimestamps.peekFirst();
-                if (head != null && (earliest == null || head.isBefore(earliest))) {
-                    earliest = head;
+                if (head != null && (earliestHolder[0] == null || head.isBefore(earliestHolder[0]))) {
+                    earliestHolder[0] = head;
                 }
-            }
+                return state;
+            });
         }
-        return earliest == null ? windowSeconds : computeRetryAfterSeconds(now, earliest);
+        return earliestHolder[0] == null ? windowSeconds : computeRetryAfterSeconds(now, earliestHolder[0]);
     }
 
     private long computeRetryAfterSeconds(Instant now, Instant oldestInWindow) {
@@ -331,6 +400,16 @@ public class MessageSafetyService {
         return MULTI_WHITESPACE.matcher(body.trim()).replaceAll(" ").toLowerCase(Locale.ROOT);
     }
 
+    private static String fingerprint(String normalizedBody) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] hash = digest.digest(normalizedBody.getBytes(StandardCharsets.UTF_8));
+            return HEX.formatHex(hash);
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 algorithm unavailable", ex);
+        }
+    }
+
     private static final class UserSafetyState {
         private final Deque<Instant> sendTimestamps = new ArrayDeque<>();
         private final Deque<RecentMessage> recentMessages = new ArrayDeque<>();
@@ -354,11 +433,11 @@ public class MessageSafetyService {
             }
         }
 
-        private int countTrailingIdentical(String normalizedBody) {
+        private int countTrailingIdentical(String contentFingerprint) {
             int matches = 0;
             Iterator<RecentMessage> descending = recentMessages.descendingIterator();
             while (descending.hasNext()) {
-                if (descending.next().normalizedBody().equals(normalizedBody)) {
+                if (descending.next().contentFingerprint().equals(contentFingerprint)) {
                     matches++;
                 } else {
                     break;
@@ -367,11 +446,11 @@ public class MessageSafetyService {
             return matches;
         }
 
-        private void recordMessage(String normalizedBody, Instant now) {
+        private void recordMessage(String contentFingerprint, Instant now) {
             while (recentMessages.size() >= MAX_RECENT_MESSAGES_PER_USER) {
                 recentMessages.removeFirst();
             }
-            recentMessages.addLast(new RecentMessage(normalizedBody, now));
+            recentMessages.addLast(new RecentMessage(contentFingerprint, now));
             lastActivityAt = now;
         }
 
@@ -382,6 +461,6 @@ public class MessageSafetyService {
         }
     }
 
-    private record RecentMessage(String normalizedBody, Instant sentAt) {
+    private record RecentMessage(String contentFingerprint, Instant sentAt) {
     }
 }

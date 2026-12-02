@@ -78,7 +78,7 @@ public class NotificationPreferenceServiceImpl implements NotificationPreference
             return true;
         }
         if (userId == null || userId.isBlank()) {
-            return NotificationPreferencePolicy.defaultEmailEnabled(type);
+            return false;
         }
         try {
             NotificationPreference preference = repository.findByUserId(userId).orElse(null);
@@ -88,9 +88,10 @@ public class NotificationPreferenceServiceImpl implements NotificationPreference
             Boolean configured = preference.getEmailPreferences().get(type.name());
             return configured != null ? configured : NotificationPreferencePolicy.defaultEmailEnabled(type);
         } catch (Exception ex) {
+            // Fail closed for optional emails so a store outage cannot override a user's opt-out.
             log.warn("Notification preference lookup failed for type={} errorType={}",
                     type.name(), ex.getClass().getSimpleName());
-            return NotificationPreferencePolicy.defaultEmailEnabled(type);
+            return false;
         }
     }
 
