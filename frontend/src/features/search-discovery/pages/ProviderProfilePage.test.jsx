@@ -9,7 +9,7 @@ import {
   within,
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useNavigate, useParams } from 'react-router-dom';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../services/providerProfileAdapter', async (importOriginal) => {
@@ -58,6 +58,11 @@ function liveResponse(provider) {
   };
 }
 
+function BookingRouteStub() {
+  const { listingId } = useParams();
+  return <div>Booking slot page: {listingId}</div>;
+}
+
 function renderProfile(path = '/providers/prv-001') {
   return render(
     <MemoryRouter initialEntries={[path]}>
@@ -67,6 +72,10 @@ function renderProfile(path = '/providers/prv-001') {
           element={<ProviderProfilePage />}
         />
         <Route path="/search" element={<div>Search page</div>} />
+        <Route
+          path="/customer/book/:listingId"
+          element={<BookingRouteStub />}
+        />
       </Routes>
     </MemoryRouter>,
   );
@@ -381,7 +390,10 @@ describe('ProviderProfilePage tabs', () => {
       screen.getByRole('button', { name: 'Request Standard home clean' }),
     ).toBeTruthy();
 
-    await user.click(screen.getByRole('link', { name: /Reviews/ }));
+    const profileTabs = screen.getByRole('navigation', {
+      name: 'Provider profile sections',
+    });
+    await user.click(within(profileTabs).getByRole('link', { name: /Reviews/ }));
 
     expect(
       await screen.findByRole('heading', {
@@ -392,9 +404,11 @@ describe('ProviderProfilePage tabs', () => {
       screen.getByText(/individual review content is not available/i),
     ).toBeTruthy();
     expect(
-      screen.getByRole('link', { name: /Reviews/ }).getAttribute(
-        'aria-current',
-      ),
+      within(
+        screen.getByRole('navigation', { name: 'Provider profile sections' }),
+      )
+        .getByRole('link', { name: /Reviews/ })
+        .getAttribute('aria-current'),
     ).toBe('page');
 
     await user.click(screen.getByRole('link', { name: 'Availability' }));
@@ -901,39 +915,76 @@ describe('ProviderProfilePage states', () => {
   });
 });
 
-describe('ProviderProfilePage pending actions', () => {
-  it('labels booking and messaging as unavailable and restores focus', async () => {
+describe('ProviderProfilePage booking and pending actions', () => {
+  it('navigates to the booking slot page from Request booking and keeps messaging pending', async () => {
     const user = userEvent.setup();
     renderProfile();
 
     const bookingButton = await screen.findByRole('button', {
       name: 'Request booking',
     });
-    await user.click(bookingButton);
+    expect(bookingButton.disabled).toBe(false);
 
-    const bookingDialog = await screen.findByRole('dialog', {
-      name: 'Booking is not available yet',
+    const messageButton = screen.getByRole('button', {
+      name: 'Message provider',
     });
-    expect(
-      within(bookingDialog).getByText(/provider booking and scheduling/i),
-    ).toBeTruthy();
+    await user.click(messageButton);
 
+    const messageDialog = await screen.findByRole('dialog', {
+      name: 'Messaging is not available yet',
+    });
     await user.click(
-      within(bookingDialog).getByRole('button', { name: 'Understood' }),
+      within(messageDialog).getByRole('button', { name: 'Understood' }),
     );
-
     await waitFor(() =>
-      expect(document.activeElement).toBe(bookingButton),
+      expect(document.activeElement).toBe(messageButton),
     );
 
-    await user.click(
-      screen.getByRole('button', { name: 'Message provider' }),
-    );
-
+    await user.click(bookingButton);
     expect(
-      await screen.findByRole('dialog', {
-        name: 'Messaging is not available yet',
-      }),
+      await screen.findByText('Booking slot page: prv-001'),
     ).toBeTruthy();
+  });
+
+  it('uses the selected service listingId when booking from Services & packages and disables booking when a live provider has no listings', async () => {
+    fetchProviderProfile.mockResolvedValueOnce(
+      liveResponse({
+        ...maya,
+        listings: [
+          {
+            id: 'lst-deep-99',
+            title: 'Deep Home Clean',
+            description: 'Full home clean',
+            categoryName: 'Home Cleaning',
+            pricing: { amount: 4500, model: 'FIXED', durationMinutes: 120 },
+          },
+        ],
+      }),
+    );
+
+    const user = userEvent.setup();
+    renderProfile('/providers/prv-001?tab=services');
+
+    const serviceButton = await screen.findByRole('button', {
+      name: 'Request Deep Home Clean',
+    });
+    await user.click(serviceButton);
+    expect(
+      await screen.findByText('Booking slot page: lst-deep-99'),
+    ).toBeTruthy();
+
+    cleanup();
+    fetchProviderProfile.mockResolvedValueOnce(
+      liveResponse({
+        ...maya,
+        listings: [],
+      }),
+    );
+    renderProfile('/providers/prv-001');
+
+    const disabledBook = await screen.findByRole('button', {
+      name: 'Request booking',
+    });
+    expect(disabledBook.disabled).toBe(true);
   });
 });

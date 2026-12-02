@@ -2,7 +2,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useParams } from 'react-router-dom';
 
 // jsdom does not implement the native <dialog> methods used by the shared Modal.
 // Provide minimal behaviour so focus-management can be exercised in tests.
@@ -86,10 +86,18 @@ function pagedResponse({ page = 0, totalCount = 25, size = 12 } = {}) {
   };
 }
 
+function BookingTargetStub() {
+  const { listingId } = useParams();
+  return <div>Booking slot page: {listingId}</div>;
+}
+
 function renderSearchPage() {
   return render(
     <MemoryRouter initialEntries={['/search']}>
-      <SearchResultsPage />
+      <Routes>
+        <Route path="/search" element={<SearchResultsPage />} />
+        <Route path="/customer/book/:listingId" element={<BookingTargetStub />} />
+      </Routes>
     </MemoryRouter>,
   );
 }
@@ -219,15 +227,18 @@ describe('SearchResultsPage live defaults', () => {
     );
   });
 
-  it('keeps the budget filter enabled in live mode', async () => {
+  it('disables the budget filter in live mode (price normalisation pending)', async () => {
     vi.stubEnv('VITE_SEARCH_FIXTURE_MODE', 'false');
     fetchSearchResults.mockResolvedValue(pagedResponse());
 
     renderSearchPage();
 
     await screen.findByText('Provider 1');
-    expect(screen.getAllByLabelText(/hourly budget upper limit/i)[0].disabled).toBe(false);
-    expect(screen.queryByText(/unavailable in live search/i)).toBeNull();
+    // Budget slider is disabled in live mode: the sidebar uses a USD scale
+    // (30-80) while the backend stores prices in LKR. The slider is re-enabled
+    // once a currency-aware price normalisation layer is in place.
+    expect(screen.getAllByLabelText(/hourly budget upper limit/i)[0].disabled).toBe(true);
+    expect(screen.queryByText(/unavailable in live search/i)).not.toBeNull();
   });
 
   it('resets live query and location to empty values', async () => {
@@ -386,6 +397,10 @@ describe('SearchResultsPage provider comparison', () => {
     expect(within(dialog).getByText('Standard home clean')).toBeTruthy();
     expect(within(dialog).getByText('Within 5 miles')).toBeTruthy();
     expect(within(dialog).getByText('Compare up to 3 providers')).toBeTruthy();
+    expect(within(dialog).getByRole('heading', { name: 'Quick comparison' })).toBeTruthy();
+    expect(
+      within(dialog).getByText(/Comparing Maya's Home Care, BrightNest Cleaning/),
+    ).toBeTruthy();
     expect(within(dialog).getByRole('heading', { name: "Maya's Home Care" })).toBeTruthy();
     expect(within(dialog).getByRole('heading', { name: 'BrightNest Cleaning' })).toBeTruthy();
     expect(within(dialog).getByText('From $45/hr · 2-hour minimum')).toBeTruthy();
@@ -419,18 +434,16 @@ describe('SearchResultsPage provider comparison', () => {
     await waitFor(() => expect(document.activeElement).toBe(compareButton));
   });
 
-  it('keeps booking unavailable while exposing working profile links', async () => {
+  it('routes to the booking slot page from Choose while keeping working profile links', async () => {
     const { user, dialog } = await openComparisonModal();
-
-    await user.click(within(dialog).getByRole('button', { name: 'Choose Maya' }));
-    expect(within(dialog).getByRole('status').textContent).toMatch(
-      /Booking is not available/i,
-    );
 
     const profileLinks = within(dialog).getAllByRole('link', { name: 'View profile' });
     expect(profileLinks[0].getAttribute('href')).toBe('/providers/prv-001');
     expect(within(dialog).getAllByText(/Profile links are available/i).length).toBeGreaterThan(0);
     expect(within(dialog).queryByText(/profiles are not available/i)).toBeNull();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Choose Maya' }));
+    expect(await screen.findByText('Booking slot page: prv-001')).toBeTruthy();
   });
 
   it('disables Compare until two providers are selected', async () => {
@@ -876,8 +889,8 @@ describe('SearchResultsPage pagination', () => {
 
     renderSearchPage();
 
-    const note = await screen.findByText(/does not enforce availability/i);
-    expect(note.textContent).toMatch(/service type, or minimum-rating filters/i);
+    const note = await screen.findByText(/does not enforce background checks/i);
+    expect(note.textContent).toMatch(/service\s+sub-types/i);
     expect(note.textContent).not.toMatch(/budget/i);
     expect(note.textContent).toMatch(/may not reflect these preferences/i);
     expect(screen.queryByText(/demo mode/i)).toBeNull();

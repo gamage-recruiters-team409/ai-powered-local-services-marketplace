@@ -271,7 +271,7 @@ class GeminiProviderClientTest {
 
     private AiProviderRequest request(AiLength length) {
         return new AiProviderRequest(
-                "AI-003", PROMPT_SECRET, CONTEXT_SECRET, AiTone.PERSUASIVE, length, MODEL, 15000L
+                "AI-003", PROMPT_SECRET, CONTEXT_SECRET, AiTone.PERSUASIVE, length, MODEL, 15000L, null
         );
     }
 

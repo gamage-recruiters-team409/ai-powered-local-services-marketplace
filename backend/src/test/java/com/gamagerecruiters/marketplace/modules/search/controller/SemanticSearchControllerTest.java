@@ -28,6 +28,7 @@ import com.gamagerecruiters.marketplace.modules.auth.security.CustomAccessDenied
 import com.gamagerecruiters.marketplace.modules.auth.security.JwtAuthenticationEntryPoint;
 import com.gamagerecruiters.marketplace.modules.auth.security.JwtAuthenticationFilter;
 import com.gamagerecruiters.marketplace.modules.auth.security.RateLimitExceededException;
+import com.gamagerecruiters.marketplace.modules.ai.credentials.AiApiKeyService;
 import com.gamagerecruiters.marketplace.modules.auth.service.TokenService;
 import com.gamagerecruiters.marketplace.modules.auth.service.UserInternalService;
 import com.gamagerecruiters.marketplace.modules.search.dto.SemanticFilters;
@@ -56,13 +57,15 @@ class SemanticSearchControllerTest {
     @MockitoBean
     private SemanticRateLimiter semanticRateLimiter;
     @MockitoBean
+    private AiApiKeyService aiApiKeyService;
+    @MockitoBean
     private TokenService tokenService;
     @MockitoBean
     private UserInternalService userInternalService;
 
     @Test
     void postSemanticSearchAllowsAnonymousAccess() throws Exception {
-        when(semanticSearchService.search(any())).thenReturn(response(SemanticSearchService.STATUS_APPLIED));
+        when(semanticSearchService.search(any(), any())).thenReturn(response(SemanticSearchService.STATUS_APPLIED));
 
         mockMvc.perform(post("/api/v1/search/semantic")
                         .contentType(MediaType.APPLICATION_JSON)

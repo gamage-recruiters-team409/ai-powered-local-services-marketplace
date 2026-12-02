@@ -1,16 +1,21 @@
 package com.gamagerecruiters.marketplace.modules.search.controller;
 
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.gamagerecruiters.marketplace.common.util.ApiPaths;
+import com.gamagerecruiters.marketplace.modules.ai.credentials.AiApiKeyService;
+import com.gamagerecruiters.marketplace.modules.auth.security.CurrentUser;
 import com.gamagerecruiters.marketplace.modules.auth.security.RateLimitExceededException;
 import com.gamagerecruiters.marketplace.modules.search.dto.SemanticSearchRequest;
 import com.gamagerecruiters.marketplace.modules.search.dto.SemanticSearchResponse;
 import com.gamagerecruiters.marketplace.modules.search.semantic.SemanticRateLimiter;
 import com.gamagerecruiters.marketplace.modules.search.semantic.SemanticSearchService;
+import com.gamagerecruiters.marketplace.modules.search.service.SearchAnalyticsService;
 
 import jakarta.servlet.http.HttpServletRequest;
 
@@ -20,13 +25,28 @@ public class SemanticSearchController {
 
     private final SemanticSearchService semanticSearchService;
     private final SemanticRateLimiter semanticRateLimiter;
+    private final AiApiKeyService aiApiKeyService;
+    private final SearchAnalyticsService analyticsService;
 
     public SemanticSearchController(
             SemanticSearchService semanticSearchService,
-            SemanticRateLimiter semanticRateLimiter
+            SemanticRateLimiter semanticRateLimiter,
+            AiApiKeyService aiApiKeyService
+    ) {
+        this(semanticSearchService, semanticRateLimiter, aiApiKeyService, null);
+    }
+
+    @Autowired
+    public SemanticSearchController(
+            SemanticSearchService semanticSearchService,
+            SemanticRateLimiter semanticRateLimiter,
+            AiApiKeyService aiApiKeyService,
+            ObjectProvider<SearchAnalyticsService> analyticsProvider
     ) {
         this.semanticSearchService = semanticSearchService;
         this.semanticRateLimiter = semanticRateLimiter;
+        this.aiApiKeyService = aiApiKeyService;
+        this.analyticsService = analyticsProvider == null ? null : analyticsProvider.getIfAvailable();
     }
 
     @PostMapping("/semantic")
@@ -41,6 +61,13 @@ public class SemanticSearchController {
             return semanticSearchService.fallbackSearch(
                     request, SemanticSearchService.STATUS_FALLBACK_RATE_LIMITED);
         }
-        return semanticSearchService.search(request);
+        String userId = CurrentUser.getUserId();
+        String apiKeyOverride = userId == null ? null : aiApiKeyService.resolveApiKey(userId);
+        long started = System.nanoTime();
+        SemanticSearchResponse response = semanticSearchService.search(request, apiKeyOverride);
+        if (analyticsService != null) {
+            analyticsService.recordSemantic(request, response, (System.nanoTime() - started) / 1_000_000);
+        }
+        return response;
     }
 }

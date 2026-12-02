@@ -1,14 +1,23 @@
 package com.gamagerecruiters.marketplace.modules.search.service;
 
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
@@ -16,6 +25,12 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
+import com.gamagerecruiters.marketplace.modules.booking.dto.AvailableSlotsResponse;
+import com.gamagerecruiters.marketplace.modules.booking.dto.stats.PublicProviderMetrics;
+import com.gamagerecruiters.marketplace.modules.booking.service.BookingStatsFacade;
+import com.gamagerecruiters.marketplace.modules.booking.service.SlotService;
+import com.gamagerecruiters.marketplace.modules.booking.service.SlotServiceImpl;
+
 import com.gamagerecruiters.marketplace.modules.listing.domain.PricingModel;
 import com.gamagerecruiters.marketplace.modules.listing.dto.ListingResponse;
 import com.gamagerecruiters.marketplace.modules.listing.service.ListingService;
@@ -29,7 +44,6 @@ import com.gamagerecruiters.marketplace.modules.search.dto.SearchRequest;
 import com.gamagerecruiters.marketplace.modules.search.dto.SearchResponse;
 import com.gamagerecruiters.marketplace.modules.search.dto.SearchSupportedFlags;
 import com.gamagerecruiters.marketplace.modules.search.semantic.ProviderRankingService;
-import com.gamagerecruiters.marketplace.modules.verification.domain.ProviderVerification;
 import com.gamagerecruiters.marketplace.modules.verification.domain.ProviderVerificationStatus;
 import com.gamagerecruiters.marketplace.modules.verification.repository.ProviderVerificationRepository;
 
@@ -39,19 +53,29 @@ public class SearchServiceImpl implements SearchService {
     private static final int MAX_TEXT_LENGTH = 120;
     private static final int MAX_CATEGORY_LENGTH = 100;
     private static final int DEFAULT_PAGE = 0;
-    private static final int DEFAULT_SIZE = 12;
+    private static final int DEFAULT_SIZE = 20;
     private static final int MAX_SIZE = 24;
+    private static final int MAX_AVAILABILITY_SCAN_PAGES = 20;
+    private static final int AVAILABILITY_SCAN_SIZE = 100;
+    private static final int NEXT_AVAILABILITY_DAYS = 7;
     private static final String DEFAULT_SORT = "recommended";
     private static final Set<String> SUPPORTED_SORTS = Set.of(
-            "recommended", "price_asc", "price_desc", "best_match");
+            "recommended", "price_asc", "price_desc", "best_match", "rating", "distance", "newest");
     private static final Set<String> SUPPORTED_PARAMS = Set.of(
-            "q", "location", "category", "maxPrice", "verified", "sort", "page", "size");
+            "q", "location", "category", "minPrice", "maxPrice", "minRating", "latitude", "longitude",
+            "radiusKm", "availableDate", "verified", "sort", "page", "size");
+    private static final DateTimeFormatter NEXT_AVAILABLE_TIME =
+            DateTimeFormatter.ofPattern("h:mm a", Locale.US);
+    private static final DateTimeFormatter NEXT_AVAILABLE_DAY =
+            DateTimeFormatter.ofPattern("EEEE", Locale.US);
 
     private final ListingService listingService;
     private final ProviderProfileRepository providerProfileRepository;
     private final ReviewService reviewService;
     private final ProviderVerificationRepository verificationRepository;
     private final ProviderRankingService rankingService;
+    private final SlotService slotService;
+    private final BookingStatsFacade bookingStatsFacade;
 
     public SearchServiceImpl(
             ListingService listingService,
@@ -60,11 +84,29 @@ public class SearchServiceImpl implements SearchService {
             ProviderVerificationRepository verificationRepository,
             ProviderRankingService rankingService
     ) {
+        this(listingService, providerProfileRepository, reviewService, verificationRepository,
+                rankingService, null, null);
+    }
+
+    @Autowired
+    public SearchServiceImpl(
+            ListingService listingService,
+            ProviderProfileRepository providerProfileRepository,
+            ReviewService reviewService,
+            ProviderVerificationRepository verificationRepository,
+            ProviderRankingService rankingService,
+            ObjectProvider<SlotService> slotServiceProvider,
+            ObjectProvider<BookingStatsFacade> bookingStatsFacadeProvider
+    ) {
         this.listingService = listingService;
         this.providerProfileRepository = providerProfileRepository;
         this.reviewService = reviewService;
         this.verificationRepository = verificationRepository;
         this.rankingService = rankingService;
+        this.slotService = slotServiceProvider == null ? null : slotServiceProvider.getIfAvailable();
+        this.bookingStatsFacade = bookingStatsFacadeProvider == null
+                ? null
+                : bookingStatsFacadeProvider.getIfAvailable();
     }
 
     @Override
@@ -74,11 +116,10 @@ public class SearchServiceImpl implements SearchService {
 
         String sort = normalizeSort(request.sort());
         Pageable pageable = PageRequest.of(request.page(), request.size(), pageSort(sort));
-        Collection<String> verifiedProviderIds = request.verified()
-                ? findApprovedProviderIds()
-                : null;
+        Set<String> approvedProviderIds = new LinkedHashSet<>(findApprovedProviderIds());
+        Collection<String> verifiedProviderIds = request.verified() ? approvedProviderIds : null;
 
-        if (request.verified() && (verifiedProviderIds == null || verifiedProviderIds.isEmpty())) {
+        if (request.verified() && approvedProviderIds.isEmpty()) {
             return new SearchResponse(
                     List.of(),
                     request.page(),
@@ -88,34 +129,27 @@ public class SearchServiceImpl implements SearchService {
             );
         }
 
-        Page<ListingResponse> listingPage = listingService.searchPublicListings(
-                trimToNull(request.q()),
-                trimToNull(request.location()),
-                trimToNull(request.category()),
-                request.maxPrice(),
-                verifiedProviderIds,
-                pageable
-        );
+        Page<ListingResponse> listingPage = searchListings(request, sort, pageable, verifiedProviderIds);
 
         List<ListingResponse> listings = listingPage.getContent();
         Set<String> providerIds = distinctProviderIds(listings);
         Map<String, ProviderProfile> profiles = findProfiles(providerIds);
-        Map<String, ProviderVerification> verifications = findVerifications(profiles);
         Map<String, RatingSummaryResponse> ratings = reviewService.getRatingSummaries(providerIds);
+        Map<String, String> nextAvailableCache = new HashMap<>();
 
         List<ProviderSearchResult> results = new ArrayList<>(listings.size());
         for (ListingResponse listing : listings) {
             String providerId = listing.providerId();
             ProviderProfile profile = profiles.get(providerId);
-            ProviderVerification verification = verifications.get(providerId);
             RatingSummaryResponse summary = ratings.get(providerId);
+            PublicProviderMetrics metrics = publicMetrics(providerId);
             results.add(new ProviderSearchResult(
                     providerId,
                     profile == null ? null : profile.getId(),
                     listing.id(),
                     displayName(profile, listing),
                     listingImage(listing, profile),
-                    isApproved(verification),
+                    approvedProviderIds.contains(providerId),
                     rating(summary),
                     reviewCount(summary),
                     listing.categoryName(),
@@ -123,7 +157,13 @@ public class SearchServiceImpl implements SearchService {
                     location(listing, profile),
                     pricing(listing),
                     listing.coverageRadiusKm(),
-                    SearchSupportedFlags.NONE
+                    SearchSupportedFlags.NONE,
+                    distanceKm(request, listing),
+                    metrics == null ? null : metrics.completionRate(),
+                    metrics == null ? null : metrics.responseTimeText(),
+                    nextAvailable(providerId, listing.durationMin(), nextAvailableCache),
+                    List.of(),
+                    null
             ));
         }
         if ("best_match".equals(sort)) {
@@ -140,6 +180,153 @@ public class SearchServiceImpl implements SearchService {
         );
     }
 
+    private Page<ListingResponse> searchListings(
+            SearchRequest request,
+            String sort,
+            Pageable pageable,
+            Collection<String> verifiedProviderIds
+    ) {
+        ListingService.PublicListingSearch search = new ListingService.PublicListingSearch(
+                trimToNull(request.q()),
+                trimToNull(request.location()),
+                trimToNull(request.category()),
+                request.minPrice(),
+                request.maxPrice(),
+                request.minRating(),
+                request.latitude(),
+                request.longitude(),
+                request.radiusKm(),
+                verifiedProviderIds
+        );
+        boolean legacyShape = request.minPrice() == null
+                && request.minRating() == null
+                && request.latitude() == null
+                && request.longitude() == null
+                && request.radiusKm() == null;
+        if (request.availableDate() == null) {
+            if (legacyShape) {
+                return listingService.searchPublicListings(
+                        search.q(), search.location(), search.categoryId(), search.maxPrice(),
+                        search.providerIds(), pageable);
+            }
+            return listingService.searchPublicListings(search, pageable);
+        }
+        if (slotService == null) {
+            return new PageImpl<>(List.of(), pageable, 0L);
+        }
+
+        List<ListingResponse> available = new ArrayList<>();
+        Map<String, Boolean> availabilityCache = new HashMap<>();
+        for (int scanPage = 0; scanPage < MAX_AVAILABILITY_SCAN_PAGES; scanPage++) {
+            Page<ListingResponse> page = listingService.searchPublicListings(
+                    search, PageRequest.of(scanPage, AVAILABILITY_SCAN_SIZE, pageable.getSort()));
+            for (ListingResponse listing : page.getContent()) {
+                if (hasAvailability(listing, request.availableDate(), availabilityCache)) {
+                    available.add(listing);
+                }
+            }
+            if (!page.hasNext()) {
+                break;
+            }
+        }
+        int from = (int) Math.min(pageable.getOffset(), available.size());
+        int to = Math.min(from + pageable.getPageSize(), available.size());
+        return new PageImpl<>(available.subList(from, to), pageable, available.size());
+    }
+
+    private boolean hasAvailability(
+            ListingResponse listing,
+            LocalDate date,
+            Map<String, Boolean> cache
+    ) {
+        if (listing.providerId() == null || listing.durationMin() == null) {
+            return false;
+        }
+        String key = listing.providerId() + '|' + date + '|' + listing.durationMin();
+        return cache.computeIfAbsent(key, ignored -> {
+            try {
+                AvailableSlotsResponse response = slotService.getAvailableSlots(
+                        listing.providerId(), date.toString(), String.valueOf(listing.durationMin()));
+                return response != null && response.slots() != null && !response.slots().isEmpty();
+            } catch (RuntimeException exception) {
+                return false;
+            }
+        });
+    }
+
+    private String nextAvailable(String providerId, Integer durationMin, Map<String, String> cache) {
+        if (slotService == null || providerId == null || durationMin == null) {
+            return null;
+        }
+        String key = providerId + '|' + durationMin;
+        if (cache.containsKey(key)) {
+            return cache.get(key);
+        }
+        LocalDate today = LocalDate.now(SlotServiceImpl.BUSINESS_ZONE);
+        String formatted = null;
+        for (int day = 0; day < NEXT_AVAILABILITY_DAYS; day++) {
+            LocalDate date = today.plusDays(day);
+            try {
+                AvailableSlotsResponse response = slotService.getAvailableSlots(
+                        providerId, date.toString(), String.valueOf(durationMin));
+                if (response != null && response.slots() != null && !response.slots().isEmpty()) {
+                    formatted = formatNextAvailable(response.slots().get(0).start(), today);
+                    break;
+                }
+            } catch (RuntimeException exception) {
+                break;
+            }
+        }
+        cache.put(key, formatted);
+        return formatted;
+    }
+
+    private static String formatNextAvailable(Instant start, LocalDate today) {
+        if (start == null) {
+            return null;
+        }
+        ZonedDateTime local = start.atZone(SlotServiceImpl.BUSINESS_ZONE);
+        String time = local.format(NEXT_AVAILABLE_TIME);
+        if (local.toLocalDate().equals(today)) {
+            return "Today, " + time;
+        }
+        if (local.toLocalDate().equals(today.plusDays(1))) {
+            return "Tomorrow, " + time;
+        }
+        return local.format(NEXT_AVAILABLE_DAY) + ", " + time;
+    }
+
+    private PublicProviderMetrics publicMetrics(String providerId) {
+        if (bookingStatsFacade == null || providerId == null) {
+            return null;
+        }
+        try {
+            return bookingStatsFacade.getPublicProviderMetrics(providerId);
+        } catch (RuntimeException exception) {
+            return null;
+        }
+    }
+
+    private static Double distanceKm(SearchRequest request, ListingResponse listing) {
+        if (request.latitude() == null || request.longitude() == null || listing.location() == null) {
+            return null;
+        }
+        double distance = haversineKm(request.latitude(), request.longitude(),
+                listing.location().latitude(), listing.location().longitude());
+        return Math.round(distance * 10.0) / 10.0;
+    }
+
+    private static double haversineKm(double latitude, double longitude, double otherLatitude,
+            double otherLongitude) {
+        double earthRadiusKm = 6371.0088;
+        double latDistance = Math.toRadians(otherLatitude - latitude);
+        double lonDistance = Math.toRadians(otherLongitude - longitude);
+        double a = Math.sin(latDistance / 2) * Math.sin(latDistance / 2)
+                + Math.cos(Math.toRadians(latitude)) * Math.cos(Math.toRadians(otherLatitude))
+                * Math.sin(lonDistance / 2) * Math.sin(lonDistance / 2);
+        return earthRadiusKm * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
     private void rejectUnsupportedFilters(SearchRequest request) {
         Set<String> present = request.presentParams();
         List<String> unsupported = new ArrayList<>();
@@ -147,9 +334,6 @@ public class SearchServiceImpl implements SearchService {
             if (!SUPPORTED_PARAMS.contains(name)) {
                 unsupported.add(name);
             }
-        }
-        if ("rating".equals(trimToNull(request.sort()))) {
-            unsupported.add("sort=rating");
         }
         if (unsupported.isEmpty()) {
             return;
@@ -167,8 +351,43 @@ public class SearchServiceImpl implements SearchService {
         validateLength(request.location(), MAX_TEXT_LENGTH, "location");
         validateLength(request.category(), MAX_CATEGORY_LENGTH, "category");
 
+        if (request.minPrice() != null && request.minPrice().signum() < 0) {
+            throw badRequest("INVALID_MIN_PRICE", "minPrice must not be negative");
+        }
         if (request.maxPrice() != null && request.maxPrice().signum() < 0) {
             throw badRequest("INVALID_MAX_PRICE", "maxPrice must not be negative");
+        }
+        if (request.minPrice() != null && request.maxPrice() != null
+                && request.minPrice().compareTo(request.maxPrice()) > 0) {
+            throw badRequest("INVALID_PRICE_RANGE", "minPrice must not exceed maxPrice");
+        }
+        if (request.minRating() != null && (request.minRating() < 0 || request.minRating() > 5)) {
+            throw badRequest("INVALID_MIN_RATING", "minRating must be between 0 and 5");
+        }
+        boolean hasLatitude = request.latitude() != null;
+        boolean hasLongitude = request.longitude() != null;
+        if (hasLatitude != hasLongitude) {
+            throw badRequest("INVALID_COORDINATES", "latitude and longitude must be provided together");
+        }
+        if (hasLatitude && (request.latitude() < -90 || request.latitude() > 90)) {
+            throw badRequest("INVALID_LATITUDE", "latitude must be between -90 and 90");
+        }
+        if (hasLongitude && (request.longitude() < -180 || request.longitude() > 180)) {
+            throw badRequest("INVALID_LONGITUDE", "longitude must be between -180 and 180");
+        }
+        if (request.radiusKm() != null && (!hasLatitude || request.radiusKm() <= 0 || request.radiusKm() > 100)) {
+            throw badRequest("INVALID_RADIUS", "radiusKm must be between 0 and 100 and requires coordinates");
+        }
+        if ("distance".equals(trimToNull(request.sort())) && !hasLatitude) {
+            throw badRequest("DISTANCE_REQUIRES_COORDINATES", "sort=distance requires latitude and longitude");
+        }
+        if (request.availableDate() != null) {
+            LocalDate today = LocalDate.now(SlotServiceImpl.BUSINESS_ZONE);
+            if (request.availableDate().isBefore(today)
+                    || request.availableDate().isAfter(today.plusDays(365))) {
+                throw badRequest("INVALID_AVAILABLE_DATE",
+                        "availableDate must be between today and 365 days ahead");
+            }
         }
         if (request.page() < DEFAULT_PAGE) {
             throw badRequest("INVALID_PAGE", "page must be greater than or equal to 0");
@@ -202,6 +421,9 @@ public class SearchServiceImpl implements SearchService {
         return switch (sort) {
             case "price_asc" -> Sort.by(Sort.Order.asc("basePrice"), Sort.Order.asc("id"));
             case "price_desc" -> Sort.by(Sort.Order.desc("basePrice"), Sort.Order.asc("id"));
+            case "rating" -> Sort.by(Sort.Order.desc("ratingAvg"), Sort.Order.asc("id"));
+            case "newest" -> Sort.by(Sort.Order.desc("createdAt"), Sort.Order.asc("id"));
+            case "distance" -> Sort.by(Sort.Order.asc("distance"), Sort.Order.asc("id"));
             default -> Sort.by(Sort.Order.desc("updatedAt"), Sort.Order.asc("id"));
         };
     }
@@ -260,47 +482,6 @@ public class SearchServiceImpl implements SearchService {
             }
         }
         return profiles;
-    }
-
-    private Map<String, ProviderVerification> findVerifications(
-            Map<String, ProviderProfile> profilesByUserId
-    ) {
-        Map<String, ProviderVerification> verifications = new LinkedHashMap<>();
-        if (profilesByUserId.isEmpty()) {
-            return verifications;
-        }
-
-        List<String> profileIds = new ArrayList<>();
-        Map<String, String> userIdByProfileId = new LinkedHashMap<>();
-        for (Map.Entry<String, ProviderProfile> entry : profilesByUserId.entrySet()) {
-            ProviderProfile profile = entry.getValue();
-            if (profile != null && hasText(profile.getId())) {
-                profileIds.add(profile.getId());
-                userIdByProfileId.put(profile.getId(), entry.getKey());
-            }
-        }
-        if (profileIds.isEmpty()) {
-            return verifications;
-        }
-
-        List<ProviderVerification> found = verificationRepository.findAllByProviderIdIn(profileIds);
-        if (found == null) {
-            return verifications;
-        }
-        for (ProviderVerification verification : found) {
-            if (verification == null) {
-                continue;
-            }
-            String userId = userIdByProfileId.get(verification.getProviderId());
-            if (hasText(userId)) {
-                verifications.put(userId, verification);
-            }
-        }
-        return verifications;
-    }
-
-    private boolean isApproved(ProviderVerification verification) {
-        return verification != null && verification.getStatus() == ProviderVerificationStatus.APPROVED;
     }
 
     private Double rating(RatingSummaryResponse summary) {

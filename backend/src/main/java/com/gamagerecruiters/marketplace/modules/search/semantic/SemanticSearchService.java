@@ -10,9 +10,13 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import java.util.concurrent.TimeoutException;
 
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
@@ -20,6 +24,7 @@ import com.gamagerecruiters.marketplace.common.exception.ApiException;
 import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGateway;
 import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGatewayErrorCode;
 import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGatewayException;
+import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGenerationRequest;
 import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGenerationResult;
 import com.gamagerecruiters.marketplace.modules.listing.service.CategoryLookupPort;
 import com.gamagerecruiters.marketplace.modules.search.dto.ProviderSearchResult;
@@ -35,13 +40,14 @@ import com.gamagerecruiters.marketplace.modules.search.service.SearchService;
 @Service
 public class SemanticSearchService {
 
+    private static final Logger log = LoggerFactory.getLogger(SemanticSearchService.class);
+
     public static final String STATUS_APPLIED = "APPLIED";
     public static final String STATUS_FALLBACK = "FALLBACK";
     public static final String STATUS_FALLBACK_RATE_LIMITED = "FALLBACK_RATE_LIMITED";
 
     private static final int MAX_QUERY_CHARS = 120;
     private static final int MAX_SIZE = 24;
-    private static final int AI_TIMEOUT_SECONDS = 4;
     private static final int SEARCH_PAGE_SIZE = 24;
     private static final int MAX_RATING_SCAN_PAGES = 100;
     private static final Set<String> PRESENT_PARAMS = Set.of(
@@ -54,6 +60,7 @@ public class SemanticSearchService {
     private final IntentExtractionParser parser;
     private final ObjectProvider<CategoryLookupPort> categoryLookupPortProvider;
     private final ProviderRankingService rankingService;
+    private final int aiTimeoutSeconds;
 
     public SemanticSearchService(
             AiGateway aiGateway,
@@ -61,7 +68,8 @@ public class SemanticSearchService {
             IntentPromptBuilder promptBuilder,
             IntentExtractionParser parser,
             ObjectProvider<CategoryLookupPort> categoryLookupPortProvider,
-            ProviderRankingService rankingService
+            ProviderRankingService rankingService,
+            @Value("${app.ai.semantic.timeout-seconds:20}") int aiTimeoutSeconds
     ) {
         this.aiGateway = aiGateway;
         this.searchService = searchService;
@@ -69,15 +77,20 @@ public class SemanticSearchService {
         this.parser = parser;
         this.categoryLookupPortProvider = categoryLookupPortProvider;
         this.rankingService = rankingService;
+        this.aiTimeoutSeconds = aiTimeoutSeconds;
     }
 
     public SemanticSearchResponse search(SemanticSearchRequest request) {
+        return search(request, null);
+    }
+
+    public SemanticSearchResponse search(SemanticSearchRequest request, String apiKeyOverride) {
         validate(request);
         String query = IntentPromptBuilder.sanitizeQuery(request.query());
         String location = normalizedLocation(request.location());
 
         List<CategoryLookupPort.CategorySnapshot> categories = activeCategories();
-        AiOutcome outcome = extractIntent(query, categories);
+        AiOutcome outcome = extractIntent(query, categories, apiKeyOverride);
         ExtractedIntent intent = outcome.intent();
         SemanticFilters parsedFilters = intent == null ? SemanticFilters.empty() : intent.filters();
         List<String> assumptions = new ArrayList<>();
@@ -88,6 +101,9 @@ public class SemanticSearchService {
                 : IntentPromptBuilder.sanitizeQuery(intent.normalizedQuery());
         String categoryLabel = trimToNull(parsedFilters.category());
         String categoryId = resolveCategoryId(categoryLabel, categories, assumptions);
+        if (categoryId != null) {
+            categoryLabel = canonicalCategoryName(categoryId, categories);
+        }
         if (trimToNull(parsedFilters.location()) != null) {
             assumptions.add("Location was taken from the search form.");
         }
@@ -117,7 +133,7 @@ public class SemanticSearchService {
                 parsedFilters.date()
         );
         ProviderRankingService.RankedResults ranked = rankingService.rank(
-                page.results(), normalizedQuery, parsedFilters.maxPrice(), location);
+                page.results(), normalizedQuery, parsedFilters.maxPrice(), location, apiKeyOverride);
         return new SemanticSearchResponse(
                 ranked.results(),
                 page.page(),
@@ -184,13 +200,19 @@ public class SemanticSearchService {
         }
     }
 
-    private AiOutcome extractIntent(String query, List<CategoryLookupPort.CategorySnapshot> categories) {
+    private AiOutcome extractIntent(
+            String query,
+            List<CategoryLookupPort.CategorySnapshot> categories,
+            String apiKeyOverride
+    ) {
         try {
             AiGenerationResult generated = CompletableFuture
-                    .supplyAsync(() -> aiGateway.generate(promptBuilder.build(query, categoryLabels(categories))))
-                    .get(AI_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                    .supplyAsync(() -> generate(
+                            promptBuilder.build(query, categoryLabels(categories)), apiKeyOverride))
+                    .get(aiTimeoutSeconds, TimeUnit.SECONDS);
             return new AiOutcome(parser.parse(generated.content()), STATUS_APPLIED);
         } catch (TimeoutException failure) {
+            log.warn("Semantic AI extraction timed out; using keyword fallback");
             return new AiOutcome(null, STATUS_FALLBACK);
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();
@@ -200,11 +222,22 @@ public class SemanticSearchService {
         } catch (ExecutionException failure) {
             Throwable cause = failure.getCause();
             String status = isRateLimited(cause) ? STATUS_FALLBACK_RATE_LIMITED : STATUS_FALLBACK;
+            log.warn("Semantic AI extraction failed status={} cause={}", status,
+                    cause == null ? "unknown" : cause.getClass().getSimpleName());
             return new AiOutcome(null, status);
         } catch (RuntimeException failure) {
             String status = isRateLimited(failure) ? STATUS_FALLBACK_RATE_LIMITED : STATUS_FALLBACK;
+            log.warn("Semantic AI extraction failed status={} cause={}", status,
+                    failure.getClass().getSimpleName());
             return new AiOutcome(null, status);
         }
+    }
+
+    private AiGenerationResult generate(AiGenerationRequest request, String apiKeyOverride) {
+        if (apiKeyOverride == null || apiKeyOverride.isBlank()) {
+            return aiGateway.generate(request);
+        }
+        return aiGateway.generate(request, apiKeyOverride);
     }
 
     private boolean isRateLimited(Throwable failure) {
@@ -220,6 +253,28 @@ public class SemanticSearchService {
     }
 
     private SearchPage searchPage(
+            String query,
+            String location,
+            String categoryId,
+            BigDecimal maxPrice,
+            Integer minRating,
+            int page,
+            int size,
+            List<String> assumptions
+    ) {
+        SearchPage result = searchPageOnce(query, location, categoryId, maxPrice, minRating, page, size, assumptions);
+        if (result.totalCount() == 0 && query != null && categoryId != null) {
+            SearchPage broadened = searchPageOnce(
+                    null, location, categoryId, maxPrice, minRating, page, size, assumptions);
+            if (broadened.totalCount() > 0) {
+                assumptions.add("Keyword text was too narrow; the matched category was used instead.");
+                return broadened;
+            }
+        }
+        return result;
+    }
+
+    private SearchPage searchPageOnce(
             String query,
             String location,
             String categoryId,
@@ -330,7 +385,30 @@ public class SemanticSearchService {
                 return category.id();
             }
         }
+        List<CategoryLookupPort.CategorySnapshot> partial = new ArrayList<>();
+        for (CategoryLookupPort.CategorySnapshot category : categories) {
+            if (category == null || category.id() == null || category.name() == null) {
+                continue;
+            }
+            String name = category.name().toLowerCase(Locale.ROOT);
+            if (name.startsWith(normalized) || normalized.startsWith(name)
+                    || name.contains(normalized) || normalized.contains(name)) {
+                partial.add(category);
+            }
+        }
+        if (partial.size() == 1) {
+            return partial.get(0).id();
+        }
         assumptions.add("Unrecognized category was ignored.");
+        return null;
+    }
+
+    private String canonicalCategoryName(String categoryId, List<CategoryLookupPort.CategorySnapshot> categories) {
+        for (CategoryLookupPort.CategorySnapshot category : categories) {
+            if (category != null && categoryId.equals(category.id())) {
+                return category.name();
+            }
+        }
         return null;
     }
 

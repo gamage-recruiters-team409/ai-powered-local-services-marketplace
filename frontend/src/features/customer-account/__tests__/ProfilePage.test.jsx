@@ -7,6 +7,14 @@ import * as customerAccountApi from '../services/customerAccountApi';
 
 vi.mock('../services/customerAccountApi');
 
+vi.mock('../../../shared/services/aiKeyApi', () => ({
+  getAiKeyStatus: vi.fn(),
+  saveAiKey: vi.fn(),
+  removeAiKey: vi.fn(),
+}));
+
+import { getAiKeyStatus } from '../../../shared/services/aiKeyApi';
+
 const mockRefreshUser = vi.fn().mockResolvedValue({ id: 'cust-1' });
 const mockUpdateCurrentUser = vi.fn();
 vi.mock('../../auth/hooks/useAuth', () => ({
@@ -34,6 +42,12 @@ afterEach(() => {
 
 describe('ProfilePage', () => {
   beforeEach(() => {
+    getAiKeyStatus.mockResolvedValue({
+      configured: true,
+      hint: '****abcd',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    });
+
     if (!window.URL.createObjectURL) {
       window.URL.createObjectURL = vi.fn(() => 'blob:http://localhost/test-blob');
     } else {

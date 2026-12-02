@@ -46,7 +46,7 @@
                 "search"
               ]
             },
-            "description": "Executes search with default parameters. Verifies envelope structure, default page=0, default size=12, and results array."
+            "description": "Executes search with default parameters. Verifies envelope structure, default page=0, default size=20, and results array."
           },
           "event": [
             {
@@ -67,7 +67,7 @@
                   "    pm.expect(data).to.have.property('results');",
                   "    pm.expect(data.results).to.be.an('array');",
                   "    pm.expect(data).to.have.property('page').that.equals(0);",
-                  "    pm.expect(data).to.have.property('size').that.equals(12);",
+                  "    pm.expect(data).to.have.property('size').that.equals(20);",
                   "    pm.expect(data).to.have.property('totalCount').that.is.at.least(0);",
                   "    pm.expect(data).to.have.property('unsupportedFilters').that.is.an('array');",
                   "});",
@@ -611,7 +611,7 @@
           ]
         },
         {
-          "name": "1.13 Validation: Reject Unsupported sort=rating",
+          "name": "1.13 Validation: Reject Unknown sort",
           "request": {
             "method": "GET",
             "header": [
@@ -621,7 +621,7 @@
               }
             ],
             "url": {
-              "raw": "{{baseUrl}}/search?sort=rating",
+              "raw": "{{baseUrl}}/search?sort=popularity",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -631,11 +631,11 @@
               "query": [
                 {
                   "key": "sort",
-                  "value": "rating"
+                  "value": "popularity"
                 }
               ]
             },
-            "description": "Verifies that sort=rating is explicitly rejected with 400 UNSUPPORTED_SEARCH_FILTER because review ratings sorting is unsupported."
+            "description": "Verifies that an unknown sort value is rejected with 400 INVALID_SORT while supported sort=rating remains available."
           },
           "event": [
             {
@@ -646,10 +646,10 @@
                   "pm.test('Status code is 400 Bad Request', function () {",
                   "    pm.response.to.have.status(400);",
                   "});",
-                  "pm.test('Error code is UNSUPPORTED_SEARCH_FILTER', function () {",
+                  "pm.test('Error code is INVALID_SORT', function () {",
                   "    var data = pm.response.json();",
-                  "    pm.expect(data.error).to.equal('UNSUPPORTED_SEARCH_FILTER');",
-                  "    pm.expect(data.message).to.include('sort=rating');",
+                  "    pm.expect(data.error).to.equal('INVALID_SORT');",
+                  "    pm.expect(data.message).to.include('popularity');",
                   "});"
                 ]
               }
@@ -1049,7 +1049,7 @@
     },
     {
       "name": "4. AI Semantic Search (WP04 M6)",
-      "description": "Public POST /api/v1/search/semantic contract with AI-unconfigured fallback. No Authorization or provider API key header is required.",
+      "description": "Public POST /api/v1/search/semantic and comparison-summary contracts with deterministic fallbacks. No Authorization or provider API key header is required.",
       "item": [
         {
           "name": "4.1 Semantic Search Without API Key",
@@ -1132,6 +1132,64 @@
                   "    pm.response.json().results.forEach(function (item) {",
                   "        pm.expect(item.verified).to.be.true;",
                   "    });",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "4.2 Comparison Summary Rejects Invalid Selection",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"listingIds\": [\"only-one-listing\"]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/search/comparison-summary",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "search",
+                "comparison-summary"
+              ]
+            },
+            "description": "Verifies the anonymous comparison endpoint validates the 2-3 listing selection rule before any AI work."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status code is 400 Bad Request', function () {",
+                  "    pm.response.to.have.status(400);",
+                  "});",
+                  "",
+                  "pm.test('No Authorization or provider key header was sent', function () {",
+                  "    pm.expect(pm.request.headers.has('Authorization')).to.be.false;",
+                  "    pm.expect(pm.request.headers.has('x-goog-api-key')).to.be.false;",
+                  "});",
+                  "",
+                  "pm.test('Invalid selection error is explicit', function () {",
+                  "    pm.expect(pm.response.json().error).to.equal('INVALID_COMPARISON_REQUEST');",
                   "});"
                 ]
               }

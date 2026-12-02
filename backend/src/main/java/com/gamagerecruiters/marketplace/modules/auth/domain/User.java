@@ -27,6 +27,9 @@ public class User {
     private Instant lastActiveAt;
     private String profileImageUrl;
     private String profileImagePublicId;
+    private String aiApiKeyCiphertext;
+    private String aiApiKeyHint;
+    private Instant aiApiKeyUpdatedAt;
 
     public User() {
     }
@@ -173,5 +176,29 @@ public class User {
 
     public void setProfileImagePublicId(String profileImagePublicId) {
         this.profileImagePublicId = profileImagePublicId;
+    }
+
+    public String getAiApiKeyCiphertext() {
+        return aiApiKeyCiphertext;
+    }
+
+    public void setAiApiKeyCiphertext(String aiApiKeyCiphertext) {
+        this.aiApiKeyCiphertext = aiApiKeyCiphertext;
+    }
+
+    public String getAiApiKeyHint() {
+        return aiApiKeyHint;
+    }
+
+    public void setAiApiKeyHint(String aiApiKeyHint) {
+        this.aiApiKeyHint = aiApiKeyHint;
+    }
+
+    public Instant getAiApiKeyUpdatedAt() {
+        return aiApiKeyUpdatedAt;
+    }
+
+    public void setAiApiKeyUpdatedAt(Instant aiApiKeyUpdatedAt) {
+        this.aiApiKeyUpdatedAt = aiApiKeyUpdatedAt;
     }
 }

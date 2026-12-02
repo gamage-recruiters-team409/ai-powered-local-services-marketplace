@@ -96,7 +96,7 @@ describe('application entry point uses the shared router', () => {
   it('renders the search page at /search', async () => {
     await renderAppAt('/search');
 
-    expect(await screen.findByText('Home cleaning in Austin')).toBeTruthy();
+    expect(await screen.findByRole('search')).toBeTruthy();
   });
 
   it('renders the LocalServe public landing page at /', async () => {

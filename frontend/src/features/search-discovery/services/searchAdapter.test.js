@@ -253,28 +253,31 @@ describe('fetchSearchResults live mode', () => {
 
     const [url, config] = axios.get.mock.calls[0];
     expect(url).toBe('http://localhost:8080/api/v1/search');
-    expect(config.timeout).toBe(2500);
-    expect(config.params).toEqual({
+    expect(config.timeout).toBe(15000);
+    // maxPrice is intentionally NOT sent in live mode: the slider operates on a
+    // USD-scale (30-80) while the backend stores prices in LKR. Sending 60
+    // silently drops all LKR-priced providers. Re-enable once price
+    // normalisation is in place.
+    expect(config.params).toMatchObject({
       q: 'Home cleaning',
       location: 'Austin',
       category: 'cat-1',
-      maxPrice: 60,
       verified: true,
+      minRating: 4.5,
       sort: 'best_match',
       page: 0,
       size: 12,
     });
-    expect(UNSUPPORTED_LIVE_FILTERS).toEqual([
+    expect(config.params.availableDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(UNSUPPORTED_LIVE_FILTERS).toEqual(['serviceTypes', 'backgroundChecked']);
+    expect(data.unsupportedFilters).toEqual([
       'serviceTypes',
-      'availability',
       'maxDistanceMiles',
       'backgroundChecked',
-      'minRating',
     ]);
-    expect(data.unsupportedFilters).toEqual(UNSUPPORTED_LIVE_FILTERS);
   });
 
-  it('passes maxPrice through without adding an unsupported budget notice', async () => {
+  it('does not send maxPrice in live mode (price normalisation pending)', async () => {
     for (const model of ['FIXED', 'HOURLY']) {
       axios.get.mockResolvedValueOnce({
         data: {
@@ -292,13 +295,15 @@ describe('fetchSearchResults live mode', () => {
       });
 
       const [, config] = axios.get.mock.calls.at(-1);
-      expect(config.params.maxPrice).toBe(55);
+      // maxPrice is NOT forwarded — the slider uses USD scale (30-80) while
+      // the backend stores prices in LKR; sending it silently drops providers.
+      expect(config.params.maxPrice).toBeUndefined();
       expect(data.results[0].pricing.model).toBe(model);
       expect(data.unsupportedFilters).not.toContain('budgetMax');
     }
   });
 
-  it('falls back to recommended for unsupported live sort values', async () => {
+  it('falls back to recommended for unknown live sort values', async () => {
     axios.get.mockResolvedValueOnce({
       data: {
         results: [],
@@ -310,7 +315,7 @@ describe('fetchSearchResults live mode', () => {
       },
     });
 
-    await fetchSearchResults({ sortBy: 'rating' });
+    await fetchSearchResults({ sortBy: 'popular' });
     expect(axios.get.mock.calls[0][1].params.sort).toBe('recommended');
   });
 
@@ -361,7 +366,7 @@ describe('fetchSearchResults live mode', () => {
       serviceTypes: [],
       inclusions: [],
       cancellationPolicy: null,
-      serviceRadiusMiles: null,
+      serviceRadiusMiles: 6.2,
     });
     expect(data.results[0].pricing).toEqual({
       hourlyRate: null,

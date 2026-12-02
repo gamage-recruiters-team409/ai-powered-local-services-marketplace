@@ -13,6 +13,7 @@ export function SearchQueryOverlay({ isOpen, onClose, onSearch }) {
   const [service, setService] = useState('');
   const [location, setLocation] = useState('');
   const [when, setWhen] = useState('');
+  const [coordinates, setCoordinates] = useState(null);
   const [recent, setRecent] = useState(() => listRecentSearches());
 
   const useCurrentLocation = () => {
@@ -21,8 +22,17 @@ export function SearchQueryOverlay({ isOpen, onClose, onSearch }) {
       return;
     }
     navigator.geolocation.getCurrentPosition(
-      () => setLocation('Near me'),
-      () => setLocation(''),
+      (position) => {
+        setLocation('Near me');
+        setCoordinates({
+          latitude: position.coords.latitude,
+          longitude: position.coords.longitude,
+        });
+      },
+      () => {
+        setLocation('');
+        setCoordinates(null);
+      },
       { enableHighAccuracy: false, maximumAge: 300000, timeout: 5000 },
     );
   };
@@ -34,6 +44,7 @@ export function SearchQueryOverlay({ isOpen, onClose, onSearch }) {
   const chooseRecent = (entry) => {
     setService(entry.service);
     setLocation(entry.location);
+    setCoordinates(null);
   };
 
   const handleClearRecent = () => {
@@ -46,7 +57,11 @@ export function SearchQueryOverlay({ isOpen, onClose, onSearch }) {
     if (!trimmedService) return;
 
     setRecent(recordRecentSearch({ service: trimmedService, location: location.trim() }));
-    onSearch?.({ query: trimmedService, location: location.trim() });
+    onSearch?.({
+      query: trimmedService,
+      location: location.trim(),
+      coordinates,
+    });
     onClose?.();
   };
 

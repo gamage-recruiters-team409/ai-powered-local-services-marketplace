@@ -1,13 +1,11 @@
-import axios from 'axios';
+import apiClient from '../../../shared/services/apiClient';
 import {
   filterFixtureResults,
   isFixtureModeEnabled,
   mapProviderSearchResult,
 } from './searchAdapter.js';
 
-const API_BASE_URL =
-  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL) ||
-  'http://localhost:8080/api/v1';
+export { isFixtureModeEnabled };
 
 export const DEFAULT_SEMANTIC_PAGE = 0;
 export const DEFAULT_SEMANTIC_SIZE = 20;
@@ -145,8 +143,8 @@ export async function fetchSemanticSearchResults({
     });
   }
 
-  const response = await axios.post(
-    `${API_BASE_URL}/search/semantic`,
+  const response = await apiClient.post(
+    '/search/semantic',
     {
       query: trimmedQuery,
       location: trimmedLocation || null,

@@ -21,6 +21,7 @@ import java.util.Optional;
 import java.util.Set;
 
 import org.bson.Document;
+import org.bson.types.Decimal128;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -1273,6 +1274,14 @@ class ListingServiceImplTest {
         assertThat(findQuery.toString()).contains(
                 "status", "hiddenByProviderSuspension", "title", "description",
                 "district", "baseCity", "serviceAreas", "categoryId", "basePrice", "providerId");
+        @SuppressWarnings("unchecked")
+        List<Document> andFilters = (List<Document>) findQuery.get("$and");
+        Document basePriceFilter = andFilters.stream()
+                .map(filter -> (Document) filter.get("basePrice"))
+                .filter(filter -> filter != null)
+                .findFirst()
+                .orElseThrow();
+        assertThat(basePriceFilter.get("$lte")).isInstanceOf(Decimal128.class);
         assertThat(findCaptor.getValue().getSkip()).isEqualTo(2);
         assertThat(findCaptor.getValue().getLimit()).isEqualTo(2);
         assertThat(page.getSort().getOrderFor("basePrice").getDirection())

@@ -20,6 +20,11 @@ class IntentPromptBuilder {
             Extract search intent from the query. Return only strict JSON with keys: \
             normalizedQuery, filters, assumptions, unsupported. \
             filters may contain only category, location, maxPrice, verified, minRating, date. \
+            category must be null or exactly one of the allowed category labels copied verbatim. \
+            normalizedQuery must be a concise keyword phrase for search, not the full user sentence; \
+            remove filler words, location, price, rating, and availability. \
+            assumptions and unsupported must always be arrays of strings, even when empty. \
+            Do not infer availability dates; date must be null. \
             Do not add explanations, markdown, or unknown keys. Use null for unsupported values.
             """;
 

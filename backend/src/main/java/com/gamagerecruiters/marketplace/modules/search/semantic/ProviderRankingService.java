@@ -58,6 +58,16 @@ public class ProviderRankingService {
             BigDecimal maxPrice,
             String location
     ) {
+        return rank(results, query, maxPrice, location, null);
+    }
+
+    public RankedResults rank(
+            List<ProviderSearchResult> results,
+            String query,
+            BigDecimal maxPrice,
+            String location,
+            String apiKeyOverride
+    ) {
         List<ProviderSearchResult> safeResults = results == null ? List.of() : List.copyOf(results);
         List<ScoredResult> scored = new ArrayList<>();
         Map<String, String> reasons = new LinkedHashMap<>();
@@ -77,7 +87,7 @@ public class ProviderRankingService {
             return new RankedResults(ruleOrdered, new SemanticRanking(MODE_RULE, reasons));
         }
 
-        List<ProviderSearchResult> aiOrdered = rerankWithAi(ruleOrdered, query, maxPrice, location);
+        List<ProviderSearchResult> aiOrdered = rerankWithAi(ruleOrdered, query, maxPrice, location, apiKeyOverride);
         if (aiOrdered == null) {
             return new RankedResults(ruleOrdered, new SemanticRanking(MODE_RULE, reasons));
         }
@@ -161,21 +171,29 @@ public class ProviderRankingService {
                 .contains(requestedLocation.trim().toLowerCase(Locale.ROOT));
     }
 
+    private AiGenerationResult generate(AiGenerationRequest request, String apiKeyOverride) {
+        if (apiKeyOverride == null || apiKeyOverride.isBlank()) {
+            return aiGateway.generate(request);
+        }
+        return aiGateway.generate(request, apiKeyOverride);
+    }
+
     private List<ProviderSearchResult> rerankWithAi(
             List<ProviderSearchResult> results,
             String query,
             BigDecimal maxPrice,
-            String location
+            String location,
+            String apiKeyOverride
     ) {
         try {
             String payload = objectMapper.writeValueAsString(rankingPayload(results, query, maxPrice, location));
             AiGenerationResult generated = CompletableFuture
-                    .supplyAsync(() -> aiGateway.generate(new AiGenerationRequest(
+                    .supplyAsync(() -> generate(new AiGenerationRequest(
                             AiFeature.SMART_RANKING,
                             payload,
                             CONTEXT,
                             AiTone.CONCISE,
-                            AiLength.SHORT)))
+                            AiLength.SHORT), apiKeyOverride))
                     .get(AI_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             List<String> order = parseOrder(generated.content());
             if (order.isEmpty()) {

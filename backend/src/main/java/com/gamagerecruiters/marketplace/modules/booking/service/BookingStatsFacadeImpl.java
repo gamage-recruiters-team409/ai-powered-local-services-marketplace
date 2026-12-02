@@ -46,6 +46,7 @@ import com.gamagerecruiters.marketplace.modules.booking.dto.stats.LateStart;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.MonthlyCompletion;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.MonthlyCount;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.ProviderCompletion;
+import com.gamagerecruiters.marketplace.modules.booking.dto.stats.PublicProviderMetrics;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.RepeatCancellation;
 
 @Service
@@ -383,6 +384,48 @@ public class BookingStatsFacadeImpl implements BookingStatsFacade {
                 .sorted(order)
                 .limit(limit)
                 .toList();
+    }
+
+    @Override
+    public PublicProviderMetrics getPublicProviderMetrics(String providerId) {
+        if (providerId == null || providerId.isBlank()) {
+            return PublicProviderMetrics.EMPTY;
+        }
+        String id = providerId.trim();
+        long completed = mongoTemplate.count(new Query(Criteria.where("providerId").is(id)
+                .and("status").is(BookingStatus.COMPLETED)), Booking.class);
+        long cancelled = mongoTemplate.count(new Query(Criteria.where("providerId").is(id)
+                .and("status").in(BookingStatus.CANCELLED_BY_PROVIDER, BookingStatus.REFUNDED,
+                        BookingStatus.PARTIALLY_REFUNDED)), Booking.class);
+        long denominator = completed + cancelled;
+        Double completionRate = denominator == 0 ? null : (double) completed / denominator;
+
+        Query responseQuery = new Query(Criteria.where("providerId").is(id)
+                .and("acceptedAt").ne(null)
+                .and("createdAt").ne(null))
+                .with(Sort.by(Sort.Order.desc("createdAt")))
+                .limit(50);
+        List<Booking> recent = mongoTemplate.find(responseQuery, Booking.class);
+        long totalSeconds = 0;
+        int measured = 0;
+        for (Booking booking : recent) {
+            if (booking.getCreatedAt() == null || booking.getAcceptedAt() == null) {
+                continue;
+            }
+            long seconds = Duration.between(booking.getCreatedAt(), booking.getAcceptedAt()).getSeconds();
+            if (seconds >= 0) {
+                totalSeconds += seconds;
+                measured++;
+            }
+        }
+        String responseTimeText = null;
+        if (measured > 0) {
+            long averageMinutes = Math.max(1, Math.round((double) totalSeconds / measured / 60.0));
+            responseTimeText = averageMinutes < 60
+                    ? "Replies within " + averageMinutes + " min"
+                    : "Replies within " + Math.max(1, Math.round(averageMinutes / 60.0)) + " hr";
+        }
+        return new PublicProviderMetrics(completed, completionRate, responseTimeText);
     }
 
     @Override

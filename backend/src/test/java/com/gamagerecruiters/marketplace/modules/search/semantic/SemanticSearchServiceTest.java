@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -54,7 +55,8 @@ class SemanticSearchServiceTest {
                 new IntentPromptBuilder(),
                 new IntentExtractionParser(new ObjectMapper()),
                 categoryProvider,
-                new ProviderRankingService(aiGateway, new ObjectMapper(), false));
+                new ProviderRankingService(aiGateway, new ObjectMapper(), false),
+                1);
     }
 
     @Test
@@ -104,6 +106,35 @@ class SemanticSearchServiceTest {
     }
 
     @Test
+    void broadensKeywordWhenMatchedCategoryHasNoDirectKeywordMatches() {
+        when(aiGateway.generate(any())).thenReturn(generated("""
+                {
+                  "normalizedQuery": "electrician",
+                  "filters": {"category": "Electrical", "location": "Colombo"},
+                  "assumptions": [],
+                  "unsupported": []
+                }
+                """));
+        when(searchService.search(any())).thenReturn(
+                new SearchResponse(List.of(), 0, 12, 0L, List.of()),
+                new SearchResponse(List.of(result("listing-1", 4.7)), 0, 12, 1L, List.of()));
+
+        SemanticSearchResponse response = service.search(new SemanticSearchRequest(
+                "electrician in Colombo", "Colombo", 0, 12));
+
+        assertThat(response.interpretation().status()).isEqualTo(SemanticSearchService.STATUS_APPLIED);
+        assertThat(response.totalCount()).isEqualTo(1L);
+        assertThat(response.results()).extracting(ProviderSearchResult::listingId).containsExactly("listing-1");
+        assertThat(response.interpretation().assumptions())
+                .contains("Keyword text was too narrow; the matched category was used instead.");
+
+        ArgumentCaptor<SearchRequest> captor = ArgumentCaptor.forClass(SearchRequest.class);
+        verify(searchService, times(2)).search(captor.capture());
+        assertThat(captor.getAllValues().get(0).q()).isEqualTo("electrician");
+        assertThat(captor.getAllValues().get(1).q()).isNull();
+    }
+
+    @Test
     void fallsBackWhenAiIsNotConfigured() {
         when(aiGateway.generate(any())).thenThrow(
                 new AiGatewayException(AiGatewayErrorCode.NOT_CONFIGURED, "not configured"));
@@ -136,9 +167,9 @@ class SemanticSearchServiceTest {
     }
 
     @Test
-    void fallsBackWhenAiExceedsFourSeconds() {
+    void fallsBackWhenAiExceedsConfiguredTimeout() {
         when(aiGateway.generate(any())).thenAnswer(invocation -> {
-            Thread.sleep(4500L);
+            Thread.sleep(1500L);
             return generated("{\"normalizedQuery\":\"late\"}");
         });
         when(searchService.search(any())).thenReturn(new SearchResponse(

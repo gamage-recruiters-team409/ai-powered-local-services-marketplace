@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('axios', () => ({
+vi.mock('../../../shared/services/apiClient', () => ({
   default: { post: vi.fn() },
 }));
 
-import axios from 'axios';
+import apiClient from '../../../shared/services/apiClient';
 import {
   DEFAULT_SEMANTIC_SIZE,
   fetchSemanticSearchResults,
@@ -22,9 +22,9 @@ describe('fetchSemanticSearchResults', () => {
     vi.stubEnv('VITE_SEARCH_FIXTURE_MODE', 'false');
   });
 
-  it('maps the public semantic response without credentials or persistence', async () => {
+  it('maps the semantic response without persisting the query', async () => {
     const storageBefore = JSON.stringify(localStorage);
-    axios.post.mockResolvedValue({
+    apiClient.post.mockResolvedValue({
       data: {
         results: [
           {
@@ -65,8 +65,8 @@ describe('fetchSemanticSearchResults', () => {
       size: DEFAULT_SEMANTIC_SIZE,
     });
 
-    expect(axios.post).toHaveBeenCalledWith(
-      'http://localhost:8080/api/v1/search/semantic',
+    expect(apiClient.post).toHaveBeenCalledWith(
+      '/search/semantic',
       { query: 'plumber', location: 'Colombo', page: 0, size: 20 },
       expect.objectContaining({ timeout: expect.any(Number) }),
     );
@@ -80,12 +80,12 @@ describe('fetchSemanticSearchResults', () => {
   });
 
   it('throws on an unexpected response instead of silently using fixtures', async () => {
-    axios.post.mockResolvedValue({ data: { message: 'unexpected' } });
+    apiClient.post.mockResolvedValue({ data: { message: 'unexpected' } });
 
     await expect(fetchSemanticSearchResults({ query: 'plumber' })).rejects.toThrow(
       'AI search service returned an unexpected response.',
     );
-    expect(axios.post).toHaveBeenCalledTimes(1);
+    expect(apiClient.post).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -100,7 +100,7 @@ describe('fixture mode semantic search', () => {
       size: 20,
     });
 
-    expect(axios.post).not.toHaveBeenCalled();
+    expect(apiClient.post).not.toHaveBeenCalled();
     expect(result.isFixture).toBe(true);
     expect(result.isLive).toBe(false);
     expect(result.results.length).toBeGreaterThan(0);

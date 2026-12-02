@@ -88,11 +88,14 @@ class GeminiProviderClient implements AiProviderClient {
         String featureId = request.featureId();
         String model = request.model();
         String url = normalizedBaseUrl() + "/v1beta/models/" + model + ":generateContent";
+        String effectiveApiKey = request.apiKey() == null || request.apiKey().isBlank()
+                ? apiKey
+                : request.apiKey();
         try {
             String response = clientFor(request.timeoutMs())
                     .post()
                     .uri(url)
-                    .header(API_KEY_HEADER, apiKey)
+                    .header(API_KEY_HEADER, effectiveApiKey)
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(buildPayload(request))
                     .retrieve()

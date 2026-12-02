@@ -12,8 +12,16 @@ vi.mock('../services/semanticSearchAdapter', async (importOriginal) => {
   };
 });
 
+vi.mock('../../../shared/services/aiKeyApi', () => ({
+  getAiKeyStatus: vi.fn(),
+  saveAiKey: vi.fn(),
+  removeAiKey: vi.fn(),
+}));
+
 import AiSearchPage from './AiSearchPage.jsx';
 import { fetchSemanticSearchResults } from '../services/semanticSearchAdapter.js';
+import { getAiKeyStatus } from '../../../shared/services/aiKeyApi';
+import { AuthContext } from '../../auth/context/authContextValue';
 
 const RESPONSE = {
   isLive: true,
@@ -48,6 +56,23 @@ const RESPONSE = {
   },
 };
 
+const signedInAuth = {
+  isAuthenticated: true,
+  user: { id: 'user-1', role: 'CUSTOMER', name: 'Test Customer' },
+  mustChangePassword: false,
+  logout: vi.fn(),
+};
+
+function renderPage(auth = signedInAuth) {
+  return render(
+    <MemoryRouter>
+      <AuthContext.Provider value={auth}>
+        <AiSearchPage />
+      </AuthContext.Provider>
+    </MemoryRouter>,
+  );
+}
+
 describe('AiSearchPage', () => {
   afterEach(() => {
     cleanup();
@@ -56,16 +81,17 @@ describe('AiSearchPage', () => {
 
   beforeEach(() => {
     fetchSemanticSearchResults.mockResolvedValue(RESPONSE);
+    getAiKeyStatus.mockResolvedValue({
+      configured: true,
+      hint: '****abcd',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    });
   });
 
   it('shows interpretation and ranking explanations without persisting the query', async () => {
-    render(
-      <MemoryRouter>
-        <AiSearchPage />
-      </MemoryRouter>,
-    );
+    renderPage();
 
-    fireEvent.change(screen.getByLabelText('WHAT DO YOU NEED?'), {
+    fireEvent.change(await screen.findByLabelText('WHAT DO YOU NEED?'), {
       target: { value: 'plumber' },
     });
     fireEvent.change(screen.getByLabelText('WHERE?'), {
@@ -90,14 +116,31 @@ describe('AiSearchPage', () => {
     expect(JSON.stringify(localStorage)).toBe(storageBefore);
   });
 
-  it('does not call the semantic endpoint for an empty query', () => {
-    render(
-      <MemoryRouter>
-        <AiSearchPage />
-      </MemoryRouter>,
-    );
+  it('does not call the semantic endpoint for an empty query', async () => {
+    renderPage();
 
-    expect(screen.getByRole('button', { name: 'Find matches' })).toHaveProperty('disabled', true);
+    const submit = await screen.findByRole('button', { name: 'Find matches' });
+    expect(submit).toHaveProperty('disabled', true);
     expect(fetchSemanticSearchResults).not.toHaveBeenCalled();
+  });
+
+  it('asks signed-out visitors to sign in before using AI search', async () => {
+    renderPage({ ...signedInAuth, isAuthenticated: false, user: null });
+
+    expect(
+      await screen.findByRole('heading', { name: /sign in to connect your gemini api key/i }),
+    ).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Sign in' })).toBeTruthy();
+    expect(screen.queryByLabelText('WHAT DO YOU NEED?')).toBeNull();
+  });
+
+  it('prompts for a Gemini key when the signed-in user has not saved one', async () => {
+    getAiKeyStatus.mockResolvedValue({ configured: false, hint: null, updatedAt: null });
+
+    renderPage();
+
+    expect(await screen.findByPlaceholderText(/AIza/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Save key' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Find matches' })).toBeNull();
   });
 });

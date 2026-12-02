@@ -163,13 +163,30 @@ class IntentExtractionParser {
         try {
             return LocalDate.parse(value).toString();
         } catch (DateTimeParseException failure) {
-            throw invalid();
+            return null;
         }
     }
 
     private List<String> textList(JsonNode node) {
         if (node == null || node.isNull()) {
             return List.of();
+        }
+        if (node.isObject()) {
+            if (node.isEmpty()) {
+                return List.of();
+            }
+            List<String> values = new ArrayList<>();
+            Iterator<JsonNode> elements = node.elements();
+            while (elements.hasNext() && values.size() < 5) {
+                JsonNode element = elements.next();
+                if (element.isTextual()) {
+                    String value = element.asText().replaceAll("\\s+", " ").trim();
+                    if (!value.isEmpty()) {
+                        values.add(cap(value));
+                    }
+                }
+            }
+            return List.copyOf(values);
         }
         if (!node.isArray() || node.size() > 5) {
             throw invalid();

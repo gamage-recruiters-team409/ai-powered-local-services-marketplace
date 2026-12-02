@@ -112,7 +112,7 @@ class PublicProviderProfileServiceImplTest {
         assertThat(response.supported().distance()).isFalse();
         assertThat(response.supported().availability()).isFalse();
         assertThat(response.supported().reviewContent()).isTrue();
-        assertThat(response.supported().backgroundCheck()).isFalse();
+        assertThat(response.supported().backgroundCheck()).isTrue();
         assertThat(response.reviewContentStatus()).isEqualTo("AVAILABLE");
         assertThat(response.reviews()).hasSize(1);
         assertThat(response.reviews().get(0).id()).isEqualTo("review-1");

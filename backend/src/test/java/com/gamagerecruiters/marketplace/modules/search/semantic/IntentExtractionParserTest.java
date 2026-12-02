@@ -76,8 +76,22 @@ class IntentExtractionParserTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> parser.parse("{\"normalizedQuery\":\"q\",\"filters\":{\"minRating\":9}}"))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> parser.parse("{\"normalizedQuery\":\"q\",\"filters\":{\"date\":\"tomorrow\"}}"))
-                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void ignoresUnsupportedDateAndAcceptsObjectAssumptions() {
+        ExtractedIntent intent = parser.parse("""
+                {
+                  "normalizedQuery": "plumber this weekend",
+                  "filters": {"date": "this weekend"},
+                  "assumptions": {},
+                  "unsupported": ["availability date"]
+                }
+                """);
+
+        assertThat(intent.filters().date()).isNull();
+        assertThat(intent.assumptions()).isEmpty();
+        assertThat(intent.unsupported()).containsExactly("availability date");
     }
 
     @Test

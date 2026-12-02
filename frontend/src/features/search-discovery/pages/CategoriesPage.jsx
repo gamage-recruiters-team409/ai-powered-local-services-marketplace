@@ -1,9 +1,11 @@
-import { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
-import LocalServeFooter from '../components/LocalServeFooter.jsx';
-import LocalServeNavbar from '../components/LocalServeNavbar.jsx';
+import { useContext, useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { PublicLayout } from '../../../shared/layouts/public';
+import { resolveAccountNavigation } from '../../../shared/layouts/public/accountNavigation';
+import { AuthContext } from '../../auth/context/authContextValue';
 import { getCategoryCatalog } from '../services/categoryCatalogApi.js';
 import { isFixtureModeEnabled } from '../services/searchAdapter.js';
+import '../styles/search-discovery.css';
 import '../styles/categories.css';
 
 function getFallbackCategories() {
@@ -22,6 +24,15 @@ function getFallbackCategories() {
 }
 
 export function CategoriesPage() {
+  const auth = useContext(AuthContext);
+  const signedInUser = auth?.isAuthenticated && auth?.user ? auth.user : null;
+  const { items: accountMenuItems, showBecomeProvider } = useMemo(
+    () => resolveAccountNavigation(signedInUser, Boolean(auth?.mustChangePassword)),
+    [auth?.mustChangePassword, signedInUser],
+  );
+  const [selectedCity, setSelectedCity] = useState('Colombo');
+  const navigate = useNavigate();
+
   const [categories, setCategories] = useState([]);
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(true);
@@ -48,10 +59,26 @@ export function CategoriesPage() {
     };
   }, []);
 
+  const handleCityChange = (city) => {
+    setSelectedCity(city);
+    navigate(
+      city && city !== 'All Districts'
+        ? `/search?location=${encodeURIComponent(city)}`
+        : '/search',
+    );
+  };
+
   return (
-    <div className="localserve-page-wrapper categories-page">
-      <LocalServeNavbar />
-      <main className="categories-main">
+    <PublicLayout
+      selectedCity={selectedCity}
+      onCityChange={handleCityChange}
+      user={signedInUser}
+      accountMenuItems={accountMenuItems}
+      showBecomeProvider={showBecomeProvider}
+      onLogout={auth?.logout}
+    >
+      <div className="localserve-page-wrapper search-page-shell categories-page">
+        <div className="categories-main">
         <header className="categories-header">
           <span className="categories-eyebrow">Service categories</span>
           <h1>Browse services by category</h1>
@@ -91,9 +118,9 @@ export function CategoriesPage() {
             ))}
           </div>
         )}
-      </main>
-      <LocalServeFooter />
-    </div>
+        </div>
+      </div>
+    </PublicLayout>
   );
 }
 

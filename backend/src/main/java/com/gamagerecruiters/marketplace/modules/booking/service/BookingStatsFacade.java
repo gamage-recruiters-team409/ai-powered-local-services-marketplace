@@ -12,6 +12,7 @@ import com.gamagerecruiters.marketplace.modules.booking.dto.stats.FulfillmentRat
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.LateStart;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.MonthlyCompletion;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.ProviderCompletion;
+import com.gamagerecruiters.marketplace.modules.booking.dto.stats.PublicProviderMetrics;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.RepeatCancellation;
 
 /**
@@ -67,4 +68,7 @@ public interface BookingStatsFacade {
 
     /** This month and the 5 months before it (oldest first, every month present), by slot start month. */
     List<MonthlyCompletion> getSixMonthCompletionHistory();
+
+    /** Public, non-sensitive reliability numbers for a provider. Never exposes customer data. */
+    PublicProviderMetrics getPublicProviderMetrics(String providerId);
 }

@@ -18,6 +18,8 @@ class SemanticAiGatewayFeaturesTest {
         assertThat(AiFeature.SEMANTIC_SEARCH.featureId()).isEqualTo("AI-001");
         assertThat(AiFeature.SMART_RANKING.getFeatureId()).isEqualTo("AI-006");
         assertThat(AiFeature.SMART_RANKING.featureId()).isEqualTo("AI-006");
+        assertThat(AiFeature.COMPARISON_SUMMARY.getFeatureId()).isEqualTo("FR-CMP-005");
+        assertThat(AiFeature.COMPARISON_SUMMARY.featureId()).isEqualTo("FR-CMP-005");
     }
 
     @Test
@@ -30,7 +32,10 @@ class SemanticAiGatewayFeaturesTest {
         DefaultAiGateway gateway = new DefaultAiGateway(
                 providerClients, "gemini", "test-model", "test-key", 15000L, 4000, 8000);
 
-        for (AiFeature feature : List.of(AiFeature.SEMANTIC_SEARCH, AiFeature.SMART_RANKING)) {
+        for (AiFeature feature : List.of(
+                AiFeature.SEMANTIC_SEARCH,
+                AiFeature.SMART_RANKING,
+                AiFeature.COMPARISON_SUMMARY)) {
             AiGenerationResult result = gateway.generate(new AiGenerationRequest(
                     feature, "input", "context", AiTone.CONCISE, AiLength.SHORT));
             assertThat(result.feature()).isEqualTo(feature);
