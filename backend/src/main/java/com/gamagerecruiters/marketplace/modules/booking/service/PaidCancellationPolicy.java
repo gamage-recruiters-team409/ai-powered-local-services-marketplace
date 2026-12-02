@@ -2,8 +2,12 @@ package com.gamagerecruiters.marketplace.modules.booking.service;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HexFormat;
 import java.util.function.IntSupplier;
 
 import org.springframework.beans.factory.annotation.Autowired;
@@ -67,6 +71,24 @@ public class PaidCancellationPolicy {
         return new CancellationFinancialSnapshot(party, now, hours(notice), basis, currencyOf(booking),
                 refundPercent, percentOf(basis, refundPercent), appliedPenalty, percentOf(basis, appliedPenalty),
                 policy, CancellationSettlementStatus.PENDING, null);
+    }
+
+    /**
+     * Identifies the money terms of cancelling this booking: who cancels, currency, basis, refund and penalty
+     * (percent and amount). The same terms always give the same id; any difference gives another one. Used only to
+     * check that the confirmed preview still applies – the amounts are always the server's own.
+     */
+    public static String termsId(String bookingId, CancellationFinancialSnapshot terms) {
+        String canonical = String.join("|", bookingId, terms.cancelledBy().name(), terms.currency(),
+                terms.basisAmount().toPlainString(), Integer.toString(terms.refundPercent()),
+                terms.refundAmount().toPlainString(), Integer.toString(terms.penaltyPercent()),
+                terms.penaltyAmount().toPlainString());
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(canonical.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest, 0, 16);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
     }
 
     /** BR-006 for the customer: the notice is measured from the cancellation to the slot start. */

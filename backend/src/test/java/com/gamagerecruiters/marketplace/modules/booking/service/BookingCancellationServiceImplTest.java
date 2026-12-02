@@ -15,6 +15,8 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntSupplier;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -114,6 +116,18 @@ class BookingCancellationServiceImplTest {
         return new CancelBookingRequest(reason, null);
     }
 
+    /** What the frontend does for a paid booking: open the preview, then confirm its money terms. */
+    private CancelBookingResponse cancelAsConfirmed(BookingCancelReason reason) {
+        String termsId = service.preview("b-1").paid().termsId();
+        return service.cancel("b-1", new CancelBookingRequest(reason, null, termsId));
+    }
+
+    private BookingCancellationServiceImpl serviceAt(Instant now, IntSupplier penaltyPercent) {
+        return new BookingCancellationServiceImpl(bookingRepository, cancellationTracker,
+                new CancellationPolicy(30, 3, 5, 7, 1), notifier, new PaidCancellationPolicy(penaltyPercent),
+                Clock.fixed(now, ZoneOffset.UTC));
+    }
+
     private static void assertCode(Throwable e, String code) {
         assertThat(((ApiException) e).getErrorCode()).isEqualTo(code);
     }
@@ -197,7 +211,7 @@ class BookingCancellationServiceImplTest {
         storedPaid(BookingStatus.CONFIRMED, Duration.ofHours(30));
         givenSaveReturnsArgument();
 
-        CancelBookingResponse response = service.cancel("b-1", reason(BookingCancelReason.CHANGE_OF_PLANS));
+        CancelBookingResponse response = cancelAsConfirmed(BookingCancelReason.CHANGE_OF_PLANS);
 
         assertThat(response.status()).isEqualTo(BookingStatus.CANCELLED_BY_CUSTOMER);
         CancellationFinancialSnapshot snapshot = booking.getCancellationSettlement();
@@ -208,6 +222,9 @@ class BookingCancellationServiceImplTest {
         assertThat(snapshot.refundAmount()).isEqualByComparingTo("6500.00");
         assertThat(snapshot.penaltyAmount()).isEqualByComparingTo("0.00");
         assertThat(snapshot.settlementStatus()).isEqualTo(CancellationSettlementStatus.PENDING);
+        // Due for the WP07 hand-over at once, no failed attempts yet.
+        assertThat(booking.getSettlementNextAttemptAt()).isEqualTo(NOW);
+        assertThat(booking.getSettlementAttempts()).isZero();
         assertThat(snapshot.hoursBeforeStart()).isEqualByComparingTo("30.00");
         assertThat(response.paid().refundAmount()).isEqualByComparingTo("6500.00");
         assertThat(booking.getTimeline().get(0).getFromStatus()).isEqualTo(BookingStatus.CONFIRMED);
@@ -220,12 +237,12 @@ class BookingCancellationServiceImplTest {
         loginAs(CUSTOMER, Role.CUSTOMER);
         storedPaid(BookingStatus.CONFIRMED, Duration.ofHours(10));
         givenSaveReturnsArgument();
-        service.cancel("b-1", reason(BookingCancelReason.CHANGE_OF_PLANS));
+        cancelAsConfirmed(BookingCancelReason.CHANGE_OF_PLANS);
         assertThat(booking.getCancellationSettlement().refundPercent()).isEqualTo(50);
         assertThat(booking.getCancellationSettlement().refundAmount()).isEqualByComparingTo("3250.00");
 
         storedPaid(BookingStatus.IN_PROGRESS, Duration.ofMinutes(-30));
-        CancelBookingResponse response = service.cancel("b-1", reason(BookingCancelReason.CHANGE_OF_PLANS));
+        CancelBookingResponse response = cancelAsConfirmed(BookingCancelReason.CHANGE_OF_PLANS);
         assertThat(booking.getCancellationSettlement().refundPercent()).isZero();
         assertThat(booking.getCancellationSettlement().refundAmount()).isEqualByComparingTo("0.00");
         assertThat(booking.getCancellationSettlement().hoursBeforeStart()).isEqualByComparingTo("-0.50");
@@ -239,7 +256,7 @@ class BookingCancellationServiceImplTest {
         storedPaid(BookingStatus.CONFIRMED, Duration.ofHours(2));
         givenSaveReturnsArgument();
 
-        CancelBookingResponse response = service.cancel("b-1", reason(BookingCancelReason.EMERGENCY));
+        CancelBookingResponse response = cancelAsConfirmed(BookingCancelReason.EMERGENCY);
 
         assertThat(response.status()).isEqualTo(BookingStatus.CANCELLED_BY_PROVIDER);
         assertThat(response.countsTowardsLimit()).isTrue();
@@ -259,7 +276,7 @@ class BookingCancellationServiceImplTest {
         storedPaid(BookingStatus.CONFIRMED, Duration.ofHours(30));
         when(bookingRepository.save(any(Booking.class))).thenThrow(new OptimisticLockingFailureException("version"));
 
-        assertThatThrownBy(() -> service.cancel("b-1", reason(BookingCancelReason.CHANGE_OF_PLANS)))
+        assertThatThrownBy(() -> cancelAsConfirmed(BookingCancelReason.CHANGE_OF_PLANS))
                 .satisfies(e -> assertCode(e, "BOOKING_UPDATE_CONFLICT"));
         verifyNoInteractions(notifier);
     }
@@ -274,6 +291,90 @@ class BookingCancellationServiceImplTest {
                 .satisfies(e -> assertCode(e, "PRICE_SNAPSHOT_MISSING"));
         assertThat(booking.getStatus()).isEqualTo(BookingStatus.CONFIRMED);
         verify(bookingRepository, never()).save(any(Booking.class));
+    }
+
+    // ---------- confirmed money terms (preview → confirm) ----------
+
+    @Test
+    @DisplayName("Paid cancellation without the confirmed terms → 409 CANCELLATION_TERMS_CHANGED, nothing saved")
+    void paidWithoutConfirmedTerms() {
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        storedPaid(BookingStatus.CONFIRMED, Duration.ofHours(30));
+
+        assertThatThrownBy(() -> service.cancel("b-1", reason(BookingCancelReason.CHANGE_OF_PLANS)))
+                .satisfies(e -> assertCode(e, "CANCELLATION_TERMS_CHANGED"));
+        assertThatThrownBy(() -> service.cancel("b-1",
+                new CancelBookingRequest(BookingCancelReason.CHANGE_OF_PLANS, null, "not-the-terms")))
+                .satisfies(e -> assertCode(e, "CANCELLATION_TERMS_CHANGED"));
+        assertUnchanged();
+    }
+
+    @Test
+    @DisplayName("Preview shows 100% just before the 24 h boundary; confirmed after it (now 50%) → 409, nothing saved")
+    void crossing24HourBoundary() {
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        storedPaid(BookingStatus.CONFIRMED, Duration.ofHours(24).plusSeconds(30));
+        CancellationPreviewResponse preview = service.preview("b-1");
+        assertThat(preview.paid().refundPercent()).isEqualTo(100);
+
+        BookingCancellationServiceImpl oneMinuteLater = serviceAt(NOW.plusSeconds(60), () -> 30);
+        assertThatThrownBy(() -> oneMinuteLater.cancel("b-1",
+                new CancelBookingRequest(BookingCancelReason.CHANGE_OF_PLANS, null, preview.paid().termsId())))
+                .satisfies(e -> assertCode(e, "CANCELLATION_TERMS_CHANGED"));
+        assertUnchanged();
+
+        // The refreshed preview (50%) can be confirmed.
+        givenSaveReturnsArgument();
+        String refreshed = oneMinuteLater.preview("b-1").paid().termsId();
+        CancelBookingResponse response = oneMinuteLater.cancel("b-1",
+                new CancelBookingRequest(BookingCancelReason.CHANGE_OF_PLANS, null, refreshed));
+        assertThat(response.paid().refundPercent()).isEqualTo(50);
+        assertThat(booking.getCancellationSettlement().refundAmount()).isEqualByComparingTo("3250.00");
+    }
+
+    @Test
+    @DisplayName("Preview shows 50% just before the 6 h boundary; confirmed after it (now 0%) → 409, nothing saved")
+    void crossing6HourBoundary() {
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        storedPaid(BookingStatus.CONFIRMED, Duration.ofHours(6).plusSeconds(30));
+        CancellationPreviewResponse preview = service.preview("b-1");
+        assertThat(preview.paid().refundPercent()).isEqualTo(50);
+
+        assertThatThrownBy(() -> serviceAt(NOW.plusSeconds(60), () -> 30).cancel("b-1",
+                new CancelBookingRequest(BookingCancelReason.CHANGE_OF_PLANS, null, preview.paid().termsId())))
+                .satisfies(e -> assertCode(e, "CANCELLATION_TERMS_CHANGED"));
+        assertUnchanged();
+    }
+
+    @Test
+    @DisplayName("Provider penalty setting changes between preview and confirm → 409; the same terms later still pass")
+    void penaltySettingChanged() {
+        loginAs(PROVIDER, Role.PROVIDER);
+        storedPaid(BookingStatus.CONFIRMED, Duration.ofHours(30));
+        AtomicInteger penalty = new AtomicInteger(30);
+        BookingCancellationServiceImpl configurable = serviceAt(NOW, penalty::get);
+        String termsId = configurable.preview("b-1").paid().termsId();
+
+        penalty.set(40);
+        assertThatThrownBy(() -> configurable.cancel("b-1",
+                new CancelBookingRequest(BookingCancelReason.EMERGENCY, null, termsId)))
+                .satisfies(e -> assertCode(e, "CANCELLATION_TERMS_CHANGED"));
+        assertUnchanged();
+
+        // Same amounts a minute later (no time boundary for a provider) → the original confirmation is accepted.
+        penalty.set(30);
+        givenSaveReturnsArgument();
+        CancelBookingResponse response = serviceAt(NOW.plusSeconds(60), penalty::get).cancel("b-1",
+                new CancelBookingRequest(BookingCancelReason.EMERGENCY, null, termsId));
+        assertThat(response.paid().penaltyAmount()).isEqualByComparingTo("1950.00");
+    }
+
+    private void assertUnchanged() {
+        assertThat(booking.getStatus()).isEqualTo(BookingStatus.CONFIRMED);
+        assertThat(booking.getCancellationSettlement()).isNull();
+        assertThat(booking.getSettlementNextAttemptAt()).isNull();
+        verify(bookingRepository, never()).save(any(Booking.class));
+        verifyNoInteractions(notifier);
     }
 
     @Test
@@ -428,6 +529,7 @@ class BookingCancellationServiceImplTest {
         assertThat(preview.paid().refundPercent()).isEqualTo(100);
         assertThat(preview.paid().penaltyPercent()).isEqualTo(30);
         assertThat(preview.paid().penaltyAmount()).isEqualByComparingTo("1950.00");
+        assertThat(preview.paid().termsId()).hasSize(32);
         assertThat(preview.paid().afterStart()).isFalse();
         assertThat(preview.reasons()).extracting(CancellationPreviewResponse.ReasonOption::code)
                 .containsExactly("EMERGENCY", "ILLNESS", "EQUIPMENT_OR_VEHICLE_PROBLEM", "OTHER");

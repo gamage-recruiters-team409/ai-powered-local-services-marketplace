@@ -48,8 +48,9 @@ class BookingIndexInitializerTest {
             .append("name", "customerId_1_status_1");
 
     private static final Document SETTLEMENT_STATUS = new Document("v", 2)
-            .append("key", new Document("cancellationSettlement.settlementStatus", 1))
-            .append("name", "cancellationSettlement.settlementStatus_1");
+            .append("key", new Document("cancellationSettlement.settlementStatus", 1)
+                    .append("settlementNextAttemptAt", 1).append("_id", 1))
+            .append("name", "cancellationSettlement.settlementStatus_1_settlementNextAttemptAt_1__id_1");
 
     private static final Document STATUS_SLOT_END = new Document("v", 2)
             .append("key", new Document("status", 1).append("slotEnd", 1).append("_id", 1))

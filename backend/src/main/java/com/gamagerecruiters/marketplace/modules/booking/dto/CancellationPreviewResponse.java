@@ -56,10 +56,13 @@ public record CancellationPreviewResponse(
      * @param penaltyPercent  provider penalty in percent (customer cancellations: 0)
      * @param penaltyAmount   provider penalty, deducted by WP07 from the provider's earnings
      * @param afterStart      the service time has already started
+     * @param termsId         identifies exactly these money terms for this booking; sent back as
+     *                        {@code paidTermsId} when confirming, so a change (e.g. the 24 h / 6 h boundary passed or
+     *                        the penalty setting changed) is refused and shown again instead of applied silently
      */
     public record PaidCancellation(BigDecimal basisAmount, String currency, int refundPercent,
                                    BigDecimal refundAmount, int penaltyPercent, BigDecimal penaltyAmount,
-                                   boolean afterStart) {
+                                   boolean afterStart, String termsId) {
     }
 
     /** One dropdown entry; {@code noteRequired} is true only for OTHER. */

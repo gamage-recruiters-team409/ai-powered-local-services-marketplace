@@ -64,6 +64,13 @@ public class Booking {
     /** Paid cancellation money facts for WP07 (null until a paid booking is cancelled). */
     private CancellationFinancialSnapshot cancellationSettlement;
 
+    /**
+     * WP07 hand-over retry state (kept outside the snapshot, which is the WP07 contract): failed hand-over attempts
+     * so far, and when the settlement job may try again. Set when a paid cancellation is saved; null otherwise.
+     */
+    private Integer settlementAttempts;
+    private Instant settlementNextAttemptAt;
+
     private Instant createdAt;
     private Instant updatedAt;
 
@@ -228,6 +235,22 @@ public class Booking {
 
     public void setCancellationSettlement(CancellationFinancialSnapshot cancellationSettlement) {
         this.cancellationSettlement = cancellationSettlement;
+    }
+
+    public Integer getSettlementAttempts() {
+        return settlementAttempts;
+    }
+
+    public void setSettlementAttempts(Integer settlementAttempts) {
+        this.settlementAttempts = settlementAttempts;
+    }
+
+    public Instant getSettlementNextAttemptAt() {
+        return settlementNextAttemptAt;
+    }
+
+    public void setSettlementNextAttemptAt(Instant settlementNextAttemptAt) {
+        this.settlementNextAttemptAt = settlementNextAttemptAt;
     }
 
     public BookingPriceSnapshot getPriceSnapshot() {

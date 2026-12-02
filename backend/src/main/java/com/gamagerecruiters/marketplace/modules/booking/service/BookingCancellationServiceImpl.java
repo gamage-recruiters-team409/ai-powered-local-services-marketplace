@@ -121,9 +121,15 @@ public class BookingCancellationServiceImpl implements BookingCancellationServic
         // Paid booking: the money result is saved in the same document write as the status change (outbox for
         // the WP07 hand-over), so a cancellation can never exist without its settlement record or the other way.
         CancellationFinancialSnapshot settlement = isPaid(booking) ? paidPolicy.calculate(booking, party, now) : null;
+        if (settlement != null) {
+            requireConfirmedTerms(booking, settlement, request);
+        }
         booking.changeStatus(target, userId, action + label, now);
         if (settlement != null) {
             booking.setCancellationSettlement(settlement);
+            // Due for the first WP07 hand-over at once (CancellationSettlementJob).
+            booking.setSettlementAttempts(0);
+            booking.setSettlementNextAttemptAt(now);
         }
         Booking saved = save(booking);
         log.info("event=BOOKING_CANCELLED ref={} by={} from={} reason={} refund={} penalty={}", saved.getRef(), party,
@@ -147,6 +153,23 @@ public class BookingCancellationServiceImpl implements BookingCancellationServic
                 policy.windowDays(), settlement == null ? null : toView(settlement, saved, now));
     }
 
+    /**
+     * The money terms the user confirmed must still be the ones that apply now (e.g. the 24 h / 6 h refund boundary
+     * may have passed, or the penalty setting changed, since the preview). Otherwise nothing is saved and the user
+     * sees the new preview and confirms again. The client's id is only compared, never used for amounts.
+     */
+    private static void requireConfirmedTerms(Booking booking, CancellationFinancialSnapshot terms,
+                                              CancelBookingRequest request) {
+        String current = PaidCancellationPolicy.termsId(booking.getId(), terms);
+        if (!current.equals(request.paidTermsId())) {
+            log.info("event=CANCELLATION_TERMS_CHANGED ref={} refundPercent={} penaltyPercent={} confirmed={}",
+                    booking.getRef(), terms.refundPercent(), terms.penaltyPercent(), request.paidTermsId() != null);
+            throw new ResourceConflictException("CANCELLATION_TERMS_CHANGED",
+                    "The refund or penalty for this cancellation has changed. Please check the new amounts and "
+                            + "confirm again.");
+        }
+    }
+
     private static boolean isPaid(Booking booking) {
         return booking.getStatus() == BookingStatus.CONFIRMED || booking.getStatus() == BookingStatus.IN_PROGRESS;
     }
@@ -155,7 +178,8 @@ public class BookingCancellationServiceImpl implements BookingCancellationServic
                                                                          Booking booking, Instant now) {
         return new CancellationPreviewResponse.PaidCancellation(snapshot.basisAmount(), snapshot.currency(),
                 snapshot.refundPercent(), snapshot.refundAmount(), snapshot.penaltyPercent(),
-                snapshot.penaltyAmount(), booking.getSlotStart() != null && !now.isBefore(booking.getSlotStart()));
+                snapshot.penaltyAmount(), booking.getSlotStart() != null && !now.isBefore(booking.getSlotStart()),
+                PaidCancellationPolicy.termsId(booking.getId(), snapshot));
     }
 
     /**

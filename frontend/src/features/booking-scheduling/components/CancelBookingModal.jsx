@@ -102,12 +102,16 @@ function submitErrorText(error) {
  */
 export function CancelBookingModal({ booking, isOpen, onClose, onCancelled }) {
   const [preview, setPreview] = useState({ key: null, data: null, error: null })
+  // Bumped to load the preview again when the money terms changed before confirming (PR #90 F2).
+  const [previewAttempt, setPreviewAttempt] = useState(0)
+  const [termsChanged, setTermsChanged] = useState(false)
   const [reason, setReason] = useState('')
   const [note, setNote] = useState('')
   const [touched, setTouched] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState(null)
   const bookingId = booking?.id
+  const previewKey = bookingId ? `${bookingId}#${previewAttempt}` : null
 
   useEffect(() => {
     if (!isOpen || !bookingId) {
@@ -115,16 +119,16 @@ export function CancelBookingModal({ booking, isOpen, onClose, onCancelled }) {
     }
     const controller = new AbortController()
     getCancellationPreview(bookingId, controller.signal)
-      .then((data) => setPreview({ key: bookingId, data, error: null }))
+      .then((data) => setPreview({ key: previewKey, data, error: null }))
       .catch((error) => {
         if (!isRequestCancelled(error)) {
-          setPreview({ key: bookingId, data: null, error: parseBookingError(error) })
+          setPreview({ key: previewKey, data: null, error: parseBookingError(error) })
         }
       })
     return () => controller.abort()
-  }, [isOpen, bookingId])
+  }, [isOpen, bookingId, previewKey])
 
-  const loaded = preview.key === bookingId
+  const loaded = preview.key === previewKey
   const data = loaded ? preview.data : null
   const reasons = data?.reasons ?? []
   const selected = reasons.find((r) => r.code === reason)
@@ -143,6 +147,7 @@ export function CancelBookingModal({ booking, isOpen, onClose, onCancelled }) {
     setNote('')
     setTouched(false)
     setSubmitError(null)
+    setTermsChanged(false)
     setPreview({ key: null, data: null, error: null })
     onClose()
   }
@@ -155,16 +160,30 @@ export function CancelBookingModal({ booking, isOpen, onClose, onCancelled }) {
     setSubmitting(true)
     setSubmitError(null)
     try {
-      const result = await cancelBooking(bookingId, { reason, note: selected?.noteRequired ? note : null })
+      const result = await cancelBooking(bookingId, {
+        reason,
+        note: selected?.noteRequired ? note : null,
+        // Paid booking: confirm exactly the refund / penalty shown above.
+        paidTermsId: data?.paid?.termsId ?? null,
+      })
       setSubmitting(false)
       setReason('')
       setNote('')
       setTouched(false)
+      setTermsChanged(false)
       setPreview({ key: null, data: null, error: null })
       onCancelled(result, { withdraw })
     } catch (error) {
       setSubmitting(false)
-      setSubmitError(submitErrorText(parseBookingError(error)))
+      const parsed = parseBookingError(error)
+      if (parsed.code === 'CANCELLATION_TERMS_CHANGED') {
+        // Nothing was cancelled: show the new amounts and let the user confirm again (reason is kept).
+        setSubmitError(null)
+        setTermsChanged(true)
+        setPreviewAttempt((n) => n + 1)
+        return
+      }
+      setSubmitError(submitErrorText(parsed))
     }
   }
 
@@ -226,6 +245,12 @@ export function CancelBookingModal({ booking, isOpen, onClose, onCancelled }) {
 
         {canSubmit && (
           <>
+            {termsChanged && (
+              <Alert variant="warning" title="The amounts have changed">
+                Nothing was cancelled. The refund or penalty changed while this window was open – please check the
+                new amounts below and confirm again.
+              </Alert>
+            )}
             {withdraw && provider && (
               <p className={styles.muted}>
                 The customer hasn&apos;t paid yet, so there is <strong>no penalty</strong>. The time becomes free again.

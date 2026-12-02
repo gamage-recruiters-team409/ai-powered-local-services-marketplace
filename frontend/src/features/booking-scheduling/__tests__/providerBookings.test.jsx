@@ -503,7 +503,7 @@ describe('Booking request details (provider)', () => {
       ],
     }
     bookingApi.getBooking.mockResolvedValue(confirmed)
-    const paid = { basisAmount: 6500, currency: 'LKR', refundPercent: 100, refundAmount: 6500, penaltyPercent: 30, penaltyAmount: 1950, afterStart: false }
+    const paid = { basisAmount: 6500, currency: 'LKR', refundPercent: 100, refundAmount: 6500, penaltyPercent: 30, penaltyAmount: 1950, afterStart: false, termsId: 'terms-p30' }
     bookingApi.getCancellationPreview.mockResolvedValue({
       bookingId: 'b7',
       party: 'PROVIDER',
@@ -531,7 +531,7 @@ describe('Booking request details (provider)', () => {
     fireEvent.change(dialog.getByLabelText(/^Reason/), { target: { value: 'EMERGENCY' } })
     fireEvent.click(dialog.getByRole('button', { name: 'Cancel booking' }))
 
-    await waitFor(() => expect(bookingApi.cancelBooking).toHaveBeenCalledWith('b7', { reason: 'EMERGENCY', note: null }))
+    await waitFor(() => expect(bookingApi.cancelBooking).toHaveBeenCalledWith('b7', { reason: 'EMERGENCY', note: null, paidTermsId: 'terms-p30' }))
     expect(
       await screen.findByText('Booking cancelled. The customer gets a full refund; LKR 1,950 will be deducted from your earnings.'),
     ).toBeTruthy()

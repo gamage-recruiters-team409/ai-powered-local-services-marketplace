@@ -6,7 +6,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -28,7 +31,9 @@ import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.context.ActiveProfiles;
@@ -37,14 +42,17 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.testcontainers.containers.MongoDBContainer;
 
+import com.gamagerecruiters.marketplace.common.exception.ApiException;
 import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
 import com.gamagerecruiters.marketplace.modules.auth.security.UserPrincipal;
 import com.gamagerecruiters.marketplace.modules.booking.domain.Booking;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingCancelReason;
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingParty;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingPriceSnapshot;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatusChange;
 import com.gamagerecruiters.marketplace.modules.booking.domain.CancellationFinancialSnapshot;
+import com.gamagerecruiters.marketplace.modules.booking.domain.CancellationPolicySnapshot;
 import com.gamagerecruiters.marketplace.modules.booking.domain.CancellationSettlementStatus;
 import com.gamagerecruiters.marketplace.modules.booking.dto.CancelBookingRequest;
 import com.gamagerecruiters.marketplace.modules.booking.port.CancellationSettlementPort;
@@ -113,6 +121,7 @@ class CancellationSettlementMongoIntegrationTest {
     /** WP07 fake: records every call (key and amounts); can fail, or wait at a latch. */
     static final class FakeWp07 implements CancellationSettlementPort {
         final List<String> calls = new CopyOnWriteArrayList<>();
+        final Set<String> rejected = ConcurrentHashMap.newKeySet();
         volatile int failuresLeft;
         volatile CountDownLatch gate;
 
@@ -124,6 +133,9 @@ class CancellationSettlementMongoIntegrationTest {
             assertThat(RequestContextHolder.getRequestAttributes()).isNull();
             calls.add(bookingId + "|" + refundAmount.toPlainString() + "|" + penaltyAmount.toPlainString() + "|"
                     + idempotencyKey);
+            if (rejected.contains(bookingId)) {
+                throw new IllegalStateException("WP07 refused this settlement");
+            }
             if (failuresLeft > 0) {
                 failuresLeft--;
                 throw new IllegalStateException("WP07 temporarily unavailable");
@@ -194,6 +206,18 @@ class CancellationSettlementMongoIntegrationTest {
         return bookingRepository.save(booking);
     }
 
+    /** As the frontend does: open the cancellation preview, then confirm its money terms. */
+    private void cancelAsConfirmed(String bookingId, BookingCancelReason reason) {
+        String termsId = cancellationService.preview(bookingId).paid().termsId();
+        cancellationService.cancel(bookingId, new CancelBookingRequest(reason, null, termsId));
+    }
+
+    /** "Time passes": every deferred retry becomes due now. */
+    private void makeRetriesDue() {
+        mongoTemplate.updateMulti(new Query(), new Update().set("settlementNextAttemptAt", Instant.now().minusSeconds(1)),
+                Booking.class);
+    }
+
     private CancellationFinancialSnapshot storedSnapshot(String bookingId) {
         return mongoTemplate.findById(bookingId, Booking.class).getCancellationSettlement();
     }
@@ -203,7 +227,7 @@ class CancellationSettlementMongoIntegrationTest {
     void customerCancellationHandedOver() {
         Booking booking = confirmedBooking(Duration.ofHours(10));
         loginAs(CUSTOMER, Role.CUSTOMER);
-        cancellationService.cancel(booking.getId(), new CancelBookingRequest(BookingCancelReason.CHANGE_OF_PLANS, null));
+        cancelAsConfirmed(booking.getId(), BookingCancelReason.CHANGE_OF_PLANS);
         SecurityContextHolder.clearContext();
 
         Booking cancelled = mongoTemplate.findById(booking.getId(), Booking.class);
@@ -240,7 +264,7 @@ class CancellationSettlementMongoIntegrationTest {
     void providerCancellationPenalty() {
         Booking booking = confirmedBooking(Duration.ofHours(30));
         loginAs(PROVIDER, Role.PROVIDER);
-        cancellationService.cancel(booking.getId(), new CancelBookingRequest(BookingCancelReason.EMERGENCY, null));
+        cancelAsConfirmed(booking.getId(), BookingCancelReason.EMERGENCY);
         SecurityContextHolder.clearContext();
 
         job(wp07).run();
@@ -254,14 +278,23 @@ class CancellationSettlementMongoIntegrationTest {
     void retryAfterFailure() {
         Booking booking = confirmedBooking(Duration.ofHours(30));
         loginAs(CUSTOMER, Role.CUSTOMER);
-        cancellationService.cancel(booking.getId(), new CancelBookingRequest(BookingCancelReason.CHANGE_OF_PLANS, null));
+        cancelAsConfirmed(booking.getId(), BookingCancelReason.CHANGE_OF_PLANS);
         SecurityContextHolder.clearContext();
         wp07.failuresLeft = 1;
 
         CancellationSettlementJob.Result first = job(wp07).run();
         assertThat(first.failed()).isEqualTo(1);
-        assertThat(storedSnapshot(booking.getId()).settlementStatus()).isEqualTo(CancellationSettlementStatus.PENDING);
+        Booking afterFailure = mongoTemplate.findById(booking.getId(), Booking.class);
+        assertThat(afterFailure.getCancellationSettlement().settlementStatus())
+                .isEqualTo(CancellationSettlementStatus.PENDING);
+        assertThat(afterFailure.getSettlementAttempts()).isEqualTo(1);
+        assertThat(afterFailure.getSettlementNextAttemptAt()).isAfter(Instant.now());
 
+        // Not due yet: the next run leaves it alone.
+        assertThat(job(wp07).run()).isEqualTo(new CancellationSettlementJob.Result(0, 0, 0));
+        assertThat(wp07.calls).hasSize(1);
+
+        makeRetriesDue();
         CancellationSettlementJob.Result second = job(wp07).run();
         assertThat(second.accepted()).isEqualTo(1);
         assertThat(wp07.calls).hasSize(2).containsOnly(booking.getId() + "|6500.00|0.00|cancel-" + booking.getId());
@@ -269,11 +302,76 @@ class CancellationSettlementMongoIntegrationTest {
     }
 
     @Test
+    @DisplayName("More than 50 pending and the oldest 50 keep failing → newer settlements are still handed over")
+    void failingBatchDoesNotStarveNewerSettlements() {
+        Instant now = Instant.now();
+        List<String> failing = new ArrayList<>();
+        List<String> healthy = new ArrayList<>();
+        for (int i = 0; i < CancellationSettlementJob.BATCH_SIZE + 5; i++) {
+            Booking booking = confirmedBooking(Duration.ofHours(30));
+            booking.setStatus(BookingStatus.CANCELLED_BY_CUSTOMER);
+            booking.setCancellationSettlement(new CancellationFinancialSnapshot(BookingParty.CUSTOMER, now,
+                    new BigDecimal("30.00"), new BigDecimal("6500.00"), "LKR", 100, new BigDecimal("6500.00"), 0,
+                    new BigDecimal("0.00"), new CancellationPolicySnapshot(24, 6, 50, 30),
+                    CancellationSettlementStatus.PENDING, null));
+            booking.setSettlementAttempts(0);
+            // The oldest 50 waited longest, so they come first.
+            booking.setSettlementNextAttemptAt(now.minus(Duration.ofMinutes(100 - i)));
+            Booking saved = bookingRepository.save(booking);
+            (i < CancellationSettlementJob.BATCH_SIZE ? failing : healthy).add(saved.getId());
+        }
+        wp07.rejected.addAll(failing); // e.g. WP07 validation keeps refusing these
+
+        CancellationSettlementJob.Result first = job(wp07).run();
+        assertThat(first.failed()).isEqualTo(CancellationSettlementJob.BATCH_SIZE);
+        assertThat(first.accepted()).isZero();
+
+        CancellationSettlementJob.Result second = job(wp07).run();
+        assertThat(second.accepted()).isEqualTo(5);
+        assertThat(second.failed()).isZero();
+        healthy.forEach(id -> assertThat(storedSnapshot(id).settlementStatus())
+                .isEqualTo(CancellationSettlementStatus.ACCEPTED));
+        failing.forEach(id -> {
+            Booking b = mongoTemplate.findById(id, Booking.class);
+            assertThat(b.getCancellationSettlement().settlementStatus()).isEqualTo(CancellationSettlementStatus.PENDING);
+            assertThat(b.getSettlementAttempts()).isEqualTo(1);
+            assertThat(b.getSettlementNextAttemptAt()).isAfter(Instant.now());
+        });
+
+        // Still retried later with the same key and amounts, and handed over once WP07 accepts them.
+        wp07.rejected.clear();
+        makeRetriesDue();
+        assertThat(job(wp07).run().accepted()).isEqualTo(CancellationSettlementJob.BATCH_SIZE);
+        assertThat(wp07.calls).hasSize(2 * CancellationSettlementJob.BATCH_SIZE + 5);
+    }
+
+    @Test
+    @DisplayName("Confirming after the 24 h boundary passed (stale preview) → 409, status and snapshot unchanged")
+    void staleTermsRefusedOnRealDatabase() {
+        Booking booking = confirmedBooking(Duration.ofHours(30));
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        String termsId = cancellationService.preview(booking.getId()).paid().termsId();
+        // The start moved closer while the window was open (same effect as the 24 h boundary passing).
+        mongoTemplate.updateFirst(new Query(Criteria.where("id").is(booking.getId())),
+                new Update().set("slotStart", Instant.now().plus(Duration.ofHours(10))), Booking.class);
+
+        assertThatThrownBy(() -> cancellationService.cancel(booking.getId(),
+                new CancelBookingRequest(BookingCancelReason.CHANGE_OF_PLANS, null, termsId)))
+                .satisfies(e -> assertThat(((ApiException) e).getErrorCode()).isEqualTo("CANCELLATION_TERMS_CHANGED"));
+        SecurityContextHolder.clearContext();
+
+        Booking unchanged = mongoTemplate.findById(booking.getId(), Booking.class);
+        assertThat(unchanged.getStatus()).isEqualTo(BookingStatus.CONFIRMED);
+        assertThat(unchanged.getCancellationSettlement()).isNull();
+        assertThat(job(wp07).run()).isEqualTo(new CancellationSettlementJob.Result(0, 0, 0));
+    }
+
+    @Test
     @DisplayName("WP07 not connected → the cancellation waits as PENDING and is handed over once WP07 is there")
     void waitsUntilWp07Connected() {
         Booking booking = confirmedBooking(Duration.ofHours(30));
         loginAs(CUSTOMER, Role.CUSTOMER);
-        cancellationService.cancel(booking.getId(), new CancelBookingRequest(BookingCancelReason.CHANGE_OF_PLANS, null));
+        cancelAsConfirmed(booking.getId(), BookingCancelReason.CHANGE_OF_PLANS);
         SecurityContextHolder.clearContext();
 
         assertThat(job(null).run().waiting()).isEqualTo(1);
@@ -287,7 +385,7 @@ class CancellationSettlementMongoIntegrationTest {
     void concurrentRuns() throws Exception {
         Booking booking = confirmedBooking(Duration.ofHours(30));
         loginAs(CUSTOMER, Role.CUSTOMER);
-        cancellationService.cancel(booking.getId(), new CancelBookingRequest(BookingCancelReason.CHANGE_OF_PLANS, null));
+        cancelAsConfirmed(booking.getId(), BookingCancelReason.CHANGE_OF_PLANS);
         SecurityContextHolder.clearContext();
         wp07.gate = new CountDownLatch(2); // both runs are inside the WP07 call before either marks
 
@@ -312,7 +410,7 @@ class CancellationSettlementMongoIntegrationTest {
     void staleSaveRefused() {
         Booking booking = confirmedBooking(Duration.ofHours(30));
         loginAs(CUSTOMER, Role.CUSTOMER);
-        cancellationService.cancel(booking.getId(), new CancelBookingRequest(BookingCancelReason.CHANGE_OF_PLANS, null));
+        cancelAsConfirmed(booking.getId(), BookingCancelReason.CHANGE_OF_PLANS);
         SecurityContextHolder.clearContext();
         Booking stale = bookingRepository.findById(booking.getId()).orElseThrow();
 
