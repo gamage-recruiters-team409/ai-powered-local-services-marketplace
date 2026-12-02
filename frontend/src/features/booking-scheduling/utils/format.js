@@ -228,3 +228,35 @@ export function initialsOf(name) {
     .map((w) => w[0].toUpperCase())
     .join('')
 }
+
+/** Time left until an instant as "1h 20m" / "45m"; null when it has passed. */
+export function timeLeft(instant, now = Date.now()) {
+  const target = new Date(instant).getTime()
+  if (Number.isNaN(target) || target <= now) {
+    return null
+  }
+  const minutes = Math.floor((target - now) / 60000)
+  const h = Math.floor(minutes / 60)
+  const m = minutes % 60
+  return h > 0 ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m`
+}
+
+/** Monday of the week that contains the date (yyyy-MM-dd). */
+export function weekStart(dateKey) {
+  const [y, m, d] = dateKey.split('-').map(Number)
+  const day = new Date(Date.UTC(y, m - 1, d, 12))
+  const shift = (day.getUTCDay() + 6) % 7
+  return addDays(dateKey, -shift)
+}
+
+/** "06:00" → minutes since midnight. */
+export function minutesOf(hhmm) {
+  const match = /^(\d{1,2}):(\d{2})/.exec(hhmm ?? '')
+  return match ? Number(match[1]) * 60 + Number(match[2]) : null
+}
+
+/** Minutes from now until an instant (negative when it has passed); null when missing. */
+export function minutesUntil(instant, now = Date.now()) {
+  const target = new Date(instant).getTime()
+  return instant && !Number.isNaN(target) ? (target - now) / 60000 : null
+}
