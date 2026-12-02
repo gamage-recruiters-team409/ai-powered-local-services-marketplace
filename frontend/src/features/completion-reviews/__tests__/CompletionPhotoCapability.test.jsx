@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-// F1 (PR #74): the live API has no completion-photo upload yet, so S02 must not offer photos and must
-// still complete with the note only. The mock API keeps the full photo flow for the dev previews.
+// S02 photo capability: an API without photo support hides the picker and completes with the note only
+// (PR #74 F1); the real API now supports photos (upload endpoint) and the mock keeps the full flow.
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -30,7 +30,7 @@ const booking = {
 const started = { id: 'c-1', bookingId: 'b-1', startedAt: '2026-11-11T04:35:00Z', photoUrls: [] }
 const marked = { ...started, completionNote: 'Cleaned 3 rooms.', markedCompletedAt: '2026-11-11T05:00:00Z' }
 
-/** Same capabilities as the real API: no photo upload (it throws if it is ever called). */
+/** An API without photo upload (it throws if it is ever called). */
 function liveLikeApi() {
   return {
     supportsCompletionPhotos: false,
@@ -41,12 +41,12 @@ function liveLikeApi() {
 }
 
 describe('F1 – completion photo capability', () => {
-  it('the real API does not offer completion photos; the mock API does', () => {
-    expect(realCompletionApi.supportsCompletionPhotos).toBe(false)
+  it('the real API and the mock API both offer completion photos', () => {
+    expect(realCompletionApi.supportsCompletionPhotos).toBe(true)
     expect(mockCompletionApi.supportsCompletionPhotos).toBe(true)
   })
 
-  it('live mode: S02 has no photo picker and completes with the note only', async () => {
+  it('an API without photo support: S02 has no photo picker and completes with the note only', async () => {
     const user = userEvent.setup()
     const api = liveLikeApi()
     const onStatus = vi.fn()
@@ -67,7 +67,7 @@ describe('F1 – completion photo capability', () => {
     expect(await screen.findByText(/Waiting for Nimal P\. to confirm/)).toBeTruthy()
   })
 
-  it('live mode: completes without a note and without photos', async () => {
+  it('an API without photo support: completes without a note and without photos', async () => {
     const user = userEvent.setup()
     const api = liveLikeApi()
     render(<ServiceCompletionSection booking={booking} api={api} now={NOW} />)
@@ -79,7 +79,7 @@ describe('F1 – completion photo capability', () => {
     expect(api.uploadCompletionPhoto).not.toHaveBeenCalled()
   })
 
-  it('mock mode (dev previews): the photo picker is still offered', async () => {
+  it('an API with photo support: the photo picker is offered', async () => {
     const user = userEvent.setup()
     const api = { ...liveLikeApi(), supportsCompletionPhotos: true }
     render(<ServiceCompletionSection booking={booking} api={api} now={NOW} />)

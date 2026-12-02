@@ -2,6 +2,7 @@
  * WP08 – Review API (real backend, PR #17).
  * Customer: POST /reviews, PUT /reviews/{id}, GET /reviews/me
  * Provider: GET /providers/me/reviews, PUT /reviews/{id}/reply, GET /providers/{providerId}/rating-summary
+ * Report (customer or provider): POST /reviews/{id}/reports
  * Response shape: ReviewResponse { id, bookingId, listingId, providerId, rating, comment, status,
  *                                  providerReply, edited, editedAt, createdAt }
  */
@@ -90,5 +91,21 @@ export async function getRatingSummary(providerId) {
 /** S12 – body: { text } (max 1000). Only for PUBLISHED reviews of this provider. */
 export async function replyToReview(reviewId, { text }) {
   const { data } = await http.put(`/reviews/${encodeURIComponent(reviewId)}/reply`, { text })
+  return data
+}
+
+// ---------------------------------------------------------------- report (S10)
+
+/**
+ * S10 – body: { reason (SPAM | OFFENSIVE | CONTACT_DETAILS | FAKE | OTHER), details (optional, max 500) }.
+ * 201 ReviewReportResponse. 409 REVIEW_ALREADY_REPORTED / REVIEW_REPORT_NOT_ALLOWED / review not published.
+ */
+export async function reportReview(reviewId, { reason, details }) {
+  const body = { reason }
+  const trimmed = details?.trim()
+  if (trimmed) {
+    body.details = trimmed
+  }
+  const { data } = await http.post(`/reviews/${encodeURIComponent(reviewId)}/reports`, body)
   return data
 }

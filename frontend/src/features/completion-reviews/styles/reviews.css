@@ -611,6 +611,31 @@ button.rv-chip:focus-visible {
   margin-top: 10px;
 }
 
+/* S10 – Reply and Report side by side under a review */
+.rv-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.rv-card-actions .rv-reply-btn {
+  margin-top: 0;
+}
+
+.rv-report-btn {
+  color: var(--sc-muted);
+}
+
+.rv-reported {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--sc-muted);
+}
+
 .rv-reply-form {
   margin-top: 12px;
   padding: 14px;

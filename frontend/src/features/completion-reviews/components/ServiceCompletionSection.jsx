@@ -143,7 +143,7 @@ export default function ServiceCompletionSection({
       const photoUrls = []
       if (api.supportsCompletionPhotos) {
         for (const file of files ?? []) {
-          photoUrls.push(await api.uploadCompletionPhoto(file))
+          photoUrls.push(await api.uploadCompletionPhoto(booking.id, file))
         }
       }
       const result = await api.markCompleted(booking.id, { completionNote, photoUrls })
