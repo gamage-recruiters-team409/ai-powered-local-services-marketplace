@@ -98,9 +98,17 @@ async function fetchLiveProviderProfile(providerId, reviewPage = 0) {
     location: data.location ?? null,
     pricing: mapLivePricing(data.pricing),
     distanceText: null,
-    responseTimeText: null,
-    nextAvailable: null,
-    availableSlots: [],
+    responseTimeText: data.responseTimeText ?? null,
+    completionRate:
+      typeof data.completionRate === 'number' && Number.isFinite(data.completionRate)
+        ? data.completionRate
+        : null,
+    completedBookings:
+      typeof data.completedBookings === 'number' && Number.isFinite(data.completedBookings)
+        ? data.completedBookings
+        : null,
+    nextAvailable: data.nextAvailable ?? null,
+    availableSlots: Array.isArray(data.availableSlots) ? data.availableSlots : [],
     reviews: Array.isArray(data.reviews)
       ? data.reviews.map(mapLiveReview).filter(Boolean)
       : [],
@@ -110,15 +118,19 @@ async function fetchLiveProviderProfile(providerId, reviewPage = 0) {
     reviewPageSize: mapReviewNumber(data.reviewPageSize),
     reviewTotalElements: mapReviewNumber(data.reviewTotalElements),
     reviewTotalPages: mapReviewNumber(data.reviewTotalPages),
-    inclusions: [],
-    cancellationPolicy: null,
-    serviceRadiusMiles: null,
+    inclusions: Array.isArray(data.inclusions) ? data.inclusions : [],
+    cancellationPolicy: data.cancellationPolicy ?? null,
+    serviceRadiusMiles:
+      typeof data.coverageRadiusKm === 'number' && Number.isFinite(data.coverageRadiusKm)
+        ? Math.round(data.coverageRadiusKm * 0.621371 * 10) / 10
+        : null,
     supported,
     listings: Array.isArray(data.listings)
       ? data.listings.map((listing) => ({
           ...listing,
           image: listing?.image || FALLBACK_PROVIDER_IMAGE,
           pricing: mapLivePricing(listing?.pricing),
+          nextAvailable: listing?.nextAvailable ?? null,
         }))
       : [],
   };

@@ -89,7 +89,7 @@ export function SearchFiltersSidebar({
           <div className="budget-selected-text">
             {isBudgetFilterDisabled
               ? 'Unavailable in live search until pricing support is agreed'
-              : `Selected: $30–${filters.budgetMax || 60} per hour`}
+              : `Max price: ${filters.budgetMax || 60}`}
           </div>
         </div>
 

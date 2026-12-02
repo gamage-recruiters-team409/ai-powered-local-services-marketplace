@@ -1,5 +1,6 @@
 package com.gamagerecruiters.marketplace.modules.availability.repository;
 
+import java.util.Collection;
 import java.util.List;
 
 import org.springframework.data.domain.Sort;
@@ -18,4 +19,8 @@ public interface BlockedDateRepository extends MongoRepository<BlockedDate, Stri
      */
     @Query("{ 'providerId': ?0, 'date': { $gte: ?1, $lte: ?2 } }")
     List<BlockedDate> findInRange(String providerId, String fromDate, String toDate, Sort sort);
+
+    /** Blocked dates for several providers in one query; both ends inclusive. */
+    @Query("{ 'providerId': { $in: ?0 }, 'date': { $gte: ?1, $lte: ?2 } }")
+    List<BlockedDate> findInRange(Collection<String> providerIds, String fromDate, String toDate);
 }

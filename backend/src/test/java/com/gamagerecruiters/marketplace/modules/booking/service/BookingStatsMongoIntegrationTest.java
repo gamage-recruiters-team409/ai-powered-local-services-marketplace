@@ -51,6 +51,7 @@ import com.gamagerecruiters.marketplace.modules.booking.dto.stats.LateStart;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.MonthlyCompletion;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.MonthlyCount;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.ProviderCompletion;
+import com.gamagerecruiters.marketplace.modules.booking.dto.stats.PublicProviderMetrics;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.RepeatCancellation;
 import com.gamagerecruiters.marketplace.modules.booking.repository.BookingRepository;
 
@@ -544,6 +545,30 @@ class BookingStatsMongoIntegrationTest {
                 new MonthlyCompletion(YearMonth.of(2026, 9), 1, 0, 0, 100.0),
                 new MonthlyCompletion(YearMonth.of(2026, 10), 0, 0, 0, null),
                 new MonthlyCompletion(YearMonth.of(2026, 11), 1, 1, 0, 50.0));
+    }
+
+    @Test
+    @DisplayName("Batch public metrics: counts and recent response time per provider in two aggregations")
+    void publicMetricsBatch() {
+        Booking accepted = save("c", "p1", BookingStatus.COMPLETED, daysAgo(2), daysAgo(3));
+        accepted.setAcceptedAt(accepted.getCreatedAt().plus(Duration.ofMinutes(10)));
+        mongoTemplate.save(accepted);
+        save("c", "p1", BookingStatus.CANCELLED_BY_PROVIDER, daysAgo(4), daysAgo(5));
+        save("c", "p1", BookingStatus.CANCELLED_BY_CUSTOMER, daysAgo(6), daysAgo(7));
+        save("c", "p2", BookingStatus.COMPLETED, daysAgo(2), daysAgo(3));
+
+        Map<String, PublicProviderMetrics> metrics =
+                stats.getPublicProviderMetrics(List.of("p1", "p2", "none"));
+
+        assertThat(metrics.get("p1").completedBookings()).isEqualTo(1L);
+        assertThat(metrics.get("p1").completionRate()).isEqualTo(0.5);
+        assertThat(metrics.get("p1").responseTimeText()).isEqualTo("Replies within 10 min");
+        assertThat(metrics.get("p2").completedBookings()).isEqualTo(1L);
+        assertThat(metrics.get("p2").completionRate()).isEqualTo(1.0);
+        assertThat(metrics.get("p2").responseTimeText()).isNull();
+        assertThat(metrics.get("none").completedBookings()).isZero();
+        assertThat(metrics.get("none").completionRate()).isNull();
+        assertThat(metrics.get("none").responseTimeText()).isNull();
     }
 
     @Test

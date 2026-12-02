@@ -134,7 +134,44 @@ class SearchVerificationMongoIntegrationTest {
         assertThat(profileResponse.verified()).isTrue();
     }
 
+    @Test
+    @DisplayName("Real MongoDB: radius filter and distance sort use GeoJSON locations")
+    void radiusFilterAndDistanceSortUseGeoJson() {
+        Category category = mongoTemplate.insert(new Category(
+                "Electrical", "search-verification-radius", null, new BigDecimal("0.10")));
+        ProviderProfile colomboProfile = new ProviderProfile();
+        colomboProfile.setId("profile-colombo");
+        colomboProfile.setUserId("user-colombo");
+        colomboProfile.setDisplayName("Colombo Spark");
+        mongoTemplate.insert(colomboProfile);
+        ProviderProfile kandyProfile = new ProviderProfile();
+        kandyProfile.setId("profile-kandy");
+        kandyProfile.setUserId("user-kandy");
+        kandyProfile.setDisplayName("Kandy Spark");
+        mongoTemplate.insert(kandyProfile);
+        listingRepository.save(sampleListing("user-colombo", category.getId(), 79.8612, 6.9271));
+        listingRepository.save(sampleListing("user-kandy", category.getId(), 80.6337, 7.2906));
+
+        SearchResponse response = searchService.search(new SearchRequest(
+                null, null, null, null, false, "distance", 0, 20,
+                Set.of("latitude", "longitude", "radiusKm", "sort"),
+                null, null, 6.9271, 79.8612, 15.0, null));
+
+        assertThat(response.results()).hasSize(1);
+        assertThat(response.results().get(0).providerId()).isEqualTo("user-colombo");
+        assertThat(response.results().get(0).distanceKm()).isLessThan(1.0);
+    }
+
     private static ServiceListing sampleListing(String providerId, String categoryId) {
+        return sampleListing(providerId, categoryId, 79.8612, 6.9271);
+    }
+
+    private static ServiceListing sampleListing(
+            String providerId,
+            String categoryId,
+            double longitude,
+            double latitude
+    ) {
         Instant now = Instant.now();
         ServiceListing listing = new ServiceListing();
         listing.setProviderId(providerId);
@@ -147,7 +184,7 @@ class SearchVerificationMongoIntegrationTest {
         listing.setExecutionModel(ExecutionModel.ON_SITE);
         listing.setDistrict("Colombo");
         listing.setBaseCity("Dehiwala");
-        listing.setLocation(new GeoJsonPoint(79.8612, 6.9271));
+        listing.setLocation(new GeoJsonPoint(longitude, latitude));
         listing.setCoverageRadiusKm(15);
         listing.setServiceAreas(List.of("Dehiwala"));
         listing.setStatus(ListingStatus.ACTIVE);
