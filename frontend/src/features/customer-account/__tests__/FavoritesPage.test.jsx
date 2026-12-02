@@ -129,10 +129,9 @@ describe('FavoritesPage', () => {
       expect(screen.getByText('Split AC Servicing and Gas Refill')).toBeTruthy();
       expect(screen.getByText(/by nuwan perera/i)).toBeTruthy();
       expect(screen.getByText('AC Repair')).toBeTruthy();
-      const bookBtn = screen.getByRole('button', { name: /book now/i });
-      expect(bookBtn).toBeTruthy();
-      expect(bookBtn.hasAttribute('disabled')).toBe(true);
-      expect(bookBtn.getAttribute('title')).toBe('Booking is not available yet');
+      const bookLink = screen.getByRole('link', { name: /book now/i });
+      expect(bookLink).toBeTruthy();
+      expect(bookLink.getAttribute('href')).toBe('/customer/book/list-1');
     });
   });
 
@@ -158,7 +157,7 @@ describe('FavoritesPage', () => {
     fireEvent.click(screen.getByRole('tab', { name: /listings/i }));
 
     await waitFor(() => {
-      expect(screen.getByText(/listings are not available yet/i)).toBeTruthy();
+      expect(screen.getByText(/service favourites are temporarily unavailable/i)).toBeTruthy();
     });
 
     // Providers tab must still work
@@ -467,7 +466,7 @@ describe('FavoritesPage', () => {
     });
   });
 
-  it('disables Book now button on active listings with explanatory title and clicking does nothing', async () => {
+  it('renders Book now link on active listings pointing to /customer/book/<id>', async () => {
     favouritesApi.getFavourites.mockImplementation((type) => {
       if (type === 'LISTING') {
         return Promise.resolve({
@@ -512,15 +511,9 @@ describe('FavoritesPage', () => {
       expect(screen.getByText('Deep House Cleaning Service')).toBeTruthy();
     });
 
-    const bookBtn = screen.getByRole('button', { name: /book now/i });
-    expect(bookBtn).toBeTruthy();
-    expect(bookBtn.hasAttribute('disabled')).toBe(true);
-    expect(bookBtn.getAttribute('aria-disabled')).toBe('true');
-    expect(bookBtn.getAttribute('title')).toBe('Booking is not available yet');
-
-    // Clicking disabled button does not trigger errors or change page state
-    fireEvent.click(bookBtn);
-    expect(screen.getByText('Deep House Cleaning Service')).toBeTruthy();
+    const bookLink = screen.getByRole('link', { name: /book now/i });
+    expect(bookLink).toBeTruthy();
+    expect(bookLink.getAttribute('href')).toBe('/customer/book/list-active');
   });
 
   it('disables Book now button on inactive listings with inactive title', async () => {
@@ -597,5 +590,55 @@ describe('FavoritesPage', () => {
     expect(links).toHaveLength(2);
     expect(links[0].getAttribute('href')).toBe('/providers/prov-1');
     expect(links[1].getAttribute('href')).toBe('/providers/prov-2');
+  });
+
+  it('renders Book now link to /customer/book/<id> for active listing and disabled button for inactive listing', async () => {
+    favouritesApi.getFavourites.mockImplementation((type) => {
+      if (type === 'LISTING') {
+        return Promise.resolve({
+          content: [
+            {
+              favouriteId: 'fav-l1',
+              type: 'LISTING',
+              targetId: 'list-101',
+              name: 'Active Pipe Repair',
+              inactive: false,
+            },
+            {
+              favouriteId: 'fav-l2',
+              type: 'LISTING',
+              targetId: 'list-202',
+              name: 'Inactive Roof Cleaning',
+              inactive: true,
+            },
+          ],
+          page: 0,
+          size: 6,
+          totalElements: 2,
+          totalPages: 1,
+        });
+      }
+      return Promise.resolve({ content: [], page: 0, size: 6, totalElements: 0, totalPages: 0 });
+    });
+
+    render(
+      <MemoryRouter>
+        <FavoritesPage />
+      </MemoryRouter>
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: /listings/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Active Pipe Repair')).toBeTruthy();
+      expect(screen.getByText('Inactive Roof Cleaning')).toBeTruthy();
+    });
+
+    const bookLink = screen.getByRole('link', { name: /book now/i });
+    expect(bookLink.getAttribute('href')).toBe('/customer/book/list-101');
+
+    const disabledBtn = screen.getByRole('button', { name: /book now/i });
+    expect(disabledBtn.hasAttribute('disabled')).toBe(true);
+    expect(disabledBtn.getAttribute('title')).toBe('This listing is inactive');
   });
 });

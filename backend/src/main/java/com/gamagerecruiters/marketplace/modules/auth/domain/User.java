@@ -30,6 +30,7 @@ public class User {
     private String aiApiKeyCiphertext;
     private String aiApiKeyHint;
     private Instant aiApiKeyUpdatedAt;
+    private String googleId;
 
     public User() {
     }
@@ -200,5 +201,13 @@ public class User {
 
     public void setAiApiKeyUpdatedAt(Instant aiApiKeyUpdatedAt) {
         this.aiApiKeyUpdatedAt = aiApiKeyUpdatedAt;
+    }
+
+    public String getGoogleId() {
+        return googleId;
+    }
+
+    public void setGoogleId(String googleId) {
+        this.googleId = googleId;
     }
 }

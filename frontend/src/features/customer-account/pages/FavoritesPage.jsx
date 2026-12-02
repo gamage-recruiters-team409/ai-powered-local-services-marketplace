@@ -6,6 +6,7 @@ import { getFavourites, removeFavourite } from '../services/favouritesApi';
 import { StatusBadge } from '../components/StatusBadge';
 import { Pagination } from '../components/Pagination';
 import { EmptyState } from '../components/EmptyState';
+import { bookServicePath } from '../../booking-scheduling/routes/bookingPaths';
 import styles from '../customerAccount.module.css';
 
 function formatPrice(amount) {
@@ -171,8 +172,8 @@ export function FavoritesPage() {
                   <line x1="12" y1="16" x2="12.01" y2="16" />
                 </svg>
               }
-              title="Listings are not available yet"
-              description="Service listing favourites will be enabled once service catalog listings become available. You can still save and view provider favourites."
+              title="Service favourites unavailable"
+              description="Service favourites are temporarily unavailable. Please try again later. Your saved providers are still shown."
             />
           </div>
         ) : totalElements === 0 ? (
@@ -320,13 +321,22 @@ export function FavoritesPage() {
                         >
                           View profile
                         </Link>
+                      ) : !isInactive && fav.targetId ? (
+                        <Link
+                          to={bookServicePath(fav.targetId)}
+                          className={styles.btnPrimary}
+                          data-testid="Link_BookNow"
+                          style={{ width: '100%', marginTop: 'auto' }}
+                        >
+                          Book now
+                        </Link>
                       ) : (
                         <button
                           type="button"
                           className={styles.btnPrimary}
                           disabled
                           aria-disabled="true"
-                          title={isInactive ? 'This listing is inactive' : 'Booking is not available yet'}
+                          title={isInactive ? 'This listing is inactive' : 'Booking is not available for this listing'}
                           style={{ width: '100%', marginTop: 'auto' }}
                         >
                           Book now
