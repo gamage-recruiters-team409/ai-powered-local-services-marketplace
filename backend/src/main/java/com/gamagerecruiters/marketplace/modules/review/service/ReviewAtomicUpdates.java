@@ -77,21 +77,58 @@ public class ReviewAtomicUpdates {
 
     /**
      * Adds or replaces the provider's single reply only if the review still belongs to the
-     * provider and is PUBLISHED. Only {@code providerReply} and {@code updatedAt} are written,
-     * so the customer's rating and comment are never touched.
+     * provider and is PUBLISHED and the reply is not hidden by a moderator. Only {@code providerReply},
+     * {@code updatedAt} and {@code moderationRevision} (+1) are written, so the customer's rating and comment are
+     * never touched.
      *
      * @return the updated review, or empty when any condition no longer holds
      */
     public Optional<Review> applyProviderReply(String reviewId, String providerId, ProviderReply reply, Instant now) {
         Query query = new Query(Criteria.where("id").is(reviewId)
                 .and("providerId").is(providerId)
-                .and("status").is(ReviewStatus.PUBLISHED.name()));
+                .and("status").is(ReviewStatus.PUBLISHED.name())
+                // A reply hidden by a moderator cannot be replaced by the provider
+                .and("providerReply.hidden").ne(true));
 
+        // A new or changed reply changes what a moderator reviews: older hide/restore decisions become stale (TL R1)
         Update update = new Update()
                 .set("providerReply", reply)
-                .set("updatedAt", now);
+                .set("updatedAt", now)
+                .inc("moderationRevision", 1);
 
         return Optional.ofNullable(mongoTemplate.findAndModify(query, update,
+                FindAndModifyOptions.options().returnNew(true), Review.class));
+    }
+
+    /**
+     * Hides or shows the provider's reply, only if the review is still at {@code expectedRevision} (what the moderator
+     * saw) and the reply is currently in the opposite state. The revision goes up and the decision is recorded.
+     *
+     * @return the updated review, or empty when the revision or the reply's state changed meanwhile
+     */
+    public Optional<Review> applyReplyModeration(String reviewId, long expectedRevision, boolean hide,
+                                                 RemovalReason reason, String moderatorId, ModerationEntry entry,
+                                                 Instant now) {
+        Criteria criteria = Criteria.where("id").is(reviewId).and("providerReply").ne(null);
+        criteria = expectedRevision == 0
+                ? criteria.and("moderationRevision").in(0L, null)
+                : criteria.and("moderationRevision").is(expectedRevision);
+        criteria = hide
+                ? criteria.and("providerReply.hidden").ne(true)
+                : criteria.and("providerReply.hidden").is(true);
+        Update update = new Update()
+                .set("providerReply.hidden", hide)
+                .set("updatedAt", now)
+                .inc("moderationRevision", 1)
+                .push("moderationHistory", entry);
+        if (hide) {
+            update.set("providerReply.hiddenAt", now)
+                    .set("providerReply.hiddenBy", moderatorId)
+                    .set("providerReply.hiddenReason", reason);
+        } else {
+            update.unset("providerReply.hiddenAt").unset("providerReply.hiddenBy").unset("providerReply.hiddenReason");
+        }
+        return Optional.ofNullable(mongoTemplate.findAndModify(new Query(criteria), update,
                 FindAndModifyOptions.options().returnNew(true), Review.class));
     }
 
@@ -138,6 +175,9 @@ public class ReviewAtomicUpdates {
                 .push("moderationHistory", entry);
         if (removalReason != null) {
             update.set("removalReason", removalReason).set("statusReason", removalReason.getLabel());
+        } else if (expectedStatus == ReviewStatus.REMOVED) {
+            // Restore: the removal reason no longer applies
+            update.unset("removalReason").unset("statusReason");
         }
         return Optional.ofNullable(mongoTemplate.findAndModify(new Query(criteria), update,
                 FindAndModifyOptions.options().returnNew(true), Review.class));

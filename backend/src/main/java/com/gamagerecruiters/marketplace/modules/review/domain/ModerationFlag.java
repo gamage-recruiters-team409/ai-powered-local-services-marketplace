@@ -10,5 +10,7 @@ public enum ModerationFlag {
     /** Web link or domain name in the text. */
     LINK,
     /** A word or phrase from the configured blocked list. */
-    BLOCKED_WORDS
+    BLOCKED_WORDS,
+    /** Held by the optional AI-004 moderation score (WP09, {@code ReviewModerationScorer}). */
+    AI_SCORE
 }

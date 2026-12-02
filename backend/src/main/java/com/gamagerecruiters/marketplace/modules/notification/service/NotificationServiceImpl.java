@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -80,6 +81,53 @@ public class NotificationServiceImpl implements NotificationService {
         } catch (Exception ex) {
             String type = event == null || event.type() == null ? "UNKNOWN" : event.type().name();
             log.warn("Notification delivery failed for type {}", type);
+        }
+    }
+
+    @Override
+    public NotificationDelivery deliverOnce(NotificationEvent event, String deliveryKey) {
+        String type = event == null || event.type() == null ? "UNKNOWN" : event.type().name();
+        try {
+            if (event == null || event.type() == null || event.recipientUserId() == null || event.recipientUserId().isBlank()
+                    || deliveryKey == null || deliveryKey.isBlank()) {
+                log.warn("Notification delivery ignored: invalid input for type {}", type);
+                return NotificationDelivery.FAILED;
+            }
+            if (TransactionSynchronizationManager.isActualTransactionActive()) {
+                log.warn("Notification delivery refused inside a transaction for type {}", type);
+                return NotificationDelivery.FAILED;
+            }
+            UserInternalService.UserContact contact;
+            try {
+                contact = userInternalService.getContactById(event.recipientUserId());
+            } catch (com.gamagerecruiters.marketplace.common.exception.ResourceNotFoundException missing) {
+                contact = null;
+            }
+            if (contact == null || contact.status() != UserStatus.ACTIVE) {
+                log.warn("Notification recipient inactive for type {}", type);
+                return NotificationDelivery.RECIPIENT_INACTIVE;
+            }
+            Notification notification = new Notification();
+            notification.setUserId(event.recipientUserId());
+            notification.setType(event.type());
+            notification.setBookingId(event.bookingId());
+            Map<String, String> data = sanitizer.sanitize(event.data(), key -> log.warn("Notification data key dropped: {}", key));
+            notification.setData(data.isEmpty() ? null : data);
+            notification.setCreatedAt(Instant.now());
+            notification.setReadAt(null);
+            notification.setDeliveryKey(deliveryKey.trim());
+            Notification saved;
+            try {
+                saved = mongoTemplate.insert(notification);
+            } catch (DuplicateKeyException duplicate) {
+                log.info("Notification already delivered for type {}", type);
+                return NotificationDelivery.ALREADY_DELIVERED;
+            }
+            submitEmail(saved == null ? notification : saved);
+            return NotificationDelivery.DELIVERED;
+        } catch (Exception ex) {
+            log.warn("Notification delivery failed for type {}", type);
+            return NotificationDelivery.FAILED;
         }
     }
 

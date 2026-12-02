@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { availableActions, excerpt, highlightSegments, moderationErrorMessage, queueSource } from '../utils/moderationUtils'
+import { actionLabel, availableActions, excerpt, highlightSegments, moderationErrorMessage, queueSource } from '../utils/moderationUtils'
 
 const hits = (text) => highlightSegments(text).filter((s) => s.hit).map((s) => s.text)
 
@@ -32,5 +32,11 @@ describe('moderationUtils', () => {
     expect(moderationErrorMessage(conflict)).toMatch(/changed by another moderator/)
     expect(moderationErrorMessage({ response: { status: 403, data: {} } })).toMatch(/only a moderator/)
     expect(moderationErrorMessage({ response: { status: 400, data: { message: 'Please choose a reason' } } })).toBe('Please choose a reason')
+  })
+
+  it('labels the review and reply decisions in the history', () => {
+    expect(actionLabel('RESTORED')).toBe('Restored by a moderator')
+    expect(actionLabel('REPLY_HIDDEN')).toBe("Provider's reply hidden by a moderator")
+    expect(actionLabel('REPLY_RESTORED')).toBe("Provider's reply shown again by a moderator")
   })
 })
