@@ -35,9 +35,9 @@ public class MessagingModerationConfig {
         );
     }
 
-    @Bean
+    @Bean(name = "messageModerationHookService")
     @ConditionalOnMissingBean(ModerationService.class)
-    public ModerationService moderationService() {
+    public ModerationService messageModerationHookService() {
         return new NoOpModerationService();
     }
 }
