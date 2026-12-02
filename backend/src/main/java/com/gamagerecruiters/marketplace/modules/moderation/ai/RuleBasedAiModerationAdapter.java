@@ -9,6 +9,7 @@ import java.util.regex.Pattern;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 import com.gamagerecruiters.marketplace.modules.moderation.domain.ContentType;
@@ -28,6 +29,7 @@ import com.gamagerecruiters.marketplace.modules.moderation.domain.ContentType;
  * without changing callers.
  */
 @Component
+@ConditionalOnProperty(name = "app.ai.moderation.model.enabled", havingValue = "false", matchIfMissing = true)
 public class RuleBasedAiModerationAdapter implements AiModerationPort {
 
     public static final String CATEGORY_CLEAN = "CLEAN";

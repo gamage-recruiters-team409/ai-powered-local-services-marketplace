@@ -147,8 +147,10 @@ public class ContentModerationGateway {
     }
 
     /**
-     * Applies a take-down via the owning module. The moderator's id and note are passed through. On unsupported type or
-     * any owning-module failure, throws {@link ContentModerationUnavailableException} so the case stays un-hidden.
+     * Applies a take-down via the owning module. The moderator's id and note are passed through. An unsupported type
+     * (nothing was attempted) throws {@link ContentTakedownNotAppliedException} — an explicit no-mutation outcome; any
+     * other owning-module failure is ambiguous and throws {@link ContentModerationUnavailableException}. Either way the
+     * case stays un-hidden, but the two are distinguished so the caller can apply the F3-R3 claim-retention safeguard.
      */
     public void hide(ContentType contentType, String contentRef, String moderatorId, String reason, String note) {
         String effectiveReason = reason != null && !reason.isBlank() ? reason : note;
@@ -164,12 +166,15 @@ public class ContentModerationGateway {
                 }
                 case LISTING -> listingService.moderateListing(moderatorId, contentRef,
                         new ListingModerationRequest(ModerationDecision.REJECT, effectiveReason));
-                case PROVIDER_PROFILE, COMMENT -> throw new ContentModerationUnavailableException(
+                case PROVIDER_PROFILE, COMMENT -> throw new ContentTakedownNotAppliedException(
                         "No take-down action is wired for " + contentType + " content yet");
             }
         } catch (ContentModerationUnavailableException e) {
+            // Includes ContentTakedownNotAppliedException (definitive no-mutation) — propagate the precise type unchanged.
             throw e;
         } catch (RuntimeException ex) {
+            // Ambiguous owning-module failure: the take-down may or may not have applied. Surface as the generic
+            // (non-definitive) unavailable exception so the caller preserves the HIDE claim for reconciliation (F3-R3).
             log.warn("event=MODERATION_HIDE_DELEGATION_FAILED contentType={} cause={} msg={}", contentType,
                     ex.getClass().getSimpleName(), ex.getMessage());
             throw new ContentModerationUnavailableException(

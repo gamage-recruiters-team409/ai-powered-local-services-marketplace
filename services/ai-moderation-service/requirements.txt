@@ -1,0 +1,9 @@
+# AI-004 moderation scoring service — pinned, reproducible by TL/QA.
+# Must match the versions the training notebook (docs/ai-004/toxic-comment-and-spam.ipynb)
+# used to produce moderation_cnn.keras / tokenizer.pkl, so the pickled Tokenizer and the
+# saved Keras model load cleanly.
+fastapi==0.115.6
+uvicorn==0.34.0
+pydantic==2.10.4
+tensorflow==2.18.0
+numpy==2.0.2

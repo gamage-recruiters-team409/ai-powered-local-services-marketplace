@@ -115,7 +115,8 @@ public class AiModerationScorer {
             // matches are the same spans, so the two agree. We surface the adapter's result as the authoritative signal.
             AiSignals signals = new AiSignals(score.category(), score.score(), score.regexMatched(),
                     score.matchedPatterns());
-            record(FEATURE_ID, inputHash, elapsed(startedAt), AiInteractionLog.Outcome.SUCCESS, false);
+            record(FEATURE_ID, inputHash, elapsed(startedAt), AiInteractionLog.Outcome.SUCCESS,
+                    score.fallbackUsed(), score.path(), score.modelVersion());
             return AiAssessment.of(score.score(), signals);
         } catch (RuntimeException ex) {
             log.warn("event=AI_MODERATION_FAILED feature={} contentType={} cause={}", FEATURE_ID, contentType,
@@ -127,9 +128,14 @@ public class AiModerationScorer {
 
     private void record(String feature, String inputHash, long latencyMs, AiInteractionLog.Outcome outcome,
                         boolean fallbackUsed) {
+        record(feature, inputHash, latencyMs, outcome, fallbackUsed, null, null);
+    }
+
+    private void record(String feature, String inputHash, long latencyMs, AiInteractionLog.Outcome outcome,
+                        boolean fallbackUsed, String path, String modelVersion) {
         try {
             logRepository.insert(new AiInteractionLog(feature, inputHash, latencyMs, outcome, fallbackUsed,
-                    clock.instant()));
+                    path, modelVersion, clock.instant()));
         } catch (RuntimeException ex) {
             // Logging the AI call must never break moderation.
             log.warn("event=AI_INTERACTION_LOG_FAILED feature={} cause={}", feature, ex.getClass().getSimpleName());
