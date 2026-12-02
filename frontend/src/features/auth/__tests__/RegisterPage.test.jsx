@@ -9,16 +9,22 @@ vi.mock('../hooks/useAuth');
 
 describe('RegisterPage', () => {
   const mockRegister = vi.fn();
+  const mockLoginWithGoogle = vi.fn();
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockRegister.mockReset();
+    mockLoginWithGoogle.mockReset();
     useAuthModule.useAuth.mockReturnValue({
       register: mockRegister,
+      loginWithGoogle: mockLoginWithGoogle,
     });
   });
 
   afterEach(() => {
     cleanup();
+    vi.unstubAllEnvs();
+    delete window.google;
   });
 
   it('renders registration form fields and allows role selection', () => {
@@ -164,6 +170,44 @@ describe('RegisterPage', () => {
 
     await waitFor(() => {
       expect(screen.getByText(/full name must be 100 characters or fewer/i)).toBeTruthy();
+    });
+  });
+
+  it('sends preselected role and acceptedTerms on Google sign-up when already checked', async () => {
+    vi.stubEnv('VITE_GOOGLE_CLIENT_ID', 'test-client-id');
+    let gisCallback;
+    window.google = {
+      accounts: {
+        id: {
+          initialize: (cfg) => {
+            gisCallback = cfg.callback;
+          },
+          renderButton: vi.fn(),
+        },
+      },
+    };
+
+    mockLoginWithGoogle.mockResolvedValue({ user: { id: 'u2', role: 'PROVIDER' } });
+
+    render(
+      <MemoryRouter>
+        <RegisterPage />
+      </MemoryRouter>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /provider/i }));
+    fireEvent.click(screen.getByRole('checkbox'));
+
+    gisCallback({ credential: 'google-reg-token' });
+
+    await waitFor(() => {
+      expect(mockLoginWithGoogle).toHaveBeenCalledTimes(1);
+      expect(mockLoginWithGoogle).toHaveBeenCalledWith({
+        idToken: 'google-reg-token',
+        role: 'PROVIDER',
+        acceptedTerms: true,
+        policyVersion: '1.0',
+      });
     });
   });
 });

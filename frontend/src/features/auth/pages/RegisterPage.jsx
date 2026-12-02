@@ -7,8 +7,11 @@ import PasswordInput from '../../../shared/components/forms/PasswordInput';
 import Checkbox from '../../../shared/components/forms/Checkbox';
 import Alert from '../../../shared/components/feedback/Alert';
 import PasswordRules from '../components/PasswordRules';
+import GoogleSignInButton from '../components/GoogleSignInButton';
+import GoogleFinishSignUp from '../components/GoogleFinishSignUp';
 import { useAuth } from '../hooks/useAuth';
 import { getErrorMessage } from '../utils/errorMessages';
+import { resolvePostLoginRedirect } from '../utils/roleRedirect';
 import {
   validateFullName,
   normalizeFullName,
@@ -23,9 +26,10 @@ const POLICY_VERSION = '1.0';
 
 export default function RegisterPage({ previewState } = {}) {
   const navigate = useNavigate();
-  const { register } = useAuth();
+  const { register, loginWithGoogle } = useAuth();
 
   const [role, setRole] = useState('CUSTOMER');
+  const [pendingGoogleToken, setPendingGoogleToken] = useState(null);
   const [name, setName] = useState('');
   const [email, setEmail] = useState(() => (previewState === 'error' ? 'name@example.lk' : ''));
   const [phone, setPhone] = useState(() => (previewState === 'error' ? '77 123 4567' : ''));
@@ -124,6 +128,73 @@ export default function RegisterPage({ previewState } = {}) {
     setPhone(formatPhoneDigits(e.target.value));
   }, []);
 
+  const handleGoogleCredential = useCallback(
+    async (idToken) => {
+      setServerError(null);
+      setLoading(true);
+      try {
+        const payload = acceptedTerms
+          ? { idToken, role, acceptedTerms: true, policyVersion: POLICY_VERSION }
+          : { idToken };
+        const result = await loginWithGoogle(payload);
+        setPendingGoogleToken(null);
+        navigate(resolvePostLoginRedirect(result.user), { replace: true });
+      } catch (err) {
+        if (err.code === 'GOOGLE_SIGNUP_REQUIRED') {
+          setPendingGoogleToken(idToken);
+        } else {
+          const code = err.code || (err.status === 429 ? 'RATE_LIMITED' : 'GOOGLE_SIGN_IN_ERROR');
+          setServerError({
+            code,
+            message: getErrorMessage(code, err.message),
+          });
+        }
+      } finally {
+        setLoading(false);
+      }
+    },
+    [acceptedTerms, role, loginWithGoogle, navigate],
+  );
+
+  const handleFinishGoogleSignUp = useCallback(
+    async ({ role: selectedRole, acceptedTerms: terms, policyVersion }) => {
+      if (!pendingGoogleToken) return;
+      setServerError(null);
+      setLoading(true);
+      try {
+        const result = await loginWithGoogle({
+          idToken: pendingGoogleToken,
+          role: selectedRole,
+          acceptedTerms: terms,
+          policyVersion,
+        });
+        setPendingGoogleToken(null);
+        navigate(resolvePostLoginRedirect(result.user), { replace: true });
+      } catch (err) {
+        const code = err.code || (err.status === 429 ? 'RATE_LIMITED' : 'GOOGLE_SIGN_IN_ERROR');
+        setServerError({
+          code,
+          message: getErrorMessage(code, err.message),
+        });
+      } finally {
+        setLoading(false);
+      }
+    },
+    [pendingGoogleToken, loginWithGoogle, navigate],
+  );
+
+  const handleCancelGoogleSignUp = useCallback(() => {
+    setPendingGoogleToken(null);
+    setServerError(null);
+  }, []);
+
+  const handleGoogleUnavailable = useCallback(() => {
+    setServerError({
+      code: 'GOOGLE_SIGN_IN_UNAVAILABLE',
+      message: getErrorMessage('GOOGLE_SIGN_IN_UNAVAILABLE'),
+    });
+  }, []);
+
   return (
     <div className="auth-card auth-card--wide">
       <h1 className="auth-card__title">Create your account</h1>
@@ -131,9 +202,11 @@ export default function RegisterPage({ previewState } = {}) {
         Local Services Marketplace (Sri Lanka)
       </p>
 
-      {serverError && (
-        <Alert variant="error" title={serverError.message} onClose={() => setServerError(null)} />
-      )}
+      <div aria-live="polite">
+        {serverError && (
+          <Alert variant="error" title={serverError.message} onClose={() => setServerError(null)} />
+        )}
+      </div>
 
       <form className="auth-form" onSubmit={handleSubmit} noValidate>
         {/* Role selector */}
@@ -277,6 +350,23 @@ export default function RegisterPage({ previewState } = {}) {
           </Button>
         </div>
       </form>
+
+      <div className="auth-form__separator">OR</div>
+
+      {pendingGoogleToken ? (
+        <GoogleFinishSignUp
+          initialRole={role}
+          loading={loading}
+          onSubmit={handleFinishGoogleSignUp}
+          onCancel={handleCancelGoogleSignUp}
+        />
+      ) : (
+        <GoogleSignInButton
+          onCredential={handleGoogleCredential}
+          disabled={loading}
+          onUnavailable={handleGoogleUnavailable}
+        />
+      )}
 
       <p className="auth-form__footer">
         Already have an account? <Link to="/login">Log in</Link>

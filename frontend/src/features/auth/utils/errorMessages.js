@@ -17,6 +17,11 @@ export const ERROR_MESSAGES = {
   RATE_LIMITED: 'Too many requests. Please try again later.',
   NETWORK_ERROR: 'Unable to connect to the server. Please check your internet connection and try again.',
   VALIDATION_FAILED: 'Please correct the errors indicated below.',
+  GOOGLE_TOKEN_INVALID: 'Google sign-in failed. Please try again.',
+  GOOGLE_SIGN_IN_NOT_ALLOWED: 'Administrator accounts must sign in with email and password.',
+  GOOGLE_SIGN_IN_UNAVAILABLE: 'Google sign-in is temporarily unavailable. Please use email and password.',
+  ACCOUNT_CONFLICT: "We couldn't complete sign-in because of an account conflict. Please try again.",
+  PASSWORD_NOT_SET: 'Your account uses Google sign-in and has no password to change.',
 };
 
 export function getErrorMessage(code, fallbackMessage = 'An unexpected error occurred. Please try again.') {

@@ -96,6 +96,8 @@ export function SettingsPage() {
         setFieldErrors({ newPassword: 'New password cannot be the same as the current password' });
       } else if (err.code === 'WEAK_PASSWORD') {
         setFieldErrors({ newPassword: err.message || 'Password does not meet complexity requirements' });
+      } else if (err.code === 'PASSWORD_NOT_SET') {
+        setErrorMessage('Your account uses Google sign-in and has no password to change.');
       } else {
         setErrorMessage(err.message || 'Failed to update password');
       }

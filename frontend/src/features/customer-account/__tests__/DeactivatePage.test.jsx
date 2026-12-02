@@ -131,4 +131,24 @@ describe('DeactivatePage', () => {
       expect(screen.getByText(/account deactivation is temporarily unavailable/i)).toBeTruthy();
     });
   });
+
+  it('shows Google sign-in message when PASSWORD_NOT_SET is returned', async () => {
+    customerAccountApi.deactivateAccount.mockRejectedValueOnce({ code: 'PASSWORD_NOT_SET', status: 400 });
+
+    render(
+      <MemoryRouter>
+        <DeactivatePage />
+      </MemoryRouter>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /deactivate my account/i }));
+    fireEvent.change(screen.getByPlaceholderText(/account password/i), { target: { value: 'SecretPassword1!' } });
+    fireEvent.click(screen.getByRole('button', { name: /yes, deactivate/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/account deactivation isn't available for accounts that use google sign-in yet\. please contact support\./i)
+      ).toBeTruthy();
+    });
+  });
 });

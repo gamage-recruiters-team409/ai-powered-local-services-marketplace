@@ -140,4 +140,24 @@ describe('SettingsPage', () => {
       expect(screen.getByText(/too many attempts\. please try again in 60 seconds\./i)).toBeTruthy();
     });
   });
+
+  it('shows Google sign-in message when PASSWORD_NOT_SET is returned', async () => {
+    customerAccountApi.changePassword.mockRejectedValueOnce({ code: 'PASSWORD_NOT_SET', status: 400 });
+
+    render(
+      <MemoryRouter>
+        <SettingsPage />
+      </MemoryRouter>
+    );
+
+    fireEvent.change(screen.getByLabelText(/current password/i), { target: { value: 'OldPassword123' } });
+    fireEvent.change(screen.getByLabelText(/^new password/i), { target: { value: 'NewPassword123' } });
+    fireEvent.change(screen.getByLabelText(/confirm new password/i), { target: { value: 'NewPassword123' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /update password/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/your account uses google sign-in and has no password to change\./i)).toBeTruthy();
+    });
+  });
 });
