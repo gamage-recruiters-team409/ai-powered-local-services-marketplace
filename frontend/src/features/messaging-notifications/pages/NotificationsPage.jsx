@@ -7,6 +7,7 @@ import accountStyles from '../../customer-account/customerAccount.module.css';
 import { Spinner } from '../../../shared/components/feedback';
 import { useToast } from '../../../shared/components/feedback';
 import { CustomerPage } from '../../../shared/layouts/customer/CustomerPage';
+import { NotificationPreferencesTab } from '../components/NotificationPreferencesTab';
 import { useUnreadCounts } from '../hooks/useUnreadCounts';
 import {
   listNotifications,
@@ -28,7 +29,7 @@ function fullDate(isoString) {
 
 export function NotificationsPage() {
   const [page, setPage] = useState(0);
-  const [unread, setUnread] = useState(false);
+  const [activeTab, setActiveTab] = useState('all');
   const [requestVersion, setRequestVersion] = useState(0);
   const [workingId, setWorkingId] = useState(null);
   const [markingAll, setMarkingAll] = useState(false);
@@ -36,9 +37,11 @@ export function NotificationsPage() {
   const navigate = useNavigate();
   const toast = useToast();
   const { notificationCount, refresh } = useUnreadCounts();
-  const requestKey = `${page}:${unread}:${requestVersion}`;
+  const isSettingsTab = activeTab === 'settings';
+  const unread = activeTab === 'unread';
+  const requestKey = `${page}:${activeTab}:${requestVersion}`;
 
-  const loading = result.key !== requestKey;
+  const loading = !isSettingsTab && result.key !== requestKey;
   const notifications = result.data?.content || [];
   const totalPages = result.data?.totalPages ?? 0;
   const totalElements = result.data?.totalElements ?? 0;
@@ -48,6 +51,9 @@ export function NotificationsPage() {
   const end = Math.min(page * PAGE_SIZE + notifications.length, totalElements);
 
   useEffect(() => {
+    if (isSettingsTab) {
+      return undefined;
+    }
     let cancelled = false;
     listNotifications({ page, size: PAGE_SIZE, unread })
       .then((data) => {
@@ -68,11 +74,13 @@ export function NotificationsPage() {
     return () => {
       cancelled = true;
     };
-  }, [page, requestKey, unread]);
+  }, [isSettingsTab, page, requestKey, unread]);
 
-  const changeFilter = (nextUnread) => {
-    setUnread(nextUnread);
-    setPage(0);
+  const selectTab = (nextTab) => {
+    setActiveTab(nextTab);
+    if (nextTab !== 'settings') {
+      setPage(0);
+    }
   };
 
   const markRead = async (notification, navigateAfter) => {
@@ -120,32 +128,44 @@ export function NotificationsPage() {
           <div className={styles.filters} aria-label="Notification filter">
             <button
               type="button"
-              className={`${accountStyles.tabBtn} ${!unread ? accountStyles.tabBtnActive : ''}`}
-              aria-pressed={!unread}
-              onClick={() => changeFilter(false)}
+              className={`${accountStyles.tabBtn} ${activeTab === 'all' ? accountStyles.tabBtnActive : ''}`}
+              aria-pressed={activeTab === 'all'}
+              onClick={() => selectTab('all')}
             >
               All
             </button>
             <button
               type="button"
-              className={`${accountStyles.tabBtn} ${unread ? accountStyles.tabBtnActive : ''}`}
-              aria-pressed={unread}
-              onClick={() => changeFilter(true)}
+              className={`${accountStyles.tabBtn} ${activeTab === 'unread' ? accountStyles.tabBtnActive : ''}`}
+              aria-pressed={activeTab === 'unread'}
+              onClick={() => selectTab('unread')}
             >
               Unread
             </button>
+            <button
+              type="button"
+              className={`${accountStyles.tabBtn} ${isSettingsTab ? accountStyles.tabBtnActive : ''}`}
+              aria-pressed={isSettingsTab}
+              onClick={() => selectTab('settings')}
+            >
+              Settings
+            </button>
           </div>
-          <button
-            type="button"
-            className={accountStyles.btnSecondary}
-            disabled={!hasUnreadNotifications || loading || markingAll}
-            onClick={() => void markAllRead()}
-          >
-            Mark all as read
-          </button>
+          {!isSettingsTab && (
+            <button
+              type="button"
+              className={accountStyles.btnSecondary}
+              disabled={!hasUnreadNotifications || loading || markingAll}
+              onClick={() => void markAllRead()}
+            >
+              Mark all as read
+            </button>
+          )}
         </div>
 
-        {loading ? (
+        {isSettingsTab ? (
+          <NotificationPreferencesTab />
+        ) : loading ? (
           <div className={`${accountStyles.card} ${styles.loadingCard}`}>
             <Spinner label="Loading notifications" />
           </div>
