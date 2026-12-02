@@ -3,6 +3,8 @@ package com.gamagerecruiters.marketplace.modules.search.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
@@ -12,6 +14,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -20,6 +23,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
@@ -28,6 +32,9 @@ import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
+import com.gamagerecruiters.marketplace.modules.booking.dto.stats.PublicProviderMetrics;
+import com.gamagerecruiters.marketplace.modules.booking.service.BookingStatsFacade;
+import com.gamagerecruiters.marketplace.modules.booking.service.SlotService;
 import com.gamagerecruiters.marketplace.modules.listing.domain.ExecutionModel;
 import com.gamagerecruiters.marketplace.modules.listing.domain.ListingStatus;
 import com.gamagerecruiters.marketplace.modules.listing.domain.PricingModel;
@@ -207,6 +214,45 @@ class SearchServiceImplTest {
         verify(verificationRepository, never()).findAllByProviderIdIn(any());
         verify(reviewService).getRatingSummaries(any());
         verify(providerProfileRepository, never()).findByUserId(any());
+    }
+
+    @Test
+    @DisplayName("Enrichment batches availability and public metrics into one lookup each")
+    @SuppressWarnings("unchecked")
+    void batchesAvailabilityAndMetrics() {
+        ListingResponse listing = listing("listing-1", "user-1", new BigDecimal("3000.00"),
+                "Wiring Repair", "Licensed Home Electrical Repair", null, 15);
+        when(listingService.searchPublicListings(any(), any(), any(), any(), any(), any()))
+                .thenReturn(new PageImpl<>(List.of(listing), PageRequest.of(0, 12), 1L));
+        when(providerProfileRepository.findAllByUserIdIn(any()))
+                .thenReturn(List.of(profile("profile-1", "user-1", "Ada Electrical", null)));
+        when(reviewService.getRatingSummaries(any())).thenReturn(Map.of());
+
+        SlotService slots = mock(SlotService.class);
+        BookingStatsFacade stats = mock(BookingStatsFacade.class);
+        SlotService.NextAvailableQuery query = new SlotService.NextAvailableQuery("user-1", 60);
+        when(slots.findNextAvailableStarts(anyCollection(), eq(7)))
+                .thenReturn(Map.of(query, Instant.parse("2026-12-03T03:30:00Z")));
+        when(stats.getPublicProviderMetrics(anyCollection()))
+                .thenReturn(Map.of("user-1", new PublicProviderMetrics(9L, 0.75, "Replies within 5 min")));
+        ObjectProvider<SlotService> slotProvider = mock(ObjectProvider.class);
+        ObjectProvider<BookingStatsFacade> statsProvider = mock(ObjectProvider.class);
+        when(slotProvider.getIfAvailable()).thenReturn(slots);
+        when(statsProvider.getIfAvailable()).thenReturn(stats);
+        SearchServiceImpl batched = new SearchServiceImpl(
+                listingService, providerProfileRepository, reviewService, verificationRepository,
+                rankingService, slotProvider, statsProvider);
+
+        ProviderSearchResult result = batched.search(request("recommended", 0, 12).toSearchRequest())
+                .results().get(0);
+
+        assertThat(result.completionRate()).isEqualTo(0.75);
+        assertThat(result.responseTimeText()).isEqualTo("Replies within 5 min");
+        assertThat(result.nextAvailable()).isNotNull();
+        verify(slots).findNextAvailableStarts(Set.of(query), 7);
+        verify(stats).getPublicProviderMetrics(Set.of("user-1"));
+        verify(slots, never()).getAvailableSlots(anyString(), anyString(), anyString());
+        verify(stats, never()).getPublicProviderMetrics(anyString());
     }
 
     @Test

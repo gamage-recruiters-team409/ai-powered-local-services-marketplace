@@ -135,14 +135,16 @@ public class SearchServiceImpl implements SearchService {
         Set<String> providerIds = distinctProviderIds(listings);
         Map<String, ProviderProfile> profiles = findProfiles(providerIds);
         Map<String, RatingSummaryResponse> ratings = reviewService.getRatingSummaries(providerIds);
-        Map<String, String> nextAvailableCache = new HashMap<>();
+        Map<String, PublicProviderMetrics> metricsByProvider = publicMetrics(providerIds);
+        Map<SlotService.NextAvailableQuery, Instant> nextStarts = nextAvailableStarts(listings);
+        LocalDate today = LocalDate.now(SlotServiceImpl.BUSINESS_ZONE);
 
         List<ProviderSearchResult> results = new ArrayList<>(listings.size());
         for (ListingResponse listing : listings) {
             String providerId = listing.providerId();
             ProviderProfile profile = profiles.get(providerId);
             RatingSummaryResponse summary = ratings.get(providerId);
-            PublicProviderMetrics metrics = publicMetrics(providerId);
+            PublicProviderMetrics metrics = metricsByProvider.get(providerId);
             results.add(new ProviderSearchResult(
                     providerId,
                     profile == null ? null : profile.getId(),
@@ -161,7 +163,7 @@ public class SearchServiceImpl implements SearchService {
                     distanceKm(request, listing),
                     metrics == null ? null : metrics.completionRate(),
                     metrics == null ? null : metrics.responseTimeText(),
-                    nextAvailable(providerId, listing.durationMin(), nextAvailableCache),
+                    nextAvailable(nextStarts, providerId, listing.durationMin(), today),
                     List.of(),
                     null
             ));
@@ -254,31 +256,37 @@ public class SearchServiceImpl implements SearchService {
         });
     }
 
-    private String nextAvailable(String providerId, Integer durationMin, Map<String, String> cache) {
-        if (slotService == null || providerId == null || durationMin == null) {
-            return null;
+    private Map<SlotService.NextAvailableQuery, Instant> nextAvailableStarts(List<ListingResponse> listings) {
+        if (slotService == null || listings.isEmpty()) {
+            return Map.of();
         }
-        String key = providerId + '|' + durationMin;
-        if (cache.containsKey(key)) {
-            return cache.get(key);
-        }
-        LocalDate today = LocalDate.now(SlotServiceImpl.BUSINESS_ZONE);
-        String formatted = null;
-        for (int day = 0; day < NEXT_AVAILABILITY_DAYS; day++) {
-            LocalDate date = today.plusDays(day);
-            try {
-                AvailableSlotsResponse response = slotService.getAvailableSlots(
-                        providerId, date.toString(), String.valueOf(durationMin));
-                if (response != null && response.slots() != null && !response.slots().isEmpty()) {
-                    formatted = formatNextAvailable(response.slots().get(0).start(), today);
-                    break;
-                }
-            } catch (RuntimeException exception) {
-                break;
+        Set<SlotService.NextAvailableQuery> queries = new LinkedHashSet<>();
+        for (ListingResponse listing : listings) {
+            if (listing.providerId() != null && listing.durationMin() != null) {
+                queries.add(new SlotService.NextAvailableQuery(listing.providerId(), listing.durationMin()));
             }
         }
-        cache.put(key, formatted);
-        return formatted;
+        if (queries.isEmpty()) {
+            return Map.of();
+        }
+        try {
+            return slotService.findNextAvailableStarts(queries, NEXT_AVAILABILITY_DAYS);
+        } catch (RuntimeException exception) {
+            return Map.of();
+        }
+    }
+
+    private static String nextAvailable(
+            Map<SlotService.NextAvailableQuery, Instant> starts,
+            String providerId,
+            Integer durationMin,
+            LocalDate today
+    ) {
+        if (providerId == null || durationMin == null || starts.isEmpty()) {
+            return null;
+        }
+        Instant start = starts.get(new SlotService.NextAvailableQuery(providerId, durationMin));
+        return start == null ? null : formatNextAvailable(start, today);
     }
 
     private static String formatNextAvailable(Instant start, LocalDate today) {
@@ -296,14 +304,14 @@ public class SearchServiceImpl implements SearchService {
         return local.format(NEXT_AVAILABLE_DAY) + ", " + time;
     }
 
-    private PublicProviderMetrics publicMetrics(String providerId) {
-        if (bookingStatsFacade == null || providerId == null) {
-            return null;
+    private Map<String, PublicProviderMetrics> publicMetrics(Set<String> providerIds) {
+        if (bookingStatsFacade == null || providerIds == null || providerIds.isEmpty()) {
+            return Map.of();
         }
         try {
-            return bookingStatsFacade.getPublicProviderMetrics(providerId);
+            return bookingStatsFacade.getPublicProviderMetrics(providerIds);
         } catch (RuntimeException exception) {
-            return null;
+            return Map.of();
         }
     }
 

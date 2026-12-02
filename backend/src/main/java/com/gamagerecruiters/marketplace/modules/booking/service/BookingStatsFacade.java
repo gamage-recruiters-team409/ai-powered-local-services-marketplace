@@ -1,6 +1,7 @@
 package com.gamagerecruiters.marketplace.modules.booking.service;
 
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
@@ -71,4 +72,7 @@ public interface BookingStatsFacade {
 
     /** Public, non-sensitive reliability numbers for a provider. Never exposes customer data. */
     PublicProviderMetrics getPublicProviderMetrics(String providerId);
+
+    /** The same metrics for several providers in two aggregate queries (search enrichment). */
+    Map<String, PublicProviderMetrics> getPublicProviderMetrics(Collection<String> providerIds);
 }
