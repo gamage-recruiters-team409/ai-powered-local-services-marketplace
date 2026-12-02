@@ -333,8 +333,20 @@ public class VerificationAdminServiceImpl implements VerificationAdminService {
                 ));
     }
 
+    /**
+     * Match the Admin review queue's legacy provider identity resolution.
+     *
+     * Some older verification records reference the ProviderProfile MongoDB
+     * document ID, while others reference the authenticated provider user ID.
+     * Preserve document-ID precedence and use the user-ID fallback only if
+     * no document-ID match exists.
+     *
+     * The original verification providerId must continue to be used for
+     * document ownership, decision operations and response identifiers.
+     */
     private ProviderProfile requireProviderProfile(String providerId) {
         return providerProfileRepository.findById(providerId)
+                .or(() -> providerProfileRepository.findByUserId(providerId))
                 .orElseThrow(() -> new ResourceNotFoundException(
                         "PROVIDER_PROFILE_NOT_FOUND",
                         "Provider profile not found"
