@@ -26,10 +26,15 @@ OFFPLATFORM = re.compile(
     r'bank transfer|call me|my number|contact me directly|direct discount)', re.I)
 
 def regex_score(text):
+    # The caller (Java PiiRedactor, SEC-024) masks contact data to tokens BEFORE sending, so the
+    # original phone/email/app values never arrive. Match both the raw patterns (defence in depth,
+    # e.g. when redaction is off) AND the redaction tokens [phone]/[email]/[app] so a redacted
+    # contact message still keeps its deterministic contact signal. Off-platform phrases are flagged
+    # but not masked upstream, so they still match as text.
     hits = []
-    if PHONE.search(text): hits.append('phone')
-    if EMAIL.search(text): hits.append('email')
-    if OFFPLATFORM.search(text): hits.append('off_platform')
+    if PHONE.search(text) or '[phone]' in text: hits.append('phone')
+    if EMAIL.search(text) or '[email]' in text: hits.append('email')
+    if OFFPLATFORM.search(text) or '[app]' in text: hits.append('off_platform')
     if hits:
         return 0.95, hits
     return 0.0, hits

@@ -27,7 +27,7 @@ import com.sun.net.httpserver.HttpServer;
 class ModelAiModerationAdapterTest {
 
     private static final String VALID_BODY = """
-            { "score":0.95, "riskLevel":"HIGH_RISK", "category":"off_platform",
+            { "score":0.95, "riskLevel":"HIGH_RISK", "category":"OFF_PLATFORM",
               "signals":{ "modelScore":0.29, "regexScore":0.95, "regexHits":["phone","off_platform"] },
               "model":"cnn-v1+regex" }""";
 
@@ -54,7 +54,8 @@ class ModelAiModerationAdapterTest {
         assertThat(score.fallbackUsed()).isFalse();
         assertThat(score.modelVersion()).isEqualTo("cnn-v1+regex");
         assertThat(score.score()).isEqualTo(0.95);
-        assertThat(score.category()).isEqualTo("off_platform");
+        // OFF_PLATFORM maps to the domain CONTACT_SHARING label (and the trusted contact floor confirms it).
+        assertThat(score.category()).isEqualTo(RuleBasedAiModerationAdapter.CATEGORY_CONTACT);
         assertThat(score.regexMatched()).isTrue();
         assertThat(score.matchedPatterns()).containsExactly("phone", "off_platform");
         assertThat(hits.get()).isEqualTo(1);
@@ -141,6 +142,86 @@ class ModelAiModerationAdapterTest {
         assertFallback(adapter(client(2000), MutableClock.start()).scoreContent("x", ContentType.MESSAGE));
     }
 
+    // --- F2: full contract validation (each invalid shape -> fallback, never a model assessment) ----------------
+
+    @Test
+    void unsupportedCategoryFallsBack() {
+        startStub(200, "application/json",
+                "{\"score\":0.1,\"riskLevel\":\"SAFE\",\"category\":\"UNKNOWN\","
+                + "\"signals\":{\"modelScore\":0.1,\"regexScore\":0.0,\"regexHits\":[]},\"model\":\"cnn-v1+regex\"}", 0);
+        assertFallback(adapter(client(2000), MutableClock.start()).scoreContent("x", ContentType.MESSAGE));
+    }
+
+    @Test
+    void unsupportedRiskLevelFallsBack() {
+        startStub(200, "application/json",
+                "{\"score\":0.5,\"riskLevel\":\"WEIRD\",\"category\":\"FLAG\","
+                + "\"signals\":{\"modelScore\":0.5,\"regexScore\":0.0,\"regexHits\":[]},\"model\":\"cnn-v1+regex\"}", 0);
+        assertFallback(adapter(client(2000), MutableClock.start()).scoreContent("x", ContentType.MESSAGE));
+    }
+
+    @Test
+    void incompleteResponseMissingSignalsFallsBack() {
+        startStub(200, "application/json",
+                "{\"score\":0.9,\"riskLevel\":\"HIGH_RISK\",\"category\":\"OFF_PLATFORM\",\"model\":\"cnn-v1+regex\"}", 0);
+        assertFallback(adapter(client(2000), MutableClock.start()).scoreContent("x", ContentType.MESSAGE));
+    }
+
+    @Test
+    void invalidNestedSignalsFallsBack() {
+        startStub(200, "application/json",
+                "{\"score\":0.9,\"riskLevel\":\"HIGH_RISK\",\"category\":\"OFF_PLATFORM\","
+                + "\"signals\":{\"modelScore\":1.5,\"regexScore\":0.0,\"regexHits\":[]},\"model\":\"cnn-v1+regex\"}", 0);
+        assertFallback(adapter(client(2000), MutableClock.start()).scoreContent("x", ContentType.MESSAGE));
+    }
+
+    @Test
+    void unsupportedRegexHitFallsBack() {
+        startStub(200, "application/json",
+                "{\"score\":0.9,\"riskLevel\":\"HIGH_RISK\",\"category\":\"OFF_PLATFORM\","
+                + "\"signals\":{\"modelScore\":0.9,\"regexScore\":0.95,\"regexHits\":[\"phone\",\"ssn\"]},"
+                + "\"model\":\"cnn-v1+regex\"}", 0);
+        assertFallback(adapter(client(2000), MutableClock.start()).scoreContent("x", ContentType.MESSAGE));
+    }
+
+    @Test
+    void missingModelIdFallsBack() {
+        startStub(200, "application/json",
+                "{\"score\":0.1,\"riskLevel\":\"SAFE\",\"category\":\"SAFE\","
+                + "\"signals\":{\"modelScore\":0.1,\"regexScore\":0.0,\"regexHits\":[]},\"model\":null}", 0);
+        assertFallback(adapter(client(2000), MutableClock.start()).scoreContent("x", ContentType.MESSAGE));
+    }
+
+    @Test
+    void arbitraryMetadataOnlyFallsBack() {
+        startStub(200, "application/json", "{\"foo\":\"bar\",\"baz\":123,\"nested\":{\"a\":1}}", 0);
+        assertFallback(adapter(client(2000), MutableClock.start()).scoreContent("x", ContentType.MESSAGE));
+    }
+
+    @Test
+    void validResponseWithExtraMetadataStillSucceedsAsModel() {
+        // Unknown fields are ignored; a contract-conforming response is still a valid model assessment.
+        startStub(200, "application/json",
+                "{\"score\":0.7,\"riskLevel\":\"FLAG\",\"category\":\"FLAG\","
+                + "\"signals\":{\"modelScore\":0.7,\"regexScore\":0.0,\"regexHits\":[]},"
+                + "\"model\":\"cnn-v1+regex\",\"debugInfo\":\"ignored\",\"extra\":{\"x\":1}}", 0);
+        ModerationScore score = adapter(client(2000), MutableClock.start()).scoreContent("hello", ContentType.MESSAGE);
+        assertThat(score.path()).isEqualTo(ModerationScore.PATH_MODEL);
+        assertThat(score.category()).isEqualTo(ModelAiModerationAdapter.CATEGORY_FLAGGED);
+        assertThat(score.score()).isEqualTo(0.7);
+        assertThat(score.regexMatched()).isFalse();
+    }
+
+    @Test
+    void safeCategoryMapsToCleanDomainLabel() {
+        startStub(200, "application/json",
+                "{\"score\":0.05,\"riskLevel\":\"SAFE\",\"category\":\"SAFE\","
+                + "\"signals\":{\"modelScore\":0.05,\"regexScore\":0.0,\"regexHits\":[]},\"model\":\"cnn-v1+regex\"}", 0);
+        ModerationScore score = adapter(client(2000), MutableClock.start()).scoreContent("hello", ContentType.MESSAGE);
+        assertThat(score.path()).isEqualTo(ModerationScore.PATH_MODEL);
+        assertThat(score.category()).isEqualTo(RuleBasedAiModerationAdapter.CATEGORY_CLEAN);
+    }
+
     // --- circuit breaker ----------------------------------------------------------------------------------------
 
     @Test
@@ -188,7 +269,68 @@ class ModelAiModerationAdapterTest {
         assertThat(adapter.circuitState()).isEqualTo(ModelAiModerationAdapter.State.CLOSED);
     }
 
+    // --- F3: generational breaker — stale completions cannot corrupt a newer transition -------------------------
+
+    @Test
+    void staleSuccessCannotBypassCooldown() {
+        MutableClock clock = MutableClock.start();
+        ModelAiModerationAdapter a = breakerAdapter(2, 30_000L, clock);
+
+        ModelAiModerationAdapter.Admission slow = a.breakerAdmit();              // admitted while CLOSED (gen G)
+        a.breakerRecordFailure(a.breakerAdmit().generation());                   // failure 1
+        a.breakerRecordFailure(a.breakerAdmit().generation());                   // failure 2 -> breaker OPENs (gen G+1)
+        assertThat(a.circuitState()).isEqualTo(ModelAiModerationAdapter.State.OPEN);
+        assertThat(a.breakerAdmit().admitted()).isFalse();                       // OPEN -> new requests rejected
+
+        a.breakerRecordSuccess(slow.generation());                              // stale success from the old generation
+        assertThat(a.circuitState()).isEqualTo(ModelAiModerationAdapter.State.OPEN); // must NOT close before cooldown
+    }
+
+    @Test
+    void staleFailureCannotInvalidateActiveRecoveryTrial() {
+        MutableClock clock = MutableClock.start();
+        ModelAiModerationAdapter a = breakerAdapter(1, 30_000L, clock);
+
+        ModelAiModerationAdapter.Admission straggler = a.breakerAdmit();         // pre-open admission (gen G)
+        a.breakerRecordFailure(a.breakerAdmit().generation());                   // -> OPEN (gen G+1)
+        assertThat(a.circuitState()).isEqualTo(ModelAiModerationAdapter.State.OPEN);
+
+        clock.advance(Duration.ofMillis(30_001L));
+        ModelAiModerationAdapter.Admission trial = a.breakerAdmit();             // HALF_OPEN trial (gen G+2)
+        assertThat(trial.admitted()).isTrue();
+        assertThat(a.circuitState()).isEqualTo(ModelAiModerationAdapter.State.HALF_OPEN);
+
+        a.breakerRecordFailure(straggler.generation());                         // stale failure -> ignored
+        assertThat(a.circuitState()).isEqualTo(ModelAiModerationAdapter.State.HALF_OPEN); // trial still active
+
+        a.breakerRecordSuccess(trial.generation());                             // only the trial recovers
+        assertThat(a.circuitState()).isEqualTo(ModelAiModerationAdapter.State.CLOSED);
+    }
+
+    @Test
+    void onlyAuthorizedHalfOpenTrialTransitionsToClosed() {
+        MutableClock clock = MutableClock.start();
+        ModelAiModerationAdapter a = breakerAdapter(1, 30_000L, clock);
+
+        a.breakerRecordFailure(a.breakerAdmit().generation());                   // -> OPEN
+        clock.advance(Duration.ofMillis(30_001L));
+        ModelAiModerationAdapter.Admission trial = a.breakerAdmit();             // the one authorized trial
+        assertThat(trial.admitted()).isTrue();
+        assertThat(a.breakerAdmit().admitted()).isFalse();                       // only one trial admitted at a time
+
+        a.breakerRecordSuccess(trial.generation() - 1);                         // stale success -> ignored
+        assertThat(a.circuitState()).isEqualTo(ModelAiModerationAdapter.State.HALF_OPEN);
+
+        a.breakerRecordSuccess(trial.generation());                             // the trial closes it
+        assertThat(a.circuitState()).isEqualTo(ModelAiModerationAdapter.State.CLOSED);
+    }
+
     // --- helpers ------------------------------------------------------------------------------------------------
+
+    private ModelAiModerationAdapter breakerAdapter(int threshold, long openMillis, MutableClock clock) {
+        // No HTTP is made in these tests — only the breaker seam is exercised — so the URL is never contacted.
+        return new ModelAiModerationAdapter(ruleBased, client(2000), "http://localhost:1", threshold, openMillis, clock);
+    }
 
     private void assertFallback(ModerationScore score) {
         assertThat(score.path()).isEqualTo(ModerationScore.PATH_RULE_BASED);
