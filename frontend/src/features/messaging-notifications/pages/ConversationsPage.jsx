@@ -9,6 +9,8 @@ import { MessagingPageShell } from '../components/MessagingPageShell';
 import { RealtimeConnectionBanner } from '../components/RealtimeConnectionBanner';
 import { useRealtimeStatus } from '../hooks/useRealtimeStatus';
 import { listConversations } from '../services/messagingApi';
+import { subscribeMessages, subscribeNotifications } from '../services/realtimeClient';
+import { createDebouncedTask } from '../utils/createDebouncedTask';
 import { formatRelativeTime } from '../utils/formatRelativeTime';
 import { formatBookingReference } from '../utils/formatBookingReference';
 import styles from './ConversationsPage.module.css';
@@ -33,7 +35,37 @@ export function ConversationsPage({ role = 'CUSTOMER', basePath }) {
     listConversations({ page, size: PAGE_SIZE })
       .then((data) => !cancelled && setResult({ key, data, error: null }))
       .catch((error) => !cancelled && setResult({ key, data: null, error }));
-    return () => { cancelled = true; };
+
+    let refreshRequestId = 0;
+    const debouncedRefresh = createDebouncedTask(() => {
+      if (cancelled) return;
+      const requestId = ++refreshRequestId;
+      void listConversations({ page, size: PAGE_SIZE })
+        .then((data) => {
+          if (!cancelled && requestId === refreshRequestId) {
+            setResult({ key, data, error: null });
+          }
+        })
+        .catch(() => {
+          // Keep existing list state on background refresh failure; polling/manual Retry remain intact.
+        });
+    }, 250);
+
+    const unsubMessages = subscribeMessages(() => {
+      debouncedRefresh();
+    });
+    const unsubNotifications = subscribeNotifications((notification) => {
+      if (notification?.type === 'NEW_MESSAGE') {
+        debouncedRefresh();
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      debouncedRefresh.cancel();
+      unsubMessages();
+      unsubNotifications();
+    };
   }, [key, page]);
 
   return (

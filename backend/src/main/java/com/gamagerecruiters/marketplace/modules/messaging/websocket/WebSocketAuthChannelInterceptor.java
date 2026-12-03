@@ -6,8 +6,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageChannel;
+import org.springframework.messaging.simp.SimpMessageType;
 import org.springframework.messaging.simp.stomp.StompCommand;
 import org.springframework.messaging.simp.stomp.StompHeaderAccessor;
 import org.springframework.messaging.support.ChannelInterceptor;
@@ -38,15 +40,35 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
     );
 
     private final AuthService authService;
+    private final WebSocketSessionLifecycleService sessionLifecycleService;
 
     public WebSocketAuthChannelInterceptor(AuthService authService) {
+        this(authService, null);
+    }
+
+    @Autowired
+    public WebSocketAuthChannelInterceptor(
+            AuthService authService,
+            WebSocketSessionLifecycleService sessionLifecycleService
+    ) {
         this.authService = authService;
+        this.sessionLifecycleService = sessionLifecycleService;
     }
 
     @Override
     public Message<?> preSend(Message<?> message, MessageChannel channel) {
         StompHeaderAccessor accessor = MessageHeaderAccessor.getAccessor(message, StompHeaderAccessor.class);
-        if (accessor == null || accessor.getCommand() == null) {
+        if (accessor == null) {
+            return message;
+        }
+        if (accessor.getCommand() == null) {
+            if (accessor.getMessageType() == SimpMessageType.HEARTBEAT
+                    && sessionLifecycleService != null
+                    && accessor.getSessionId() != null
+                    && sessionLifecycleService.hasTrackedSession(accessor.getSessionId())
+                    && !sessionLifecycleService.validateSession(accessor.getSessionId())) {
+                return null;
+            }
             return message;
         }
 
@@ -55,6 +77,7 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
             case CONNECT, STOMP -> authenticateConnect(message, accessor);
             case SUBSCRIBE -> authorizeSubscribe(message, accessor);
             case SEND -> throw new AccessDeniedException("Client STOMP SEND frames are not permitted");
+            case DISCONNECT -> handleDisconnect(message, accessor);
             default -> message;
         };
     }
@@ -68,6 +91,10 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
         WebSocketPrincipal validated = authService.validateAccessToken(token);
         if (validated == null || validated.userId() == null || validated.userId().isBlank() || validated.role() == null) {
             throw new BadCredentialsException("Failed to authenticate token");
+        }
+
+        if (sessionLifecycleService != null && accessor.getSessionId() != null) {
+            sessionLifecycleService.registerConnectedSession(accessor.getSessionId(), validated, token);
         }
 
         StompPrincipal stompPrincipal = new StompPrincipal(validated.userId(), validated.role());
@@ -92,6 +119,19 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
             throw new AccessDeniedException("Subscription destination is not permitted");
         }
 
+        if (sessionLifecycleService != null && accessor.getSessionId() != null) {
+            if (!sessionLifecycleService.validateSession(accessor.getSessionId())) {
+                throw new AccessDeniedException("WebSocket session authentication is invalid or expired");
+            }
+        }
+
+        return message;
+    }
+
+    private Message<?> handleDisconnect(Message<?> message, StompHeaderAccessor accessor) {
+        if (sessionLifecycleService != null && accessor.getSessionId() != null) {
+            sessionLifecycleService.unregisterSession(accessor.getSessionId());
+        }
         return message;
     }
 

@@ -217,6 +217,25 @@ describe('useUnreadCounts', () => {
     expect(result.current.messageCount).toBe(1);
   });
 
+  it('ignores a rejected stale poll after an account switch', async () => {
+    let rejectPrevious;
+    apiClient.get
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectPrevious = reject; }))
+      .mockResolvedValueOnce(notificationPage(3, [{ type: 'NEW_MESSAGE' }]));
+    const { result, rerender } = renderHook(() => useUnreadCounts());
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledTimes(1));
+
+    await act(async () => {
+      auth.user = { id: 'customer-b' };
+      rerender();
+    });
+    await waitFor(() => expect(result.current.notificationCount).toBe(3));
+    await act(async () => { rejectPrevious(new Error('old session failed')); });
+
+    expect(result.current.notificationCount).toBe(3);
+    expect(result.current.messageCount).toBe(1);
+  });
+
   it('ignores a refresh callback captured by a previous customer session', async () => {
     apiClient.get
       .mockResolvedValueOnce(notificationPage(1, [{ type: 'NEW_MESSAGE' }]))
@@ -291,6 +310,46 @@ describe('useUnreadCounts', () => {
     expect(result.current.notificationCount).toBe(0);
     expect(result.current.messageCount).toBe(0);
     expect(result.current.ready).toBe(false);
+  });
+
+  it('keeps the server total authoritative and reconciles a push received during a paginated poll', async () => {
+    let resolveFirstPoll;
+    let client;
+    __setClientFactoryForTests((config) => {
+      const subs = new Map();
+      client = {
+        config,
+        connectHeaders: {},
+        activate: () => {},
+        deactivate: () => Promise.resolve(),
+        subscribe: (dest, cb) => { subs.set(dest, cb); return { unsubscribe: () => subs.delete(dest) }; },
+        async triggerConnect() { await config.beforeConnect?.(); config.onConnect?.({}); },
+        pushNotification(notif) { subs.get('/user/queue/notifications')?.({ body: JSON.stringify(notif) }); },
+      };
+      return client;
+    });
+    apiClient.get
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveFirstPoll = resolve; }))
+      .mockResolvedValueOnce(notificationPage(61, []));
+
+    const { result } = renderHook(() => useUnreadCounts());
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledTimes(1));
+
+    connectSession('customer-a');
+    await act(async () => { await client.triggerConnect(); });
+    await act(async () => {
+      client.pushNotification({ id: 'pushed-after-snapshot', type: 'NEW_MESSAGE', read: false });
+      resolveFirstPoll(notificationPage(60, Array.from({ length: 50 }, (_, index) => ({
+        id: `existing-${index}`,
+        type: 'BOOKING_CONFIRMED',
+        read: false,
+      }))));
+    });
+
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(result.current.notificationCount).toBe(61));
+    expect(result.current.messageCount).toBe(0);
+    expect(result.current.messageCountCapped).toBe(true);
   });
 });
 

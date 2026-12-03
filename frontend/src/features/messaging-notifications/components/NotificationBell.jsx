@@ -12,6 +12,8 @@ import {
   markAllNotificationsRead,
   markNotificationRead,
 } from '../services/notificationsApi';
+import { subscribeNotifications } from '../services/realtimeClient';
+import { createDebouncedTask } from '../utils/createDebouncedTask';
 import { formatRelativeTime } from '../utils/formatRelativeTime';
 import { getNotificationTarget } from '../utils/notificationLink';
 import styles from './NotificationBell.module.css';
@@ -76,7 +78,31 @@ export function NotificationBell({ role = 'CUSTOMER' }) {
 
     document.addEventListener('pointerdown', handlePointerDown);
     document.addEventListener('keydown', handleKeyDown);
+
+    let active = true;
+    let refreshRequestId = 0;
+    const debouncedRefresh = createDebouncedTask(() => {
+      if (!active || !mountedRef.current) return;
+      const requestId = ++refreshRequestId;
+      void listNotifications({ page: 0, size: 5 })
+        .then((page) => {
+          if (active && mountedRef.current && requestId === refreshRequestId) {
+            setNotifications(Array.isArray(page.content) ? page.content : []);
+            setError(false);
+          }
+        })
+        .catch(() => {
+          // Keep open preview list intact on background refresh error.
+        });
+    }, 250);
+    const unsubscribe = subscribeNotifications(() => {
+      debouncedRefresh();
+    });
+
     return () => {
+      active = false;
+      debouncedRefresh.cancel();
+      unsubscribe();
       document.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };

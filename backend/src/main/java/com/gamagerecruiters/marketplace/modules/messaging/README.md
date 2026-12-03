@@ -10,8 +10,11 @@
 - **`CONNECT` / `STOMP` frame**:
   - Must include header `Authorization: Bearer <accessToken>`.
   - Token is validated with `AuthService.validateAccessToken(token)` (verifies signature, expiry, `ACCESS` token type, active account status, DB role match, and `mustChangePassword == false`).
-  - Sets `StompPrincipal(userId, role)` whose `Principal.getName()` equals `userId` so Spring's `/user/queue/...` routing binds strictly to the authenticated user's ID.
+  - Sets `StompPrincipal(userId, role)` whose `Principal.getName()` equals `userId` so Spring's `/user/queue/...` routing binds strictly to the authenticated user's ID, and tracks the session token in `WebSocketSessionRegistry`.
   - Missing, malformed, invalid, or expired tokens are rejected.
+- **Session Lifecycle Enforcement (`WebSocketSessionLifecycleService` & `WebSocketOutboundAuthChannelInterceptor`)**:
+  - Established sessions are re-validated through WP01 `AuthService.validateAccessToken(token)` on `SUBSCRIBE`, heartbeats, pre-push delivery checks, and outbound STOMP `MESSAGE` frames.
+  - If an access token expires or the user account becomes suspended, deactivated, role-changed, or `mustChangePassword`, outbound `MESSAGE` frames are dropped before leaving the broker and the WebSocket session is closed with `CloseStatus.POLICY_VIOLATION`.
 - **`SUBSCRIBE` frame**:
   - Only `/user/queue/messages` and `/user/queue/notifications` are permitted.
   - Any subscription to another user's path (`/user/<other>/queue/...`), raw broker queues (`/queue/...`), topics (`/topic/...`), or `/app/...` is rejected.

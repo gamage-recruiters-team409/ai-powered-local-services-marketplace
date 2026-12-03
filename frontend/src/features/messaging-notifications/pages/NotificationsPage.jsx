@@ -16,6 +16,8 @@ import {
   markAllNotificationsRead,
   markNotificationRead,
 } from '../services/notificationsApi';
+import { subscribeNotifications } from '../services/realtimeClient';
+import { createDebouncedTask } from '../utils/createDebouncedTask';
 import { formatRelativeTime } from '../utils/formatRelativeTime';
 import { getNotificationTarget } from '../utils/notificationLink';
 import styles from './NotificationsPage.module.css';
@@ -74,8 +76,32 @@ export function NotificationsPage({ role = 'CUSTOMER' }) {
         }
       });
 
+    let refreshRequestId = 0;
+    const debouncedRefresh = createDebouncedTask(() => {
+      if (cancelled) return;
+      const requestId = ++refreshRequestId;
+      void listNotifications({ page, size: PAGE_SIZE, unread })
+        .then((data) => {
+          if (cancelled || requestId !== refreshRequestId) return;
+          if (unread && page > 0 && (data.totalPages === 0 || page >= data.totalPages)) {
+            setPage(Math.max(0, data.totalPages - 1));
+            return;
+          }
+          setResult({ key: requestKey, data, error: null });
+        })
+        .catch(() => {
+          // Keep current inbox state if background refresh fails.
+        });
+    }, 250);
+
+    const unsubscribe = subscribeNotifications(() => {
+      debouncedRefresh();
+    });
+
     return () => {
       cancelled = true;
+      debouncedRefresh.cancel();
+      unsubscribe();
     };
   }, [isSettingsTab, page, requestKey, unread]);
 

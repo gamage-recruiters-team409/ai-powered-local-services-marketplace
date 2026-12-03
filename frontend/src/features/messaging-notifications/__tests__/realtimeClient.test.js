@@ -151,6 +151,55 @@ describe('realtimeClient', () => {
     expect(clients[0].connectHeaders.Authorization).toBe('Bearer refreshed-after-stomp-error');
   });
 
+  it('schedules and completes a bounded retry after a transient pre-connect refresh failure', async () => {
+    vi.useFakeTimers();
+    const clients = createFakeStompHarness();
+    const expiredJwt = makeJwtWithExp(Math.floor(Date.now() / 1000) - 60);
+    tokenStore.getAccessToken.mockReturnValue(expiredJwt);
+    refreshMock.refreshSession
+      .mockRejectedValueOnce(new Error('Network unavailable'))
+      .mockImplementationOnce(async () => {
+        tokenStore.getAccessToken.mockReturnValue('recovered-access-token');
+        return { accessToken: 'recovered-access-token' };
+      });
+
+    connectSession('user-1');
+    await expect(clients[0].triggerConnect()).rejects.toThrow('Network unavailable');
+    expect(getRealtimeSnapshot()).toMatchObject({ status: 'reconnecting', connected: false });
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(refreshMock.refreshSession).toHaveBeenCalledTimes(2);
+    expect(clients[0].activate).toHaveBeenCalledTimes(2);
+
+    await clients[0].triggerConnect();
+    expect(clients[0].connectHeaders.Authorization).toBe('Bearer recovered-access-token');
+    expect(clients[0].subscribe).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
+
+  it('stops scheduled recovery for terminal authentication failure and logout', async () => {
+    vi.useFakeTimers();
+    const clients = createFakeStompHarness();
+    const expiredJwt = makeJwtWithExp(Math.floor(Date.now() / 1000) - 60);
+    tokenStore.getAccessToken.mockReturnValue(expiredJwt);
+    refreshMock.refreshSession.mockRejectedValue({ response: { status: 401 } });
+
+    connectSession('user-1');
+    await expect(clients[0].triggerConnect()).rejects.toMatchObject({ response: { status: 401 } });
+    expect(getRealtimeSnapshot().status).toBe('idle');
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(refreshMock.refreshSession).toHaveBeenCalledTimes(1);
+
+    refreshMock.refreshSession.mockReset().mockRejectedValue(new Error('Temporary outage'));
+    connectSession('user-2');
+    await expect(clients[1].triggerConnect()).rejects.toThrow('Temporary outage');
+    resetSession();
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(refreshMock.refreshSession).toHaveBeenCalledTimes(1);
+
+    vi.useRealTimers();
+  });
+
   it('dispatches parsed messages and notifications and ignores malformed JSON frames', async () => {
     const clients = createFakeStompHarness();
     const onMsg = vi.fn();

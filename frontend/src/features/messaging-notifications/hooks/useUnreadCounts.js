@@ -31,8 +31,8 @@ let storeVersion = 0;
 let realtimeConnected = false;
 let unsubscribeRealtimeStatus = null;
 let unsubscribeRealtimeNotifications = null;
+let reconcileCount = 0;
 const seenNotificationIds = new Set();
-let pushedDuringPoll = [];
 
 function notifyListeners() {
   listeners.forEach((listener) => listener());
@@ -46,7 +46,7 @@ function setState(nextState) {
 function resetState() {
   stateSessionId = activeSessionId;
   seenNotificationIds.clear();
-  pushedDuringPoll = [];
+  reconcileCount = 0;
   setState({ ...INITIAL_STATE });
 }
 
@@ -75,6 +75,7 @@ function activateSession(sessionId) {
   activeSessionId = nextSessionId;
   storeVersion += 1;
   inFlightPoll = null;
+  reconcileCount = 0;
   realtimeConnected = isRealtimeConnectedForActiveSession();
   resetState();
   if (subscriberCount > 0) {
@@ -82,7 +83,8 @@ function activateSession(sessionId) {
   }
 }
 
-function pollUnreadCounts(sessionId = activeSessionId) {
+function pollUnreadCounts(sessionId = activeSessionId, options = {}) {
+  const { isReconcile = false } = options;
   if (!sessionId || !tokenStore.getAccessToken()) {
     activateSession(null);
     return Promise.resolve(state);
@@ -92,26 +94,32 @@ function pollUnreadCounts(sessionId = activeSessionId) {
   if (inFlightPoll?.sessionId === sessionId) return inFlightPoll.request;
 
   const pollVersion = storeVersion;
-  pushedDuringPoll = [];
+  const pollRecord = {
+    sessionId,
+    pollVersion,
+    concurrentIds: new Set(),
+    request: null,
+  };
+  let needsReconcile = false;
+
   const request = listNotifications({ page: 0, size: 50, unread: true })
     .then((page) => {
       if (pollVersion !== storeVersion || sessionId !== activeSessionId) return state;
       const content = Array.isArray(page.content) ? page.content : [];
-      const contentIds = new Set();
       content.forEach((item) => {
         if (item?.id) {
-          contentIds.add(item.id);
           recordSeenId(item.id);
         }
       });
-      const missedByPoll = pushedDuringPoll.filter(
-        (item) => item?.id && !item.read && !contentIds.has(item.id),
-      );
-      pushedDuringPoll = [];
 
-      const totalElements = (Number(page.totalElements) || 0) + missedByPoll.length;
-      const messageCount = content.filter((notification) => notification.type === 'NEW_MESSAGE').length
-        + missedByPoll.filter((notification) => notification.type === 'NEW_MESSAGE').length;
+      // A page contains at most 50 rows but totalElements describes the whole
+      // unread set. Absence from this page says nothing about whether a pushed
+      // notification is already represented by totalElements. Keep that server
+      // count authoritative and take one fresh snapshot after concurrent push.
+      needsReconcile = pollRecord.concurrentIds.size > 0;
+
+      const totalElements = Math.max(0, Number(page.totalElements) || 0);
+      const messageCount = content.filter((notification) => notification?.type === 'NEW_MESSAGE').length;
       stateSessionId = sessionId;
       setState({
         notificationCount: totalElements,
@@ -122,14 +130,28 @@ function pollUnreadCounts(sessionId = activeSessionId) {
       return state;
     })
     .catch(() => {
-      pushedDuringPoll = [];
+      if (pollVersion !== storeVersion || sessionId !== activeSessionId) {
+        return state;
+      }
       return state;
     })
     .finally(() => {
-      if (inFlightPoll?.request === request) inFlightPoll = null;
+      if (inFlightPoll === pollRecord) {
+        inFlightPoll = null;
+      }
+      if (pollVersion !== storeVersion || sessionId !== activeSessionId) {
+        return;
+      }
+      if (needsReconcile && !isReconcile && reconcileCount < 1 && subscriberCount > 0) {
+        reconcileCount += 1;
+        void pollUnreadCounts(sessionId, { isReconcile: true });
+      } else if (!needsReconcile) {
+        reconcileCount = 0;
+      }
     });
 
-  inFlightPoll = { sessionId, request };
+  pollRecord.request = request;
+  inFlightPoll = pollRecord;
   return request;
 }
 
@@ -145,8 +167,8 @@ function handleRealtimeNotification(notification) {
     return;
   }
   recordSeenId(notification.id);
-  if (inFlightPoll?.sessionId === activeSessionId) {
-    pushedDuringPoll.push(notification);
+  if (inFlightPoll && inFlightPoll.sessionId === activeSessionId && inFlightPoll.pollVersion === storeVersion) {
+    inFlightPoll.concurrentIds.add(notification.id);
   }
   const nextNotificationCount = (Number(state.notificationCount) || 0) + 1;
   const nextMessageCount = (Number(state.messageCount) || 0)
@@ -289,7 +311,7 @@ export function __resetUnreadStoreForTests() {
   realtimeConnected = false;
   activeSessionId = null;
   stateSessionId = null;
+  reconcileCount = 0;
   seenNotificationIds.clear();
-  pushedDuringPoll = [];
   state = { ...INITIAL_STATE };
 }

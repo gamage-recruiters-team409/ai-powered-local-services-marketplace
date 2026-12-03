@@ -14,7 +14,8 @@ import {
 } from '../services/bookingContextApi';
 import { reportMessage } from '../services/messagingApi';
 import { listNotifications, markNotificationRead } from '../services/notificationsApi';
-import { registerOpenConversation } from '../services/realtimeClient';
+import { registerOpenConversation, subscribeNotifications } from '../services/realtimeClient';
+import { createDebouncedTask } from '../utils/createDebouncedTask';
 import { formatBookingReference } from '../utils/formatBookingReference';
 import { formatRelativeTime } from '../utils/formatRelativeTime';
 import styles from './ConversationPage.module.css';
@@ -83,14 +84,44 @@ function ConversationPageContent({ bookingId, role = 'CUSTOMER' }) {
   }, [bookingId, conversationId]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    void getConversationBookingContext(bookingId, role, controller.signal).then((context) => {
-      if (!controller.signal.aborted) {
+    let active = true;
+    const initialController = new AbortController();
+    let refreshController = null;
+
+    void getConversationBookingContext(bookingId, role, initialController.signal).then((context) => {
+      if (active && !initialController.signal.aborted) {
         setBookingContextState({ key: contextKey, data: context || null });
       }
     });
+
+    const debouncedRefresh = createDebouncedTask(() => {
+      if (!active) return;
+      refreshController?.abort();
+      const nextController = new AbortController();
+      refreshController = nextController;
+      void getConversationBookingContext(bookingId, role, nextController.signal).then((context) => {
+        if (active && !nextController.signal.aborted && context) {
+          setBookingContextState({ key: contextKey, data: context });
+        }
+      });
+    }, 200);
+
+    const unsubscribe = subscribeNotifications((notification) => {
+      if (
+        notification?.bookingId === bookingId
+        && notification?.type
+        && notification.type !== 'NEW_MESSAGE'
+      ) {
+        debouncedRefresh();
+      }
+    });
+
     return () => {
-      controller.abort();
+      active = false;
+      initialController.abort();
+      refreshController?.abort();
+      debouncedRefresh.cancel();
+      unsubscribe();
     };
   }, [bookingId, contextKey, role]);
 

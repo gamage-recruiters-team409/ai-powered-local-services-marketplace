@@ -2,6 +2,7 @@ package com.gamagerecruiters.marketplace.modules.messaging.service;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.messaging.simp.user.SimpUser;
 import org.springframework.messaging.simp.user.SimpUserRegistry;
@@ -9,6 +10,7 @@ import org.springframework.stereotype.Service;
 
 import com.gamagerecruiters.marketplace.modules.messaging.domain.MessageStatus;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.RealTimeMessagePayload;
+import com.gamagerecruiters.marketplace.modules.messaging.websocket.WebSocketSessionLifecycleService;
 import com.gamagerecruiters.marketplace.modules.notification.dto.NotificationResponse;
 
 /**
@@ -21,10 +23,21 @@ public class StompRealTimeDeliveryService implements RealTimeDeliveryService {
 
     private final SimpMessagingTemplate messagingTemplate;
     private final SimpUserRegistry simpUserRegistry;
+    private final WebSocketSessionLifecycleService sessionLifecycleService;
 
     public StompRealTimeDeliveryService(SimpMessagingTemplate messagingTemplate, SimpUserRegistry simpUserRegistry) {
+        this(messagingTemplate, simpUserRegistry, null);
+    }
+
+    @Autowired
+    public StompRealTimeDeliveryService(
+            SimpMessagingTemplate messagingTemplate,
+            SimpUserRegistry simpUserRegistry,
+            WebSocketSessionLifecycleService sessionLifecycleService
+    ) {
         this.messagingTemplate = messagingTemplate;
         this.simpUserRegistry = simpUserRegistry;
+        this.sessionLifecycleService = sessionLifecycleService;
     }
 
     @Override
@@ -64,7 +77,12 @@ public class StompRealTimeDeliveryService implements RealTimeDeliveryService {
     private boolean hasActiveSession(String userId) {
         try {
             SimpUser user = simpUserRegistry.getUser(userId);
-            return user != null && user.hasSessions();
+            boolean brokerActive = user != null && user.hasSessions();
+            if (sessionLifecycleService == null) {
+                return brokerActive;
+            }
+            boolean lifecycleValid = sessionLifecycleService.ensureUserHasValidSession(userId);
+            return brokerActive && lifecycleValid;
         } catch (Exception ex) {
             return false;
         }

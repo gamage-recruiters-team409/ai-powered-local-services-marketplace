@@ -9,6 +9,18 @@ const RECONNECT_DELAY_MS = 5000;
 const HEARTBEAT_MS = 10000;
 const TOKEN_EXPIRY_BUFFER_MS = 15000;
 const DEFAULT_API_BASE_URL = 'http://localhost:8080/api/v1';
+const REFRESH_RETRY_DELAYS_MS = [1000, 2000, 5000, 10000, 15000, 30000];
+const MAX_REFRESH_RETRY_ATTEMPTS = REFRESH_RETRY_DELAYS_MS.length;
+const TERMINAL_AUTH_CODES = new Set([
+  'TOKEN_EXPIRED',
+  'TOKEN_REVOKED',
+  'TOKEN_REUSED',
+  'INVALID_OR_EXPIRED_TOKEN',
+  'ACCOUNT_SUSPENDED',
+  'ACCOUNT_DEACTIVATED',
+  'ACCOUNT_NOT_ACTIVE',
+  'ACCOUNT_LOCKED',
+]);
 
 const INITIAL_STATE = Object.freeze({
   sessionId: null,
@@ -26,6 +38,9 @@ let needsTokenRefresh = false;
 let hasEverConnected = false;
 let intentionalDisconnect = false;
 let onlineListenersAttached = false;
+let recoveryTimer = null;
+let refreshRetryAttempt = 0;
+let inFlightRefresh = null;
 
 const statusListeners = new Set();
 const messageListeners = new Set();
@@ -113,24 +128,39 @@ function clearSubscriptions() {
   subscriptions = [];
 }
 
+function clearRecoveryTimer() {
+  if (recoveryTimer !== null) {
+    clearTimeout(recoveryTimer);
+    recoveryTimer = null;
+  }
+}
+
 function handleOffline() {
+  clearRecoveryTimer();
   if (activeSessionId) {
     emitStatus({ status: 'offline' });
   }
 }
 
 function handleOnline() {
-  if (!activeSessionId) {
+  if (!activeSessionId || !stompClient) {
     return;
   }
+  refreshRetryAttempt = 0;
+  clearRecoveryTimer();
   if (state.status !== 'connected') {
     emitStatus({ status: 'reconnecting' });
   }
-  if (stompClient && !stompClient.active && !stompClient.connected) {
-    try {
-      stompClient.activate();
-    } catch {
-      // Reconnect timer handles subsequent retries.
+  if (!stompClient.connected) {
+    const token = tokenStore.getAccessToken();
+    if (!token || needsTokenRefresh || isTokenExpiringSoon(token)) {
+      void attemptRecoveryReconnect(sessionVersion, activeSessionId, stompClient);
+    } else if (!stompClient.active) {
+      try {
+        stompClient.activate();
+      } catch {
+        scheduleRefreshRecovery(sessionVersion, activeSessionId, stompClient);
+      }
     }
   }
 }
@@ -158,11 +188,19 @@ function teardownClient() {
   intentionalDisconnect = true;
   needsTokenRefresh = false;
   hasEverConnected = false;
+  refreshRetryAttempt = 0;
+  inFlightRefresh = null;
+  clearRecoveryTimer();
   clearSubscriptions();
 
   const currentClient = stompClient;
   stompClient = null;
   if (currentClient) {
+    try {
+      currentClient.active = false;
+    } catch {
+      // Real @stomp/stompjs Client uses a read-only active getter.
+    }
     try {
       void Promise.resolve(currentClient.deactivate()).catch(() => {});
     } catch {
@@ -172,9 +210,145 @@ function teardownClient() {
   detachOnlineListeners();
 }
 
-function isAuthError(error) {
+function isTerminalAuthError(error) {
   const status = error?.status ?? error?.response?.status;
-  return status === 401;
+  if (status === 401 || status === 403) {
+    return true;
+  }
+  const code = error?.code ?? error?.response?.data?.code ?? error?.response?.data?.error;
+  return Boolean(code && TERMINAL_AUTH_CODES.has(String(code)));
+}
+
+function pauseClientBeforeRetry(client) {
+  if (!client) {
+    return;
+  }
+  try {
+    client.active = false;
+  } catch {
+    // Real @stomp/stompjs Client uses a read-only active getter; deactivate() marks it inactive.
+  }
+  if (typeof client.deactivate === 'function') {
+    try {
+      void Promise.resolve(client.deactivate()).catch(() => {});
+    } catch {
+      // Ignore deactivate errors while pausing pre-connect for recovery.
+    }
+  }
+}
+
+function runSingleFlightRefresh(connectVersion, expectedSessionId) {
+  if (inFlightRefresh && inFlightRefresh.version === connectVersion && inFlightRefresh.sessionId === expectedSessionId) {
+    return inFlightRefresh.promise;
+  }
+  const promise = Promise.resolve()
+    .then(() => refreshSession())
+    .finally(() => {
+      if (inFlightRefresh && inFlightRefresh.promise === promise) {
+        inFlightRefresh = null;
+      }
+    });
+  inFlightRefresh = { version: connectVersion, sessionId: expectedSessionId, promise };
+  return promise;
+}
+
+function scheduleRefreshRecovery(connectVersion, normalizedSession, client) {
+  if (
+    connectVersion !== sessionVersion
+    || activeSessionId !== normalizedSession
+    || stompClient !== client
+    || intentionalDisconnect
+  ) {
+    return;
+  }
+  if (recoveryTimer !== null) {
+    return;
+  }
+  if (isBrowserOffline()) {
+    emitStatus({ status: 'offline' });
+    return;
+  }
+  if (refreshRetryAttempt >= MAX_REFRESH_RETRY_ATTEMPTS) {
+    emitStatus({ status: 'reconnecting' });
+    return;
+  }
+
+  const delayMs = REFRESH_RETRY_DELAYS_MS[refreshRetryAttempt];
+  refreshRetryAttempt += 1;
+  emitStatus({ status: 'reconnecting' });
+
+  recoveryTimer = setTimeout(() => {
+    recoveryTimer = null;
+    void attemptRecoveryReconnect(connectVersion, normalizedSession, client);
+  }, delayMs);
+}
+
+async function attemptRecoveryReconnect(connectVersion, normalizedSession, client) {
+  if (
+    connectVersion !== sessionVersion
+    || activeSessionId !== normalizedSession
+    || stompClient !== client
+    || intentionalDisconnect
+  ) {
+    return;
+  }
+  if (isBrowserOffline()) {
+    emitStatus({ status: 'offline' });
+    return;
+  }
+
+  if (!tokenStore.hasRefreshToken()) {
+    const existing = tokenStore.getAccessToken();
+    if (!existing || needsTokenRefresh) {
+      resetSession();
+      return;
+    }
+  } else {
+    try {
+      await runSingleFlightRefresh(connectVersion, normalizedSession);
+      if (
+        connectVersion !== sessionVersion
+        || activeSessionId !== normalizedSession
+        || stompClient !== client
+        || intentionalDisconnect
+      ) {
+        return;
+      }
+      needsTokenRefresh = false;
+    } catch (error) {
+      if (
+        connectVersion !== sessionVersion
+        || activeSessionId !== normalizedSession
+        || stompClient !== client
+        || intentionalDisconnect
+      ) {
+        return;
+      }
+      if (isTerminalAuthError(error)) {
+        resetSession();
+        return;
+      }
+      needsTokenRefresh = true;
+      scheduleRefreshRecovery(connectVersion, normalizedSession, client);
+      return;
+    }
+  }
+
+  const token = tokenStore.getAccessToken();
+  if (!token) {
+    resetSession();
+    return;
+  }
+
+  refreshRetryAttempt = 0;
+  client.connectHeaders = {
+    Authorization: `Bearer ${token}`,
+  };
+  try {
+    client.activate();
+  } catch {
+    scheduleRefreshRecovery(connectVersion, normalizedSession, client);
+  }
 }
 
 /**
@@ -277,34 +451,70 @@ export function connectSession(sessionId) {
     heartbeatIncoming: HEARTBEAT_MS,
     heartbeatOutgoing: HEARTBEAT_MS,
     beforeConnect: async () => {
-      if (connectVersion !== sessionVersion || activeSessionId !== normalizedSession) {
+      if (
+        connectVersion !== sessionVersion
+        || activeSessionId !== normalizedSession
+        || stompClient !== client
+        || intentionalDisconnect
+      ) {
+        pauseClientBeforeRetry(client);
         return;
       }
+
       let token = tokenStore.getAccessToken();
       if (!token || needsTokenRefresh || isTokenExpiringSoon(token)) {
-        if (tokenStore.hasRefreshToken()) {
+        if (!tokenStore.hasRefreshToken()) {
+          if (!token || needsTokenRefresh) {
+            resetSession();
+            return;
+          }
+        } else {
           try {
-            await refreshSession();
-            if (connectVersion !== sessionVersion || activeSessionId !== normalizedSession) {
+            await runSingleFlightRefresh(connectVersion, normalizedSession);
+            if (
+              connectVersion !== sessionVersion
+              || activeSessionId !== normalizedSession
+              || stompClient !== client
+              || intentionalDisconnect
+            ) {
+              pauseClientBeforeRetry(client);
               return;
             }
             token = tokenStore.getAccessToken();
             needsTokenRefresh = false;
+            refreshRetryAttempt = 0;
+            clearRecoveryTimer();
           } catch (error) {
-            if (connectVersion !== sessionVersion) {
+            if (
+              connectVersion !== sessionVersion
+              || activeSessionId !== normalizedSession
+              || stompClient !== client
+              || intentionalDisconnect
+            ) {
+              pauseClientBeforeRetry(client);
               return;
             }
-            if (isAuthError(error)) {
+            if (isTerminalAuthError(error)) {
               resetSession();
               throw error;
             }
-            emitStatus({ status: isBrowserOffline() ? 'offline' : 'reconnecting' });
+            needsTokenRefresh = true;
+            pauseClientBeforeRetry(client);
+            scheduleRefreshRecovery(connectVersion, normalizedSession, client);
+            // Abort this transport attempt. The explicitly scheduled retry is
+            // what guarantees recovery when STOMP never reaches a socket-close.
             throw error;
           }
         }
       }
 
-      if (connectVersion !== sessionVersion || activeSessionId !== normalizedSession) {
+      if (
+        connectVersion !== sessionVersion
+        || activeSessionId !== normalizedSession
+        || stompClient !== client
+        || intentionalDisconnect
+      ) {
+        pauseClientBeforeRetry(client);
         return;
       }
       if (!token) {
@@ -321,6 +531,8 @@ export function connectSession(sessionId) {
       }
       hasEverConnected = true;
       needsTokenRefresh = false;
+      refreshRetryAttempt = 0;
+      clearRecoveryTimer();
       clearSubscriptions();
       subscriptions = [
         client.subscribe(MESSAGE_QUEUE, (frame) => {

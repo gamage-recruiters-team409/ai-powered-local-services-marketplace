@@ -3,18 +3,25 @@ package com.gamagerecruiters.marketplace.modules.messaging.config;
 import java.util.Arrays;
 
 import org.springframework.beans.factory.DisposableBean;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.messaging.simp.config.ChannelRegistration;
 import org.springframework.messaging.simp.config.MessageBrokerRegistry;
 import org.springframework.messaging.simp.config.SimpleBrokerRegistration;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.WebSocketHandler;
+import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.config.annotation.EnableWebSocketMessageBroker;
 import org.springframework.web.socket.config.annotation.StompEndpointRegistry;
 import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerConfigurer;
 import org.springframework.web.socket.config.annotation.WebSocketTransportRegistration;
+import org.springframework.web.socket.handler.WebSocketHandlerDecorator;
 
 import com.gamagerecruiters.marketplace.modules.messaging.websocket.WebSocketAuthChannelInterceptor;
+import com.gamagerecruiters.marketplace.modules.messaging.websocket.WebSocketOutboundAuthChannelInterceptor;
+import com.gamagerecruiters.marketplace.modules.messaging.websocket.WebSocketSessionRegistry;
 
 /**
  * Configures the raw STOMP-over-WebSocket endpoint at {@code /ws} (no SockJS),
@@ -25,6 +32,8 @@ import com.gamagerecruiters.marketplace.modules.messaging.websocket.WebSocketAut
 public class WebSocketConfig implements WebSocketMessageBrokerConfigurer, DisposableBean {
 
     private final WebSocketAuthChannelInterceptor authChannelInterceptor;
+    private final WebSocketOutboundAuthChannelInterceptor outboundAuthChannelInterceptor;
+    private final WebSocketSessionRegistry sessionRegistry;
     private final String[] allowedOrigins;
     private final int messageSizeLimitBytes;
     private final int sendBufferSizeLimitBytes;
@@ -36,6 +45,31 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer, Dispos
 
     public WebSocketConfig(
             WebSocketAuthChannelInterceptor authChannelInterceptor,
+            String allowedOriginsStr,
+            int messageSizeLimitBytes,
+            int sendBufferSizeLimitBytes,
+            int sendTimeLimitMs,
+            long heartbeatServerMs,
+            long heartbeatClientMs
+    ) {
+        this(
+                authChannelInterceptor,
+                null,
+                null,
+                allowedOriginsStr,
+                messageSizeLimitBytes,
+                sendBufferSizeLimitBytes,
+                sendTimeLimitMs,
+                heartbeatServerMs,
+                heartbeatClientMs
+        );
+    }
+
+    @Autowired
+    public WebSocketConfig(
+            WebSocketAuthChannelInterceptor authChannelInterceptor,
+            WebSocketOutboundAuthChannelInterceptor outboundAuthChannelInterceptor,
+            WebSocketSessionRegistry sessionRegistry,
             @Value("${app.websocket.allowed-origins:http://localhost:5173}") String allowedOriginsStr,
             @Value("${app.websocket.message-size-limit-bytes:16384}") int messageSizeLimitBytes,
             @Value("${app.websocket.send-buffer-size-limit-bytes:65536}") int sendBufferSizeLimitBytes,
@@ -44,6 +78,8 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer, Dispos
             @Value("${app.websocket.heartbeat-client-ms:10000}") long heartbeatClientMs
     ) {
         this.authChannelInterceptor = authChannelInterceptor;
+        this.outboundAuthChannelInterceptor = outboundAuthChannelInterceptor;
+        this.sessionRegistry = sessionRegistry;
         this.allowedOrigins = Arrays.stream(allowedOriginsStr.split(","))
                 .map(String::trim)
                 .filter(s -> !s.isEmpty())
@@ -78,11 +114,21 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer, Dispos
         registry.setMessageSizeLimit(messageSizeLimitBytes);
         registry.setSendBufferSizeLimit(sendBufferSizeLimitBytes);
         registry.setSendTimeLimit(sendTimeLimitMs);
+        if (sessionRegistry != null) {
+            registry.addDecoratorFactory(delegate -> new SessionTrackingHandlerDecorator(delegate, sessionRegistry));
+        }
     }
 
     @Override
     public void configureClientInboundChannel(ChannelRegistration registration) {
         registration.interceptors(authChannelInterceptor);
+    }
+
+    @Override
+    public void configureClientOutboundChannel(ChannelRegistration registration) {
+        if (outboundAuthChannelInterceptor != null) {
+            registration.interceptors(outboundAuthChannelInterceptor);
+        }
     }
 
     @Override
@@ -103,5 +149,32 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer, Dispos
             heartbeatTaskScheduler = scheduler;
         }
         return heartbeatTaskScheduler;
+    }
+
+    private static final class SessionTrackingHandlerDecorator extends WebSocketHandlerDecorator {
+
+        private final WebSocketSessionRegistry sessionRegistry;
+
+        private SessionTrackingHandlerDecorator(
+                WebSocketHandler delegate,
+                WebSocketSessionRegistry sessionRegistry
+        ) {
+            super(delegate);
+            this.sessionRegistry = sessionRegistry;
+        }
+
+        @Override
+        public void afterConnectionEstablished(WebSocketSession session) throws Exception {
+            sessionRegistry.registerTransportSession(session);
+            super.afterConnectionEstablished(session);
+        }
+
+        @Override
+        public void afterConnectionClosed(WebSocketSession session, CloseStatus closeStatus) throws Exception {
+            if (session != null) {
+                sessionRegistry.removeSession(session.getId());
+            }
+            super.afterConnectionClosed(session, closeStatus);
+        }
     }
 }
