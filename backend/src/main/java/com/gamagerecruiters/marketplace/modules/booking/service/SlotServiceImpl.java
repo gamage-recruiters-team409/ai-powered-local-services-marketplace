@@ -9,7 +9,12 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.springframework.beans.factory.annotation.Autowired;
@@ -100,40 +105,141 @@ public class SlotServiceImpl implements SlotService {
             return response(providerId, date, duration, buffer, "BLOCKED", List.of());
         }
 
-        WeeklyHoursResponse hours = schedule.weeklyHours().stream()
-                .filter(h -> h.dayOfWeek() == date.getDayOfWeek())
-                .findFirst()
-                .orElse(null);
-        if (hours == null || !hours.enabled() || hours.startTime() == null || hours.endTime() == null) {
+        WeeklyHoursResponse hours = hoursFor(schedule, date);
+        if (!isWorking(hours)) {
             return response(providerId, date, duration, buffer, "DAY_OFF", List.of());
         }
 
-        Instant workStart = date.atTime(LocalTime.parse(hours.startTime())).atZone(BUSINESS_ZONE).toInstant();
-        Instant workEnd = date.atTime(LocalTime.parse(hours.endTime())).atZone(BUSINESS_ZONE).toInstant();
-        Instant earliestStart = Instant.now(clock).plus(MIN_NOTICE);
+        Instant workStart = startOf(date, hours);
+        Instant workEnd = endOf(date, hours);
         Duration bufferDuration = Duration.ofMinutes(buffer);
 
         // Bookings that could touch this day once the buffer is added on both sides.
         List<Booking> existing = bookingRepository
                 .findByProviderIdAndStatusInAndSlotStartLessThanAndSlotEndGreaterThan(
                         providerId, TIME_BLOCKING_STATUSES, workEnd.plus(bufferDuration),
-                        workStart.minus(bufferDuration))
-                .stream()
-                .filter(b -> excludeBookingId == null || !excludeBookingId.equals(b.getId()))
-                .toList();
+                        workStart.minus(bufferDuration));
+        return buildSlots(providerId, date, duration, schedule, false, existing, excludeBookingId);
+    }
+
+    @Override
+    public Map<NextAvailableQuery, Instant> findNextAvailableStarts(Collection<NextAvailableQuery> queries,
+                                                                    int daysAhead) {
+        if (queries == null || queries.isEmpty() || daysAhead < 1) {
+            return Map.of();
+        }
+        LocalDate today = LocalDate.now(clock.withZone(BUSINESS_ZONE));
+        int horizon = Math.min(daysAhead, MAX_DAYS_AHEAD);
+        LocalDate last = today.plusDays(horizon - 1L);
+
+        Set<NextAvailableQuery> valid = new LinkedHashSet<>();
+        Set<String> providerIds = new LinkedHashSet<>();
+        for (NextAvailableQuery query : queries) {
+            if (query == null || query.providerId() == null || query.providerId().isBlank()) {
+                continue;
+            }
+            int minutes = query.durationMinutes();
+            if (minutes < MIN_DURATION_MINUTES || !BookingDurationPolicy.isSchedulable(minutes)) {
+                continue;
+            }
+            valid.add(query);
+            providerIds.add(query.providerId());
+        }
+        if (valid.isEmpty()) {
+            return Map.of();
+        }
+
+        Map<String, ProviderSchedule> schedules = availabilityFacade.getSchedules(providerIds);
+        Map<String, Set<LocalDate>> blockedDates = availabilityFacade.getBlockedDates(providerIds, today, last);
+        Instant from = today.atStartOfDay(BUSINESS_ZONE).toInstant().minus(Duration.ofDays(1));
+        Instant to = last.plusDays(1).atStartOfDay(BUSINESS_ZONE).toInstant().plus(Duration.ofDays(1));
+        List<Booking> bookings = bookingRepository.findOpenBookingsForProvidersInRange(
+                providerIds, TIME_BLOCKING_STATUSES, to, from);
+        Map<String, List<Booking>> bookingsByProvider = new HashMap<>();
+        for (Booking booking : bookings) {
+            if (booking.getProviderId() != null) {
+                bookingsByProvider.computeIfAbsent(booking.getProviderId(), ignored -> new ArrayList<>())
+                        .add(booking);
+            }
+        }
+
+        Map<NextAvailableQuery, Instant> result = new LinkedHashMap<>();
+        for (NextAvailableQuery query : valid) {
+            ProviderSchedule schedule = schedules.get(query.providerId());
+            if (schedule == null) {
+                continue;
+            }
+            Set<LocalDate> blocked = blockedDates.getOrDefault(query.providerId(), Set.of());
+            List<Booking> existing = bookingsByProvider.getOrDefault(query.providerId(), List.of());
+            int duration = BookingDurationPolicy.toScheduledMinutes(query.durationMinutes());
+            for (int day = 0; day < horizon; day++) {
+                LocalDate date = today.plusDays(day);
+                AvailableSlotsResponse response = buildSlots(query.providerId(), date, duration, schedule,
+                        blocked.contains(date), existing, null);
+                if (!response.slots().isEmpty()) {
+                    result.put(query, response.slots().get(0).start());
+                    break;
+                }
+            }
+        }
+        return result;
+    }
+
+    private AvailableSlotsResponse buildSlots(String providerId, LocalDate date, int duration,
+                                              ProviderSchedule schedule, boolean blocked,
+                                              List<Booking> existing, String excludeBookingId) {
+        int buffer = schedule == null ? 0 : schedule.bufferMinutes();
+        if (schedule == null) {
+            return response(providerId, date, duration, buffer, "DAY_OFF", List.of());
+        }
+        if (blocked) {
+            return response(providerId, date, duration, buffer, "BLOCKED", List.of());
+        }
+        WeeklyHoursResponse hours = hoursFor(schedule, date);
+        if (!isWorking(hours)) {
+            return response(providerId, date, duration, buffer, "DAY_OFF", List.of());
+        }
+
+        Instant workStart = startOf(date, hours);
+        Instant workEnd = endOf(date, hours);
+        Instant earliestStart = Instant.now(clock).plus(MIN_NOTICE);
+        Duration bufferDuration = Duration.ofMinutes(buffer);
+        List<Booking> relevant = existing == null
+                ? List.of()
+                : existing.stream()
+                        .filter(b -> excludeBookingId == null || !excludeBookingId.equals(b.getId()))
+                        .toList();
 
         List<TimeSlot> slots = new ArrayList<>();
         Duration length = Duration.ofMinutes(duration);
         for (Instant start = workStart; !start.plus(length).isAfter(workEnd);
              start = start.plus(Duration.ofMinutes(SLOT_STEP_MINUTES))) {
             Instant end = start.plus(length);
-            if (start.isBefore(earliestStart) || overlapsExisting(start, end, existing, bufferDuration)) {
+            if (start.isBefore(earliestStart) || overlapsExisting(start, end, relevant, bufferDuration)) {
                 continue;
             }
             slots.add(new TimeSlot(start, end, local(start), local(end)));
         }
-
         return response(providerId, date, duration, buffer, "WORKING", slots);
+    }
+
+    private static WeeklyHoursResponse hoursFor(ProviderSchedule schedule, LocalDate date) {
+        return schedule.weeklyHours().stream()
+                .filter(h -> h.dayOfWeek() == date.getDayOfWeek())
+                .findFirst()
+                .orElse(null);
+    }
+
+    private static boolean isWorking(WeeklyHoursResponse hours) {
+        return hours != null && hours.enabled() && hours.startTime() != null && hours.endTime() != null;
+    }
+
+    private static Instant startOf(LocalDate date, WeeklyHoursResponse hours) {
+        return date.atTime(LocalTime.parse(hours.startTime())).atZone(BUSINESS_ZONE).toInstant();
+    }
+
+    private static Instant endOf(LocalDate date, WeeklyHoursResponse hours) {
+        return date.atTime(LocalTime.parse(hours.endTime())).atZone(BUSINESS_ZONE).toInstant();
     }
 
     @Override

@@ -94,17 +94,20 @@ function StatusPanel({ booking, providerName, onWithdraw }) {
             to confirm, or the request will expire.
           </Alert>
           <div className={styles.actions} style={{ justifyContent: 'flex-start' }}>
-            {/* WP07 checkout page is not available yet: enable this button when it is (one link). */}
-            <Button icon={<BookingIcon name="card" size={18} />} disabled title="Online payment opens soon">
-              Pay now
-            </Button>
+            <Link
+              to={`/customer/payments/checkout/${encodeURIComponent(booking.id)}`}
+              className="shared-btn shared-btn--primary shared-btn--medium"
+              style={{ textDecoration: 'none' }}
+            >
+              <span className="shared-btn__icon" aria-hidden="true">
+                <BookingIcon name="card" size={18} />
+              </span>
+              <span>Pay now</span>
+            </Link>
             <Button variant="outline" className={styles.dangerOutline} onClick={onWithdraw}>
               Withdraw request
             </Button>
           </div>
-          <p className={styles.small} style={{ margin: 0 }}>
-            Online payment opens soon.
-          </p>
         </div>
       )
     case S.CANCELLED_BY_CUSTOMER:
@@ -187,7 +190,14 @@ export function BookingDetailsPage() {
 
   const onCancelled = (result, { withdraw }) => {
     setCancelOpen(false)
-    toast.success(withdraw ? 'Request withdrawn. There is no charge.' : 'Booking cancelled.')
+    const refund = Number(result?.paid?.refundAmount)
+    toast.success(
+      withdraw
+        ? 'Request withdrawn. There is no charge.'
+        : refund > 0
+          ? `Booking cancelled. ${formatMoney(refund, result.paid.currency)} will be refunded to you.`
+          : 'Booking cancelled.',
+    )
     reload()
   }
 

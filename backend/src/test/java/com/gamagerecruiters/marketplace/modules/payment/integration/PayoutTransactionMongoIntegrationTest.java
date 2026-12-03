@@ -228,6 +228,9 @@ class PayoutTransactionMongoIntegrationTest {
                                 payouts, allocations, ledger, ledgerService,
                                 calculator, snapshots, holds, bookings,
                                 completion, transactionManager,
+                                new com.gamagerecruiters.marketplace.modules.payment.service.BookingEarningsEligibilityService(
+                                        snapshots, bookings, completion, holds, calculator,
+                                        mock(com.gamagerecruiters.marketplace.modules.payment.service.BookingCancellationEligibilityService.class)),
                                 new PayoutProperties(requestedAmount));
 
                 Payout original = originalService.reserve(
@@ -284,6 +287,9 @@ class PayoutTransactionMongoIntegrationTest {
                                 payouts, allocations, ledger, ledgerService,
                                 calculator, snapshots, holds, bookings,
                                 completion, transactionManager,
+                                new com.gamagerecruiters.marketplace.modules.payment.service.BookingEarningsEligibilityService(
+                                        snapshots, bookings, completion, holds, calculator,
+                                        mock(com.gamagerecruiters.marketplace.modules.payment.service.BookingCancellationEligibilityService.class)),
                                 new PayoutProperties(
                                         new BigDecimal("7500.00")));
 
@@ -454,6 +460,9 @@ class PayoutTransactionMongoIntegrationTest {
                                 payouts, allocations, ledger, ledgerService,
                                 calculator, snapshots, holds, bookings,
                                 completion, transactionManager,
+                                new com.gamagerecruiters.marketplace.modules.payment.service.BookingEarningsEligibilityService(
+                                        snapshots, bookings, completion, holds, calculator,
+                                        mock(com.gamagerecruiters.marketplace.modules.payment.service.BookingCancellationEligibilityService.class)),
                                 new PayoutProperties(requestedAmount));
 
                 Payout original = originalService.reserve(
@@ -696,6 +705,7 @@ class PayoutTransactionMongoIntegrationTest {
                         mock(BookingFacade.class),
                         mock(CompletionLookup.class),
                         transactionManager,
+                        mock(com.gamagerecruiters.marketplace.modules.payment.service.BookingEarningsEligibilityService.class),
                         new PayoutProperties(new BigDecimal(minimumAmount)));
 
                 Payout requested = new Payout(

@@ -90,6 +90,14 @@ public class CustomerServiceImpl implements CustomerService {
 
     @Override
     public void changePassword(String customerId, ChangePasswordRequest request) {
+        User user = userInternalService.getById(customerId);
+        if (user != null && (user.getPasswordHash() == null || user.getPasswordHash().isBlank())) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "PASSWORD_NOT_SET",
+                    "This account uses Google sign-in and has no password set yet. Use 'Forgot password' to create one first."
+            );
+        }
         userInternalService.changePassword(customerId, request.currentPassword(), request.newPassword());
     }
 
@@ -314,6 +322,14 @@ public class CustomerServiceImpl implements CustomerService {
 
     @Override
     public void deactivateAccount(String customerId, DeactivateAccountRequest request) {
+        User user = userInternalService.getById(customerId);
+        if (user != null && (user.getPasswordHash() == null || user.getPasswordHash().isBlank())) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST,
+                    "PASSWORD_NOT_SET",
+                    "Your account uses Google sign-in and does not have a password yet. Please create a password first using 'Forgot password'."
+            );
+        }
         userInternalService.verifyPassword(customerId, request.password());
 
         OpenBookingsChecker checker = openBookingsCheckerProvider.getIfAvailable();

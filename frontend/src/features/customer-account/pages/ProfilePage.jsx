@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { CustomerPage } from '../../../shared/layouts/customer/CustomerPage';
 import { useAuth } from '../../auth/hooks/useAuth';
 import { useToast } from '../../../shared/components/feedback/useToast';
+import AiKeySetup from '../../../shared/components/ai/AiKeySetup';
+import { getAiKeyStatus } from '../../../shared/services/aiKeyApi';
 import { validateFullName, normalizeFullName } from '../../auth/utils/validators';
 import {
   getProfile,
@@ -52,6 +54,8 @@ export function ProfilePage() {
   const [photoPreview, setPhotoPreview] = useState(null);
   const [photoLoading, setPhotoLoading] = useState(false);
   const [photoError, setPhotoError] = useState('');
+  const [aiKeyState, setAiKeyState] = useState({ loading: true, status: null, error: '' });
+  const [aiKeyNonce, setAiKeyNonce] = useState(0);
   const fileInputRef = useRef(null);
   const previewUrlRef = useRef(null);
 
@@ -85,6 +89,28 @@ export function ProfilePage() {
       mounted = false;
     };
   }, []);
+
+  useEffect(() => {
+    let mounted = true;
+
+    getAiKeyStatus()
+      .then((status) => {
+        if (mounted) setAiKeyState({ loading: false, status, error: '' });
+      })
+      .catch(() => {
+        if (mounted) {
+          setAiKeyState({
+            loading: false,
+            status: null,
+            error: 'We could not load your Gemini key status.',
+          });
+        }
+      });
+
+    return () => {
+      mounted = false;
+    };
+  }, [aiKeyNonce]);
 
   const handleReset = () => {
     if (profile) {
@@ -393,6 +419,48 @@ export function ProfilePage() {
             </div>
           </form>
         </div>
+
+        {aiKeyState.loading && (
+          <div className={styles.card}>
+            <div className={styles.cardHeader}>
+              <h2 className={styles.cardTitle}>AI search access</h2>
+            </div>
+            <p className={styles.inputHint}>Checking Gemini key status...</p>
+          </div>
+        )}
+
+        {!aiKeyState.loading && aiKeyState.error && (
+          <div className={styles.card}>
+            <div className={styles.cardHeader}>
+              <h2 className={styles.cardTitle}>AI search access</h2>
+            </div>
+            <div className={styles.alertWarning} role="alert">
+              {aiKeyState.error}
+            </div>
+            <button
+              type="button"
+              className={styles.btnSecondary}
+              onClick={() => {
+                setAiKeyState({ loading: true, status: null, error: '' });
+                setAiKeyNonce((current) => current + 1);
+              }}
+              style={{ marginTop: '12px' }}
+            >
+              Try again
+            </button>
+          </div>
+        )}
+
+        {!aiKeyState.loading && !aiKeyState.error && aiKeyState.status && (
+          <AiKeySetup
+            authenticated
+            configured={Boolean(aiKeyState.status.configured)}
+            decryptable={aiKeyState.status.decryptable !== false}
+            hint={aiKeyState.status.hint}
+            updatedAt={aiKeyState.status.updatedAt}
+            onChange={(status) => setAiKeyState({ loading: false, status, error: '' })}
+          />
+        )}
 
         <RecentBookings />
       </div>

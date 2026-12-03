@@ -41,7 +41,7 @@ public class PayoutTransactionService {
     private final PayoutAllocationRepository allocationRepository;
     private final EarningsLedgerRepository ledgerRepository;
     private final EarningsLedgerService earningsLedgerService;
-    private final BookingPayoutAllocationCalculator allocationCalculator;
+    private final BookingEarningsEligibilityService eligibilityService;
     private final BookingFinancialSnapshotService snapshotService;
     private final DisputePayoutHoldRepository holdRepository;
     private final BookingFacade bookingFacade;
@@ -63,12 +63,13 @@ public class PayoutTransactionService {
             BookingFacade bookingFacade,
             CompletionLookup completionLookup,
             PlatformTransactionManager transactionManager,
+            BookingEarningsEligibilityService eligibilityService,
             PayoutProperties payoutProperties) {
         this(payoutRepository, allocationRepository, ledgerRepository,
                 earningsLedgerService, allocationCalculator, snapshotService,
                 holdRepository, bookingFacade, completionLookup,
                 transactionManager, Clock.systemUTC(), Duration.ofHours(72),
-                payoutProperties);
+                eligibilityService, payoutProperties);
     }
 
     PayoutTransactionService(
@@ -84,13 +85,14 @@ public class PayoutTransactionService {
             PlatformTransactionManager transactionManager,
             Clock clock,
             Duration payoutMaturityDuration,
+            BookingEarningsEligibilityService eligibilityService,
             PayoutProperties payoutProperties) {
 
         this.payoutRepository = Objects.requireNonNull(payoutRepository);
         this.allocationRepository = Objects.requireNonNull(allocationRepository);
         this.ledgerRepository = Objects.requireNonNull(ledgerRepository);
         this.earningsLedgerService = Objects.requireNonNull(earningsLedgerService);
-        this.allocationCalculator = Objects.requireNonNull(allocationCalculator);
+        this.eligibilityService = Objects.requireNonNull(eligibilityService);
         this.snapshotService = Objects.requireNonNull(snapshotService);
         this.holdRepository = Objects.requireNonNull(holdRepository);
         this.bookingFacade = Objects.requireNonNull(bookingFacade);
@@ -173,68 +175,14 @@ public class PayoutTransactionService {
                 String bookingId = ids[0];
                 String paymentId = ids[1];
 
-                BookingFinancialSnapshotService.FinancialSnapshot snapshot = snapshotService.getSnapshot(bookingId);
-
-                if (!payout.getProviderId().equals(snapshot.providerId())
-                        || !payout.getCurrency().equals(snapshot.currency())
-                        || !paymentId.equals(snapshot.paymentId())) {
-                    throw new IllegalStateException("Payout allocation ownership mismatch");
-                }
-                if (snapshot.paymentStatus() == null
-                        || snapshot.refundedAmount() == null
-                        || snapshot.refundedAmount().signum() < 0) {
-                    throw new IllegalStateException("Invalid payout allocation financial snapshot");
-                }
-
-                // Skip ordinary ineligible payments; preserve financial integrity failures.
-                if (snapshot.paymentStatus() != PaymentStatus.CAPTURED
-                        && snapshot.paymentStatus() != PaymentStatus.RELEASED) {
-                    continue;
-                }
-                if (snapshot.refundedAmount().signum() > 0) {
-                    continue;
-                }
-
-                var participants = bookingFacade.getBookingParticipants(bookingId);
-                if (participants == null
-                        || !bookingId.equals(participants.bookingId())
-                        || !payout.getProviderId().equals(participants.providerId())) {
-                    throw new IllegalStateException("Payout allocation booking ownership mismatch");
-                }
-                if (participants.status() == null) {
-                    throw new IllegalStateException("Payout allocation booking status is missing");
-                }
-                if (participants.status() != BookingStatus.COMPLETED) {
-                    continue;
-                }
-
-                var confirmedAt = completionLookup.findConfirmedAt(bookingId);
-                if (confirmedAt == null) {
-                    throw new IllegalStateException("Completion lookup result is unavailable");
-                }
-                if (confirmedAt.isEmpty()) {
-                    continue;
-                }
-
-                Instant confirmationTime = confirmedAt.get();
-                Instant now = clock.instant();
-
-                // Future completion evidence is inconsistent and must fail closed.
-                if (confirmationTime.isAfter(now)) {
-                    throw new IllegalStateException(
-                            "Payout blocked: completion confirmation is in the future for booking "
-                                    + bookingId);
-                }
-
-                // The approved 72-hour maturity rule applies per booking.
-                if (now.isBefore(confirmationTime.plus(payoutMaturityDuration))) {
-                    continue;
-                }
-
-                if (hasActiveDisputeHold(bookingId)) {
-                    continue;
-                }
-                BigDecimal available = allocationCalculator.calculateAvailable(groups.get(key));
+                BigDecimal available = eligibilityService.calculateEligibleAvailable(
+                        payout.getProviderId(),
+                        payout.getCurrency(),
+                        bookingId,
+                        paymentId,
+                        groups.get(key),
+                        clock.instant(),
+                        payoutMaturityDuration);
                 if (available.signum() <= 0) {
                     continue;
                 }

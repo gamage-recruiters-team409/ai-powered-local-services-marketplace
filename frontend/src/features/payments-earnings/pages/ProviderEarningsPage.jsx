@@ -923,6 +923,13 @@ function ProviderEarningsContent({ providerId }) {
               currency={currency}
               description="Earnings already paid to you."
             />
+
+            <EarningsCard
+              label="Total Commission Deducted"
+              amount={summary.totalCommissionDeducted}
+              currency={currency}
+              description="Platform commission retained after successful refunds."
+            />
           </div>
         ) : null}
 

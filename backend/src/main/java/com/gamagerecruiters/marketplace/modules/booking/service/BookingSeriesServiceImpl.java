@@ -402,7 +402,7 @@ public class BookingSeriesServiceImpl implements BookingSeriesService {
         }
         if (future.stream().anyMatch(b -> PAID_FUTURE.contains(b.getStatus()))) {
             throw new ResourceConflictException("PAID_CANCELLATION_UNAVAILABLE",
-                    "Some future visits are already paid. Cancelling paid visits is not available yet.");
+                    "Some future visits are already paid. Please cancel the paid visits one by one from their booking page.");
         }
         boolean withdrawal = future.stream().allMatch(b -> b.getStatus() == BookingStatus.PENDING_PROVIDER);
         String label = note == null ? request.reason().getLabel() : "Other - " + note;
@@ -420,7 +420,9 @@ public class BookingSeriesServiceImpl implements BookingSeriesService {
         }
         long count = cancellationTracker.count(customerId, BookingParty.CUSTOMER, now);
         if (count == cancellationPolicy.warningThreshold()) {
-            log.info("event=CANCELLATION_WARNING_DUE party=CUSTOMER count={} windowDays={}", count,
+            // UC-06 A5: once, when the count reaches the threshold (agreed with WP06: no count in the event).
+            notifier.cancellationWarning(customerId, saved.get(0));
+            log.info("event=CANCELLATION_WARNING_SENT party=CUSTOMER count={} windowDays={}", count,
                     cancellationPolicy.windowDays());
         }
         return new CancelSeriesResponse(series.getId(), series.getRef(), saved.stream().map(Booking::getId).toList(),

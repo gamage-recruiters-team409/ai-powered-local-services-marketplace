@@ -80,6 +80,13 @@ class PayoutTransactionServiceTest {
                 transactionManager,
                 Clock.fixed(NOW, ZoneOffset.UTC),
                 Duration.ofHours(72),
+                new BookingEarningsEligibilityService(
+                        snapshotService,
+                        bookingFacade,
+                        completionLookup,
+                        holdRepository,
+                        allocationCalculator,
+                        mock(BookingCancellationEligibilityService.class)),
                 new PayoutProperties(new BigDecimal("5000.00")));
     }
 
@@ -266,6 +273,13 @@ class PayoutTransactionServiceTest {
                 transactionManager,
                 Clock.fixed(NOW, ZoneOffset.UTC),
                 Duration.ofHours(72),
+                new BookingEarningsEligibilityService(
+                        snapshotService,
+                        bookingFacade,
+                        completionLookup,
+                        holdRepository,
+                        allocationCalculator,
+                        mock(BookingCancellationEligibilityService.class)),
                 new PayoutProperties(new BigDecimal(minimum)));
     }
 

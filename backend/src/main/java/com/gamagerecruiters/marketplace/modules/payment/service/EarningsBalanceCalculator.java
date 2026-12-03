@@ -37,7 +37,23 @@ public class EarningsBalanceCalculator {
             BigDecimal held,
             BigDecimal paidOut,
             BigDecimal payoutReserved,
-            BigDecimal refundReserved) {
+            BigDecimal refundReserved,
+            BigDecimal outstandingPenalty) {
+
+        /**
+         * Preserves compatibility with existing six-balance callers.
+         */
+        public EarningsBalance(
+                BigDecimal pending,
+                BigDecimal available,
+                BigDecimal held,
+                BigDecimal paidOut,
+                BigDecimal payoutReserved,
+                BigDecimal refundReserved) {
+
+            this(pending, available, held, paidOut,
+                    payoutReserved, refundReserved, BigDecimal.ZERO);
+        }
 
         /**
          * Preserves compatibility with existing five-balance callers.
@@ -72,6 +88,42 @@ public class EarningsBalanceCalculator {
      * @return calculated earnings balance snapshot
      */
     public EarningsBalance calculate(List<EarningsLedgerEntry> entries) {
+        return calculateInternal(entries, true);
+    }
+
+    /**
+     * Calculates payment-specific balances without replaying provider-wide
+     * penalty liabilities across unrelated payments.
+     */
+    public EarningsBalance calculateForPayment(
+            List<EarningsLedgerEntry> entries) {
+
+        Objects.requireNonNull(entries, "Ledger entries are required");
+
+        String paymentId = null;
+        String bookingId = null;
+
+        for (EarningsLedgerEntry entry : entries) {
+            Objects.requireNonNull(entry, "Ledger entry must not be null");
+            entry.validate();
+
+            if (paymentId == null) {
+                paymentId = entry.getPaymentId();
+                bookingId = entry.getBookingId();
+            } else if (!paymentId.equals(entry.getPaymentId())
+                    || !bookingId.equals(entry.getBookingId())) {
+                throw new IllegalArgumentException(
+                        "Ledger entries must belong to one booking/payment pair");
+            }
+        }
+
+        return calculateInternal(entries, false);
+    }
+
+    private EarningsBalance calculateInternal(
+            List<EarningsLedgerEntry> entries,
+            boolean includePenaltyLiability) {
+
         Objects.requireNonNull(entries, "Ledger entries are required");
 
         // Validate all entries before calculating financial balances.
@@ -110,6 +162,7 @@ public class EarningsBalanceCalculator {
         BigDecimal paidOut = BigDecimal.ZERO;
         BigDecimal payoutReserved = BigDecimal.ZERO;
         BigDecimal refundReserved = BigDecimal.ZERO;
+        BigDecimal outstandingPenalty = BigDecimal.ZERO;
 
         String providerId = null;
         String currency = null;
@@ -164,11 +217,19 @@ public class EarningsBalanceCalculator {
                 }
 
                 case PAYOUT_DEBIT -> {
+                    if (includePenaltyLiability && outstandingPenalty.signum() > 0) {
+                        throw new IllegalStateException(
+                                "Outstanding provider penalties must be recovered before payout");
+                    }
                     available = available.subtract(amount);
                     paidOut = paidOut.add(amount);
                 }
 
                 case PAYOUT_RESERVE -> {
+                    if (includePenaltyLiability && outstandingPenalty.signum() > 0) {
+                        throw new IllegalStateException(
+                                "Outstanding provider penalties must be recovered before payout");
+                    }
                     available = available.subtract(amount);
                     payoutReserved = payoutReserved.add(amount);
                 }
@@ -224,6 +285,20 @@ public class EarningsBalanceCalculator {
 
                 case REFUND_SETTLE ->
                     refundReserved = refundReserved.subtract(amount);
+
+                case PENALTY_ASSESSED -> {
+                    if (includePenaltyLiability) {
+                        outstandingPenalty = outstandingPenalty.add(amount);
+                    }
+                }
+
+                case PENALTY_RECOVERED -> {
+                    available = available.subtract(amount);
+
+                    if (includePenaltyLiability) {
+                        outstandingPenalty = outstandingPenalty.subtract(amount);
+                    }
+                }
             }
 
             // Reject events that consume more than the available balance.
@@ -231,7 +306,8 @@ public class EarningsBalanceCalculator {
                     || available.signum() < 0
                     || held.signum() < 0
                     || payoutReserved.signum() < 0
-                    || refundReserved.signum() < 0) {
+                    || refundReserved.signum() < 0
+                    || outstandingPenalty.signum() < 0) {
                 throw new IllegalStateException(
                         "Ledger event creates a negative earnings balance: "
                                 + entry.getEventKey());
@@ -244,6 +320,7 @@ public class EarningsBalanceCalculator {
                 held,
                 paidOut,
                 payoutReserved,
-                refundReserved);
+                refundReserved,
+                outstandingPenalty);
     }
 }
