@@ -26,16 +26,19 @@ public class PayoutService {
     private final ProviderProfileRepository providerProfileRepository;
     private final PayoutTransactionService payoutTransactionService;
     private final ProviderPenaltyRecoveryService penaltyRecoveryService;
+    private final ProviderPayoutEligibilityService accountEligibility;
 
     public PayoutService(
             PayoutRepository payoutRepository,
             ProviderProfileRepository providerProfileRepository,
             PayoutTransactionService payoutTransactionService,
-            ProviderPenaltyRecoveryService penaltyRecoveryService) {
+            ProviderPenaltyRecoveryService penaltyRecoveryService,
+            ProviderPayoutEligibilityService accountEligibility) {
         this.payoutRepository = Objects.requireNonNull(payoutRepository);
         this.providerProfileRepository = Objects.requireNonNull(providerProfileRepository);
         this.payoutTransactionService = Objects.requireNonNull(payoutTransactionService);
         this.penaltyRecoveryService = Objects.requireNonNull(penaltyRecoveryService);
+        this.accountEligibility = Objects.requireNonNull(accountEligibility);
     }
 
     /** Creates an LKR payout using the authenticated provider user ID. */
@@ -48,6 +51,7 @@ public class PayoutService {
                 Payout.SUPPORTED_CURRENCY);
         // Existing requests retain their original idempotency behavior.
         if (payoutRepository.findByRequestKey(payout.getRequestKey()).isEmpty()) {
+            accountEligibility.requireActiveProvider(providerId);
             penaltyRecoveryService.recoverOutstandingPenalty(providerId);
         }
 

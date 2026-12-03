@@ -50,6 +50,7 @@ public class PayoutTransactionService {
     private final Clock clock;
     private final Duration payoutMaturityDuration;
     private final PayoutProperties payoutProperties;
+    private final ProviderPayoutEligibilityService accountEligibility;
 
     @Autowired
     public PayoutTransactionService(
@@ -64,12 +65,13 @@ public class PayoutTransactionService {
             CompletionLookup completionLookup,
             PlatformTransactionManager transactionManager,
             BookingEarningsEligibilityService eligibilityService,
-            PayoutProperties payoutProperties) {
+            PayoutProperties payoutProperties,
+            ProviderPayoutEligibilityService accountEligibility) {
         this(payoutRepository, allocationRepository, ledgerRepository,
                 earningsLedgerService, allocationCalculator, snapshotService,
                 holdRepository, bookingFacade, completionLookup,
                 transactionManager, Clock.systemUTC(), Duration.ofHours(72),
-                eligibilityService, payoutProperties);
+                eligibilityService, payoutProperties, accountEligibility);
     }
 
     PayoutTransactionService(
@@ -86,7 +88,8 @@ public class PayoutTransactionService {
             Clock clock,
             Duration payoutMaturityDuration,
             BookingEarningsEligibilityService eligibilityService,
-            PayoutProperties payoutProperties) {
+            PayoutProperties payoutProperties,
+            ProviderPayoutEligibilityService accountEligibility) {
 
         this.payoutRepository = Objects.requireNonNull(payoutRepository);
         this.allocationRepository = Objects.requireNonNull(allocationRepository);
@@ -102,6 +105,7 @@ public class PayoutTransactionService {
         this.clock = Objects.requireNonNull(clock);
         this.payoutMaturityDuration = Objects.requireNonNull(payoutMaturityDuration);
         this.payoutProperties = Objects.requireNonNull(payoutProperties);
+        this.accountEligibility = Objects.requireNonNull(accountEligibility);
     }
 
     /**
@@ -136,6 +140,7 @@ public class PayoutTransactionService {
                                 + minimumAmount.toPlainString());
             }
 
+            accountEligibility.requireActiveProvider(requested.getProviderId());
             Payout payout = payoutRepository.save(requested);
             requirePersistedId(payout);
 
@@ -293,6 +298,7 @@ public class PayoutTransactionService {
             if (payout.getStatus() == PayoutStatus.PROCESSING) {
                 return payout;
             }
+            accountEligibility.requireActiveProvider(payout.getProviderId());
             requireAllocations(payout);
             payout.markProcessing(adminId);
             return payoutRepository.save(payout);
