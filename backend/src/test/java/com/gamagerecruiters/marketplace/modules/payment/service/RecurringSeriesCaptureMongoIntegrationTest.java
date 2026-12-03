@@ -544,6 +544,69 @@ class RecurringSeriesCaptureMongoIntegrationTest {
         return entry;
     }
 
+    @Test
+    void expiresRecurringVisitsAtomically() {
+        var service = recurringExpiryService();
+        var expected = service.requireRecurringExpiryEligibility(series.id());
+        service.finalizeRecurringExpiredCheckout(expected, recurringExpiredSession());
+        assertEquals(RecurringSeriesPayment.Status.FAILED,
+                mongoTemplate.findById(series.id(), RecurringSeriesPayment.class).status());
+        assertEquals(3L, mongoTemplate.count(Query.query(Criteria.where("recurringSeriesPaymentId")
+                .is(series.id()).and("status").is(PaymentStatus.FAILED)), Payment.class));
+    }
+
+    @Test
+    void rejectsChangedRecurringAllocationDuringExpiry() {
+        var service = recurringExpiryService();
+        var expected = service.requireRecurringExpiryEligibility(series.id());
+        mongoTemplate.updateFirst(visitQuery("booking-2"),
+                new org.springframework.data.mongodb.core.query.Update().set("amount", new BigDecimal("1.00")), Payment.class);
+        assertThrows(IllegalStateException.class,
+                () -> service.finalizeRecurringExpiredCheckout(expected, recurringExpiredSession()));
+        assertRecurringStillInitiated();
+    }
+
+    @Test
+    void rejectsPaidRecurringSessionDuringExpiry() {
+        var service = recurringExpiryService();
+        var expected = service.requireRecurringExpiryEligibility(series.id());
+        var paid = new com.gamagerecruiters.marketplace.modules.payment.gateway.PaymentCheckoutGateway.RecoveredCheckoutSession(
+                SESSION_ID, null, "complete", "paid");
+        assertThrows(IllegalStateException.class,
+                () -> service.finalizeRecurringExpiredCheckout(expected, paid));
+        assertRecurringStillInitiated();
+    }
+
+    @Test
+    void recurringExpiryRetryReturnsFailedParent() {
+        var service = recurringExpiryService();
+        var expected = service.requireRecurringExpiryEligibility(series.id());
+        service.finalizeRecurringExpiredCheckout(expected, recurringExpiredSession());
+        assertEquals(RecurringSeriesPayment.Status.FAILED,
+                service.requireRecurringExpiryEligibility(series.id()).status());
+        assertThrows(IllegalStateException.class,
+                () -> service.finalizeRecurringExpiredCheckout(expected, recurringExpiredSession()));
+        assertEquals(3L, mongoTemplate.count(Query.query(Criteria.where("recurringSeriesPaymentId")
+                .is(series.id()).and("status").is(PaymentStatus.FAILED)), Payment.class));
+    }
+
+    private StripePaymentReconciliationTransactionService recurringExpiryService() {
+        return new StripePaymentReconciliationTransactionService(mongoTemplate,
+                new MongoTransactionManager(mongoTemplate.getMongoDatabaseFactory()), confirmation, true);
+    }
+
+    private com.gamagerecruiters.marketplace.modules.payment.gateway.PaymentCheckoutGateway.RecoveredCheckoutSession recurringExpiredSession() {
+        return new com.gamagerecruiters.marketplace.modules.payment.gateway.PaymentCheckoutGateway.RecoveredCheckoutSession(
+                SESSION_ID, null, "expired", "unpaid");
+    }
+
+    private void assertRecurringStillInitiated() {
+        assertEquals(RecurringSeriesPayment.Status.INITIATED,
+                mongoTemplate.findById(series.id(), RecurringSeriesPayment.class).status());
+        assertEquals(3L, mongoTemplate.count(Query.query(Criteria.where("recurringSeriesPaymentId")
+                .is(series.id()).and("status").is(PaymentStatus.INITIATED)), Payment.class));
+    }
+
     private boolean capture(VerifiedCheckoutPayment verified) {
 
         return Boolean.TRUE.equals(

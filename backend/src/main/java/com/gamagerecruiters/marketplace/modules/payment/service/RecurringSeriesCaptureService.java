@@ -52,6 +52,10 @@ public class RecurringSeriesCaptureService {
 
     boolean captureWithinTransaction(VerifiedCheckoutPayment verified) {
 
+        return captureWithinTransaction(verified, false);
+    }
+
+    boolean captureWithinTransaction(VerifiedCheckoutPayment verified, boolean terminalRefund) {
         requireTransaction();
         validateVerifiedPayment(verified);
 
@@ -100,6 +104,9 @@ public class RecurringSeriesCaptureService {
                     Payment.class);
 
             validateVisit(series, allocation, visit);
+            if (terminalRefund) {
+                confirmationService.requireTerminalUnpaidBookingForRefund(visit);
+            }
             visits.add(visit);
         }
 
@@ -151,7 +158,16 @@ public class RecurringSeriesCaptureService {
                         "Captured visit could not be restored");
             }
 
-            confirmationService.confirmVerifiedPayment(captured);
+            if (!terminalRefund) {
+                try {
+                    confirmationService.confirmVerifiedPayment(captured);
+                } catch (com.gamagerecruiters.marketplace.common.exception.ResourceConflictException ex) {
+                    if ("INVALID_STATUS_TRANSITION".equals(ex.getErrorCode())) {
+                        throw new StripePaymentReconciliationTransactionService.BookingConfirmationRejectedException(ex);
+                    }
+                    throw ex;
+                }
+            }
         }
 
         return true;
@@ -245,7 +261,7 @@ public class RecurringSeriesCaptureService {
         }
     }
 
-    private static void validateVisit(
+    static void validateVisit(
             RecurringSeriesPayment series,
             RecurringPaymentAllocation allocation,
             Payment visit) {

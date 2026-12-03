@@ -205,8 +205,45 @@ public class StripePaymentReconciliationService {
                 || !series.currency().equals(verified.currency())) {
             throw new IllegalStateException("Recurring gateway verification mismatch");
         }
-        return transactionService.finalizeVerifiedPayment(verified)
-                ? ReconciliationResult.CAPTURED : ReconciliationResult.ALREADY_CAPTURED;
+        if (series.status() == RecurringSeriesPayment.Status.CAPTURED) {
+            if (!Objects.equals(series.gatewayPaymentIntentId(), verified.paymentIntentId())) {
+                throw new IllegalStateException("Recurring PaymentIntent mismatch");
+            }
+            var existing = transactionService.loadRecurringExpiredRefunds(series);
+            if (!existing.isEmpty()) {
+                return executeRecurringExpiredRefunds(existing);
+            }
+        }
+        try {
+            return transactionService.finalizeVerifiedPayment(verified)
+                    ? ReconciliationResult.CAPTURED : ReconciliationResult.ALREADY_CAPTURED;
+        } catch (StripePaymentReconciliationTransactionService.BookingConfirmationRejectedException ex) {
+            return executeRecurringExpiredRefunds(transactionService.reserveRecurringExpiredRefunds(
+                    verified, refundTransactionService));
+        }
+    }
+
+    private ReconciliationResult executeRecurringExpiredRefunds(java.util.List<RefundOperation> operations) {
+        requireCheckoutExpiryOutsideTransaction();
+        if (operations == null || operations.isEmpty()) {
+            throw new IllegalStateException("Missing recurring refund reservations");
+        }
+        ReconciliationResult outcome = ReconciliationResult.REFUND_SUCCEEDED;
+        for (var operation : operations) {
+            ReconciliationResult result = switch (operation.getStatus()) {
+                case PENDING -> executeExpiredRefund(operation.getPaymentId(), operation);
+                case PROCESSING -> ReconciliationResult.REFUND_IN_PROGRESS;
+                case SUCCEEDED -> ReconciliationResult.REFUND_SUCCEEDED;
+                case FAILED -> ReconciliationResult.REFUND_FAILED;
+                case REQUIRES_RECONCILIATION -> ReconciliationResult.REFUND_REQUIRES_RECONCILIATION;
+            };
+            if (result == ReconciliationResult.REFUND_REQUIRES_RECONCILIATION
+                    || (outcome != ReconciliationResult.REFUND_REQUIRES_RECONCILIATION
+                        && result != ReconciliationResult.REFUND_SUCCEEDED)) {
+                outcome = result;
+            }
+        }
+        return outcome;
     }
 
     private static void validatePayment(
@@ -367,6 +404,10 @@ public class StripePaymentReconciliationService {
 
         String validatedPaymentId = paymentId.trim();
 
+        if (validatedPaymentId.startsWith("wp07-series-")) {
+            return expireRecurringCheckout(validatedPaymentId);
+        }
+
         Payment existing = persistenceService
                 .findPaymentById(validatedPaymentId)
                 .orElseThrow(() -> new IllegalStateException(
@@ -448,4 +489,34 @@ public class StripePaymentReconciliationService {
                     "Checkout expiration must run outside a database transaction");
         }
     }
+
+    private ReconciliationResult expireRecurringCheckout(String id) {
+        var parent = transactionService.requireRecurringExpiryEligibility(id);
+        if (parent.status() == RecurringSeriesPayment.Status.FAILED) {
+            return ReconciliationResult.CHECKOUT_ALREADY_FINALIZED;
+        }
+        if (parent.status() == RecurringSeriesPayment.Status.CAPTURED) {
+            return reconcilePayment(id);
+        }
+        requireCheckoutExpiryOutsideTransaction();
+        var session = checkoutGateway.expireCheckoutSession(parent.gatewayRef(), id,
+                parent.totalAmount(), parent.currency());
+        requireCheckoutExpiryOutsideTransaction();
+        if (session == null || !parent.gatewayRef().equals(session.sessionId())
+                || session.checkoutUrl() != null) {
+            throw new IllegalStateException("Invalid recurring checkout expiration result");
+        }
+        if ("expired".equals(session.status()) && "unpaid".equals(session.paymentStatus())) {
+            transactionService.finalizeRecurringExpiredCheckout(parent, session);
+            return ReconciliationResult.CHECKOUT_EXPIRED;
+        }
+        if ("complete".equals(session.status()) && "paid".equals(session.paymentStatus())) {
+            return reconcilePayment(id);
+        }
+        if ("complete".equals(session.status()) && "unpaid".equals(session.paymentStatus())) {
+            return ReconciliationResult.CHECKOUT_PAYMENT_PENDING;
+        }
+        throw new IllegalStateException("Recurring checkout expiration requires reconciliation");
+    }
+
 }

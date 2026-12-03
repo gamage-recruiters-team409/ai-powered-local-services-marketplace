@@ -444,6 +444,29 @@ public class RefundExecutionService {
                 .orElseThrow(() -> new IllegalStateException(
                         "Expired refund payment not found"));
 
+        if (payment.getRecurringSeriesPaymentId() != null) {
+            reconciliationTransactionService.validateClaimedExpiredRefund(operation.getId(), payment.getId());
+            String intent = new PaymentCaptureEvidenceResolver(mongoTemplate).resolvePaymentIntent(payment);
+            var parent = reconciliationTransactionService.loadRecurringSeries(payment.getRecurringSeriesPaymentId());
+            if (parent == null || !Objects.equals(intent, operation.getGatewayPaymentReference())) {
+                throw new IllegalStateException("Invalid recurring refund evidence");
+            }
+            requireNoActiveTransaction();
+            var verified = checkoutGateway.retrieveVerifiedPayment(parent.gatewayRef(), parent.id(),
+                    parent.totalAmount(), parent.currency());
+            if (verified == null || verified.isEmpty()) {
+                throw new IllegalStateException("Recurring payment could not be verified before refund");
+            }
+            var result = verified.get();
+            if (!parent.id().equals(result.paymentId()) || !parent.gatewayRef().equals(result.sessionId())
+                    || !intent.equals(result.paymentIntentId()) || result.amount() == null
+                    || parent.totalAmount().compareTo(result.amount()) != 0
+                    || !parent.currency().equals(result.currency())) {
+                throw new IllegalStateException("Recurring refund gateway evidence mismatch");
+            }
+            return;
+        }
+
         if (!("expired-payment-refund:" + payment.getId()).equals(key)
                 || !Objects.equals(payment.getId(), operation.getPaymentId())
                 || payment.getStatus() != PaymentStatus.REFUND_PENDING
