@@ -276,3 +276,4 @@ Assists service providers in drafting clear, engaging, and professional service 
 - `POST /api/v1/ai/disputes/{disputeId}/summary` accepts an optional JSON body `{"regenerate": boolean}` (defaults to `false`).
 - `regenerate=false`: returns the cached summary and its original `createdAt` timestamp without consuming quota.
 - `regenerate=true`: bypasses the cache lookup, reserves quota, invokes the gateway, validates the output against `AiDisputeSummaryValidator` (required 6 section headings, no verdict/refund recommendations, no meta/refusal or prompt-leak text), and updates the cache only on valid output.
+- Oversized (`> 3000` characters) or structurally incomplete AI-005 output is rejected (never truncated), and the cached/returned text is always the exact validated string.

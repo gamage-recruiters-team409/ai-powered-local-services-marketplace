@@ -160,19 +160,18 @@ public class AiDisputeSummaryService {
                     () -> aiGateway.generate(request)
             );
             String content = result != null ? result.content() : null;
-            if (!AiDisputeSummaryValidator.isValid(content)) {
+            String finalContent = content != null ? content.trim() : null;
+            if (finalContent == null
+                    || finalContent.isBlank()
+                    || finalContent.length() > MAX_OUTPUT_LENGTH
+                    || !AiDisputeSummaryValidator.isValid(finalContent)) {
                 log.warn("AI dispute summary outcome=FAILED:INVALID_OUTPUT featureId={} durationMs={}",
                         AiFeature.DISPUTE_SUMMARY.getFeatureId(), System.currentTimeMillis() - startedAt);
                 throw new AiGatewayException(AiGatewayErrorCode.PROVIDER_ERROR, "Invalid AI output");
             }
 
-            String trimmed = content.trim();
-            if (trimmed.length() > MAX_OUTPUT_LENGTH) {
-                trimmed = trimmed.substring(0, MAX_OUTPUT_LENGTH);
-            }
-
-            // Store in cache
-            aiResultCache.put(AiFeature.DISPUTE_SUMMARY, promptAndContextHash, trimmed);
+            // Store in cache (exact validated string)
+            aiResultCache.put(AiFeature.DISPUTE_SUMMARY, promptAndContextHash, finalContent);
             Instant generatedAt = aiResultCache.getEntry(AiFeature.DISPUTE_SUMMARY, promptAndContextHash)
                     .map(AiResultCache.CachedResult::createdAt)
                     .orElse(Instant.now());
@@ -181,7 +180,7 @@ public class AiDisputeSummaryService {
                     AiFeature.DISPUTE_SUMMARY.getFeatureId(), System.currentTimeMillis() - startedAt);
 
             Integer remaining = aiUsageLimiter.getRemainingToday(actorId, AiFeature.DISPUTE_SUMMARY);
-            return new AiDisputeSummaryResponse(disputeId, trimmed, generatedAt, false, remaining);
+            return new AiDisputeSummaryResponse(disputeId, finalContent, generatedAt, false, remaining);
 
         } catch (RuntimeException ex) {
             // Failed call must not consume quota

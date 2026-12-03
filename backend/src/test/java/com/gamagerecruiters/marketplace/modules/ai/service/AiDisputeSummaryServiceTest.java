@@ -471,4 +471,107 @@ class AiDisputeSummaryServiceTest {
         verify(aiUsageLimiter).release(reservation);
         verify(aiResultCache, never()).put(any(), any(), any());
     }
+
+    @Test
+    @DisplayName("F2-R1: oversized summary (> MAX_OUTPUT_LENGTH) is rejected, not truncated, releases quota, and is not cached")
+    void shouldRejectOversizedSummaryWhoseFinalSectionExceedsMaxLength() {
+        DisputeAiSummaryData data = createSampleDisputeData("Pipe leaked.", "Fixed it.");
+        AiUsageLimiter.AiUsageReservation reservation =
+                new AiUsageLimiter.AiUsageReservation(ADMIN_ID, AiFeature.DISPUTE_SUMMARY, "2026-12-03", 29);
+
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < AiPromptTemplates.DISPUTE_SUMMARY_SECTIONS.size() - 1; i++) {
+            sb.append(AiPromptTemplates.DISPUTE_SUMMARY_SECTIONS.get(i)).append("\n");
+            sb.append("a".repeat(700)).append("\n");
+        }
+        sb.append(AiPromptTemplates.DISPUTE_SUMMARY_SECTIONS.get(AiPromptTemplates.DISPUTE_SUMMARY_SECTIONS.size() - 1))
+                .append("\nVerify details.");
+        String oversized = sb.toString();
+
+        when(disputeService.getDisputeForAiSummary(DISPUTE_ID, ADMIN_ID, Role.ADMIN)).thenReturn(data);
+        when(aiResultCache.getEntry(eq(AiFeature.DISPUTE_SUMMARY), any())).thenReturn(Optional.empty());
+        when(aiUsageLimiter.reserve(ADMIN_ID, AiFeature.DISPUTE_SUMMARY)).thenReturn(reservation);
+        when(aiGateway.generate(any())).thenReturn(new AiGenerationResult(
+                oversized, AiFeature.DISPUTE_SUMMARY, "test-provider", "test-model"
+        ));
+
+        AiGatewayException ex = assertThrows(
+                AiGatewayException.class,
+                () -> service.summarizeDispute(DISPUTE_ID, ADMIN_ID, Role.ADMIN, false)
+        );
+        assertEquals(AiGatewayErrorCode.PROVIDER_ERROR, ex.getErrorCode());
+        verify(aiUsageLimiter).release(reservation);
+        verify(aiResultCache, never()).put(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("F2-R1: caches and returns the exact validated trimmed content")
+    void shouldCacheAndReturnTheSameValidatedContent() {
+        DisputeAiSummaryData data = createSampleDisputeData("Pipe leaked.", "Fixed it.");
+        String core = String.join("\nDetails\n", AiPromptTemplates.DISPUTE_SUMMARY_SECTIONS) + "\nDetails";
+        String withWhitespace = "  \n" + core + "\n  ";
+        AiUsageLimiter.AiUsageReservation reservation =
+                new AiUsageLimiter.AiUsageReservation(ADMIN_ID, AiFeature.DISPUTE_SUMMARY, "2026-12-03", 29);
+
+        when(disputeService.getDisputeForAiSummary(DISPUTE_ID, ADMIN_ID, Role.ADMIN)).thenReturn(data);
+        when(aiResultCache.getEntry(eq(AiFeature.DISPUTE_SUMMARY), any()))
+                .thenReturn(Optional.empty())
+                .thenReturn(Optional.of(new AiResultCache.CachedResult(core, Instant.parse("2026-12-03T10:00:00Z"))));
+        when(aiUsageLimiter.reserve(ADMIN_ID, AiFeature.DISPUTE_SUMMARY)).thenReturn(reservation);
+        when(aiGateway.generate(any())).thenReturn(new AiGenerationResult(
+                withWhitespace, AiFeature.DISPUTE_SUMMARY, "test-provider", "test-model"
+        ));
+
+        AiDisputeSummaryResponse resp = service.summarizeDispute(DISPUTE_ID, ADMIN_ID, Role.ADMIN, false);
+        assertEquals(core, resp.summary());
+        assertTrue(AiDisputeSummaryValidator.isValid(resp.summary()));
+        verify(aiResultCache).put(eq(AiFeature.DISPUTE_SUMMARY), any(), eq(core));
+    }
+
+    @Test
+    @DisplayName("F2-R1: summary at exact MAX_OUTPUT_LENGTH is accepted, cached, and returned unchanged")
+    void shouldAcceptSummaryExactlyAtMaxLength() {
+        DisputeAiSummaryData data = createSampleDisputeData("Pipe leaked.", "Fixed it.");
+        String base = String.join("\nDetails\n", AiPromptTemplates.DISPUTE_SUMMARY_SECTIONS) + "\n";
+        String exact = base + "x".repeat(3000 - base.length());
+        assertEquals(3000, exact.length());
+        AiUsageLimiter.AiUsageReservation reservation =
+                new AiUsageLimiter.AiUsageReservation(ADMIN_ID, AiFeature.DISPUTE_SUMMARY, "2026-12-03", 29);
+
+        when(disputeService.getDisputeForAiSummary(DISPUTE_ID, ADMIN_ID, Role.ADMIN)).thenReturn(data);
+        when(aiResultCache.getEntry(eq(AiFeature.DISPUTE_SUMMARY), any()))
+                .thenReturn(Optional.empty())
+                .thenReturn(Optional.of(new AiResultCache.CachedResult(exact, Instant.parse("2026-12-03T10:00:00Z"))));
+        when(aiUsageLimiter.reserve(ADMIN_ID, AiFeature.DISPUTE_SUMMARY)).thenReturn(reservation);
+        when(aiGateway.generate(any())).thenReturn(new AiGenerationResult(
+                exact, AiFeature.DISPUTE_SUMMARY, "test-provider", "test-model"
+        ));
+
+        AiDisputeSummaryResponse resp = service.summarizeDispute(DISPUTE_ID, ADMIN_ID, Role.ADMIN, false);
+        assertEquals(exact, resp.summary());
+        verify(aiResultCache).put(eq(AiFeature.DISPUTE_SUMMARY), any(), eq(exact));
+    }
+
+    @Test
+    @DisplayName("F2-R1: regenerate=true with oversized response keeps previous cache entry and releases reservation")
+    void shouldRejectOversizedSummaryOnRegenerateAndKeepOldEntry() {
+        DisputeAiSummaryData data = createSampleDisputeData("Pipe leaked.", "Fixed it.");
+        AiUsageLimiter.AiUsageReservation reservation =
+                new AiUsageLimiter.AiUsageReservation(ADMIN_ID, AiFeature.DISPUTE_SUMMARY, "2026-12-03", 29);
+        String oversized = String.join("\nDetails\n", AiPromptTemplates.DISPUTE_SUMMARY_SECTIONS) + "\n" + "x".repeat(3000);
+
+        when(disputeService.getDisputeForAiSummary(DISPUTE_ID, ADMIN_ID, Role.ADMIN)).thenReturn(data);
+        when(aiUsageLimiter.reserve(ADMIN_ID, AiFeature.DISPUTE_SUMMARY)).thenReturn(reservation);
+        when(aiGateway.generate(any())).thenReturn(new AiGenerationResult(
+                oversized, AiFeature.DISPUTE_SUMMARY, "test-provider", "test-model"
+        ));
+
+        AiGatewayException ex = assertThrows(
+                AiGatewayException.class,
+                () -> service.summarizeDispute(DISPUTE_ID, ADMIN_ID, Role.ADMIN, true)
+        );
+        assertEquals(AiGatewayErrorCode.PROVIDER_ERROR, ex.getErrorCode());
+        verify(aiUsageLimiter).release(reservation);
+        verify(aiResultCache, never()).put(any(), any(), any());
+    }
 }
