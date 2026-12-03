@@ -1,0 +1,1005 @@
+package com.gamagerecruiters.marketplace.modules.payment.service;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.Map;
+
+import org.bson.Document;
+import org.bson.types.Decimal128;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.data.mongodb.core.aggregation.Aggregation;
+import org.springframework.data.mongodb.core.aggregation.AggregationResults;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Query;
+
+import com.gamagerecruiters.marketplace.modules.payment.domain.Payment;
+import com.gamagerecruiters.marketplace.modules.payment.domain.PaymentStatus;
+import com.gamagerecruiters.marketplace.modules.payment.domain.RefundOperation.RefundStatus;
+import com.gamagerecruiters.marketplace.modules.payment.domain.RefundOperation;
+
+class AdminFinancialReportingServiceTest {
+
+    private MongoTemplate mongoTemplate;
+    private AdminFinancialReportingService service;
+
+    @BeforeEach
+    void setUp() {
+        mongoTemplate = mock(MongoTemplate.class);
+
+        when(mongoTemplate.getCollectionName(Payment.class))
+                .thenReturn("payments");
+
+        service = new AdminFinancialReportingService(mongoTemplate);
+    }
+
+    private void mockAggregationResults(List<Document> documents) {
+
+        AggregationResults<Document> results = new AggregationResults<>(documents, new Document());
+
+        when(mongoTemplate.aggregate(
+                any(Aggregation.class),
+                eq("payments"),
+                eq(Document.class)))
+                .thenReturn(results);
+    }
+
+    @Test
+    void shouldReturnActualPaymentStatusCounts() {
+
+        mockAggregationResults(List.of(
+                new Document("_id", "CAPTURED").append("count", 12),
+                new Document("_id", "FAILED").append("count", 3L),
+                new Document("_id", "REFUNDED").append("count", 2)));
+
+        Map<String, Long> result = service.getPaymentStatusDistribution();
+
+        assertEquals(12L, result.get("CAPTURED"));
+        assertEquals(3L, result.get("FAILED"));
+        assertEquals(2L, result.get("REFUNDED"));
+        assertEquals(0L, result.get("INITIATED"));
+
+        assertEquals(PaymentStatus.values().length, result.size());
+    }
+
+    @Test
+    void shouldReturnZeroForAllStatusesWhenNoPaymentsExist() {
+
+        mockAggregationResults(List.of());
+
+        Map<String, Long> result = service.getPaymentStatusDistribution();
+
+        for (PaymentStatus status : PaymentStatus.values()) {
+            assertEquals(0L, result.get(status.name()));
+        }
+
+        assertEquals(PaymentStatus.values().length, result.size());
+    }
+
+    @Test
+    void shouldRejectUnknownPaymentStatus() {
+
+        mockAggregationResults(List.of(
+                new Document("_id", "UNKNOWN").append("count", 1)));
+
+        assertThrows(
+                IllegalStateException.class,
+                service::getPaymentStatusDistribution);
+    }
+
+    @Test
+    void shouldRejectMissingPaymentStatus() {
+
+        mockAggregationResults(List.of(
+                new Document("_id", null).append("count", 1)));
+
+        assertThrows(
+                IllegalStateException.class,
+                service::getPaymentStatusDistribution);
+    }
+
+    @Test
+    void shouldRejectInvalidCount() {
+
+        mockAggregationResults(List.of(
+                new Document("_id", "CAPTURED")
+                        .append("count", "invalid")));
+
+        assertThrows(
+                IllegalStateException.class,
+                service::getPaymentStatusDistribution);
+    }
+
+    @Test
+    void shouldRejectNegativeCount() {
+
+        mockAggregationResults(List.of(
+                new Document("_id", "CAPTURED").append("count", -1)));
+
+        assertThrows(
+                IllegalStateException.class,
+                service::getPaymentStatusDistribution);
+    }
+
+    @Test
+    void shouldReturnUnmodifiableDistribution() {
+
+        mockAggregationResults(List.of());
+
+        Map<String, Long> result = service.getPaymentStatusDistribution();
+
+        assertThrows(
+                UnsupportedOperationException.class,
+                () -> result.put("CAPTURED", 100L));
+    }
+
+    @Test
+    void shouldUseDatabaseAggregation() {
+
+        mockAggregationResults(List.of());
+
+        service.getPaymentStatusDistribution();
+
+        verify(mongoTemplate).aggregate(
+                any(Aggregation.class),
+                eq("payments"),
+                eq(Document.class));
+    }
+
+    @Test
+    void shouldRejectMissingMongoTemplate() {
+
+        assertThrows(
+                NullPointerException.class,
+                () -> new AdminFinancialReportingService(null));
+    }
+
+private static final Instant REPORT_FROM =
+            Instant.parse("2026-11-30T00:00:00Z");
+
+    private static final Instant REPORT_TO =
+            Instant.parse("2026-12-01T00:00:00Z");
+
+    private void mockGrossAggregationResults(
+            List<Document> documents) {
+
+        when(mongoTemplate.aggregate(
+                any(Aggregation.class),
+                eq(Payment.class),
+                eq(Document.class)))
+                .thenReturn(new AggregationResults<>(
+                        documents, new Document()));
+    }
+
+@Test
+    void shouldReturnRecentPaymentRecords() {
+
+        Payment first = org.mockito.Mockito.mock(Payment.class);
+        Payment second = org.mockito.Mockito.mock(Payment.class);
+
+        when(mongoTemplate.find(
+                any(Query.class), eq(Payment.class)))
+                .thenReturn(List.of(first, second));
+
+        assertEquals(
+                List.of(first, second),
+                service.getRecentPaymentRecords(10));
+    }
+
+    @Test
+    void shouldUseCurrencyFilterAndDeterministicSorting() {
+
+        when(mongoTemplate.find(
+                any(Query.class), eq(Payment.class)))
+                .thenReturn(List.of());
+
+        service.getRecentPaymentRecords(10);
+
+        ArgumentCaptor<Query> captor =
+                ArgumentCaptor.forClass(Query.class);
+
+        verify(mongoTemplate).find(
+                captor.capture(), eq(Payment.class));
+
+        Query query = captor.getValue();
+
+        assertEquals(
+                new Document("currency", "LKR"),
+                query.getQueryObject());
+
+        assertEquals(
+                new Document("createdAt", -1)
+                        .append("id", -1),
+                query.getSortObject());
+
+        assertEquals(
+                List.of("createdAt", "id"),
+                new java.util.ArrayList<>(
+                        query.getSortObject().keySet()));
+
+        assertEquals(10, query.getLimit());
+    }
+
+    @Test
+    void shouldReturnEmptyRecentPaymentRecords() {
+
+        when(mongoTemplate.find(
+                any(Query.class), eq(Payment.class)))
+                .thenReturn(List.of());
+
+        assertEquals(
+                List.of(),
+                service.getRecentPaymentRecords(10));
+    }
+
+    @Test
+    void shouldRejectInvalidRecentPaymentLimits() {
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> service.getRecentPaymentRecords(0));
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> service.getRecentPaymentRecords(-1));
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> service.getRecentPaymentRecords(101));
+
+        org.mockito.Mockito.verifyNoInteractions(mongoTemplate);
+    }
+
+    @Test
+    void shouldAcceptRecentPaymentLimitBoundaries() {
+
+        when(mongoTemplate.find(
+                any(Query.class), eq(Payment.class)))
+                .thenReturn(List.of());
+
+        service.getRecentPaymentRecords(1);
+        service.getRecentPaymentRecords(100);
+
+        ArgumentCaptor<Query> captor =
+                ArgumentCaptor.forClass(Query.class);
+
+        verify(mongoTemplate, org.mockito.Mockito.times(2))
+                .find(captor.capture(), eq(Payment.class));
+
+        assertEquals(
+                1, captor.getAllValues().get(0).getLimit());
+
+        assertEquals(
+                100, captor.getAllValues().get(1).getLimit());
+    }
+
+    @Test
+    void shouldReturnImmutableRecentPaymentRecords() {
+
+        Payment payment = org.mockito.Mockito.mock(Payment.class);
+
+        when(mongoTemplate.find(
+                any(Query.class), eq(Payment.class)))
+                .thenReturn(List.of(payment));
+
+        var result = service.getRecentPaymentRecords(10);
+
+        assertThrows(
+                UnsupportedOperationException.class,
+                () -> result.add(payment));
+    }
+
+    @Test
+    void shouldPropagateRecentPaymentDatabaseFailure() {
+
+        when(mongoTemplate.find(
+                any(Query.class), eq(Payment.class)))
+                .thenThrow(
+                        new DataAccessResourceFailureException(
+                                "Database unavailable"));
+
+        assertThrows(
+                DataAccessResourceFailureException.class,
+                () -> service.getRecentPaymentRecords(10));
+    }
+
+    @Test
+    void shouldReturnGrossPaymentSummary() {
+
+        mockGrossAggregationResults(List.of(
+                new Document("paymentCount", 5)
+                        .append("totalAmount",
+                                new Decimal128(
+                                        new BigDecimal("25000.75")))));
+
+        var result = service.getGrossPaymentSummary(
+                REPORT_FROM, REPORT_TO);
+
+        assertEquals(5L, result.count());
+        assertEquals(new BigDecimal("25000.75"), result.volume());
+        assertEquals("LKR", result.currency());
+    }
+
+    @Test
+    void shouldReturnEmptyGrossPaymentSummary() {
+
+        mockGrossAggregationResults(List.of());
+
+        var result = service.getGrossPaymentSummary(
+                REPORT_FROM, REPORT_TO);
+
+        assertEquals(0L, result.count());
+        assertEquals(new BigDecimal("0.00"), result.volume());
+        assertEquals("LKR", result.currency());
+    }
+
+    @Test
+    void shouldSupportLongGrossPaymentCount() {
+
+        mockGrossAggregationResults(List.of(
+                new Document("paymentCount", 3000000000L)
+                        .append("totalAmount",
+                                new Decimal128(
+                                        new BigDecimal("3000000000.00")))));
+
+        var result = service.getGrossPaymentSummary(
+                REPORT_FROM, REPORT_TO);
+
+        assertEquals(3000000000L, result.count());
+    }
+
+    @Test
+    void shouldRejectInvalidGrossPaymentCountType() {
+
+        mockGrossAggregationResults(List.of(
+                new Document("paymentCount", "5")
+                        .append("totalAmount",
+                                new Decimal128(
+                                        new BigDecimal("5000.00")))));
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> service.getGrossPaymentSummary(
+                        REPORT_FROM, REPORT_TO));
+    }
+
+    @Test
+    void shouldRejectNonPositiveGrossPaymentCount() {
+
+        for (long count : List.of(0L, -1L)) {
+
+            mockGrossAggregationResults(List.of(
+                    new Document("paymentCount", count)
+                            .append("totalAmount",
+                                    new Decimal128(
+                                            new BigDecimal("5000.00")))));
+
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> service.getGrossPaymentSummary(
+                            REPORT_FROM, REPORT_TO));
+        }
+    }
+
+    @Test
+    void shouldRejectInvalidGrossPaymentVolumeType() {
+
+        mockGrossAggregationResults(List.of(
+                new Document("paymentCount", 5)
+                        .append("totalAmount", "5000.00")));
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> service.getGrossPaymentSummary(
+                        REPORT_FROM, REPORT_TO));
+    }
+
+    @Test
+    void shouldRejectInvalidGrossPaymentVolume() {
+
+        for (String amount : List.of(
+                "0.00", "-100.00", "100.123")) {
+
+            mockGrossAggregationResults(List.of(
+                    new Document("paymentCount", 1)
+                            .append("totalAmount",
+                                    new Decimal128(
+                                            new BigDecimal(amount)))));
+
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> service.getGrossPaymentSummary(
+                            REPORT_FROM, REPORT_TO));
+        }
+    }
+
+    @Test
+    void shouldRejectInvalidGrossPaymentSummaryDates() {
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> service.getGrossPaymentSummary(
+                        REPORT_FROM, REPORT_FROM));
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> service.getGrossPaymentSummary(
+                        REPORT_TO, REPORT_FROM));
+
+        assertThrows(
+                NullPointerException.class,
+                () -> service.getGrossPaymentSummary(
+                        null, REPORT_TO));
+
+        assertThrows(
+                NullPointerException.class,
+                () -> service.getGrossPaymentSummary(
+                        REPORT_FROM, null));
+    }
+
+    @Test
+    void shouldNormalizeGrossPaymentSummaryVolume() {
+
+        mockGrossAggregationResults(List.of(
+                new Document("paymentCount", 1)
+                        .append("totalAmount",
+                                new Decimal128(
+                                        new BigDecimal("5000.0000")))));
+
+        var result = service.getGrossPaymentSummary(
+                REPORT_FROM, REPORT_TO);
+
+        assertEquals(new BigDecimal("5000.00"), result.volume());
+    }
+
+    @Test
+    void shouldAggregateVerifiedCapturesWithCountAndVolume() {
+
+        mockGrossAggregationResults(List.of());
+
+        service.getGrossPaymentSummary(
+                REPORT_FROM, REPORT_TO);
+
+        ArgumentCaptor<Aggregation> captor =
+                ArgumentCaptor.forClass(Aggregation.class);
+
+        verify(mongoTemplate).aggregate(
+                captor.capture(),
+                eq(Payment.class),
+                eq(Document.class));
+
+        var pipeline = captor.getValue()
+                .toPipeline(Aggregation.DEFAULT_CONTEXT);
+
+        assertEquals(2, pipeline.size());
+
+        Document match = pipeline.get(0)
+                .get("$match", Document.class);
+
+        assertEquals("LKR", match.get("currency"));
+
+        assertEquals(
+                new Document("$gte", REPORT_FROM)
+                        .append("$lt", REPORT_TO),
+                match.get("paidAt"));
+
+        assertEquals(
+                new Document("$in", List.of(
+                        PaymentStatus.CAPTURED,
+                        PaymentStatus.RELEASED,
+                        PaymentStatus.REFUND_PENDING,
+                        PaymentStatus.PARTIALLY_REFUNDED,
+                        PaymentStatus.REFUNDED)),
+                match.get("status"));
+
+        Document group = pipeline.get(1)
+                .get("$group", Document.class);
+
+        assertEquals(
+                new Document("$sum", 1),
+                group.get("paymentCount"));
+
+        assertEquals(
+                new Document("$sum", "$amount"),
+                group.get("totalAmount"));
+    }
+
+    private Document dailySummaryRow(
+            String date, long count, String amount) {
+
+        return new Document("_id", date)
+                .append("paymentCount", count)
+                .append("totalAmount",
+                        new Decimal128(new BigDecimal(amount)));
+    }
+
+    @Test
+    void shouldReturnOptimizedDailyPaymentSummaries() {
+
+        mockGrossAggregationResults(List.of(
+                dailySummaryRow("2026-11-30", 3L, "7500.75"),
+                dailySummaryRow("2026-11-28", 2L, "5000.00")));
+
+        LocalDate from = LocalDate.parse("2026-11-28");
+
+        var result = service.getDailyPaymentSummaries(
+                from,
+                from.plusDays(3),
+                ZoneId.of("Asia/Colombo"));
+
+        assertEquals(
+                List.of(from, from.plusDays(1), from.plusDays(2)),
+                new java.util.ArrayList<>(result.keySet()));
+
+        assertEquals(2L, result.get(from).count());
+        assertEquals(
+                new BigDecimal("5000.00"),
+                result.get(from).volume());
+
+        assertEquals(0L, result.get(from.plusDays(1)).count());
+        assertEquals(
+                new BigDecimal("0.00"),
+                result.get(from.plusDays(1)).volume());
+
+        assertEquals(3L, result.get(from.plusDays(2)).count());
+        assertEquals(
+                new BigDecimal("7500.75"),
+                result.get(from.plusDays(2)).volume());
+
+        assertTrue(result.values().stream()
+                .allMatch(summary -> "LKR".equals(summary.currency())));
+    }
+
+    @Test
+    void shouldSupportRequiredDailyReportingWindows() {
+
+        mockGrossAggregationResults(List.of());
+
+        LocalDate to = LocalDate.parse("2026-12-01");
+
+        for (int days : List.of(7, 30, 90)) {
+
+            var result = service.getDailyPaymentSummaries(
+                    to.minusDays(days),
+                    to,
+                    ZoneId.of("Asia/Colombo"));
+
+            assertEquals(days, result.size());
+
+            assertTrue(result.values().stream()
+                    .allMatch(summary ->
+                            summary.count() == 0L
+                            && new BigDecimal("0.00")
+                                    .equals(summary.volume())));
+        }
+
+        verify(mongoTemplate, org.mockito.Mockito.times(3))
+                .aggregate(
+                        any(Aggregation.class),
+                        eq(Payment.class),
+                        eq(Document.class));
+    }
+
+    @Test
+    void shouldUseSingleDailyAggregationWithTimezone() {
+
+        mockGrossAggregationResults(List.of());
+
+        service.getDailyPaymentSummaries(
+                LocalDate.parse("2026-11-30"),
+                LocalDate.parse("2026-12-01"),
+                ZoneId.of("Asia/Colombo"));
+
+        ArgumentCaptor<Aggregation> captor =
+                ArgumentCaptor.forClass(Aggregation.class);
+
+        verify(mongoTemplate).aggregate(
+                captor.capture(),
+                eq(Payment.class),
+                eq(Document.class));
+
+        var pipeline = captor.getValue()
+                .toPipeline(Aggregation.DEFAULT_CONTEXT);
+
+        assertEquals(2, pipeline.size());
+
+        Document match = pipeline.get(0)
+                .get("$match", Document.class);
+
+        assertEquals("LKR", match.get("currency"));
+
+        assertEquals(
+                new Document("$gte",
+                        Instant.parse("2026-11-29T18:30:00Z"))
+                        .append("$lt",
+                                Instant.parse("2026-11-30T18:30:00Z")),
+                match.get("paidAt"));
+
+        assertEquals(
+                new Document("$in", List.of(
+                        PaymentStatus.CAPTURED,
+                        PaymentStatus.RELEASED,
+                        PaymentStatus.REFUND_PENDING,
+                        PaymentStatus.PARTIALLY_REFUNDED,
+                        PaymentStatus.REFUNDED)),
+                match.get("status"));
+
+        Document group = pipeline.get(1)
+                .get("$group", Document.class);
+
+        assertEquals(
+                new Document("$dateToString",
+                        new Document("format", "%Y-%m-%d")
+                                .append("date", "$paidAt")
+                                .append("timezone", "Asia/Colombo")),
+                group.get("_id"));
+
+        assertEquals(
+                new Document("$sum", 1),
+                group.get("paymentCount"));
+
+        assertEquals(
+                new Document("$sum", "$amount"),
+                group.get("totalAmount"));
+    }
+
+    @Test
+    void shouldRejectInvalidOptimizedDailyIntervals() {
+
+        LocalDate date = LocalDate.parse("2026-11-30");
+        ZoneId zone = ZoneId.of("Asia/Colombo");
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> service.getDailyPaymentSummaries(
+                        date, date, zone));
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> service.getDailyPaymentSummaries(
+                        date, date.minusDays(1), zone));
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> service.getDailyPaymentSummaries(
+                        date, date.plusDays(91), zone));
+
+        org.mockito.Mockito.verifyNoInteractions(mongoTemplate);
+    }
+
+    @Test
+    void shouldRejectMissingOptimizedDailyArguments() {
+
+        LocalDate date = LocalDate.parse("2026-11-30");
+        ZoneId zone = ZoneId.of("Asia/Colombo");
+
+        assertThrows(
+                NullPointerException.class,
+                () -> service.getDailyPaymentSummaries(
+                        null, date, zone));
+
+        assertThrows(
+                NullPointerException.class,
+                () -> service.getDailyPaymentSummaries(
+                        date, null, zone));
+
+        assertThrows(
+                NullPointerException.class,
+                () -> service.getDailyPaymentSummaries(
+                        date, date.plusDays(1), null));
+    }
+
+    @Test
+    void shouldRejectUnexpectedDailySummaryDate() {
+
+        mockGrossAggregationResults(List.of(
+                dailySummaryRow("2026-11-29", 1L, "1000.00")));
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> service.getDailyPaymentSummaries(
+                        LocalDate.parse("2026-11-30"),
+                        LocalDate.parse("2026-12-01"),
+                        ZoneId.of("Asia/Colombo")));
+    }
+
+    @Test
+    void shouldRejectDuplicateDailySummaryDates() {
+
+        mockGrossAggregationResults(List.of(
+                dailySummaryRow("2026-11-30", 1L, "1000.00"),
+                dailySummaryRow("2026-11-30", 2L, "2000.00")));
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> service.getDailyPaymentSummaries(
+                        LocalDate.parse("2026-11-30"),
+                        LocalDate.parse("2026-12-01"),
+                        ZoneId.of("Asia/Colombo")));
+    }
+
+    @Test
+    void shouldRejectMalformedDailySummaryDate() {
+
+        mockGrossAggregationResults(List.of(
+                dailySummaryRow("invalid-date", 1L, "1000.00")));
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> service.getDailyPaymentSummaries(
+                        LocalDate.parse("2026-11-30"),
+                        LocalDate.parse("2026-12-01"),
+                        ZoneId.of("Asia/Colombo")));
+    }
+
+    @Test
+    void shouldRejectInvalidDailySummaryCounts() {
+
+        for (long count : List.of(0L, -1L)) {
+
+            mockGrossAggregationResults(List.of(
+                    dailySummaryRow(
+                            "2026-11-30", count, "1000.00")));
+
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> service.getDailyPaymentSummaries(
+                            LocalDate.parse("2026-11-30"),
+                            LocalDate.parse("2026-12-01"),
+                            ZoneId.of("Asia/Colombo")));
+        }
+    }
+
+    @Test
+    void shouldRejectInvalidDailySummaryVolumes() {
+
+        for (String amount : List.of(
+                "0.00", "-100.00", "100.123")) {
+
+            mockGrossAggregationResults(List.of(
+                    dailySummaryRow(
+                            "2026-11-30", 1L, amount)));
+
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> service.getDailyPaymentSummaries(
+                            LocalDate.parse("2026-11-30"),
+                            LocalDate.parse("2026-12-01"),
+                            ZoneId.of("Asia/Colombo")));
+        }
+    }
+
+    @Test
+    void shouldReturnImmutableOptimizedDailySummaries() {
+
+        mockGrossAggregationResults(List.of());
+
+        LocalDate date = LocalDate.parse("2026-11-30");
+
+        var result = service.getDailyPaymentSummaries(
+                date,
+                date.plusDays(1),
+                ZoneId.of("Asia/Colombo"));
+
+        assertThrows(
+                UnsupportedOperationException.class,
+                () -> result.remove(date));
+    }
+
+    @Test
+    void shouldPropagateOptimizedDailyDatabaseFailure() {
+
+        when(mongoTemplate.aggregate(
+                any(Aggregation.class),
+                eq(Payment.class),
+                eq(Document.class)))
+                .thenThrow(
+                        new DataAccessResourceFailureException(
+                                "Database unavailable"));
+
+        assertThrows(
+                DataAccessResourceFailureException.class,
+                () -> service.getDailyPaymentSummaries(
+                        LocalDate.parse("2026-11-30"),
+                        LocalDate.parse("2026-12-01"),
+                        ZoneId.of("Asia/Colombo")));
+    }
+
+    private void mockPendingRefundAggregationResults(
+            List<Document> documents) {
+
+        when(mongoTemplate.aggregate(
+                any(Aggregation.class),
+                eq(RefundOperation.class),
+                eq(Document.class)))
+                .thenReturn(new org.springframework.data.mongodb.core
+                        .aggregation.AggregationResults<>(
+                                documents, new Document()));
+    }
+
+    @Test
+    void shouldReturnPendingRefundSummary() {
+
+        mockPendingRefundAggregationResults(List.of(
+                new Document("refundCount", 4)
+                        .append("totalAmount",
+                                new Decimal128(
+                                        new BigDecimal("12500.75")))));
+
+        var result = service.getPendingRefundSummary();
+
+        assertEquals(4L, result.count());
+        assertEquals(new BigDecimal("12500.75"), result.amount());
+        assertEquals("LKR", result.currency());
+    }
+
+    @Test
+    void shouldReturnEmptyPendingRefundSummary() {
+
+        mockPendingRefundAggregationResults(List.of());
+
+        var result = service.getPendingRefundSummary();
+
+        assertEquals(0L, result.count());
+        assertEquals(new BigDecimal("0.00"), result.amount());
+        assertEquals("LKR", result.currency());
+    }
+
+    @Test
+    void shouldSupportLongPendingRefundCount() {
+
+        mockPendingRefundAggregationResults(List.of(
+                new Document("refundCount", 3000000000L)
+                        .append("totalAmount",
+                                new Decimal128(
+                                        new BigDecimal("3000000000.00")))));
+
+        var result = service.getPendingRefundSummary();
+
+        assertEquals(3000000000L, result.count());
+    }
+
+    @Test
+    void shouldRejectInvalidPendingRefundSummaryCountType() {
+
+        mockPendingRefundAggregationResults(List.of(
+                new Document("refundCount", "4")
+                        .append("totalAmount",
+                                new Decimal128(
+                                        new BigDecimal("1000.00")))));
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> service.getPendingRefundSummary());
+    }
+
+    @Test
+    void shouldRejectNonPositivePendingRefundSummaryCount() {
+
+        for (long count : List.of(0L, -1L)) {
+
+            mockPendingRefundAggregationResults(List.of(
+                    new Document("refundCount", count)
+                            .append("totalAmount",
+                                    new Decimal128(
+                                            new BigDecimal("1000.00")))));
+
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> service.getPendingRefundSummary());
+        }
+    }
+
+    @Test
+    void shouldRejectInvalidPendingRefundAmountType() {
+
+        mockPendingRefundAggregationResults(List.of(
+                new Document("refundCount", 4)
+                        .append("totalAmount", "1000.00")));
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> service.getPendingRefundSummary());
+    }
+
+    @Test
+    void shouldRejectInvalidPendingRefundAmounts() {
+
+        for (String amount : List.of(
+                "0.00", "-100.00", "100.123")) {
+
+            mockPendingRefundAggregationResults(List.of(
+                    new Document("refundCount", 1)
+                            .append("totalAmount",
+                                    new Decimal128(
+                                            new BigDecimal(amount)))));
+
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> service.getPendingRefundSummary());
+        }
+    }
+
+    @Test
+    void shouldNormalizePendingRefundSummaryAmount() {
+
+        mockPendingRefundAggregationResults(List.of(
+                new Document("refundCount", 1)
+                        .append("totalAmount",
+                                new Decimal128(
+                                        new BigDecimal("1000.0000")))));
+
+        var result = service.getPendingRefundSummary();
+
+        assertEquals(new BigDecimal("1000.00"), result.amount());
+    }
+
+    @Test
+    void shouldAggregateOnlyUnresolvedLkrRefundOperations() {
+
+        mockPendingRefundAggregationResults(List.of());
+
+        service.getPendingRefundSummary();
+
+        ArgumentCaptor<Aggregation> captor =
+                ArgumentCaptor.forClass(Aggregation.class);
+
+        verify(mongoTemplate).aggregate(
+                captor.capture(),
+                eq(RefundOperation.class),
+                eq(Document.class));
+
+        var pipeline = captor.getValue()
+                .toPipeline(Aggregation.DEFAULT_CONTEXT);
+
+        assertEquals(2, pipeline.size());
+
+        Document match = pipeline.get(0)
+                .get("$match", Document.class);
+
+        assertEquals("LKR", match.get("currency"));
+
+        assertEquals(
+                new Document("$in", List.of(
+                        RefundStatus.PENDING,
+                        RefundStatus.PROCESSING,
+                        RefundStatus.REQUIRES_RECONCILIATION)),
+                match.get("status"));
+
+        Document group = pipeline.get(1)
+                .get("$group", Document.class);
+
+        assertEquals(
+                new Document("$sum", 1),
+                group.get("refundCount"));
+
+        assertEquals(
+                new Document("$sum", "$amount"),
+                group.get("totalAmount"));
+    }
+
+    @Test
+    void shouldPropagatePendingRefundSummaryDatabaseFailure() {
+
+        when(mongoTemplate.aggregate(
+                any(Aggregation.class),
+                eq(RefundOperation.class),
+                eq(Document.class)))
+                .thenThrow(
+                        new DataAccessResourceFailureException(
+                                "Database unavailable"));
+
+        assertThrows(
+                DataAccessResourceFailureException.class,
+                () -> service.getPendingRefundSummary());
+    }
+}

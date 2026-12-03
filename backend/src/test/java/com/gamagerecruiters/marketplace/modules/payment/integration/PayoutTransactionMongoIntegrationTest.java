@@ -109,7 +109,8 @@ class PayoutTransactionMongoIntegrationTest {
                         mock(DisputePayoutHoldRepository.class),
                         mock(BookingFacade.class),
                         mock(CompletionLookup.class),
-                        transactionManager);
+                        transactionManager,
+                        mock(com.gamagerecruiters.marketplace.modules.payment.service.BookingEarningsEligibilityService.class));
 
                 Payout requested = new Payout(
                         "rollback-test-request",

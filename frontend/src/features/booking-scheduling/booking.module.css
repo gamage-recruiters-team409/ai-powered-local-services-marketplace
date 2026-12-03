@@ -1637,3 +1637,91 @@
     display: none;
   }
 }
+
+/* ---------- recurring bookings (S09 / S10), reschedule and calendar sync ---------- */
+
+.visitList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.visitItem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--cus-color-border, #e2e8f0);
+}
+
+.visitItem:last-child {
+  border-bottom: 0;
+}
+
+.visitItem > .newTime {
+  flex-basis: 100%;
+}
+
+.visitSkipped .visitTitle {
+  color: var(--cus-color-muted, #94a3b8);
+  text-decoration: line-through;
+}
+
+.visitText p {
+  margin: 0;
+}
+
+.visitTitle {
+  font-weight: 600;
+  color: var(--cus-color-heading, #0f172a);
+}
+
+.statGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.statBox {
+  padding: 14px 16px;
+  border: 1px solid var(--cus-color-border, #e2e8f0);
+  border-radius: var(--cus-radius-lg, 12px);
+  background: var(--cus-color-bg, #f8fafc);
+}
+
+.statBox p {
+  margin: 0;
+}
+
+.statValue {
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--cus-color-heading, #0f172a);
+}
+
+.syncRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.syncLink {
+  width: 100%;
+  font-family: var(--cus-font-mono, monospace);
+  font-size: 12px;
+  word-break: break-all;
+  padding: 10px 12px;
+  border-radius: var(--cus-radius-md, 8px);
+  background: var(--cus-color-bg, #f8fafc);
+  border: 1px solid var(--cus-color-border, #e2e8f0);
+}
+
+@media (max-width: 767px) {
+  .statGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

@@ -21,6 +21,8 @@ import com.gamagerecruiters.marketplace.modules.auth.security.CurrentUser;
 import com.gamagerecruiters.marketplace.modules.payment.domain.Payment;
 import com.gamagerecruiters.marketplace.modules.payment.dto.PaymentPageResponse;
 import com.gamagerecruiters.marketplace.modules.payment.dto.PaymentReceiptResponse;
+import com.gamagerecruiters.marketplace.modules.payment.dto.PaymentReceiptDetailsResponse;
+import com.gamagerecruiters.marketplace.modules.payment.service.PaymentReceiptDetailsService;
 import com.gamagerecruiters.marketplace.modules.payment.dto.CustomerRefundPageResponse;
 import com.gamagerecruiters.marketplace.modules.payment.service.CustomerRefundRetrievalService;
 import com.gamagerecruiters.marketplace.modules.payment.dto.PaymentResponse;
@@ -55,6 +57,7 @@ public class PaymentController {
     private final PaymentRetrievalService paymentRetrievalService;
     private final CustomerRefundRetrievalService customerRefundRetrievalService;
     private final PaymentReceiptPdfService paymentReceiptPdfService;
+    private final PaymentReceiptDetailsService paymentReceiptDetailsService;
 
     /**
      * Creates the payment controller.
@@ -62,14 +65,17 @@ public class PaymentController {
      * @param paymentRetrievalService authorized payment retrieval service
      * @param customerRefundRetrievalService authorized refund history service
      * @param paymentReceiptPdfService authorized PDF receipt generation service
+     * @param paymentReceiptDetailsService authorized receipt details service
      */
     public PaymentController(
             PaymentRetrievalService paymentRetrievalService,
             CustomerRefundRetrievalService customerRefundRetrievalService,
-            PaymentReceiptPdfService paymentReceiptPdfService) {
+            PaymentReceiptPdfService paymentReceiptPdfService,
+            PaymentReceiptDetailsService paymentReceiptDetailsService) {
         this.paymentRetrievalService = paymentRetrievalService;
         this.customerRefundRetrievalService = customerRefundRetrievalService;
         this.paymentReceiptPdfService = paymentReceiptPdfService;
+        this.paymentReceiptDetailsService = paymentReceiptDetailsService;
     }
 
     /**
@@ -156,6 +162,27 @@ public class PaymentController {
         return ResponseEntity.ok()
                 .cacheControl(org.springframework.http.CacheControl.noStore())
                 .body(receipt);
+    }
+
+    /**
+     * Retrieves verified receipt details for the authenticated customer.
+     *
+     * @param paymentId associated payment identifier
+     * @return authorized receipt details and verified pricing information
+     */
+    @GetMapping("/{paymentId}/receipt/details")
+    public ResponseEntity<PaymentReceiptDetailsResponse> getPaymentReceiptDetails(
+            @PathVariable String paymentId) {
+
+        String customerId = requireAuthenticatedCustomerId();
+
+        PaymentReceiptDetailsResponse details =
+                paymentReceiptDetailsService.getDetailsForCustomer(
+                        paymentId, customerId);
+
+        return ResponseEntity.ok()
+                .cacheControl(org.springframework.http.CacheControl.noStore())
+                .body(details);
     }
 
     /**

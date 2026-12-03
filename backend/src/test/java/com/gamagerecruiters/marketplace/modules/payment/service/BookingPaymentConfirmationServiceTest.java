@@ -22,7 +22,9 @@ import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingParty;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
+import com.gamagerecruiters.marketplace.modules.booking.dto.BookingCancellationInfo;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingParticipants;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingPaymentSnapshot;
 import com.gamagerecruiters.marketplace.modules.booking.service.BookingFacade;
@@ -588,12 +590,118 @@ class BookingPaymentConfirmationServiceTest {
                 .getAuthentication());
     }
 
+    @ParameterizedTest
+    @MethodSource("unpaidCancellationParties")
+    void acceptsUnpaidCancellationForRefundAndCheckout(
+            BookingStatus status, BookingParty party) {
+
+        when(snapshot.status()).thenReturn(status);
+
+        when(bookingFacade.getCancellationInfo(BOOKING_ID))
+                .thenReturn(new BookingCancellationInfo(
+                        BOOKING_ID, status, true, party,
+                        BookingStatus.AWAITING_PAYMENT,
+                        ACCEPTED_AT.plusSeconds(60),
+                        false, true));
+
+        assertDoesNotThrow(
+                () -> service.requireTerminalUnpaidBookingForRefund(payment));
+
+        assertDoesNotThrow(
+                () -> service.requireTerminalUnpaidBookingForCheckout(payment));
+
+        verify(bookingFacade, times(2))
+                .getCancellationInfo(BOOKING_ID);
+
+        verify(bookingFacade, never())
+                .markPaymentConfirmed(BOOKING_ID, PAYMENT_ID);
+
+        assertNull(SecurityContextHolder.getContext().getAuthentication());
+    }
+
+    private static Stream<Arguments> unpaidCancellationParties() {
+        return Stream.of(
+                Arguments.of(
+                        BookingStatus.CANCELLED_BY_CUSTOMER,
+                        BookingParty.CUSTOMER),
+                Arguments.of(
+                        BookingStatus.CANCELLED_BY_PROVIDER,
+                        BookingParty.PROVIDER));
+    }
+
+    @ParameterizedTest
+    @MethodSource("invalidCancellationFacts")
+    void rejectsInvalidCancellationForRefundAndCheckout(
+            BookingCancellationInfo cancellation) {
+
+        when(snapshot.status())
+                .thenReturn(BookingStatus.CANCELLED_BY_CUSTOMER);
+
+        when(bookingFacade.getCancellationInfo(BOOKING_ID))
+                .thenReturn(cancellation);
+
+        assertThrows(IllegalStateException.class,
+                () -> service.requireTerminalUnpaidBookingForRefund(payment));
+
+        assertThrows(IllegalStateException.class,
+                () -> service.requireTerminalUnpaidBookingForCheckout(payment));
+
+        verify(bookingFacade, never())
+                .markPaymentConfirmed(BOOKING_ID, PAYMENT_ID);
+
+        assertNull(SecurityContextHolder.getContext().getAuthentication());
+    }
+
+    private static Stream<Arguments> invalidCancellationFacts() {
+        BookingStatus status = BookingStatus.CANCELLED_BY_CUSTOMER;
+        BookingStatus awaiting = BookingStatus.AWAITING_PAYMENT;
+        BookingParty party = BookingParty.CUSTOMER;
+        Instant cancelledAt = ACCEPTED_AT.plusSeconds(60);
+
+        return Stream.of(
+                Arguments.of((Object) null),
+                Arguments.of(new BookingCancellationInfo(
+                        "another_booking", status, true, party,
+                        awaiting, cancelledAt, false, true)),
+                Arguments.of(new BookingCancellationInfo(
+                        BOOKING_ID, BookingStatus.CANCELLED_BY_PROVIDER,
+                        true, party, awaiting, cancelledAt, false, true)),
+                Arguments.of(new BookingCancellationInfo(
+                        BOOKING_ID, status, false, party,
+                        awaiting, cancelledAt, false, true)),
+                Arguments.of(new BookingCancellationInfo(
+                        BOOKING_ID, status, true, BookingParty.PROVIDER,
+                        awaiting, cancelledAt, false, true)),
+                Arguments.of(new BookingCancellationInfo(
+                        BOOKING_ID, status, true, null,
+                        awaiting, cancelledAt, false, true)),
+                Arguments.of(new BookingCancellationInfo(
+                        BOOKING_ID, status, true, party,
+                        BookingStatus.CONFIRMED, cancelledAt, true, false)),
+                Arguments.of(new BookingCancellationInfo(
+                        BOOKING_ID, status, true, party,
+                        BookingStatus.PENDING_PROVIDER,
+                        cancelledAt, false, true)),
+                Arguments.of(new BookingCancellationInfo(
+                        BOOKING_ID, status, true, party,
+                        null, cancelledAt, false, true)),
+                Arguments.of(new BookingCancellationInfo(
+                        BOOKING_ID, status, true, party,
+                        awaiting, null, false, true)),
+                Arguments.of(new BookingCancellationInfo(
+                        BOOKING_ID, status, true, party,
+                        awaiting, cancelledAt, true, true)),
+                Arguments.of(new BookingCancellationInfo(
+                        BOOKING_ID, status, true, party,
+                        awaiting, cancelledAt, false, false)));
+    }
+
     @Test
     void acceptsExpiredBookingForRefundRecovery() {
         when(snapshot.status()).thenReturn(BookingStatus.EXPIRED);
 
         assertDoesNotThrow(
-                () -> service.requireExpiredBookingForRefund(payment));
+                () -> service.requireTerminalUnpaidBookingForRefund(payment));
 
         verify(bookingFacade, never())
                 .markPaymentConfirmed(BOOKING_ID, PAYMENT_ID);
@@ -605,7 +713,7 @@ class BookingPaymentConfirmationServiceTest {
                 BookingStatus.AWAITING_PAYMENT);
 
         assertThrows(IllegalStateException.class,
-                () -> service.requireExpiredBookingForRefund(payment));
+                () -> service.requireTerminalUnpaidBookingForRefund(payment));
     }
 
     @Test
@@ -613,7 +721,7 @@ class BookingPaymentConfirmationServiceTest {
         when(snapshot.status()).thenReturn(BookingStatus.CONFIRMED);
 
         assertThrows(IllegalStateException.class,
-                () -> service.requireExpiredBookingForRefund(payment));
+                () -> service.requireTerminalUnpaidBookingForRefund(payment));
     }
 
     @Test
@@ -623,7 +731,7 @@ class BookingPaymentConfirmationServiceTest {
                 AMOUNT.add(BigDecimal.ONE));
 
         assertThrows(IllegalStateException.class,
-                () -> service.requireExpiredBookingForRefund(payment));
+                () -> service.requireTerminalUnpaidBookingForRefund(payment));
     }
 
     @Test
@@ -632,7 +740,7 @@ class BookingPaymentConfirmationServiceTest {
         when(snapshot.customerId()).thenReturn("another_customer");
 
         assertThrows(IllegalStateException.class,
-                () -> service.requireExpiredBookingForRefund(payment));
+                () -> service.requireTerminalUnpaidBookingForRefund(payment));
     }
 
     @Test
@@ -641,7 +749,7 @@ class BookingPaymentConfirmationServiceTest {
                 .setActualTransactionActive(false);
 
         assertThrows(IllegalStateException.class,
-                () -> service.requireExpiredBookingForRefund(payment));
+                () -> service.requireTerminalUnpaidBookingForRefund(payment));
 
         verifyNoInteractions(bookingFacade);
     }
@@ -657,7 +765,7 @@ class BookingPaymentConfirmationServiceTest {
                 .setAuthentication(authentication);
 
         assertThrows(IllegalStateException.class,
-                () -> service.requireExpiredBookingForRefund(payment));
+                () -> service.requireTerminalUnpaidBookingForRefund(payment));
 
         assertSame(authentication,
                 SecurityContextHolder.getContext().getAuthentication());

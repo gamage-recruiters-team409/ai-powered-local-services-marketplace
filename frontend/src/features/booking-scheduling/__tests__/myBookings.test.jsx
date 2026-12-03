@@ -12,6 +12,12 @@ vi.mock('../services/bookingApi', async (importOriginal) => ({
   cancelBooking: vi.fn(),
 }))
 
+// Calendar sync has its own tests (scheduling.test.jsx); here it stays off.
+vi.mock('../services/schedulingApi', async (importOriginal) => ({
+  ...(await importOriginal()),
+  getCalendarSubscription: vi.fn(async () => ({ active: false })),
+}))
+
 // WP08's card has its own tests; here we only check that Booking Details mounts it with the right props.
 vi.mock('../../completion-reviews', () => ({
   ServiceCompletionCard: ({ bookingId, status, role }) => (
@@ -204,7 +210,7 @@ describe('Booking Details', () => {
 
     expect(await screen.findByText('Kamal Services accepted!')).toBeTruthy()
     expect(screen.getByText('Sun, 29 Nov, 11:20 AM')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Pay now' }).disabled).toBe(true)
+    expect(screen.getByRole('link', { name: 'Pay now' }).getAttribute('href')).toBe('/customer/payments/checkout/b3')
     expect(screen.getByText('12, Flower Road, Colombo 07, Colombo')).toBeTruthy()
     expect(screen.getByText('2:00 PM – 5:00 PM (3 hours)')).toBeTruthy()
     expect(screen.getByText('Accepted by provider')).toBeTruthy()

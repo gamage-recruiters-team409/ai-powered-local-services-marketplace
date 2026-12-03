@@ -112,9 +112,17 @@ class PayoutProviderIdentityIntegrationTest {
 
         PayoutTransactionService transactions = new PayoutTransactionService(
                 payouts, allocations, ledger, ledgerService, calculator,
-                snapshots, holds, bookings, completion, transactionManager);
+                snapshots, holds, bookings, completion, transactionManager,
+                new BookingEarningsEligibilityService(
+                        snapshots,
+                        bookings,
+                        completion,
+                        holds,
+                        calculator,
+                        org.mockito.Mockito.mock(
+                                BookingCancellationEligibilityService.class)));
 
-        PayoutService service = new PayoutService(payouts, profiles, transactions);
+        PayoutService service = new PayoutService(payouts, profiles, transactions, org.mockito.Mockito.mock(ProviderPenaltyRecoveryService.class));
 
         Payout result = service.requestPayout(userId, "request-1", amount);
 

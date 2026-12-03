@@ -1,0 +1,239 @@
+package com.gamagerecruiters.marketplace.modules.payment.service;
+
+import java.io.IOException;
+import java.io.Writer;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+
+import com.gamagerecruiters.marketplace.modules.payment.dto.AdminTransactionResponse;
+import com.gamagerecruiters.marketplace.modules.payment.dto.AdminTransactionReportResponse;
+import com.gamagerecruiters.marketplace.modules.payment.service.AdminCommissionReportingService.CommissionSummary;
+import com.gamagerecruiters.marketplace.modules.payment.service.AdminFinancialReportingService.GrossPaymentSummary;
+import com.gamagerecruiters.marketplace.modules.payment.service.AdminFinancialReportingService.PendingRefundSummary;
+
+/**
+ * Read-only WP07 integration contract for administrative financial reporting.
+ *
+ * Delegates financial calculations to the authoritative reporting service
+ * and exposes only the data required by consuming modules.
+ *
+ * Consuming controllers must enforce finance administrator authorization.
+ */
+@Service
+public class FinancialReportingFacade {
+
+    private static final ZoneId REPORTING_ZONE = ZoneId.of("Asia/Colombo");
+
+    private final AdminFinancialReportingService reportingService;
+    private final AdminTransactionReportService transactionReportService;
+    private final AdminCommissionReportingService commissionReportingService;
+    private final Clock clock;
+
+    @Autowired
+    public FinancialReportingFacade(
+            AdminFinancialReportingService reportingService,
+            AdminTransactionReportService transactionReportService,
+            AdminCommissionReportingService commissionReportingService) {
+
+        this(reportingService, transactionReportService,
+                commissionReportingService, Clock.systemUTC());
+    }
+
+    /**
+     * Allows deterministic reporting date calculations in tests.
+     */
+    FinancialReportingFacade(
+            AdminFinancialReportingService reportingService,
+            AdminTransactionReportService transactionReportService,
+            AdminCommissionReportingService commissionReportingService,
+            Clock clock) {
+
+        this.reportingService = Objects.requireNonNull(
+                reportingService, "Reporting service is required");
+
+        this.transactionReportService = Objects.requireNonNull(
+                transactionReportService, "Transaction report service is required");
+
+        this.commissionReportingService = Objects.requireNonNull(
+                commissionReportingService, "Commission reporting service is required");
+
+        this.clock = Objects.requireNonNull(
+                clock, "Clock is required");
+    }
+
+    /**
+     * Returns successfully captured payment count and gross volume
+     * for the current Sri Lankan calendar day.
+     */
+    public GrossPaymentSummary getPaymentsToday() {
+
+        LocalDate today = LocalDate.now(
+                clock.withZone(REPORTING_ZONE));
+
+        Instant from = today
+                .atStartOfDay(REPORTING_ZONE)
+                .toInstant();
+
+        Instant to = today.plusDays(1)
+                .atStartOfDay(REPORTING_ZONE)
+                .toInstant();
+
+        return reportingService.getGrossPaymentSummary(from, to);
+    }
+
+    /**
+     * Returns daily captured payment summaries for the requested
+     * rolling reporting window, including the current calendar day.
+     *
+     * Supported windows: 7d, 30d and 90d.
+     */
+    public Map<LocalDate, GrossPaymentSummary> getPaymentsPerDay(
+            String window) {
+
+        if (window == null) {
+            throw new IllegalArgumentException(
+                    "Reporting window is required");
+        }
+
+        int days = switch (window) {
+            case "7d" -> 7;
+            case "30d" -> 30;
+            case "90d" -> 90;
+            default -> throw new IllegalArgumentException(
+                    "Reporting window must be 7d, 30d or 90d");
+        };
+
+        LocalDate today = LocalDate.now(
+                clock.withZone(REPORTING_ZONE));
+
+        LocalDate to = today.plusDays(1);
+        LocalDate from = to.minusDays(days);
+
+        return reportingService.getDailyPaymentSummaries(
+                from, to, REPORTING_ZONE);
+    }
+
+    /**
+     * Returns gross captured payment totals for an explicit
+     * inclusive-start, exclusive-end reporting interval.
+     */
+    public GrossPaymentSummary getGrossPaymentSummary(
+            Instant from,
+            Instant to) {
+
+        return reportingService.getGrossPaymentSummary(from, to);
+    }
+
+    /**
+     * Returns counts grouped by authoritative WP07 payment statuses.
+     *
+     * Finance-specific presentation categories are not inferred here.
+     */
+    public Map<String, Long> getPaymentStatusDistribution() {
+
+        return reportingService.getPaymentStatusDistribution();
+    }
+
+    /**
+     * Returns the count and monetary amount of unresolved
+     * refund operations.
+     */
+    public PendingRefundSummary getPendingRefunds() {
+
+        return reportingService.getPendingRefundSummary();
+    }
+
+    /**
+     * Returns recent payment records as safe, immutable DTOs.
+     *
+     * Gateway references and internal reservation information
+     * are deliberately excluded.
+     */
+    public List<AdminTransactionResponse> getRecentTransactions(
+            int limit) {
+
+        return reportingService.getRecentPaymentRecords(limit)
+                .stream()
+                .map(payment -> new AdminTransactionResponse(
+                        payment.getId(),
+                        payment.getBookingId(),
+                        payment.getAmount(),
+                        payment.getCurrency(),
+                        payment.getStatus(),
+                        payment.getCreatedAt()))
+                .toList();
+    }
+
+    /**
+     * Returns current retained commission for payments whose earnings
+     * were recognized within the requested reporting interval.
+     *
+     * This is a recognition-cohort metric, not a settled-period
+     * accounting journal.
+     */
+    public CommissionSummary getRecognizedCommission(
+            Instant from,
+            Instant to) {
+
+        return commissionReportingService.getRecognizedCommission(from, to);
+    }
+
+    /**
+     * Returns current retained commission for earnings recognized
+     * from the start of the current Sri Lankan calendar month
+     * through the reporting instant.
+     *
+     * This is a recognition-cohort metric, not settled-period revenue.
+     */
+    public CommissionSummary getMonthToDateRecognizedCommission() {
+
+        Instant to = clock.instant();
+
+        Instant from = to.atZone(REPORTING_ZONE)
+                .toLocalDate()
+                .withDayOfMonth(1)
+                .atStartOfDay(REPORTING_ZONE)
+                .toInstant();
+
+        if (from.equals(to)) {
+            return new CommissionSummary(
+                    0L, java.math.BigDecimal.ZERO.setScale(2), "LKR");
+        }
+
+        return commissionReportingService.getRecognizedCommission(from, to);
+    }
+
+    /**
+     * Streams transaction report rows as CSV for the requested interval.
+     *
+     * Consuming controllers must enforce finance administrator authorization.
+     * The caller owns the supplied writer.
+     */
+    public void exportTransactionReportCsv(
+            Instant from,
+            Instant to,
+            Writer writer) throws IOException {
+
+        transactionReportService.exportCsv(from, to, writer);
+    }
+
+    /**
+     * Returns a paginated transaction report for the requested interval.
+     */
+    public AdminTransactionReportResponse getTransactionReport(
+            Instant from,
+            Instant to,
+            int page,
+            int size) {
+
+        return transactionReportService.getReport(from, to, page, size);
+    }
+}

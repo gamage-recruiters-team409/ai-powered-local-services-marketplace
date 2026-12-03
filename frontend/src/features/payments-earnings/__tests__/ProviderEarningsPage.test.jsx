@@ -59,6 +59,7 @@ const SUMMARY = {
   available: 15000,
   held: 1000,
   paidOut: 5000,
+  totalCommissionDeducted: 2500,
 };
 
 const PAYOUT = {
@@ -242,6 +243,23 @@ describe("ProviderEarningsPage", () => {
 
     expect(getProviderEarningsSummary).toHaveBeenCalled();
     expect(getProviderPayoutHistory).toHaveBeenCalledWith(0, 10);
+  });
+
+  it.each([
+    [2500, /2,500\.00/],
+    [0, /^LKR\s*0\.00$/],
+    [null, /^—$/],
+  ])("displays the backend commission amount %s correctly", async (amount, expected) => {
+    getProviderEarningsSummary.mockResolvedValue({
+      ...SUMMARY,
+      totalCommissionDeducted: amount,
+    });
+
+    renderPage();
+    await waitForPage();
+
+    expect(screen.getByText("Total Commission Deducted")).toBeTruthy();
+    expect(screen.getAllByText(expected).length).toBeGreaterThan(0);
   });
 
   it("rejects access when the authenticated user is not a provider", () => {

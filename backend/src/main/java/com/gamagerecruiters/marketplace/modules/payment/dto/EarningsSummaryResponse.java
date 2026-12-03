@@ -19,7 +19,8 @@ public record EarningsSummaryResponse(
         BigDecimal pending,
         BigDecimal available,
         BigDecimal held,
-        BigDecimal paidOut) {
+        BigDecimal paidOut,
+        BigDecimal totalCommissionDeducted) {
 
     /**
      * Converts a calculated earnings balance into an API response.
@@ -30,7 +31,8 @@ public record EarningsSummaryResponse(
      */
     public static EarningsSummaryResponse from(
             String currency,
-            EarningsBalance balance) {
+            EarningsBalance balance,
+            BigDecimal totalCommissionDeducted) {
 
         if (currency == null || currency.isBlank()) {
             throw new IllegalArgumentException(
@@ -46,6 +48,7 @@ public record EarningsSummaryResponse(
                 balance.pending(),
                 balance.available(),
                 balance.held(),
-                balance.paidOut());
+                balance.paidOut(),
+                Objects.requireNonNull(totalCommissionDeducted));
     }
 }

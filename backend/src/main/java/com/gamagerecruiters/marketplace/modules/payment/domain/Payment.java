@@ -75,6 +75,10 @@ public class Payment {
      */
     private String refundReservationToken;
 
+    // Internal markers for atomic earnings recognition and release.
+    private String earningsRecognitionWriteToken;
+    private String earningsReleaseWriteToken;
+
     /**
      * Timestamp when the refund reservation was acquired.
      * Used for recovery and reconciliation of incomplete refunds.

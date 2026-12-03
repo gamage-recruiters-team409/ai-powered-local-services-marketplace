@@ -10,9 +10,17 @@ export function bookServicePath(listingId) {
   return `/customer/book/${encodeURIComponent(listingId)}`
 }
 
-/** Step 2 – the chosen slot start (UTC ISO) is kept in the URL so a refresh keeps the choice. */
-export function bookingFormPath(listingId, slotStart) {
-  return `${bookServicePath(listingId)}/details?slot=${encodeURIComponent(slotStart)}`
+/**
+ * Step 2 – the chosen slot start (UTC ISO) is kept in the URL so a refresh keeps the choice. A recurring booking
+ * also keeps its frequency and number of visits ({@code repeat}, {@code visits}).
+ */
+export function bookingFormPath(listingId, slotStart, repeat = null) {
+  const params = new URLSearchParams({ slot: slotStart })
+  if (repeat?.frequency) {
+    params.set('repeat', repeat.frequency)
+    params.set('visits', String(repeat.visits))
+  }
+  return `${bookServicePath(listingId)}/details?${params.toString()}`
 }
 
 export function bookingDetailsPath(bookingId) {
@@ -21,4 +29,9 @@ export function bookingDetailsPath(bookingId) {
 
 export function bookingRequestSentPath(bookingId) {
   return `${bookingDetailsPath(bookingId)}/request-sent`
+}
+
+/** Recurring booking details (S10). */
+export function seriesDetailsPath(seriesId) {
+  return `${CUSTOMER_BOOKINGS_PATH}/series/${encodeURIComponent(seriesId)}`
 }

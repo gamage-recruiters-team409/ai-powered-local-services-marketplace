@@ -6,6 +6,7 @@ import { Button, Pagination } from '../../../shared/components/forms'
 import { CustomerPage } from '../../../shared/layouts/customer'
 import { EmptyBox, StatusBadge } from '../components/BookingParts'
 import { BookingIcon } from '../components/BookingIcon'
+import { CalendarSyncCard } from '../components/CalendarSyncCard'
 import { CancelBookingModal } from '../components/CancelBookingModal'
 import { BOOKING_LIMITS, BOOKING_STATUS, CUSTOMER_TABS, WITHDRAWABLE_STATUSES } from '../config/bookingStatus'
 import {
@@ -245,6 +246,8 @@ export function MyBookingsPage() {
             <Pagination currentPage={page} totalPages={totalPages} onPageChange={(p) => go(tab.id, p)} />
           </div>
         )}
+
+        <CalendarSyncCard />
       </div>
 
       <CancelBookingModal
