@@ -19,9 +19,26 @@ with open('tokenizer.json') as f:
 cfg = json.load(open('thresholds.json'))
 MAXLEN = cfg['maxlen']
 
-# Versioned id of the actual distributed artifact (from thresholds.json), plus the
-# "+regex" suffix to flag that the deterministic contact-sharing layer is also applied.
-MODEL_VERSION = cfg.get('model_version', 'ai-004-cnn-unversioned')
+# Versioned id of the actual distributed artifact, plus the "+regex" suffix to flag that
+# the deterministic contact-sharing layer is also applied. The version MUST come from the
+# published artifact set (thresholds.json, overridable by the MODEL_VERSION env var): we
+# refuse to start rather than serve an unversioned / untraceable model id, so every /score
+# response can be tied back to a specific checksummed artifact (AI-004 reproducibility).
+def resolve_model_version(env_value, config):
+    """Resolve the versioned model id from the MODEL_VERSION env var (if set) or
+    thresholds.json, failing fast on a missing/blank value so the service never serves
+    an unversioned, untraceable model id. Kept as a pure function so the startup
+    contract is unit-testable without loading TensorFlow or the model artifacts."""
+    version = (env_value or config.get('model_version') or '').strip()
+    if not version:
+        raise RuntimeError(
+            "model_version is missing or blank: set 'model_version' in thresholds.json "
+            "(written by the notebook's authoritative evaluation cell) or the MODEL_VERSION "
+            "environment variable. Refusing to start with an unversioned model id."
+        )
+    return version
+
+MODEL_VERSION = resolve_model_version(os.getenv('MODEL_VERSION'), cfg)
 MODEL_ID = f'{MODEL_VERSION}+regex'
 
 def clean(t):

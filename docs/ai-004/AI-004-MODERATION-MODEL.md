@@ -50,8 +50,9 @@ should dominate even when the CNN is uncertain — this is the core contact-shar
 ```json
 { "flag": 0.60, "high_risk": 0.85, "maxlen": 100,
   "model_version": "ai-004-cnn-v1.0.0",
-  "test_accuracy": 0.8839, "flag_precision": 0.9660,
-  "flag_recall": 0.7845, "flag_f1": 0.8659 }
+  "model_sha256": "7338a3656b99d8297ddeaf43a36a4733a60d2c59d84e6f7e205cbb94c9a3e861",
+  "test_accuracy": 0.8945, "flag_precision": 0.9608,
+  "flag_recall": 0.8122, "flag_f1": 0.8802 }
 ```
 
 - `maxlen` — padding length used at train time (**100**); the service must use the same value.
@@ -113,12 +114,15 @@ evaluation cell (section 9) from the exact deployed artifacts and written to `me
 
 | Metric | Value |
 |--------|-------|
-| Test accuracy | **0.8839** |
-| Flag precision | **0.9660** |
-| Flag recall | **0.7845** |
-| Flag F1 | **0.8659** |
-| ROC AUC | **0.954** |
-| Confusion matrix @0.60 | **`[[193, 5], [39, 142]]`** (193 safe ok · 5 false flags · 39 missed · 142 flags ok) |
+| Test accuracy | **0.8945** |
+| Flag precision | **0.9608** |
+| Flag recall | **0.8122** |
+| Flag F1 | **0.8802** |
+| ROC AUC | **0.9566** |
+| Confusion matrix @0.60 | **`[[192, 6], [34, 147]]`** (192 safe ok · 6 false flags · 34 missed · 147 flags ok) |
+
+Model artifact `SHA256` (`moderation_cnn.keras`):
+`7338a3656b99d8297ddeaf43a36a4733a60d2c59d84e6f7e205cbb94c9a3e861`.
 
 > **CNN-only vs. hybrid.** The table above measures the **CNN classifier alone**. The regex
 > contact-sharing layer is a separate deterministic guard; its effect is shown qualitatively
@@ -127,7 +131,7 @@ evaluation cell (section 9) from the exact deployed artifacts and written to `me
 
 Figures from the run, in [`images/`](./images). **Regenerate them by re-running the notebook**
 so they reflect the `ai-004-cnn-v1.0.0` artifact (the `confusion_matrix.png` must show
-`[[193, 5], [39, 142]]`):
+`[[192, 6], [34, 147]]`):
 
 | Figure | File |
 |--------|------|
@@ -175,7 +179,7 @@ outcome is reported by the §10 cell against the deployed artifact.
 - **FN (missed) — non-contact, short abuse/spam:** rows like *"stop messaging me you idiot"* or
   *"earn money fast, limited offer, reply YES now"* have no phone/email/off-platform token, so
   they rest entirely on the CNN; short, slur-free abuse near the `flag=0.60` boundary is where
-  misses concentrate (consistent with the §5 recall of 0.7845).
+  misses concentrate (consistent with the §5 recall of 0.8122).
 - **FN (missed) — obfuscated contact data:** digits spelled out or split with words
   (*"o seven seven ... call after six"*) evade the phone regex, and the English-trained CNN does
   not recover them.
