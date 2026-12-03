@@ -13,6 +13,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import com.gamagerecruiters.marketplace.modules.payment.domain.RecurringSeriesPayment;
+import com.gamagerecruiters.marketplace.modules.payment.gateway.PaymentCheckoutGateway.VerifiedCheckoutPayment;
 import com.gamagerecruiters.marketplace.modules.payment.domain.Payment;
 import com.gamagerecruiters.marketplace.modules.payment.domain.PaymentStatus;
 import com.gamagerecruiters.marketplace.modules.payment.domain.StripeWebhookEvent;
@@ -102,6 +104,13 @@ public class StripeWebhookTransactionService {
             if (event == null) {
                 throw new IllegalStateException(
                         "Verified webhook event is not registered");
+            }
+
+            if (validatedPaymentId.startsWith("wp07-series-")) {
+                return captureRecurringEvent(event, validatedEventId,
+                        new VerifiedCheckoutPayment(validatedSessionId,
+                                validatedPaymentId, validatedPaymentIntentId,
+                                amount, validatedCurrency));
             }
 
             if (event.getStatus()
@@ -307,6 +316,45 @@ public class StripeWebhookTransactionService {
             throw new IllegalStateException(
                     "Stripe PaymentIntent reference mismatch");
         }
+    }
+
+    private boolean captureRecurringEvent(StripeWebhookEvent event,
+            String eventId, VerifiedCheckoutPayment verified) {
+        RecurringSeriesCaptureService captureService =
+                new RecurringSeriesCaptureService(mongoTemplate,
+                        bookingConfirmationService, bookingConfirmationEnabled);
+        if (event.getStatus() == StripeWebhookEvent.ProcessingStatus.PROCESSED) {
+            if (!verified.paymentId().equals(event.getPaymentId())
+                    || !verified.sessionId().equals(event.getCheckoutSessionId())) {
+                throw new IllegalStateException("Processed recurring event association mismatch");
+            }
+            RecurringSeriesPayment series = mongoTemplate.findById(
+                    verified.paymentId(), RecurringSeriesPayment.class);
+            if (series == null || series.status() != RecurringSeriesPayment.Status.CAPTURED) {
+                throw new IllegalStateException("Processed recurring event has no captured series");
+            }
+            if (captureService.captureWithinTransaction(verified)) {
+                throw new IllegalStateException("Processed recurring event attempted a new capture");
+            }
+            return false;
+        }
+        if (event.getStatus() != StripeWebhookEvent.ProcessingStatus.RECEIVED
+                || !claimReceivedEvent(eventId)) {
+            throw new IllegalStateException("Recurring webhook event is not eligible for processing");
+        }
+        boolean captured = captureService.captureWithinTransaction(verified);
+        Query query = Query.query(Criteria.where("_id").is(eventId)
+                .and("status").is(StripeWebhookEvent.ProcessingStatus.PROCESSING));
+        Update update = new Update()
+                .set("status", StripeWebhookEvent.ProcessingStatus.PROCESSED)
+                .set("processedAt", Instant.now())
+                .set("paymentId", verified.paymentId())
+                .set("checkoutSessionId", verified.sessionId());
+        if (mongoTemplate.updateFirst(query, update, StripeWebhookEvent.class)
+                .getModifiedCount() != 1) {
+            throw new IllegalStateException("Recurring webhook completion update failed");
+        }
+        return captured;
     }
 
     private static String requireText(String value, String fieldName) {

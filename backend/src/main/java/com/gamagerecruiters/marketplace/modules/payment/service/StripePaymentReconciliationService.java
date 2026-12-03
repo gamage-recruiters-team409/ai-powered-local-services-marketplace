@@ -7,6 +7,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import com.gamagerecruiters.marketplace.modules.payment.domain.RecurringSeriesPayment;
 import com.gamagerecruiters.marketplace.modules.payment.domain.Payment;
 import com.gamagerecruiters.marketplace.modules.payment.domain.PaymentStatus;
 import com.gamagerecruiters.marketplace.modules.payment.domain.RefundOperation;
@@ -104,6 +105,9 @@ public class StripePaymentReconciliationService {
         }
 
         String validatedPaymentId = paymentId.trim();
+        if (validatedPaymentId.startsWith("wp07-series-")) {
+            return reconcileSeries(validatedPaymentId);
+        }
 
         Payment payment = persistenceService
                 .findPaymentById(validatedPaymentId)
@@ -179,6 +183,32 @@ public class StripePaymentReconciliationService {
     /**
      * Validates the persisted payment before contacting the gateway.
      */
+    private ReconciliationResult reconcileSeries(String paymentId) {
+        RecurringSeriesPayment series = transactionService.loadRecurringSeries(paymentId);
+        if (series == null || !paymentId.equals(series.id())
+                || (series.status() != RecurringSeriesPayment.Status.INITIATED
+                    && series.status() != RecurringSeriesPayment.Status.CAPTURED)
+                || series.gatewayRef() == null || !series.gatewayRef().startsWith("cs_")
+                || series.checkoutReservationToken() != null) {
+            throw new IllegalStateException("Recurring series is not eligible for reconciliation");
+        }
+        Optional<VerifiedCheckoutPayment> result = checkoutGateway.retrieveVerifiedPayment(
+                series.gatewayRef(), series.id(), series.totalAmount(), series.currency());
+        if (result.isEmpty()) {
+            return ReconciliationResult.PAYMENT_NOT_VERIFIED;
+        }
+        VerifiedCheckoutPayment verified = result.get();
+        if (!series.id().equals(verified.paymentId())
+                || !series.gatewayRef().equals(verified.sessionId())
+                || verified.amount() == null
+                || series.totalAmount().compareTo(verified.amount()) != 0
+                || !series.currency().equals(verified.currency())) {
+            throw new IllegalStateException("Recurring gateway verification mismatch");
+        }
+        return transactionService.finalizeVerifiedPayment(verified)
+                ? ReconciliationResult.CAPTURED : ReconciliationResult.ALREADY_CAPTURED;
+    }
+
     private static void validatePayment(
             Payment payment,
             String expectedPaymentId) {

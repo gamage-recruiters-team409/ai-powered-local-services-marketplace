@@ -221,6 +221,17 @@ class RecurringSeriesCaptureMongoIntegrationTest {
     }
 
     @Test
+    void reconciliationCapturesSeriesAndIsIdempotent() {
+        var manager = new MongoTransactionManager(mongoTemplate.getMongoDatabaseFactory());
+        var reconciliation = new StripePaymentReconciliationTransactionService(
+                mongoTemplate, manager, confirmation, true);
+        assertTrue(reconciliation.finalizeVerifiedPayment(verified()));
+        assertFalse(reconciliation.finalizeVerifiedPayment(verified()));
+        assertEquals(RecurringSeriesPayment.Status.CAPTURED, storedSeries().status());
+        verify(confirmation, times(3)).confirmVerifiedPayment(any(Payment.class));
+    }
+
+    @Test
     void duplicateCaptureDoesNotConfirmBookingsAgain() {
 
         assertTrue(capture(verified()));

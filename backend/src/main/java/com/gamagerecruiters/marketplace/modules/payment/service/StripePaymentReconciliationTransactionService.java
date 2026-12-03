@@ -14,6 +14,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import com.gamagerecruiters.marketplace.common.exception.ResourceConflictException;
+import com.gamagerecruiters.marketplace.modules.payment.domain.RecurringSeriesPayment;
 import com.gamagerecruiters.marketplace.modules.payment.domain.Payment;
 import com.gamagerecruiters.marketplace.modules.payment.domain.PaymentStatus;
 import com.gamagerecruiters.marketplace.modules.payment.domain.RefundOperation;
@@ -82,6 +83,11 @@ public class StripePaymentReconciliationTransactionService {
                                 "Reconciliation requires a MongoDB transaction");
                     }
 
+                    if (verified.paymentId().startsWith("wp07-series-")) {
+                        return new RecurringSeriesCaptureService(mongoTemplate,
+                                confirmationService, bookingConfirmationEnabled)
+                                .captureWithinTransaction(verified);
+                    }
                     Payment payment = mongoTemplate.findById(
                             verified.paymentId(), Payment.class);
 
@@ -314,6 +320,10 @@ public class StripePaymentReconciliationTransactionService {
             throw new IllegalStateException(
                     "Concurrent financial update detected during reconciliation");
         }
+    }
+
+    RecurringSeriesPayment loadRecurringSeries(String paymentId) {
+        return mongoTemplate.findById(paymentId, RecurringSeriesPayment.class);
     }
 
     private static void validateVerifiedPayment(
