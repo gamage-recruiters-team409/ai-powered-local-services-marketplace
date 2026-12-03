@@ -400,6 +400,61 @@ describe('useUnreadCounts', () => {
     await waitFor(() => expect(result.current.notificationCount).toBe(62));
   });
 
+  it('uses a cooldown refresh when a push arrives during the final reconciliation pass', async () => {
+    let resolveInitial;
+    let resolveFirstReconciliation;
+    let resolveFinalReconciliation;
+    let client;
+    __setClientFactoryForTests((config) => {
+      const subs = new Map();
+      client = {
+        config,
+        connectHeaders: {},
+        activate: () => {},
+        deactivate: () => Promise.resolve(),
+        subscribe: (dest, cb) => { subs.set(dest, cb); return { unsubscribe: () => subs.delete(dest) }; },
+        async triggerConnect() { await config.beforeConnect?.(); config.onConnect?.({}); },
+        pushNotification(notif) { subs.get('/user/queue/notifications')?.({ body: JSON.stringify(notif) }); },
+      };
+      return client;
+    });
+    apiClient.get
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveInitial = resolve; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveFirstReconciliation = resolve; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveFinalReconciliation = resolve; }))
+      .mockResolvedValueOnce(notificationPage(63, []));
+
+    const { result } = renderHook(() => useUnreadCounts());
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledTimes(1));
+    connectSession('customer-a');
+    await act(async () => { await client.triggerConnect(); });
+
+    await act(async () => {
+      client.pushNotification({ id: 'push-1', type: 'BOOKING_CONFIRMED', read: false });
+      resolveInitial(notificationPage(60, []));
+    });
+    await act(async () => { vi.advanceTimersByTime(200); await Promise.resolve(); });
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      client.pushNotification({ id: 'push-2', type: 'BOOKING_CONFIRMED', read: false });
+      resolveFirstReconciliation(notificationPage(61, []));
+    });
+    await act(async () => { vi.advanceTimersByTime(200); await Promise.resolve(); });
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledTimes(3));
+
+    await act(async () => {
+      client.pushNotification({ id: 'push-3', type: 'BOOKING_CONFIRMED', read: false });
+      // The final normal reconciliation is stale; the cooldown snapshot must win.
+      resolveFinalReconciliation(notificationPage(62, []));
+    });
+    await act(async () => { vi.advanceTimersByTime(999); await Promise.resolve(); });
+    expect(apiClient.get).toHaveBeenCalledTimes(3);
+    await act(async () => { vi.advanceTimersByTime(1); await Promise.resolve(); });
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledTimes(4));
+    await waitFor(() => expect(result.current.notificationCount).toBe(63));
+  });
+
   it('cancels a pending reconciliation on logout or account switch', async () => {
     let resolveInitial;
     let client;

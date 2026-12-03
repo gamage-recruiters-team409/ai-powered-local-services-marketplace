@@ -14,6 +14,7 @@ const CONNECTED_POLL_INTERVAL_MS = 120000;
 const MAX_SEEN_IDS = 500;
 const RECONCILE_DEBOUNCE_MS = 200;
 const MAX_RECONCILIATION_PASSES = 2;
+const DEFERRED_RECONCILE_COOLDOWN_MS = 1000;
 
 const INITIAL_STATE = {
   notificationCount: 0,
@@ -162,6 +163,11 @@ function pollUnreadCounts(sessionId = activeSessionId) {
       if (hasPendingInvalidation && reconciliationPasses < MAX_RECONCILIATION_PASSES && subscriberCount > 0) {
         reconciliationPasses += 1;
         scheduleReconciliation(sessionId, pollVersion);
+      } else if (hasPendingInvalidation && subscriberCount > 0) {
+        // Do not drop an event delivered during the final bounded pass. A
+        // single cooldown-limited snapshot converges without turning a burst
+        // of socket events into an immediate request loop.
+        scheduleDeferredReconciliation(sessionId, pollVersion);
       } else if (!hasPendingInvalidation) {
         reconciliationPasses = 0;
       }
@@ -181,6 +187,18 @@ function scheduleReconciliation(sessionId, pollVersion) {
     }
     void pollUnreadCounts(sessionId);
   }, RECONCILE_DEBOUNCE_MS);
+}
+
+function scheduleDeferredReconciliation(sessionId, pollVersion) {
+  if (reconciliationTimer !== null) return;
+  reconciliationTimer = setTimeout(() => {
+    reconciliationTimer = null;
+    if (pollVersion !== storeVersion || sessionId !== activeSessionId || subscriberCount === 0) {
+      return;
+    }
+    reconciliationPasses = 0;
+    void pollUnreadCounts(sessionId);
+  }, DEFERRED_RECONCILE_COOLDOWN_MS);
 }
 
 function handleRealtimeNotification(notification) {
