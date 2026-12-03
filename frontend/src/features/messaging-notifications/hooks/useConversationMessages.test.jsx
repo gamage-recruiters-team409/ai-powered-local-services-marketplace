@@ -2,15 +2,24 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+vi.mock('../../../shared/services/tokenStore', () => ({
+  default: { getAccessToken: vi.fn(() => 'access-token'), hasRefreshToken: vi.fn(() => true) },
+}));
+vi.mock('../../../shared/services/apiClient', () => ({ refreshSession: vi.fn() }));
 vi.mock('../services/messagingApi', () => ({ listMessages: vi.fn(), pollMessages: vi.fn(), sendMessage: vi.fn() }));
 import { listMessages, pollMessages, sendMessage } from '../services/messagingApi';
+import {
+  __resetRealtimeClientForTests,
+  __setClientFactoryForTests,
+  connectSession,
+} from '../services/realtimeClient';
 import { useConversationMessages } from './useConversationMessages';
 
 function history(content, options = {}) { return { content, page: 0, size: 50, totalElements: content.length, totalPages: 1, ...options }; }
 function poll(content, options = {}) { return { content, hasMore: false, nextSince: null, nextMessageId: null, ...options }; }
 function setVisibility(value) { Object.defineProperty(document, 'visibilityState', { configurable: true, value }); }
-beforeEach(() => { vi.useFakeTimers({ shouldAdvanceTime: true }); vi.clearAllMocks(); setVisibility('visible'); pollMessages.mockResolvedValue(poll([])); });
-afterEach(() => { cleanup(); vi.useRealTimers(); });
+beforeEach(() => { vi.useFakeTimers({ shouldAdvanceTime: true }); vi.clearAllMocks(); __resetRealtimeClientForTests(); setVisibility('visible'); pollMessages.mockResolvedValue(poll([])); });
+afterEach(() => { cleanup(); __resetRealtimeClientForTests(); vi.useRealTimers(); });
 
 describe('useConversationMessages', () => {
   it('orders initial newest-first history from oldest to newest', async () => { listMessages.mockResolvedValue(history([{ id: 'b', createdAt: '2026-01-01T11:00:00Z' }, { id: 'a', createdAt: '2026-01-01T10:00:00Z' }])); const { result } = renderHook(() => useConversationMessages('booking')); await waitFor(() => expect(result.current.status).toBe('ready')); expect(result.current.messages.map((m) => m.id)).toEqual(['a', 'b']); });
@@ -114,4 +123,107 @@ describe('useConversationMessages', () => {
     expect(result.current.sending).toBe(false);
   });
   it.each([403, 404])('returns unavailable for initial %s errors and does not poll', async (status) => { listMessages.mockRejectedValue({ status }); const { result } = renderHook(() => useConversationMessages('booking')); await waitFor(() => expect(result.current.status).toBe('unavailable')); expect(pollMessages).not.toHaveBeenCalled(); });
+
+  it('receives real-time pushed messages, deduplicates by id against polling, slows polling when connected, and falls back when disconnected', async () => {
+    let client;
+    __setClientFactoryForTests((config) => {
+      const subs = new Map();
+      client = {
+        config,
+        connectHeaders: {},
+        active: false,
+        connected: false,
+        activate: () => { client.active = true; },
+        deactivate: () => { client.active = false; client.connected = false; return Promise.resolve(); },
+        subscribe: (dest, cb) => { subs.set(dest, cb); return { unsubscribe: () => subs.delete(dest) }; },
+        async triggerConnect() { await config.beforeConnect?.(); client.connected = true; config.onConnect?.({}); },
+        pushMessage(msg) { subs.get('/user/queue/messages')?.({ body: JSON.stringify(msg) }); },
+      };
+      return client;
+    });
+
+    listMessages.mockResolvedValue(history([{ id: 'm1', conversationId: 'c1', createdAt: '2026-01-01T10:00:00Z' }]));
+    const { result, unmount } = renderHook(() => useConversationMessages('booking'));
+    await waitFor(() => expect(result.current.status).toBe('ready'));
+
+    connectSession('user-1');
+    await act(async () => {
+      await client.triggerConnect();
+    });
+    expect(result.current.realtimeConnected).toBe(true);
+
+    // Pushed message arrives immediately without waiting for poll
+    await act(async () => {
+      client.pushMessage({ id: 'm2', conversationId: 'c1', bookingId: 'booking', senderId: 'other', body: 'Live msg', createdAt: '2026-01-01T11:00:00Z' });
+      // Duplicate push of same ID is ignored
+      client.pushMessage({ id: 'm2', conversationId: 'c1', bookingId: 'booking', senderId: 'other', body: 'Live msg', createdAt: '2026-01-01T11:00:00Z' });
+    });
+    expect(result.current.messages.map((m) => m.id)).toEqual(['m1', 'm2']);
+
+    // Polling is slowed to 30000 ms while WebSocket is connected
+    const callsAfterConnect = pollMessages.mock.calls.length;
+    await act(async () => { vi.advanceTimersByTime(5000); });
+    expect(pollMessages.mock.calls.length).toBe(callsAfterConnect);
+
+    pollMessages.mockResolvedValueOnce(poll([{ id: 'm2', conversationId: 'c1', createdAt: '2026-01-01T11:00:00Z' }], {
+      nextSince: '2026-01-01T11:00:00Z',
+      nextMessageId: 'm2',
+    }));
+    await act(async () => { vi.advanceTimersByTime(25000); });
+    await waitFor(() => expect(pollMessages.mock.calls.length).toBe(callsAfterConnect + 1));
+    expect(result.current.messages.map((m) => m.id)).toEqual(['m1', 'm2']);
+
+    // Disconnecting restores 5000 ms fallback polling
+    await act(async () => {
+      client.connected = false;
+      client.config.onWebSocketClose?.({});
+    });
+    expect(result.current.realtimeConnected).toBe(false);
+    const callsAfterDisconnect = pollMessages.mock.calls.length;
+    await act(async () => { vi.advanceTimersByTime(5000); });
+    await waitFor(() => expect(pollMessages.mock.calls.length).toBeGreaterThan(callsAfterDisconnect));
+
+    // Unmount cleans up subscription so further pushed messages do not leak
+    unmount();
+    await act(async () => {
+      client.pushMessage({ id: 'm3', conversationId: 'c1', bookingId: 'booking', senderId: 'other', body: 'After unmount', createdAt: '2026-01-01T12:00:00Z' });
+    });
+  });
+
+  it('ignores pushed messages for a previous conversation after switching bookingId', async () => {
+    let client;
+    __setClientFactoryForTests((config) => {
+      const subs = new Map();
+      client = {
+        config,
+        connectHeaders: {},
+        activate: () => {},
+        deactivate: () => Promise.resolve(),
+        subscribe: (dest, cb) => { subs.set(dest, cb); return { unsubscribe: () => subs.delete(dest) }; },
+        async triggerConnect() { await config.beforeConnect?.(); config.onConnect?.({}); },
+        pushMessage(msg) { subs.get('/user/queue/messages')?.({ body: JSON.stringify(msg) }); },
+      };
+      return client;
+    });
+
+    listMessages
+      .mockResolvedValueOnce(history([{ id: 'a1', conversationId: 'conv-a', createdAt: '2026-01-01T10:00:00Z' }]))
+      .mockResolvedValueOnce(history([{ id: 'b1', conversationId: 'conv-b', createdAt: '2026-01-02T10:00:00Z' }]));
+
+    connectSession('user-1');
+    await client.triggerConnect();
+
+    const { result, rerender } = renderHook(({ bookingId }) => useConversationMessages(bookingId), {
+      initialProps: { bookingId: 'booking-a' },
+    });
+    await waitFor(() => expect(result.current.messages.map((m) => m.id)).toEqual(['a1']));
+
+    rerender({ bookingId: 'booking-b' });
+    await waitFor(() => expect(result.current.messages.map((m) => m.id)).toEqual(['b1']));
+
+    await act(async () => {
+      client.pushMessage({ id: 'a2', conversationId: 'conv-a', bookingId: 'booking-a', senderId: 'other', body: 'Stale', createdAt: '2026-01-01T11:00:00Z' });
+    });
+    expect(result.current.messages.map((m) => m.id)).toEqual(['b1']);
+  });
 });

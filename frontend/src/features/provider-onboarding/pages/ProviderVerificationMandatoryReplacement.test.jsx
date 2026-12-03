@@ -144,6 +144,7 @@ function setup({
   providerType = 'BUSINESS',
   documents = [oldIdentity, oldBusiness],
   status = 'RESUBMISSION_REQUESTED',
+  decisionReason = 'A new service category was added. Please update verification evidence.',
 } = {}) {
   serverDocuments = documents.map((document) => ({
     ...document,
@@ -158,8 +159,7 @@ function setup({
 
   api.getMyProviderVerificationStatus.mockResolvedValue({
     status,
-    decisionReason:
-      'A new service category was added. Please update verification evidence.',
+    decisionReason,
     submittedAt: '2026-08-01T00:00:00Z',
     reviewedAt: '2026-11-01T00:00:00Z',
   })
@@ -520,5 +520,166 @@ describe('PR #78 F1 - mandatory-document recovery', () => {
       expect(api.submitMyProviderVerification)
         .toHaveBeenCalledOnce()
     })
+  })
+})
+
+
+// PR #91 R2: expand the re-verification rendering and submission coverage.
+// These tests intentionally use the same mocked APIs as the existing F1 suite;
+// no WP02 production component or cross-module implementation is modified.
+async function uploadRegularCertificate(user) {
+  await user.click(
+    screen.getByRole('button', {
+      name: 'Upload certificate',
+      exact: true,
+    }),
+  )
+
+  const dialog = screen.getByRole('dialog', {
+    name: /Upload certificate \/ qualification/i,
+  })
+
+  await user.upload(
+    within(dialog).getByLabelText('Choose verification document'),
+    new File(['valid certificate'], 'updated-qualification.pdf', {
+      type: 'application/pdf',
+    }),
+  )
+
+  fireEvent.change(within(dialog).getByLabelText(/^Issue date/i), {
+    target: { value: '2025-01-01' },
+  })
+  fireEvent.change(within(dialog).getByLabelText(/^Expiry date/i), {
+    target: { value: '2099-12-31' },
+  })
+
+  await user.click(
+    within(dialog).getByRole('button', {
+      name: 'Upload', exact: true,
+    }),
+  )
+
+  await waitFor(() => {
+    expect(api.uploadMyVerificationDocument).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('dialog', { name: /Upload certificate \/ qualification/i })).toBeNull()
+  })
+}
+
+describe('PR #91 R2 - rejected and non-category resubmission', () => {
+  it('opens a rejected provider in the update flow, without the initial onboarding stepper', async () => {
+    const user = userEvent.setup()
+    setup({
+      providerType: 'INDIVIDUAL',
+      status: 'REJECTED',
+      documents: [oldIdentity],
+      decisionReason: 'The certificate is unreadable. Upload a clearer copy.',
+    })
+
+    await user.click(await screen.findByRole('button', { name: 'Update documents' }))
+
+    expect(await screen.findByRole('heading', { name: 'Upload updated documents' })).toBeTruthy()
+    expect(screen.getByText(/certificate is unreadable/i)).toBeTruthy()
+    expect(screen.queryByLabelText('Provider setup progress')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Submit re-verification' }).disabled).toBe(true)
+  })
+
+  it('keeps previously submitted evidence view-only for rejected providers', async () => {
+    const user = userEvent.setup()
+    setup({
+      providerType: 'INDIVIDUAL',
+      status: 'REJECTED',
+      documents: [oldIdentity],
+      decisionReason: 'A new document is required.',
+    })
+
+    await user.click(await screen.findByRole('button', { name: 'Update documents' }))
+
+    const prior = (await screen.findByRole('heading', {
+      name: /Previously submitted documents — read-only/i,
+    })).closest('section')
+
+    expect(within(prior).getByText('identity.pdf')).toBeTruthy()
+    expect(within(prior).getByText('PREVIOUS SUBMISSION')).toBeTruthy()
+    expect(within(prior).getByRole('button', { name: 'View' })).toBeTruthy()
+    expect(within(prior).queryByRole('button', { name: 'Remove' })).toBeNull()
+    expect(api.removeMyVerificationDocument).not.toHaveBeenCalled()
+  })
+
+  it('shows a non-category resubmission request with separate protected history', async () => {
+    const user = userEvent.setup()
+    setup({
+      providerType: 'INDIVIDUAL',
+      status: 'RESUBMISSION_REQUESTED',
+      documents: [oldIdentity],
+      decisionReason: 'Please upload a clearer qualification certificate.',
+    })
+
+    await user.click(await screen.findByRole('button', { name: 'Update documents' }))
+
+    expect(await screen.findByRole('heading', { name: 'Upload updated documents' })).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Documents for your updated services' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Upload certificate', exact: true })).toBeTruthy()
+    expect(screen.queryByLabelText('Provider setup progress')).toBeNull()
+
+    const prior = screen.getByRole('heading', {
+      name: /Previously submitted documents — read-only/i,
+    }).closest('section')
+    expect(within(prior).getByText('identity.pdf')).toBeTruthy()
+    expect(within(prior).queryByRole('button', { name: 'Remove' })).toBeNull()
+  })
+
+  it('allows valid new evidence to be submitted after a rejected decision', async () => {
+    const user = userEvent.setup()
+    setup({
+      providerType: 'INDIVIDUAL',
+      status: 'REJECTED',
+      documents: [oldIdentity],
+      decisionReason: 'Please submit updated supporting evidence.',
+    })
+
+    await user.click(await screen.findByRole('button', { name: 'Update documents' }))
+    await uploadRegularCertificate(user)
+
+    const pending = screen.getByRole('heading', {
+      name: /New uploads — pending submission/i,
+    }).closest('section')
+    expect(within(pending).getByText('updated-qualification.pdf')).toBeTruthy()
+    expect(within(pending).getByRole('button', { name: 'Remove' })).toBeTruthy()
+
+    const submit = screen.getByRole('button', { name: 'Submit re-verification' })
+    expect(submit.disabled).toBe(false)
+    await user.click(submit)
+
+    await waitFor(() => {
+      expect(api.submitMyProviderVerification).toHaveBeenCalledOnce()
+    })
+    expect(api.removeMyVerificationDocument).not.toHaveBeenCalledWith('identity-old')
+  })
+
+  it('permits removing newly uploaded evidence before non-category resubmission, preserving history', async () => {
+    const user = userEvent.setup()
+    setup({
+      providerType: 'INDIVIDUAL',
+      status: 'RESUBMISSION_REQUESTED',
+      documents: [oldIdentity],
+      decisionReason: 'Please provide an updated qualification.',
+    })
+
+    await user.click(await screen.findByRole('button', { name: 'Update documents' }))
+    await uploadRegularCertificate(user)
+
+    const pending = screen.getByRole('heading', {
+      name: /New uploads — pending submission/i,
+    }).closest('section')
+    await user.click(within(pending).getByRole('button', { name: 'Remove' }))
+    await user.click(screen.getByRole('button', { name: 'Remove document' }))
+
+    await waitFor(() => {
+      expect(api.removeMyVerificationDocument).toHaveBeenCalledWith('new-1')
+      expect(within(pending).queryByText('updated-qualification.pdf')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Submit re-verification' }).disabled).toBe(true)
+    })
+    expect(api.removeMyVerificationDocument).not.toHaveBeenCalledWith('identity-old')
+    expect(api.submitMyProviderVerification).not.toHaveBeenCalled()
   })
 })

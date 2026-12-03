@@ -252,6 +252,8 @@ export function ProviderHeader({
   onMenuClick,
   notificationCount = 0,
   onNotificationsClick,
+  messagesAction = null,
+  notificationsAction = null,
   onLogout,
   inert = false,
 }) {
@@ -293,10 +295,14 @@ export function ProviderHeader({
       </div>
 
       <div className={styles.headerEnd}>
-        <NotificationsButton
-          count={notificationCount}
-          onClick={onNotificationsClick}
-        />
+        {messagesAction}
+
+        {notificationsAction ?? (
+          <NotificationsButton
+            count={notificationCount}
+            onClick={onNotificationsClick}
+          />
+        )}
 
         <div className={styles.desktopProfile}>
           <ProfileMenu

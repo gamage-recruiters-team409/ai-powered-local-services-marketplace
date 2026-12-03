@@ -37,6 +37,12 @@ public class Payment {
      */
     private String customerId;
 
+    /**
+     * Historical service category captured from the trusted booking snapshot.
+     * Null for legacy payments without a verified category.
+     */
+    private String categoryId;
+
     private String gatewayRef;
 
     /**
@@ -173,6 +179,14 @@ public class Payment {
      */
     public void setCustomerId(String customerId) {
         this.customerId = customerId;
+    }
+
+    public String getCategoryId() {
+        return categoryId;
+    }
+
+    public void setCategoryId(String categoryId) {
+        this.categoryId = categoryId;
     }
 
     public String getGatewayRef() {
