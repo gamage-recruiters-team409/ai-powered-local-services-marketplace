@@ -1,5 +1,6 @@
 package com.gamagerecruiters.marketplace.modules.ai.service;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -16,6 +17,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import com.gamagerecruiters.marketplace.modules.ai.dto.AiDisputeSummaryResponse;
+import com.gamagerecruiters.marketplace.modules.ai.gateway.AiExecutionCoordinator;
 import com.gamagerecruiters.marketplace.modules.ai.gateway.AiFeature;
 import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGateway;
 import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGatewayErrorCode;
@@ -67,29 +69,35 @@ public class AiDisputeSummaryService {
     );
 
     private final AiGateway aiGateway;
+    private final AiExecutionCoordinator aiExecutionCoordinator;
     private final DisputeService disputeService;
     private final AiUsageLimiter aiUsageLimiter;
     private final AiResultCache aiResultCache;
     private final AiCooldown aiCooldown;
     private final int maxInputCharacters;
     private final int maxContextCharacters;
+    private final Duration executionTimeout;
 
     public AiDisputeSummaryService(
             AiGateway aiGateway,
+            AiExecutionCoordinator aiExecutionCoordinator,
             DisputeService disputeService,
             AiUsageLimiter aiUsageLimiter,
             AiResultCache aiResultCache,
             AiCooldown aiCooldown,
             @Value("${app.ai.max-input-characters:4000}") int maxInputCharacters,
-            @Value("${app.ai.max-context-characters:8000}") int maxContextCharacters
+            @Value("${app.ai.max-context-characters:8000}") int maxContextCharacters,
+            @Value("${app.ai.request-timeout-ms:15000}") long requestTimeoutMs
     ) {
         this.aiGateway = aiGateway;
+        this.aiExecutionCoordinator = aiExecutionCoordinator;
         this.disputeService = disputeService;
         this.aiUsageLimiter = aiUsageLimiter;
         this.aiResultCache = aiResultCache;
         this.aiCooldown = aiCooldown;
         this.maxInputCharacters = Math.max(100, maxInputCharacters);
         this.maxContextCharacters = Math.max(500, maxContextCharacters);
+        this.executionTimeout = Duration.ofMillis(Math.max(1000L, requestTimeoutMs) + 5000L);
     }
 
     public AiDisputeSummaryResponse summarizeDispute(String disputeId, String actorId, Role actorRole) {
@@ -134,7 +142,10 @@ public class AiDisputeSummaryService {
                     AiLength.MEDIUM
             );
 
-            AiGenerationResult result = aiGateway.generate(request);
+            AiGenerationResult result = aiExecutionCoordinator.execute(
+                    executionTimeout,
+                    () -> aiGateway.generate(request)
+            );
             String content = result != null ? result.content() : null;
             if (content == null || content.isBlank()) {
                 throw new AiGatewayException(AiGatewayErrorCode.PROVIDER_ERROR, "Empty AI response");

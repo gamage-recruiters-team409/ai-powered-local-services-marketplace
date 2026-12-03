@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { generateListingDescription } from '../services/aiApi';
 import styles from './ListingDescriptionPanel.module.css';
 
@@ -43,8 +44,18 @@ function PanelContent({
 
   // Async / status state
   const [loading, setLoading] = useState(false);
+  const [slowLoading, setSlowLoading] = useState(false);
   const [error, setError] = useState(null);
   const [retryCountdown, setRetryCountdown] = useState(0);
+
+  useEffect(() => {
+    if (!loading) return undefined;
+    const timer = setTimeout(() => setSlowLoading(true), 8000);
+    return () => {
+      clearTimeout(timer);
+      setSlowLoading(false);
+    };
+  }, [loading]);
 
   // References for accessibility & cancel safety
   const panelRef = useRef(null);
@@ -204,6 +215,18 @@ function PanelContent({
             title: 'Permission denied',
             message: 'You need a provider account to use this.'
           });
+        } else if (code === 'ECONNABORTED' || status === 504 || code === 'TIMEOUT') {
+          setError({
+            type: 'TIMEOUT',
+            title: 'Request timed out',
+            message: 'This is taking longer than expected. Your request may still finish, so try again in a moment.'
+          });
+        } else if (status === 400 || code === 'AI_INVALID_REQUEST' || code === 'MALFORMED_REQUEST') {
+          setError({
+            type: 'INVALID_REQUEST',
+            title: 'Invalid request',
+            message: "We couldn't process that request. Check the title and key points and try again."
+          });
         } else {
           setError({
             type: 'UNAVAILABLE',
@@ -214,6 +237,7 @@ function PanelContent({
       } finally {
         if (requestId === activeRequestIdRef.current) {
           setLoading(false);
+          setSlowLoading(false);
         }
       }
     },
@@ -225,7 +249,7 @@ function PanelContent({
       return;
     }
     if (typeof onUseDescription === 'function') {
-      onUseDescription(generatedText);
+      onUseDescription(generatedText, title);
     }
     onClose();
   };
@@ -356,6 +380,11 @@ function PanelContent({
                   <p className={styles.loadingSubtitle}>This usually takes a few seconds.</p>
                 </div>
               </div>
+              {slowLoading && (
+                <p className={styles.loadingSubtitle} role="status">
+                  Still working, this can take up to a minute. Please keep this panel open.
+                </p>
+              )}
               <div className={styles.skeletonGroup}>
                 <div className={styles.skeletonLine} style={{ width: '100%' }} />
                 <div className={styles.skeletonLine} style={{ width: '92%' }} />
@@ -396,24 +425,6 @@ function PanelContent({
                   </ul>
                 </div>
               )}
-
-              {/* Title preview / context */}
-              <div className={styles.formGroup}>
-                <div className={styles.labelRow}>
-                  <label htmlFor="ai-suggested-title" className={styles.label}>
-                    SUGGESTED TITLE
-                  </label>
-                  <span className={styles.charCount}>{title.length} / 120 characters</span>
-                </div>
-                <input
-                  id="ai-suggested-title"
-                  type="text"
-                  className={styles.input}
-                  value={title}
-                  readOnly
-                  disabled
-                />
-              </div>
 
               {/* Editable Suggested Description */}
               <div className={styles.formGroup}>
@@ -528,6 +539,9 @@ function PanelContent({
                   disabled={isFormDisabled}
                   rows={3}
                 />
+                <p className={styles.helperText}>
+                  Add a few details (experience, hours, areas) for a more specific description.
+                </p>
               </div>
 
               {/* Tone & Length Selects */}
@@ -544,9 +558,9 @@ function PanelContent({
                     disabled={isFormDisabled}
                   >
                     <option value="PROFESSIONAL">Professional</option>
-                    <option value="CASUAL">Friendly</option>
-                    <option value="DIRECT">Concise</option>
-                    <option value="CONFIDENT">Persuasive</option>
+                    <option value="FRIENDLY">Friendly</option>
+                    <option value="CONCISE">Concise</option>
+                    <option value="PERSUASIVE">Persuasive</option>
                   </select>
                 </div>
 
@@ -713,13 +727,14 @@ export default function ListingDescriptionPanel({
     return null;
   }
 
-  return (
+  return createPortal(
     <PanelContent
       onClose={onClose}
       initialTitle={initialTitle}
       initialCategoryName={initialCategoryName}
       initialDescription={initialDescription}
       onUseDescription={onUseDescription}
-    />
+    />,
+    document.body
   );
 }

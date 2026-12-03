@@ -185,7 +185,7 @@ function CaseView({ dispute, crumbs, onUpdated }) {
           <PlaceholderPanel title="Chat history" icon="message" text="Chat history will appear when messaging is connected." />
           <DisputeAiSummaryCard
             disputeId={dispute.id}
-            otherPartyResponded={Boolean(dispute.response?.text?.trim() || dispute.response)}
+            category={dispute.category}
           />
         </div>
       </div>

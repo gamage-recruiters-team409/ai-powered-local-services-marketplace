@@ -63,12 +63,14 @@ class AiDisputeSummaryServiceTest {
 
         service = new AiDisputeSummaryService(
                 aiGateway,
+                com.gamagerecruiters.marketplace.modules.ai.gateway.AiExecutionCoordinator.withDefaultConcurrency(),
                 disputeService,
                 aiUsageLimiter,
                 aiResultCache,
                 aiCooldown,
                 4000,
-                8000
+                8000,
+                15000L
         );
     }
 
@@ -192,6 +194,42 @@ class AiDisputeSummaryServiceTest {
 
         verify(aiUsageLimiter).reserve(ADMIN_ID, AiFeature.DISPUTE_SUMMARY);
         verify(aiUsageLimiter).release(ADMIN_ID, AiFeature.DISPUTE_SUMMARY);
+    }
+
+    @Test
+    @DisplayName("UNAVAILABLE gateway error releases quota, does not cache, and propagates AI_UNAVAILABLE")
+    void shouldReleaseQuotaAndAvoidCachingWhenGatewayUnavailable() {
+        DisputeAiSummaryData data = createSampleDisputeData("Desc", "Resp");
+        when(disputeService.getDisputeForAiSummary(DISPUTE_ID, ADMIN_ID, Role.ADMIN)).thenReturn(data);
+        when(aiResultCache.get(eq(AiFeature.DISPUTE_SUMMARY), any())).thenReturn(Optional.empty());
+        when(aiGateway.generate(any()))
+                .thenThrow(new AiGatewayException(AiGatewayErrorCode.UNAVAILABLE, "AI execution capacity is saturated"));
+
+        AiGatewayException ex = assertThrows(AiGatewayException.class,
+                () -> service.summarizeDispute(DISPUTE_ID, ADMIN_ID, Role.ADMIN));
+
+        assertEquals(AiGatewayErrorCode.UNAVAILABLE, ex.getErrorCode());
+        verify(aiUsageLimiter).reserve(ADMIN_ID, AiFeature.DISPUTE_SUMMARY);
+        verify(aiUsageLimiter).release(ADMIN_ID, AiFeature.DISPUTE_SUMMARY);
+        verify(aiResultCache, never()).put(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("TIMEOUT gateway error releases quota, does not cache, and propagates AI_UNAVAILABLE")
+    void shouldReleaseQuotaAndAvoidCachingWhenGatewayTimesOut() {
+        DisputeAiSummaryData data = createSampleDisputeData("Desc", "Resp");
+        when(disputeService.getDisputeForAiSummary(DISPUTE_ID, ADMIN_ID, Role.ADMIN)).thenReturn(data);
+        when(aiResultCache.get(eq(AiFeature.DISPUTE_SUMMARY), any())).thenReturn(Optional.empty());
+        when(aiGateway.generate(any()))
+                .thenThrow(new AiGatewayException(AiGatewayErrorCode.TIMEOUT, "AI generation timed out"));
+
+        AiGatewayException ex = assertThrows(AiGatewayException.class,
+                () -> service.summarizeDispute(DISPUTE_ID, ADMIN_ID, Role.ADMIN));
+
+        assertEquals(AiGatewayErrorCode.TIMEOUT, ex.getErrorCode());
+        verify(aiUsageLimiter).reserve(ADMIN_ID, AiFeature.DISPUTE_SUMMARY);
+        verify(aiUsageLimiter).release(ADMIN_ID, AiFeature.DISPUTE_SUMMARY);
+        verify(aiResultCache, never()).put(any(), any(), any());
     }
 
     @Test

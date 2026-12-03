@@ -1,5 +1,6 @@
 package com.gamagerecruiters.marketplace.modules.ai.service;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
@@ -13,6 +14,7 @@ import org.springframework.stereotype.Service;
 
 import com.gamagerecruiters.marketplace.modules.ai.dto.AiListingDescriptionRequest;
 import com.gamagerecruiters.marketplace.modules.ai.dto.AiListingDescriptionResponse;
+import com.gamagerecruiters.marketplace.modules.ai.gateway.AiExecutionCoordinator;
 import com.gamagerecruiters.marketplace.modules.ai.gateway.AiFeature;
 import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGateway;
 import com.gamagerecruiters.marketplace.modules.ai.gateway.AiGatewayErrorCode;
@@ -37,35 +39,52 @@ public class AiListingDescriptionService {
 
     private static final Logger log = LoggerFactory.getLogger(AiListingDescriptionService.class);
 
-    public static final String PROMPT_VERSION = "v1";
+    public static final String PROMPT_VERSION = "listing-description-v2";
     private static final int MAX_DESCRIPTION_LENGTH = 3000;
+    private static final int META_REFUSAL_PREFIX_LIMIT = 200;
+    static final List<String> META_REFUSAL_PHRASES = List.of(
+            "provided context",
+            "data block",
+            "insufficient",
+            "not enough information",
+            "i cannot",
+            "i can't",
+            "as an ai",
+            "please provide"
+    );
     private static final Pattern MARKDOWN_SYMBOLS_PATTERN = Pattern.compile("[#*`]");
     private static final Pattern MULTIPLE_BLANK_LINES_PATTERN = Pattern.compile("(\\r?\\n){3,}");
 
     private final AiGateway aiGateway;
+    private final AiExecutionCoordinator aiExecutionCoordinator;
     private final AiUsageLimiter aiUsageLimiter;
     private final AiResultCache aiResultCache;
     private final AiCooldown aiCooldown;
     private final ListingContentScreeningService screeningService;
     private final int maxInputCharacters;
     private final int maxContextCharacters;
+    private final Duration executionTimeout;
 
     public AiListingDescriptionService(
             AiGateway aiGateway,
+            AiExecutionCoordinator aiExecutionCoordinator,
             AiUsageLimiter aiUsageLimiter,
             AiResultCache aiResultCache,
             AiCooldown aiCooldown,
             ListingContentScreeningService screeningService,
             @Value("${app.ai.max-input-characters:4000}") int maxInputCharacters,
-            @Value("${app.ai.max-context-characters:8000}") int maxContextCharacters
+            @Value("${app.ai.max-context-characters:8000}") int maxContextCharacters,
+            @Value("${app.ai.request-timeout-ms:15000}") long requestTimeoutMs
     ) {
         this.aiGateway = aiGateway;
+        this.aiExecutionCoordinator = aiExecutionCoordinator;
         this.aiUsageLimiter = aiUsageLimiter;
         this.aiResultCache = aiResultCache;
         this.aiCooldown = aiCooldown;
         this.screeningService = screeningService;
         this.maxInputCharacters = maxInputCharacters;
         this.maxContextCharacters = maxContextCharacters;
+        this.executionTimeout = Duration.ofMillis(Math.max(1000L, requestTimeoutMs) + 5000L);
     }
 
     public AiListingDescriptionResponse generateDescription(String providerId, AiListingDescriptionRequest request) {
@@ -117,7 +136,10 @@ public class AiListingDescriptionService {
                     length
             );
 
-            AiGenerationResult result = aiGateway.generate(gatewayRequest);
+            AiGenerationResult result = aiExecutionCoordinator.execute(
+                    executionTimeout,
+                    () -> aiGateway.generate(gatewayRequest)
+            );
             String rawContent = result != null ? result.content() : null;
             if (rawContent == null || rawContent.isBlank()) {
                 throw new AiGatewayException(AiGatewayErrorCode.PROVIDER_ERROR, "Empty AI response");
@@ -125,6 +147,13 @@ public class AiListingDescriptionService {
 
             // 7. Post-process: strip markdown symbols, collapse blank lines, cut at sentence boundary <= 3000 chars
             String postProcessed = postProcess(rawContent);
+            if (postProcessed.isBlank()
+                    || postProcessed.length() > MAX_DESCRIPTION_LENGTH
+                    || isMetaRefusalOutput(postProcessed)) {
+                log.warn("AI listing description outcome=FAILED:INVALID_OUTPUT featureId={} durationMs={}",
+                        AiFeature.LISTING_DESCRIPTION_ASSISTANT.getFeatureId(), System.currentTimeMillis() - startedAt);
+                throw new AiGatewayException(AiGatewayErrorCode.PROVIDER_ERROR, "Invalid AI output");
+            }
 
             // 8. Cache the post-processed result
             aiResultCache.put(AiFeature.LISTING_DESCRIPTION_ASSISTANT, cacheHash, postProcessed);
@@ -218,5 +247,21 @@ public class AiListingDescriptionService {
             return result.flagReasons();
         }
         return Collections.emptyList();
+    }
+
+    static boolean isMetaRefusalOutput(String text) {
+        if (text == null || text.isBlank()) {
+            return true;
+        }
+        String prefix = text.length() > META_REFUSAL_PREFIX_LIMIT
+                ? text.substring(0, META_REFUSAL_PREFIX_LIMIT)
+                : text;
+        String lower = prefix.toLowerCase(java.util.Locale.ROOT);
+        for (String phrase : META_REFUSAL_PHRASES) {
+            if (lower.contains(phrase)) {
+                return true;
+            }
+        }
+        return false;
     }
 }

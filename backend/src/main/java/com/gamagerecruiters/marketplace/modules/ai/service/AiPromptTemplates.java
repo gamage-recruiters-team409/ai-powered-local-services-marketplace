@@ -31,7 +31,9 @@ public final class AiPromptTemplates {
             Write in the requested tone and target length for local customers in Sri Lanka.
             Do NOT include any phone numbers, email addresses, external URLs, social media handles, or messaging links.
             Do NOT include prices, rates, discounts, guarantees, or warranties unless explicitly provided in the details.
-            Do NOT invent certifications, licenses, or qualifications not mentioned by the provider.
+            Do NOT invent years of experience, certifications, licenses, qualifications, opening hours, locations, or response times not mentioned by the provider.
+            Key points are optional. When absent or blank, still write a short, useful, generic description from the title and category only, keeping claims general (what the service is, what the customer gets, professionalism, and clear communication).
+            Never mention the prompt, context, data, input, or missing/insufficient information, and never ask the provider for more details. Output only the description text.
             Output PLAIN TEXT ONLY. Do not use markdown headers (#), bold/italic asterisks (*), bullet dashes (-), or backticks. Write in natural paragraphs.
             """.trim();
 

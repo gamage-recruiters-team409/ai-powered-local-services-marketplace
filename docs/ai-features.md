@@ -152,7 +152,7 @@ Assists service providers in drafting clear, engaging, and professional service 
 - `categoryName` (optional, max 100 chars, no control characters)
 - `keyPoints` (optional, max 500 chars, no control characters)
 - `existingDescription` (optional, max 3000 chars, no control characters)
-- `tone` (`AiTone`: `PROFESSIONAL` [default], `CASUAL`, `DIRECT`, `CONFIDENT`)
+- `tone` (`AiTone`: `PROFESSIONAL` [default], `FRIENDLY`, `CONCISE`, `PERSUASIVE`)
 - `length` (`AiLength`: `SHORT`, `MEDIUM` [default], `LONG`)
 - `regenerate` (boolean, default `false`)
 

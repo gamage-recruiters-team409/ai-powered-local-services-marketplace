@@ -4,6 +4,9 @@ import apiClient from '../../../shared/services/apiClient';
  * AI Service for calling AI-assisted features.
  */
 
+// Must exceed backend AI_REQUEST_TIMEOUT_MS (recommended 60s) + 5s coordinator buffer
+export const AI_REQUEST_TIMEOUT_MS = 75000;
+
 /**
  * Requests an AI-generated summary for a dispute case (AI-005).
  * Only accessible by ADMIN and SUPER_ADMIN.
@@ -23,7 +26,11 @@ export async function summarizeDispute(disputeId) {
     throw new Error('disputeId is required');
   }
 
-  const response = await apiClient.post(`/ai/disputes/${encodeURIComponent(disputeId)}/summary`);
+  const response = await apiClient.post(
+    `/ai/disputes/${encodeURIComponent(disputeId)}/summary`,
+    undefined,
+    { timeout: AI_REQUEST_TIMEOUT_MS }
+  );
   return response.data;
 }
 
@@ -36,7 +43,7 @@ export async function summarizeDispute(disputeId) {
  *   categoryName?: string,
  *   keyPoints?: string,
  *   existingDescription?: string,
- *   tone?: 'PROFESSIONAL' | 'CASUAL' | 'DIRECT' | 'CONFIDENT',
+ *   tone?: 'PROFESSIONAL' | 'FRIENDLY' | 'CONCISE' | 'PERSUASIVE',
  *   length?: 'SHORT' | 'MEDIUM' | 'LONG',
  *   regenerate?: boolean
  * }} payload
@@ -54,7 +61,9 @@ export async function generateListingDescription(payload) {
     throw new Error('title is required');
   }
 
-  const response = await apiClient.post('/ai/listings/description', payload);
+  const response = await apiClient.post('/ai/listings/description', payload, {
+    timeout: AI_REQUEST_TIMEOUT_MS,
+  });
   return response.data;
 }
 

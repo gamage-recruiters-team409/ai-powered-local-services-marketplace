@@ -55,7 +55,7 @@ describe('ListingDescriptionPanel', () => {
 
     // Select tone and length
     const toneSelect = screen.getByLabelText(/Tone/i);
-    fireEvent.change(toneSelect, { target: { value: 'CONFIDENT' } });
+    fireEvent.change(toneSelect, { target: { value: 'PERSUASIVE' } });
 
     const lengthSelect = screen.getByLabelText(/Length/i);
     fireEvent.change(lengthSelect, { target: { value: 'LONG' } });
@@ -70,7 +70,7 @@ describe('ListingDescriptionPanel', () => {
         categoryName: 'Plumbing & Water Systems',
         keyPoints: 'Fast response in Colombo',
         existingDescription: 'Existing leak inspection and pipe maintenance.',
-        tone: 'CONFIDENT',
+        tone: 'PERSUASIVE',
         length: 'LONG',
         regenerate: false
       });
@@ -114,6 +114,48 @@ describe('ListingDescriptionPanel', () => {
     await waitFor(() => {
       expect(screen.getByText('Generated text result.')).toBeTruthy();
     });
+  });
+
+  it('shows the slow-loading status after 8 seconds and clears it when the request resolves', async () => {
+    vi.useFakeTimers();
+    let unmount;
+    let resolveRequest;
+    const pendingRequest = new Promise((resolve) => {
+      resolveRequest = resolve;
+    });
+
+    try {
+      const rendered = render(<ListingDescriptionPanel {...defaultProps} />);
+      unmount = rendered.unmount;
+      vi.spyOn(aiApi, 'generateListingDescription').mockReturnValueOnce(pendingRequest);
+
+      fireEvent.click(screen.getByRole('button', { name: /generate description/i }));
+
+      expect(screen.queryByRole('status')).toBeNull();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(8000);
+      });
+
+      expect(screen.getByRole('status').textContent).toBe(
+        'Still working, this can take up to a minute. Please keep this panel open.'
+      );
+
+      await act(async () => {
+        resolveRequest({
+          description: 'Generated after the delay.',
+          cached: false,
+          remainingToday: 3,
+          screeningIssues: []
+        });
+        await pendingRequest;
+      });
+
+      expect(screen.queryByRole('status')).toBeNull();
+    } finally {
+      if (unmount) unmount();
+      vi.useRealTimers();
+    }
   });
 
   it('renders result, allows editing, live updates character counter', async () => {
@@ -166,7 +208,7 @@ describe('ListingDescriptionPanel', () => {
     const useBtn = screen.getByRole('button', { name: /Use this text/i });
     fireEvent.click(useBtn);
 
-    expect(defaultProps.onUseDescription).toHaveBeenCalledWith('Final customized text.');
+    expect(defaultProps.onUseDescription).toHaveBeenCalledWith('Final customized text.', 'Emergency Pipe Leak Repair');
     expect(defaultProps.onClose).toHaveBeenCalled();
   });
 
@@ -384,5 +426,13 @@ describe('ListingDescriptionPanel', () => {
     // Should be back at initial form, not displaying the stale late response
     expect(screen.queryByDisplayValue('Late arrival description.')).toBeNull();
     expect(screen.getByDisplayValue('Emergency Pipe Leak Repair')).toBeTruthy();
+  });
+
+  it('shows muted helper text under optional key points field', () => {
+    render(<ListingDescriptionPanel {...defaultProps} />);
+    expect(
+      screen.getByText(/add a few details \(experience, hours, areas\) for a more specific description\./i)
+    ).toBeTruthy();
+    expect(screen.getByLabelText(/key points to mention \(optional\)/i).hasAttribute('required')).toBe(false);
   });
 });

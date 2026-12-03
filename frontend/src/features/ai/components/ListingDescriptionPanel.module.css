@@ -147,6 +147,12 @@
   font-weight: 600;
 }
 
+.helperText {
+  margin: 4px 0 0;
+  color: #64748b;
+  font-size: 0.75rem;
+}
+
 .input,
 .select,
 .textarea {

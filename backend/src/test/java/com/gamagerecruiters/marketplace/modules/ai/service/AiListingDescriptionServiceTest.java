@@ -63,12 +63,14 @@ class AiListingDescriptionServiceTest {
     void setUp() {
         service = new AiListingDescriptionService(
                 aiGateway,
+                com.gamagerecruiters.marketplace.modules.ai.gateway.AiExecutionCoordinator.withDefaultConcurrency(),
                 aiUsageLimiter,
                 aiResultCache,
                 aiCooldown,
                 screeningService,
                 4000,
-                8000
+                8000,
+                15000L
         );
     }
 
@@ -191,8 +193,28 @@ class AiListingDescriptionServiceTest {
         when(aiResultCache.get(eq(AiFeature.LISTING_DESCRIPTION_ASSISTANT), any())).thenReturn(Optional.empty());
         when(aiGateway.generate(any())).thenThrow(new AiGatewayException(AiGatewayErrorCode.UNAVAILABLE, "Provider down"));
 
-        assertThrows(AiGatewayException.class, () -> service.generateDescription(PROVIDER_ID, request));
+        AiGatewayException ex = assertThrows(AiGatewayException.class,
+                () -> service.generateDescription(PROVIDER_ID, request));
 
+        assertEquals(AiGatewayErrorCode.UNAVAILABLE, ex.getErrorCode());
+        verify(aiUsageLimiter).reserve(PROVIDER_ID, AiFeature.LISTING_DESCRIPTION_ASSISTANT);
+        verify(aiUsageLimiter).release(PROVIDER_ID, AiFeature.LISTING_DESCRIPTION_ASSISTANT);
+        verify(aiResultCache, never()).put(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("TIMEOUT gateway error releases quota, does not cache, and propagates AI_UNAVAILABLE")
+    void shouldReleaseQuotaAndAvoidCachingWhenGatewayTimesOut() {
+        AiListingDescriptionRequest request = sampleRequest(false);
+
+        when(aiResultCache.get(eq(AiFeature.LISTING_DESCRIPTION_ASSISTANT), any())).thenReturn(Optional.empty());
+        when(aiGateway.generate(any()))
+                .thenThrow(new AiGatewayException(AiGatewayErrorCode.TIMEOUT, "AI generation timed out"));
+
+        AiGatewayException ex = assertThrows(AiGatewayException.class,
+                () -> service.generateDescription(PROVIDER_ID, request));
+
+        assertEquals(AiGatewayErrorCode.TIMEOUT, ex.getErrorCode());
         verify(aiUsageLimiter).reserve(PROVIDER_ID, AiFeature.LISTING_DESCRIPTION_ASSISTANT);
         verify(aiUsageLimiter).release(PROVIDER_ID, AiFeature.LISTING_DESCRIPTION_ASSISTANT);
         verify(aiResultCache, never()).put(any(), any(), any());
@@ -284,5 +306,56 @@ class AiListingDescriptionServiceTest {
         String hash2 = AiResultCache.computeHash(payload2, context);
 
         assertNotEquals(hash1, hash2);
+    }
+
+    @Test
+    @DisplayName("Empty keyPoints still sends title/category and prompt contains no-meta-text and no-invented-facts rules")
+    void emptyKeyPointsSendsTitleCategoryAndRules() {
+        AiListingDescriptionRequest request = new AiListingDescriptionRequest(
+                "Plumbing Repair", "Home Services", "   ", null, AiTone.PROFESSIONAL, AiLength.MEDIUM, false
+        );
+        when(aiResultCache.get(eq(AiFeature.LISTING_DESCRIPTION_ASSISTANT), any())).thenReturn(Optional.empty());
+        when(aiGateway.generate(any())).thenReturn(new AiGenerationResult(
+                "Reliable plumbing repair for homes with clear communication and professional care.",
+                AiFeature.LISTING_DESCRIPTION_ASSISTANT, "test-provider", "test-model"
+        ));
+        when(screeningService.screen(any(), any(), any(), any()))
+                .thenReturn(new ListingContentScreeningService.ScreeningResult(false, List.of()));
+
+        AiListingDescriptionResponse response = service.generateDescription(PROVIDER_ID, request);
+        assertNotNull(response);
+
+        org.mockito.ArgumentCaptor<AiGenerationRequest> captor = org.mockito.ArgumentCaptor.forClass(AiGenerationRequest.class);
+        verify(aiGateway).generate(captor.capture());
+        assertTrue(captor.getValue().input().contains("Key points are optional"));
+        assertTrue(captor.getValue().input().contains("Do NOT invent years of experience"));
+        assertTrue(captor.getValue().context().contains("Plumbing Repair"));
+        assertTrue(captor.getValue().context().contains("Home Services"));
+    }
+
+    @Test
+    @DisplayName("Meta/refusal outputs are rejected, release quota, and are not cached")
+    void metaRefusalOutputsRejectedAndReleaseQuota() {
+        AiListingDescriptionRequest request = sampleRequest(false);
+        when(aiResultCache.get(eq(AiFeature.LISTING_DESCRIPTION_ASSISTANT), any())).thenReturn(Optional.empty());
+        when(aiGateway.generate(any())).thenReturn(new AiGenerationResult(
+                "The provided context is insufficient to generate a complete service listing description.",
+                AiFeature.LISTING_DESCRIPTION_ASSISTANT, "test-provider", "test-model"
+        ));
+
+        AiGatewayException ex = assertThrows(
+                AiGatewayException.class,
+                () -> service.generateDescription(PROVIDER_ID, request)
+        );
+        assertEquals(AiGatewayErrorCode.PROVIDER_ERROR, ex.getErrorCode());
+        verify(aiUsageLimiter).release(PROVIDER_ID, AiFeature.LISTING_DESCRIPTION_ASSISTANT);
+        verify(aiResultCache, never()).put(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("Normal description containing 'insufficient' late in text (>200 chars) passes")
+    void normalDescriptionWithLateInsufficientPasses() {
+        String prefix = "A".repeat(210) + " ";
+        assertFalse(AiListingDescriptionService.isMetaRefusalOutput(prefix + "We fix insufficient water pressure quickly."));
     }
 }

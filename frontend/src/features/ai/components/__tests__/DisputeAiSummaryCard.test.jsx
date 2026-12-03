@@ -30,17 +30,23 @@ describe('DisputeAiSummaryCard', () => {
     expect(aiApi.summarizeDispute).not.toHaveBeenCalled();
   });
 
-  it('displays NO_SHOW DISPUTE badge when otherPartyResponded is false', () => {
-    render(<DisputeAiSummaryCard disputeId="disp-101" otherPartyResponded={false} />);
+  it.each([
+    ['POOR_QUALITY', 'Poor quality'],
+    ['SERVICE_NOT_DELIVERED', 'Service not delivered'],
+    ['NO_SHOW', 'No show'],
+  ])('displays readable category chip %s -> %s', (category, expectedLabel) => {
+    render(<DisputeAiSummaryCard disputeId="disp-101" category={category} />);
 
-    expect(screen.getByTestId('no-show-badge')).toBeTruthy();
-    expect(screen.getByText('NO_SHOW DISPUTE')).toBeTruthy();
+    expect(screen.getByTestId('dispute-category-badge')).toBeTruthy();
+    expect(screen.getByText(expectedLabel)).toBeTruthy();
   });
 
-  it('does not display NO_SHOW DISPUTE badge when otherPartyResponded is true', () => {
-    render(<DisputeAiSummaryCard disputeId="disp-101" otherPartyResponded={true} />);
+  it('hides category chip when category is missing or unknown', () => {
+    const { rerender } = render(<DisputeAiSummaryCard disputeId="disp-101" />);
+    expect(screen.queryByTestId('dispute-category-badge')).toBeNull();
 
-    expect(screen.queryByTestId('no-show-badge')).toBeNull();
+    rerender(<DisputeAiSummaryCard disputeId="disp-101" category="UNKNOWN_CODE" />);
+    expect(screen.queryByTestId('dispute-category-badge')).toBeNull();
   });
 
   it('shows loading state with skeleton and aria-busy while generating', async () => {

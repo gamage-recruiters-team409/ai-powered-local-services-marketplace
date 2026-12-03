@@ -29,7 +29,20 @@ function formatTime(isoString) {
  * - Displays friendly error messages for 429, 404, 403, 503, and generic errors.
  * - For 429 (rate limit), shows countdown from retryAfterSeconds and disables retry.
  */
-export default function DisputeAiSummaryCard({ disputeId, otherPartyResponded = true }) {
+const DISPUTE_CATEGORY_LABELS = {
+  POOR_QUALITY: 'Poor quality',
+  SERVICE_NOT_DELIVERED: 'Service not delivered',
+  NO_SHOW: 'No show',
+  PRICING_OR_PAYMENT: 'Pricing or payment',
+  PROPERTY_DAMAGE: 'Property damage',
+  CONDUCT: 'Conduct',
+  OTHER: 'Other',
+  CUSTOMER_BEHAVIOUR: 'Customer behaviour',
+  NON_PAYMENT: 'Non-payment',
+};
+
+export default function DisputeAiSummaryCard({ disputeId, category }) {
+  const categoryLabel = category ? DISPUTE_CATEGORY_LABELS[category] || null : null;
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -129,10 +142,10 @@ export default function DisputeAiSummaryCard({ disputeId, otherPartyResponded = 
 
       {/* Body */}
       <div className={styles.body}>
-        {/* NO_SHOW Dispute indicator if otherPartyResponded is false */}
-        {!otherPartyResponded && (
-          <span className={styles.noShowBadge} data-testid="no-show-badge">
-            NO_SHOW DISPUTE
+        {/* Dispute category chip derived from current dispute data */}
+        {categoryLabel && (
+          <span className={styles.noShowBadge} data-testid="dispute-category-badge">
+            {categoryLabel}
           </span>
         )}
 

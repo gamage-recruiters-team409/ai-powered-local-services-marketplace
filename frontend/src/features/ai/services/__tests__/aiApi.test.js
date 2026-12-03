@@ -35,7 +35,7 @@ describe('aiApi', () => {
 
       const result = await summarizeDispute('disp-123');
 
-      expect(apiClient.post).toHaveBeenCalledWith('/ai/disputes/disp-123/summary');
+      expect(apiClient.post).toHaveBeenCalledWith('/ai/disputes/disp-123/summary', undefined, { timeout: 75000 });
       expect(result).toEqual(mockResponse.data);
     });
 
@@ -44,7 +44,7 @@ describe('aiApi', () => {
 
       await summarizeDispute('disp 123');
 
-      expect(apiClient.post).toHaveBeenCalledWith('/ai/disputes/disp%20123/summary');
+      expect(apiClient.post).toHaveBeenCalledWith('/ai/disputes/disp%20123/summary', undefined, { timeout: 75000 });
     });
 
     it('propagates apiClient errors without modification', async () => {
@@ -95,7 +95,7 @@ describe('aiApi', () => {
 
       const result = await generateListingDescription(payload);
 
-      expect(apiClient.post).toHaveBeenCalledWith('/ai/listings/description', payload);
+      expect(apiClient.post).toHaveBeenCalledWith('/ai/listings/description', payload, { timeout: 75000 });
       expect(result).toEqual(mockResponse.data);
     });
 
