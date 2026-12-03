@@ -15,9 +15,14 @@ public interface BookingRescheduleService {
 
     RescheduleResponse request(String bookingId, RescheduleBookingRequest request);
 
-    RescheduleResponse approve(String bookingId);
+    /*
+     * Approve / reject / withdraw act only on the request the user saw: {@code requestId} must be the id of the
+     * pending request, otherwise 409 RESCHEDULE_REQUEST_CHANGED (a replacement request is never touched).
+     */
 
-    RescheduleResponse reject(String bookingId);
+    RescheduleResponse approve(String bookingId, String requestId);
 
-    RescheduleResponse withdraw(String bookingId);
+    RescheduleResponse reject(String bookingId, String requestId);
+
+    RescheduleResponse withdraw(String bookingId, String requestId);
 }

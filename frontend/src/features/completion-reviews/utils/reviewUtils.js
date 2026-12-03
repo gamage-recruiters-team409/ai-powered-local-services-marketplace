@@ -161,3 +161,36 @@ export function initials(name) {
   }
   return (parts[0][0] + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase()
 }
+
+// ---------------------------------------------------------------- report a review (S10)
+
+export const REPORT_DETAILS_MAX_LENGTH = 500
+
+/** Same values as the backend ReportReason enum. */
+export const REPORT_REASONS = [
+  { value: 'SPAM', label: 'Spam or advertising' },
+  { value: 'OFFENSIVE', label: 'Offensive or abusive language' },
+  { value: 'CONTACT_DETAILS', label: 'Shares phone numbers or contact details' },
+  { value: 'FAKE', label: 'Fake or not about a real booking' },
+  { value: 'OTHER', label: 'Something else' },
+]
+
+/** S10 – a reason is required; details are required only for "Something else". Returns null when valid. */
+export function validateReport({ reason, details }) {
+  if (!reason) {
+    return { field: 'reason', message: 'Choose a reason.' }
+  }
+  const trimmed = (details ?? '').trim()
+  if (reason === 'OTHER' && !trimmed) {
+    return { field: 'details', message: 'Tell us what is wrong with this review.' }
+  }
+  if (trimmed.length > REPORT_DETAILS_MAX_LENGTH) {
+    return { field: 'details', message: `Details must not exceed ${REPORT_DETAILS_MAX_LENGTH} characters.` }
+  }
+  return null
+}
+
+/** Only published reviews can be reported (the backend returns 409 for others). */
+export function canReportReview(review) {
+  return review?.status === REVIEW_STATUS.PUBLISHED
+}

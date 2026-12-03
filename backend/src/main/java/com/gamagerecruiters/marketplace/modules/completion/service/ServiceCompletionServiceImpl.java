@@ -70,13 +70,16 @@ public class ServiceCompletionServiceImpl implements ServiceCompletionService {
     private final CompletionTransactions transactions;
     private final CompletionDisputes disputes;
     private final CompletionNotifier notifier;
+    private final CompletionPhotos photos;
     private final Clock clock;
 
     @Autowired
     public ServiceCompletionServiceImpl(ServiceCompletionRepository completionRepository, BookingFacade bookingFacade,
                                         CompletionAtomicUpdates atomicUpdates, CompletionTransactions transactions,
-                                        CompletionDisputes disputes, CompletionNotifier notifier) {
-        this(completionRepository, bookingFacade, atomicUpdates, transactions, disputes, notifier, Clock.systemUTC());
+                                        CompletionDisputes disputes, CompletionNotifier notifier,
+                                        CompletionPhotos photos) {
+        this(completionRepository, bookingFacade, atomicUpdates, transactions, disputes, notifier, photos,
+                Clock.systemUTC());
     }
 
     /** Without the WP09 dispute link (unit tests of the completion rules). */
@@ -93,15 +96,25 @@ public class ServiceCompletionServiceImpl implements ServiceCompletionService {
         this(completionRepository, bookingFacade, atomicUpdates, transactions, disputes, CompletionNotifier.none(), clock);
     }
 
+    /** Without photo storage (unit tests of the completion rules: references are taken as they are). */
     ServiceCompletionServiceImpl(ServiceCompletionRepository completionRepository, BookingFacade bookingFacade,
                                  CompletionAtomicUpdates atomicUpdates, CompletionTransactions transactions,
                                  CompletionDisputes disputes, CompletionNotifier notifier, Clock clock) {
+        this(completionRepository, bookingFacade, atomicUpdates, transactions, disputes, notifier,
+                CompletionPhotos.passThrough(), clock);
+    }
+
+    ServiceCompletionServiceImpl(ServiceCompletionRepository completionRepository, BookingFacade bookingFacade,
+                                 CompletionAtomicUpdates atomicUpdates, CompletionTransactions transactions,
+                                 CompletionDisputes disputes, CompletionNotifier notifier, CompletionPhotos photos,
+                                 Clock clock) {
         this.completionRepository = completionRepository;
         this.bookingFacade = bookingFacade;
         this.atomicUpdates = atomicUpdates;
         this.transactions = transactions;
         this.disputes = disputes;
         this.notifier = notifier;
+        this.photos = photos;
         this.clock = clock;
     }
 
@@ -134,7 +147,7 @@ public class ServiceCompletionServiceImpl implements ServiceCompletionService {
             }
 
             bookingFacade.markInProgress(bookingId, providerId);
-            return ServiceCompletionMapper.toResponse(saved);
+            return respond(saved);
         });
     }
 
@@ -150,16 +163,20 @@ public class ServiceCompletionServiceImpl implements ServiceCompletionService {
                 throw alreadyMarkedCompleted();
             }
 
+            // Only photos uploaded for this booking by this provider can be attached (no outside links)
+            List<String> photoRefs = cleanPhotoUrls(request == null ? null : request.photoUrls());
+            photos.requireUploaded(bookingId, providerId, photoRefs);
+
             Instant now = clock.instant();
             ServiceCompletion saved = atomicUpdates.markCompleted(bookingId,
                             trimToNull(request == null ? null : request.completionNote()),
-                            cleanPhotoUrls(request == null ? null : request.photoUrls()), now)
+                            photoRefs, now)
                     .orElseThrow(ServiceCompletionServiceImpl::alreadyMarkedCompleted);
 
             bookingFacade.markCompletionPending(bookingId, providerId);
             // Saved by NotificationService after this transaction commits (nothing is sent on a rollback)
             notifier.serviceCompleted(booking);
-            return ServiceCompletionMapper.toResponse(saved);
+            return respond(saved);
         });
     }
 
@@ -178,7 +195,7 @@ public class ServiceCompletionServiceImpl implements ServiceCompletionService {
 
             bookingFacade.markCompleted(bookingId, customerId);
             notifier.completionConfirmed(booking);
-            return ServiceCompletionMapper.toResponse(saved);
+            return respond(saved);
         });
     }
 
@@ -204,7 +221,7 @@ public class ServiceCompletionServiceImpl implements ServiceCompletionService {
                     .orElseThrow(() -> rejectedByLatestState(bookingId));
 
             bookingFacade.markDisputed(bookingId, customerId, "CUSTOMER_ISSUE: " + request.reason().trim());
-            return ServiceCompletionMapper.toResponse(saved);
+            return respond(saved);
         });
 
         // After commit: open the WP09 dispute case for the now DISPUTED booking and keep its ID
@@ -231,13 +248,25 @@ public class ServiceCompletionServiceImpl implements ServiceCompletionService {
         String bookingId = raised.bookingId();
         try {
             return atomicUpdates.recordDisputeId(bookingId, disputeId, clock.instant())
-                    .map(ServiceCompletionMapper::toResponse)
+                    .map(this::respond)
                     .orElseGet(() -> withDisputeId(raised, disputeId));
         } catch (RuntimeException ex) {
             log.warn("event=COMPLETION_DISPUTE_LINK_PENDING bookingId={} disputeId={} cause={}",
                     bookingId, disputeId, ex.getClass().getSimpleName());
             return withDisputeId(raised, disputeId);
         }
+    }
+
+    /** The completion as returned to the customer or provider: stored photo references become expiring links. */
+    private ServiceCompletionResponse respond(ServiceCompletion completion) {
+        ServiceCompletionResponse response = ServiceCompletionMapper.toResponse(completion);
+        if (response == null || response.photoUrls().isEmpty()) {
+            return response;
+        }
+        return new ServiceCompletionResponse(response.id(), response.bookingId(), response.startedAt(),
+                response.completionNote(), photos.links(response.bookingId(), response.photoUrls()),
+                response.markedCompletedAt(), response.confirmedAt(), response.confirmationType(),
+                response.issueRaisedAt(), response.disputeId());
     }
 
     private static ServiceCompletionResponse withDisputeId(ServiceCompletionResponse response, String disputeId) {
@@ -379,7 +408,7 @@ public class ServiceCompletionServiceImpl implements ServiceCompletionService {
             // Same 403 ACCESS_DENIED response as the team OwnershipChecker / BookingFacade
             throw new AccessDeniedException("Access denied: only the booking's customer or provider can view its completion");
         }
-        return ServiceCompletionMapper.toResponse(findCompletion(bookingId));
+        return respond(findCompletion(bookingId));
     }
 
     // ------------------------------------------------------------------ helpers

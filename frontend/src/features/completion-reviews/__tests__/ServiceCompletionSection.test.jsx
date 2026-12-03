@@ -49,7 +49,7 @@ function fakeApi(overrides = {}) {
     markCompleted: vi.fn().mockResolvedValue(marked),
     confirmCompletion: vi.fn(),
     supportsCompletionPhotos: true,
-    uploadCompletionPhoto: vi.fn().mockImplementation(async (f) => `mock://${f.name}`),
+    uploadCompletionPhoto: vi.fn().mockImplementation(async (bookingId, f) => `mock://${f.name}`),
     ...overrides,
   }
 }

@@ -254,7 +254,7 @@ class BookingRescheduleServiceImplTest {
                 .isInstanceOf(AccessDeniedException.class);
 
         when(bookingRepository.findById("nope")).thenReturn(Optional.empty());
-        assertThatThrownBy(() -> service().approve("nope")).isInstanceOf(ResourceNotFoundException.class);
+        assertThatThrownBy(() -> service().approve("nope", "r-1")).isInstanceOf(ResourceNotFoundException.class);
     }
 
     // ---------- approve ----------
@@ -268,7 +268,7 @@ class BookingRescheduleServiceImplTest {
         when(slotService.isSlotAvailable(PROVIDER, NEW_START, 120, "b-1")).thenReturn(true);
         givenSaveReturnsArgument();
 
-        RescheduleResponse response = service().approve("b-1");
+        RescheduleResponse response = service().approve("b-1", "r-1");
 
         assertThat(response.slotStart()).isEqualTo(NEW_START);
         assertThat(response.slotEnd()).isEqualTo(NEW_START.plus(Duration.ofMinutes(120)));
@@ -287,8 +287,8 @@ class BookingRescheduleServiceImplTest {
         loginAs(CUSTOMER, Role.CUSTOMER);
         givenStored();
 
-        assertThatThrownBy(() -> service().approve("b-1")).satisfies(e -> assertCode(e, "RESCHEDULE_OWN_REQUEST"));
-        assertThatThrownBy(() -> service().reject("b-1")).satisfies(e -> assertCode(e, "RESCHEDULE_OWN_REQUEST"));
+        assertThatThrownBy(() -> service().approve("b-1", "r-1")).satisfies(e -> assertCode(e, "RESCHEDULE_OWN_REQUEST"));
+        assertThatThrownBy(() -> service().reject("b-1", "r-1")).satisfies(e -> assertCode(e, "RESCHEDULE_OWN_REQUEST"));
     }
 
     @Test
@@ -298,7 +298,7 @@ class BookingRescheduleServiceImplTest {
         loginAs(PROVIDER, Role.PROVIDER);
         givenStored();
 
-        assertThatThrownBy(() -> service().approve("b-1"))
+        assertThatThrownBy(() -> service().approve("b-1", "r-1"))
                 .satisfies(e -> assertCode(e, "RESCHEDULE_REQUEST_EXPIRED"));
         verify(bookingRepository, never()).save(any(Booking.class));
     }
@@ -311,7 +311,7 @@ class BookingRescheduleServiceImplTest {
         givenStored();
         when(slotService.isSlotAvailable(PROVIDER, NEW_START, 120, "b-1")).thenReturn(false);
 
-        assertThatThrownBy(() -> service().approve("b-1"))
+        assertThatThrownBy(() -> service().approve("b-1", "r-1"))
                 .satisfies(e -> assertCode(e, "RESCHEDULE_SLOT_UNAVAILABLE"));
         assertThat(booking.getSlotStart()).isEqualTo(START);
         assertThat(request.getStatus()).isEqualTo(RescheduleStatus.PENDING);
@@ -340,7 +340,7 @@ class BookingRescheduleServiceImplTest {
             }
         };
 
-        assertThat(service(flaky).approve("b-1").slotStart()).isEqualTo(NEW_START);
+        assertThat(service(flaky).approve("b-1", "r-1").slotStart()).isEqualTo(NEW_START);
         assertThat(calls.get()).isEqualTo(2);
     }
 
@@ -350,7 +350,7 @@ class BookingRescheduleServiceImplTest {
         RescheduleRequest request = pending(CUSTOMER, NOW.plus(Duration.ofHours(5)));
         loginAs(PROVIDER, Role.PROVIDER);
 
-        assertThatThrownBy(() -> service(null).approve("b-1"))
+        assertThatThrownBy(() -> service(null).approve("b-1", "r-1"))
                 .isInstanceOfSatisfying(ApiException.class, e -> {
                     assertThat(e.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
                     assertThat(e.getErrorCode()).isEqualTo("RESCHEDULE_UNAVAILABLE");
@@ -370,7 +370,7 @@ class BookingRescheduleServiceImplTest {
         givenStored();
         givenSaveReturnsArgument();
 
-        RescheduleResponse response = service().reject("b-1");
+        RescheduleResponse response = service().reject("b-1", "r-1");
 
         assertThat(response.slotStart()).isEqualTo(START);
         assertThat(request.getStatus()).isEqualTo(RescheduleStatus.REJECTED);
@@ -385,19 +385,88 @@ class BookingRescheduleServiceImplTest {
         givenStored();
 
         loginAs(PROVIDER, Role.PROVIDER);
-        assertThatThrownBy(() -> service().withdraw("b-1"))
+        assertThatThrownBy(() -> service().withdraw("b-1", "r-1"))
                 .satisfies(e -> assertCode(e, "RESCHEDULE_NOT_REQUESTER"));
 
         loginAs(CUSTOMER, Role.CUSTOMER);
         givenSaveReturnsArgument();
-        assertThat(service().withdraw("b-1").reschedule().status()).isEqualTo(RescheduleStatus.WITHDRAWN);
+        assertThat(service().withdraw("b-1", "r-1").reschedule().status()).isEqualTo(RescheduleStatus.WITHDRAWN);
         assertThat(request.getStatus()).isEqualTo(RescheduleStatus.WITHDRAWN);
 
-        assertThatThrownBy(() -> service().withdraw("b-1"))
+        assertThatThrownBy(() -> service().withdraw("b-1", "r-1"))
                 .satisfies(e -> assertCode(e, "NO_PENDING_RESCHEDULE"));
     }
 
     // ---------- slots ----------
+
+    // ---------- PR #95 F2: a decision applies only to the request the user saw ----------
+
+    @Test
+    @DisplayName("Approving a request that was withdrawn and replaced → 409 RESCHEDULE_REQUEST_CHANGED, replacement untouched")
+    void approveStaleRequest() {
+        loginAs(PROVIDER, Role.PROVIDER);
+        RescheduleRequest replacement = pending(CUSTOMER, NOW.plus(Duration.ofHours(10)));
+        replacement.setId("r-2");
+        givenStored();
+
+        assertThatThrownBy(() -> service().approve("b-1", "r-1"))
+                .satisfies(e -> assertCode(e, "RESCHEDULE_REQUEST_CHANGED"));
+
+        assertThat(replacement.getStatus()).isEqualTo(RescheduleStatus.PENDING);
+        assertThat(booking.getSlotStart()).isEqualTo(START);
+        verify(bookingRepository, never()).save(any(Booking.class));
+        verifyNoInteractions(notifier);
+    }
+
+    @Test
+    @DisplayName("Rejecting a stale request while another one is pending → 409, the pending one stays PENDING")
+    void rejectStaleRequest() {
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        RescheduleRequest replacement = pending(PROVIDER, NOW.plus(Duration.ofHours(10)));
+        replacement.setId("r-2");
+        givenStored();
+
+        assertThatThrownBy(() -> service().reject("b-1", "r-1"))
+                .satisfies(e -> assertCode(e, "RESCHEDULE_REQUEST_CHANGED"));
+
+        assertThat(replacement.getStatus()).isEqualTo(RescheduleStatus.PENDING);
+        verify(bookingRepository, never()).save(any(Booking.class));
+        verifyNoInteractions(notifier);
+    }
+
+    @Test
+    @DisplayName("Withdrawing an outdated request does not withdraw its replacement → 409")
+    void withdrawStaleRequest() {
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        RescheduleRequest replacement = pending(CUSTOMER, NOW.plus(Duration.ofHours(10)));
+        replacement.setId("r-2");
+        givenStored();
+
+        assertThatThrownBy(() -> service().withdraw("b-1", "r-1"))
+                .satisfies(e -> assertCode(e, "RESCHEDULE_REQUEST_CHANGED"));
+        assertThatThrownBy(() -> service().withdraw("b-1", null))
+                .satisfies(e -> assertCode(e, "RESCHEDULE_REQUEST_CHANGED"));
+
+        assertThat(replacement.getStatus()).isEqualTo(RescheduleStatus.PENDING);
+        verify(bookingRepository, never()).save(any(Booking.class));
+    }
+
+    @Test
+    @DisplayName("Approving the current request by its id → applied; the response carries the approved request")
+    void approveCurrentRequestById() {
+        loginAs(PROVIDER, Role.PROVIDER);
+        RescheduleRequest current = pending(CUSTOMER, NOW.plus(Duration.ofHours(10)));
+        current.setId("r-2");
+        givenStored();
+        when(slotService.isSlotAvailable(PROVIDER, NEW_START, 120, "b-1")).thenReturn(true);
+        givenSaveReturnsArgument();
+
+        RescheduleResponse response = service().approve("b-1", "r-2");
+
+        assertThat(response.slotStart()).isEqualTo(NEW_START);
+        assertThat(response.reschedule().id()).isEqualTo("r-2");
+        assertThat(response.reschedule().status()).isEqualTo(RescheduleStatus.APPROVED);
+    }
 
     @Test
     @DisplayName("Reschedule slots use the booking's provider and length and ignore the booking's own time")
@@ -414,7 +483,7 @@ class BookingRescheduleServiceImplTest {
     @Test
     @DisplayName("Not logged in → 401")
     void notLoggedIn() {
-        assertThatThrownBy(() -> service().approve("b-1"))
+        assertThatThrownBy(() -> service().approve("b-1", "r-1"))
                 .isInstanceOfSatisfying(ApiException.class,
                         e -> assertThat(e.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED));
         verifyNoInteractions(bookingRepository);
