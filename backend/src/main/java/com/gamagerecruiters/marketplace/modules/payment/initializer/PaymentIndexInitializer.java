@@ -55,6 +55,15 @@ public class PaymentIndexInitializer {
 
     static final String CHECKOUT_EXPIRY_INDEX = "status_1__id_1";
 
+    static final String CAPTURE_REPORTING_INDEX =
+            "currency_1_status_1_paidAt_1";
+
+    static final String TRANSACTION_REPORTING_INDEX =
+            "currency_1_createdAt_-1__id_-1";
+
+    static final String CATEGORY_TRANSACTION_REPORTING_INDEX =
+            "currency_1_categoryId_1_createdAt_-1__id_-1";
+
     private static final Logger log = LoggerFactory.getLogger(PaymentIndexInitializer.class);
 
     private final MongoTemplate mongoTemplate;
@@ -87,6 +96,9 @@ public class PaymentIndexInitializer {
 
         // Support bounded Checkout expiry candidate scans.
         ensureCheckoutExpiryIndex();
+
+        // Support financial aggregation and transaction reporting.
+        ensureFinancialReportingIndexes();
 
         log.info("Payment transaction indexes verified successfully.");
     }
@@ -247,6 +259,102 @@ public class PaymentIndexInitializer {
                             + "'. Check MongoDB connectivity and "
                             + "existing payment indexes.",
                     e);
+        }
+    }
+
+    /**
+     * Creates or validates the indexes required by financial reporting.
+     */
+    void ensureFinancialReportingIndexes() {
+
+        ensureReportingIndex(
+                CAPTURE_REPORTING_INDEX,
+                new Document("currency", 1)
+                        .append("status", 1)
+                        .append("paidAt", 1));
+
+        ensureReportingIndex(
+                TRANSACTION_REPORTING_INDEX,
+                new Document("currency", 1)
+                        .append("createdAt", -1)
+                        .append("_id", -1));
+
+        ensureReportingIndex(
+                CATEGORY_TRANSACTION_REPORTING_INDEX,
+                new Document("currency", 1)
+                        .append("categoryId", 1)
+                        .append("createdAt", -1)
+                        .append("_id", -1));
+    }
+
+    /**
+     * Creates a missing reporting index or validates its existing definition.
+     * Incompatible indexes require an explicit database migration.
+     */
+    private void ensureReportingIndex(
+            String indexName,
+            Document expectedKey) {
+
+        try {
+            ensureCollectionExists();
+
+            MongoCollection<Document> collection =
+                    mongoTemplate.getCollection(PAYMENTS_COLLECTION);
+
+            List<Document> indexes =
+                    collection.listIndexes().into(new ArrayList<>());
+
+            Document existing = findByName(indexes, indexName);
+
+            if (existing == null) {
+
+                Document conflicting =
+                        findByExactKey(indexes, expectedKey);
+
+                if (conflicting != null) {
+                    throw incompatible(indexName, conflicting);
+                }
+
+                collection.createIndex(
+                        expectedKey,
+                        new IndexOptions()
+                                .name(indexName)
+                                .unique(false));
+
+                indexes = collection.listIndexes()
+                        .into(new ArrayList<>());
+
+                existing = findByName(indexes, indexName);
+
+                if (existing == null) {
+                    throw new IllegalStateException(
+                            "Payment reporting index '" + indexName
+                                    + "' was not found after creation.");
+                }
+            }
+
+            if (!hasExpectedCompoundKey(existing, expectedKey)
+                    || !hasExpectedUniqueness(existing, false)
+                    || existing.get("partialFilterExpression") != null
+                    || existing.get("sparse") != null
+                    || existing.get("expireAfterSeconds") != null
+                    || Boolean.TRUE.equals(existing.get("hidden"))) {
+
+                throw incompatible(indexName, existing);
+            }
+
+            log.info(
+                    "Payment reporting index verified: {} -> {}",
+                    indexName,
+                    existing.toJson());
+
+        } catch (IllegalStateException exception) {
+            throw exception;
+        } catch (Exception exception) {
+            throw new IllegalStateException(
+                    "Unable to create or verify payment reporting index '"
+                            + indexName + "'.",
+                    exception);
         }
     }
 

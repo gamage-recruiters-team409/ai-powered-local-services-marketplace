@@ -484,4 +484,218 @@ class EarningsLedgerIndexInitializerTest {
         verify(collection, never()).dropIndexes();
     }
 
+
+    private static final String COMMISSION_INDEX =
+            EarningsLedgerIndexInitializer.COMMISSION_REPORTING_INDEX;
+
+    private Document commissionKey() {
+        return new Document("currency", 1)
+                .append("eventType", 1)
+                .append("createdAt", 1)
+                .append("eventKey", 1)
+                .append("_id", 1);
+    }
+
+    private Document commissionIndex() {
+        return new Document("name", COMMISSION_INDEX)
+                .append("key", commissionKey());
+    }
+
+    @Test
+    void createsCommissionReportingIndex() {
+
+        initializer.ensureCommissionReportingIndex();
+
+        ArgumentCaptor<Bson> keyCaptor =
+                ArgumentCaptor.forClass(Bson.class);
+
+        ArgumentCaptor<IndexOptions> optionsCaptor =
+                ArgumentCaptor.forClass(IndexOptions.class);
+
+        verify(collection).createIndex(
+                keyCaptor.capture(),
+                optionsCaptor.capture());
+
+        Document actualKey = (Document) keyCaptor.getValue();
+
+        assertEquals(commissionKey(), actualKey);
+
+        assertEquals(
+                new ArrayList<>(commissionKey().keySet()),
+                new ArrayList<>(actualKey.keySet()));
+
+        IndexOptions options = optionsCaptor.getValue();
+
+        assertEquals(COMMISSION_INDEX, options.getName());
+        assertFalse(options.isUnique());
+        assertFalse(options.isSparse());
+        assertNull(options.getPartialFilterExpression());
+    }
+
+    @Test
+    void reusesCompatibleCommissionReportingIndex() {
+
+        storedIndexes.add(commissionIndex());
+
+        initializer.ensureCommissionReportingIndex();
+
+        verify(collection, never())
+                .createIndex(any(Bson.class), any(IndexOptions.class));
+    }
+
+    @Test
+    void commissionReportingIndexInitializationIsIdempotent() {
+
+        initializer.ensureCommissionReportingIndex();
+        initializer.ensureCommissionReportingIndex();
+
+        assertEquals(1, storedIndexes.size());
+
+        verify(collection, times(1))
+                .createIndex(any(Bson.class), any(IndexOptions.class));
+    }
+
+    @Test
+    void rejectsCommissionIndexWithIncorrectFieldOrder() {
+
+        Document key = new Document("eventType", 1)
+                .append("currency", 1)
+                .append("createdAt", 1)
+                .append("eventKey", 1)
+                .append("_id", 1);
+
+        storedIndexes.add(commissionIndex().append("key", key));
+
+        assertCommissionIndexRejected();
+    }
+
+    @Test
+    void rejectsCommissionIndexWithIncorrectDirection() {
+
+        storedIndexes.add(commissionIndex().append(
+                "key", commissionKey().append("createdAt", -1)));
+
+        assertCommissionIndexRejected();
+    }
+
+    @Test
+    void rejectsCommissionIndexWithMissingField() {
+
+        Document key = commissionKey();
+        key.remove("createdAt");
+
+        storedIndexes.add(commissionIndex().append("key", key));
+
+        assertCommissionIndexRejected();
+    }
+
+    @Test
+    void rejectsCommissionIndexWithConflictingName() {
+
+        storedIndexes.add(commissionIndex().append(
+                "name", "unexpected_commission_index"));
+
+        assertCommissionIndexRejected();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"unique", "sparse", "hidden"})
+    void rejectsIncompatibleCommissionIndexOptions(String option) {
+
+        storedIndexes.add(commissionIndex().append(option, true));
+
+        assertCommissionIndexRejected();
+    }
+
+    @Test
+    void rejectsPartialCommissionIndex() {
+
+        storedIndexes.add(commissionIndex().append(
+                "partialFilterExpression",
+                new Document("eventType", "EARNING_PENDING")));
+
+        assertCommissionIndexRejected();
+    }
+
+    @Test
+    void rejectsTtlCommissionIndex() {
+
+        storedIndexes.add(commissionIndex().append(
+                "expireAfterSeconds", 3600L));
+
+        assertCommissionIndexRejected();
+    }
+
+    @Test
+    void rejectsCommissionIndexWithUnexpectedCollation() {
+
+        storedIndexes.add(commissionIndex().append(
+                "collation", new Document("locale", "en")));
+
+        assertCommissionIndexRejected();
+    }
+
+    @Test
+    void rejectsCommissionIndexMissingAfterCreation() {
+
+        when(collection.createIndex(
+                any(Bson.class),
+                any(IndexOptions.class)))
+                .thenReturn(COMMISSION_INDEX);
+
+        assertThrows(
+                IllegalStateException.class,
+                initializer::ensureCommissionReportingIndex);
+    }
+
+    @Test
+    void commissionIndexPreservesExistingFinancialIndexes() {
+
+        Document eventKey = new Document(
+                "name", EarningsLedgerIndexInitializer.EVENT_KEY_INDEX)
+                .append("key", new Document("eventKey", 1))
+                .append("unique", true);
+
+        Document sequence = new Document(
+                "name",
+                EarningsLedgerIndexInitializer.PROVIDER_SEQUENCE_INDEX)
+                .append("key",
+                        new Document("providerId", 1)
+                                .append("currency", 1)
+                                .append("sequenceNumber", 1))
+                .append("unique", true)
+                .append("partialFilterExpression",
+                        new Document("sequenceNumber",
+                                new Document("$type", "number")));
+
+        Document history = historyIndex();
+        Document itemized = itemizedIndex();
+
+        storedIndexes.addAll(
+                List.of(eventKey, sequence, history, itemized));
+
+        initializer.ensureCommissionReportingIndex();
+
+        assertEquals(5, storedIndexes.size());
+
+        assertTrue(storedIndexes.containsAll(
+                List.of(eventKey, sequence, history, itemized)));
+
+        verify(collection, never()).dropIndex(anyString());
+        verify(collection, never()).dropIndexes();
+    }
+
+    private void assertCommissionIndexRejected() {
+
+        assertThrows(
+                IllegalStateException.class,
+                initializer::ensureCommissionReportingIndex);
+
+        verify(collection, never())
+                .createIndex(any(Bson.class), any(IndexOptions.class));
+
+        verify(collection, never()).dropIndex(anyString());
+        verify(collection, never()).dropIndexes();
+    }
+
 }

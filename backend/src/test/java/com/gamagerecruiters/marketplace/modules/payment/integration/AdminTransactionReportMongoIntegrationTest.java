@@ -373,6 +373,251 @@ class AdminTransactionReportMongoIntegrationTest {
         assertEquals(before, after);
     }
 
+    @Test
+    void filtersTransactionsByHistoricalCategoryAcrossPages() {
+
+        insert(payment("p1", "CAPTURED",
+                "1000.15", "0.00", "100.02",
+                "LKR", CREATED, true)
+                .append("categoryId", "category-001"));
+
+        insert(payment("p2", "PARTIALLY_REFUNDED",
+                "2000.25", "500.10", "200.03",
+                "LKR", CREATED, true)
+                .append("categoryId", "category-001"));
+
+        insert(payment("p3", "FAILED",
+                "3000.00", "0.00", "300.00",
+                "LKR", CREATED, false)
+                .append("categoryId", "category-001"));
+
+        insert(payment("other-category", "CAPTURED",
+                "9000.00", "0.00", "900.00",
+                "LKR", CREATED, true)
+                .append("categoryId", "category-002"));
+
+        insert(payment("legacy", "CAPTURED",
+                "8000.00", "0.00", "800.00",
+                "LKR", CREATED, true));
+
+        var first = service.getReport(
+                FROM, TO, 0, 2, "category-001");
+
+        var second = service.getReport(
+                FROM, TO, 1, 2, "category-001");
+
+        assertEquals(3L, first.totalElements());
+        assertEquals(2L, first.totalPages());
+
+        assertEquals(List.of("p3", "p2"),
+                first.rows().stream()
+                        .map(row -> row.transactionId())
+                        .toList());
+
+        assertEquals(List.of("p1"),
+                second.rows().stream()
+                        .map(row -> row.transactionId())
+                        .toList());
+
+        assertEquals(first.summary(), second.summary());
+
+        assertEquals(3L, first.summary().totalTransactions());
+        assertEquals(2L, first.summary().capturedTransactions());
+
+        assertEquals(money("3000.40"),
+                first.summary().grossVolume());
+
+        assertEquals(money("500.10"),
+                first.summary().refundVolume());
+
+        assertEquals(money("2500.30"),
+                first.summary().netVolume());
+
+        assertEquals(money("300.05"),
+                first.summary().totalPlatformCommissionCaptured());
+    }
+
+    @Test
+    void categoryFilterPreservesCurrencyAndDateBoundaries() {
+
+        insert(payment("at-from", "CAPTURED",
+                "1000.00", "0.00", "100.00",
+                "LKR", FROM, true)
+                .append("categoryId", "category-001"));
+
+        insert(payment("before-to", "CAPTURED",
+                "2000.00", "0.00", "200.00",
+                "LKR", TO.minusSeconds(1), true)
+                .append("categoryId", "category-001"));
+
+        insert(payment("before-from", "CAPTURED",
+                "9000.00", "0.00", "900.00",
+                "LKR", FROM.minusSeconds(1), true)
+                .append("categoryId", "category-001"));
+
+        insert(payment("at-to", "CAPTURED",
+                "9000.00", "0.00", "900.00",
+                "LKR", TO, true)
+                .append("categoryId", "category-001"));
+
+        insert(payment("foreign-currency", "CAPTURED",
+                "9000.00", "0.00", "900.00",
+                "USD", CREATED, true)
+                .append("categoryId", "category-001"));
+
+        var report = service.getReport(
+                FROM, TO, 0, 10, "category-001");
+
+        assertEquals(2L, report.totalElements());
+
+        assertEquals(List.of("before-to", "at-from"),
+                report.rows().stream()
+                        .map(row -> row.transactionId())
+                        .toList());
+
+        assertEquals(money("3000.00"),
+                report.summary().grossVolume());
+    }
+
+    @Test
+    void unfilteredReportsPreserveLegacyPayments() {
+
+        insert(payment("known-category", "CAPTURED",
+                "1000.00", "0.00", "100.00",
+                "LKR", CREATED, true)
+                .append("categoryId", "category-001"));
+
+        insert(payment("missing-category", "CAPTURED",
+                "2000.00", "0.00", "200.00",
+                "LKR", CREATED, true));
+
+        insert(payment("null-category", "CAPTURED",
+                "3000.00", "0.00", "300.00",
+                "LKR", CREATED, true)
+                .append("categoryId", null));
+
+        var original = service.getReport(FROM, TO, 0, 10);
+
+        var unfiltered = service.getReport(
+                FROM, TO, 0, 10, null);
+
+        var filtered = service.getReport(
+                FROM, TO, 0, 10, "category-001");
+
+        assertEquals(original, unfiltered);
+
+        assertEquals(3L, unfiltered.totalElements());
+
+        assertEquals(money("6000.00"),
+                unfiltered.summary().grossVolume());
+
+        assertEquals(1L, filtered.totalElements());
+
+        assertEquals("known-category",
+                filtered.rows().get(0).transactionId());
+
+        assertEquals(money("1000.00"),
+                filtered.summary().grossVolume());
+    }
+
+    @Test
+    void unknownCategoryReturnsEmptyReport() {
+
+        insert(payment("known-category", "CAPTURED",
+                "1000.00", "0.00", "100.00",
+                "LKR", CREATED, true)
+                .append("categoryId", "category-001"));
+
+        var report = service.getReport(
+                FROM, TO, 0, 10, "unknown-category");
+
+        assertTrue(report.rows().isEmpty());
+        assertEquals(0L, report.totalElements());
+        assertEquals(0L, report.totalPages());
+
+        assertEquals(0L,
+                report.summary().capturedTransactions());
+
+        assertEquals(money("0.00"),
+                report.summary().grossVolume());
+
+        assertEquals(money("0.00"),
+                report.summary().netVolume());
+    }
+
+    @Test
+    void categoryFilteredCsvMatchesReportAndPreservesStoredPayments()
+            throws java.io.IOException {
+
+        insert(payment("selected-payment", "CAPTURED",
+                "1000.00", "0.00", "100.00",
+                "LKR", CREATED, true)
+                .append("categoryId", "category-001"));
+
+        insert(payment("excluded-payment", "CAPTURED",
+                "2000.00", "0.00", "200.00",
+                "LKR", CREATED, true)
+                .append("categoryId", "category-002"));
+
+        insert(payment("legacy-payment", "CAPTURED",
+                "3000.00", "0.00", "300.00",
+                "LKR", CREATED, true));
+
+        var collection = mongoTemplate
+                .getCollection(collectionName());
+
+        var before = collection.find()
+                .sort(new Document("_id", 1))
+                .into(new java.util.ArrayList<Document>());
+
+        var report = service.getReport(
+                FROM, TO, 0, 10, "category-001");
+
+        var writer = new java.io.StringWriter();
+
+        service.exportCsv(
+                FROM, TO, "category-001", writer);
+
+        String csv = writer.toString();
+
+        assertEquals(1L, report.totalElements());
+
+        assertEquals("selected-payment",
+                report.rows().get(0).transactionId());
+
+        assertTrue(csv.contains("selected-payment"));
+        assertFalse(csv.contains("excluded-payment"));
+        assertFalse(csv.contains("legacy-payment"));
+
+        assertEquals(2L, csv.lines().count());
+
+        var unknownWriter = new java.io.StringWriter();
+
+        service.exportCsv(
+                FROM, TO, "unknown-category", unknownWriter);
+
+        assertEquals(1L, unknownWriter.toString().lines().count());
+
+        var unfilteredWriter = new java.io.StringWriter();
+
+        service.exportCsv(
+                FROM, TO, (String) null, unfilteredWriter);
+
+        String unfilteredCsv = unfilteredWriter.toString();
+
+        assertTrue(unfilteredCsv.contains("selected-payment"));
+        assertTrue(unfilteredCsv.contains("excluded-payment"));
+        assertTrue(unfilteredCsv.contains("legacy-payment"));
+
+        assertEquals(4L, unfilteredCsv.lines().count());
+
+        var after = collection.find()
+                .sort(new Document("_id", 1))
+                .into(new java.util.ArrayList<Document>());
+
+        assertEquals(before, after);
+    }
+
     private Document payment(
             String id,
             String status,

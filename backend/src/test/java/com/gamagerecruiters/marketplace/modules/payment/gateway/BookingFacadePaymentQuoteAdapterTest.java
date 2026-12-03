@@ -454,6 +454,72 @@ class BookingFacadePaymentQuoteAdapterTest {
                 ACCEPTED_AT));
     }
 
+    @Test
+    void shouldMapHistoricalCategoryFromTrustedBookingSnapshot() {
+
+        BookingPaymentSnapshot snapshot = new BookingPaymentSnapshot(
+                BOOKING_ID,
+                "BOOK-001",
+                CUSTOMER_ID,
+                "provider-001",
+                "listing-001",
+                "category-001",
+                BookingStatus.AWAITING_PAYMENT,
+                AMOUNT,
+                "LKR",
+                COMMISSION_RATE,
+                PRICE_CAPTURED_AT,
+                ACCEPTED_AT,
+                PAYMENT_DUE_AT);
+
+        when(bookingFacade.getPaymentSnapshot(BOOKING_ID))
+                .thenReturn(snapshot);
+
+        BookingPaymentQuote quote =
+                adapter.getPaymentQuote(BOOKING_ID);
+
+        assertEquals("category-001", quote.categoryId());
+        assertEquals(AMOUNT, quote.amount());
+        assertEquals("LKR", quote.currency());
+        assertEquals(COMMISSION_RATE, quote.commissionRate());
+        assertEquals(ACCEPTED_AT, quote.providerAcceptedAt());
+        assertEquals(PAYMENT_DUE_AT, quote.paymentDueAt());
+
+        verify(bookingFacade).getPaymentSnapshot(BOOKING_ID);
+    }
+
+    @Test
+    void shouldPreserveMissingHistoricalCategoryForLegacySnapshot() {
+
+        when(bookingFacade.getPaymentSnapshot(BOOKING_ID))
+                .thenReturn(validSnapshot());
+
+        BookingPaymentQuote quote =
+                adapter.getPaymentQuote(BOOKING_ID);
+
+        assertEquals(null, quote.categoryId());
+
+        verify(bookingFacade).getPaymentSnapshot(BOOKING_ID);
+    }
+
+    @Test
+    void shouldPreserveLegacyQuoteConstructorCompatibility() {
+
+        BookingPaymentQuote quote = new BookingPaymentQuote(
+                AMOUNT,
+                "LKR",
+                COMMISSION_RATE,
+                ACCEPTED_AT,
+                PAYMENT_DUE_AT);
+
+        assertEquals(null, quote.categoryId());
+        assertEquals(AMOUNT, quote.amount());
+        assertEquals("LKR", quote.currency());
+        assertEquals(COMMISSION_RATE, quote.commissionRate());
+        assertEquals(ACCEPTED_AT, quote.providerAcceptedAt());
+        assertEquals(PAYMENT_DUE_AT, quote.paymentDueAt());
+    }
+
     // ---------------------------------------------------------
     // Test fixtures
     // ---------------------------------------------------------
