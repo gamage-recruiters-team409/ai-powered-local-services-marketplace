@@ -338,7 +338,11 @@ public class RefundExecutionService {
                         payment.getCurrency())
 
                 || !operation.getGatewayPaymentReference().equals(
-                        payment.getGatewayPaymentIntentId())
+                        payment.getRecurringSeriesPaymentId() == null
+                                ? payment.getGatewayPaymentIntentId()
+                                : new PaymentCaptureEvidenceResolver(
+                                        mongoTemplate)
+                                        .resolvePaymentIntent(payment))
 
                 || payment.getPaidAt() == null
 

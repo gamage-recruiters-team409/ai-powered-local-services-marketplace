@@ -298,6 +298,11 @@ public class CustomerCheckoutService {
             Payment payment,
             String bookingId,
             String customerId) {
+        if (payment != null && payment.getRecurringSeriesPaymentId() != null) {
+            throw new IllegalStateException(
+                    "Recurring visit payment requires series checkout");
+        }
+
 
         if (payment == null
                 || payment.getId() == null

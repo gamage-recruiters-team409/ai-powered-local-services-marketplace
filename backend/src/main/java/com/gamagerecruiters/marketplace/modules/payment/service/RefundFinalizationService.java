@@ -536,8 +536,12 @@ public class RefundFinalizationService {
                         .and("commissionAmount")
                         .is(payment.getCommissionAmount())
                         .and("currency").is(payment.getCurrency())
+                        .and("recurringSeriesPaymentId")
+                        .is(payment.getRecurringSeriesPaymentId())
                         .and("gatewayPaymentIntentId")
-                        .is(operation.getGatewayPaymentReference()));
+                        .is(payment.getRecurringSeriesPaymentId() == null
+                                ? operation.getGatewayPaymentReference()
+                                : null));
 
         long modifiedCount = mongoTemplate
                 .updateFirst(query, update, Payment.class)
@@ -645,7 +649,11 @@ public class RefundFinalizationService {
                         payment.getCurrency())
 
                 || !operation.getGatewayPaymentReference().equals(
-                        payment.getGatewayPaymentIntentId())
+                        payment.getRecurringSeriesPaymentId() == null
+                                ? payment.getGatewayPaymentIntentId()
+                                : new PaymentCaptureEvidenceResolver(
+                                        mongoTemplate)
+                                        .resolvePaymentIntent(payment))
 
                 || payment.getRefundedAmount() == null
 

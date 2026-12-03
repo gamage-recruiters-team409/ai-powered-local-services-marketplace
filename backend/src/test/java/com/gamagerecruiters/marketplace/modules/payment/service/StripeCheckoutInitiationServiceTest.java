@@ -774,4 +774,27 @@ class StripeCheckoutInitiationServiceTest {
                 sessionPersistenceService);
     }
 
+
+    @Test
+    void rejectsRecurringVisitBeforeIndividualCheckoutSubmission() {
+
+        Payment payment = payment();
+
+        payment.setRecurringSeriesPaymentId(
+                "wp07-series-12345678-1234-1234-1234-123456789abc");
+
+        when(persistenceService.findPaymentById(PAYMENT_ID))
+                .thenReturn(Optional.of(payment));
+
+        assertThrows(IllegalStateException.class, () ->
+                service.initiate(
+                        PAYMENT_ID, CUSTOMER_ID,
+                        SUCCESS_URL, CANCEL_URL));
+
+        verifyNoInteractions(
+                reservationService,
+                checkoutGateway,
+                sessionPersistenceService);
+    }
+
 }
