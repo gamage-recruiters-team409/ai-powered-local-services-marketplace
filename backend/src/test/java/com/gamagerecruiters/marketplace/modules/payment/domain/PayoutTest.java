@@ -10,7 +10,7 @@ import org.junit.jupiter.api.Test;
 class PayoutTest {
 
     @Test
-    void constructor_acceptsLkrAtMinimum() {
+    void constructor_acceptsDefaultThresholdAmount() {
         Payout payout = new Payout(
                 "payout-request-1", "provider-1",
                 new BigDecimal("5000.00"), "LKR");
@@ -21,11 +21,48 @@ class PayoutTest {
     }
 
     @Test
-    void constructor_rejectsBelowMinimum() {
+    void constructor_acceptsPositiveAmountBelowDefaultThreshold() {
+        Payout payout = new Payout(
+                "payout-request-1", "provider-1",
+                new BigDecimal("4999.99"), "LKR");
+
+        assertEquals(PayoutStatus.PENDING, payout.getStatus());
+        assertEquals(0, payout.getAmount().compareTo(
+                new BigDecimal("4999.99")));
+    }
+
+    @Test
+    void constructor_rejectsZeroAmount() {
         assertThrows(IllegalArgumentException.class,
                 () -> new Payout(
                         "payout-request-1", "provider-1",
-                        new BigDecimal("4999.99"), "LKR"));
+                        BigDecimal.ZERO, "LKR"));
+    }
+
+    @Test
+    void constructor_rejectsNegativeAmount() {
+        assertThrows(IllegalArgumentException.class,
+                () -> new Payout(
+                        "payout-request-1", "provider-1",
+                        new BigDecimal("-0.01"), "LKR"));
+    }
+
+    @Test
+    void constructor_rejectsNullAmount() {
+        assertThrows(IllegalArgumentException.class,
+                () -> new Payout(
+                        "payout-request-1", "provider-1",
+                        null, "LKR"));
+    }
+
+    @Test
+    void constructor_acceptsSmallestPositiveMonetaryAmount() {
+        Payout payout = new Payout(
+                "payout-request-1", "provider-1",
+                new BigDecimal("0.01"), "LKR");
+
+        assertEquals(0, payout.getAmount().compareTo(
+                new BigDecimal("0.01")));
     }
 
     @Test

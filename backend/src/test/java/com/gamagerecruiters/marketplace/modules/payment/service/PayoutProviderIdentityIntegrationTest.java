@@ -22,6 +22,7 @@ import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingParticipants;
 import com.gamagerecruiters.marketplace.modules.booking.service.BookingFacade;
 import com.gamagerecruiters.marketplace.modules.completion.service.CompletionLookup;
+import com.gamagerecruiters.marketplace.modules.payment.config.PayoutProperties;
 import com.gamagerecruiters.marketplace.modules.payment.domain.EarningsLedgerEntry;
 import com.gamagerecruiters.marketplace.modules.payment.domain.EarningsLedgerEventType;
 import com.gamagerecruiters.marketplace.modules.payment.domain.Payout;
@@ -120,7 +121,8 @@ class PayoutProviderIdentityIntegrationTest {
                         holds,
                         calculator,
                         org.mockito.Mockito.mock(
-                                BookingCancellationEligibilityService.class)));
+                                BookingCancellationEligibilityService.class)),
+                new PayoutProperties(new BigDecimal("5000.00")));
 
         PayoutService service = new PayoutService(payouts, profiles, transactions, org.mockito.Mockito.mock(ProviderPenaltyRecoveryService.class));
 
