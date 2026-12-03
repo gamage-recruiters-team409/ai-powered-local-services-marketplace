@@ -187,4 +187,22 @@ describe('NotificationBell', () => {
     expect(container.querySelector('b')).toBeNull();
     expect(container.querySelector('i')).toBeNull();
   });
+
+  it('targets provider notification and message routes when role is PROVIDER', async () => {
+    listNotifications.mockResolvedValue(notificationPage([
+      { id: 'notice-p1', type: 'NEW_MESSAGE', bookingId: 'booking-9', title: 'Msg', message: 'Hi provider', read: true },
+    ]));
+    render(
+      <MemoryRouter initialEntries={['/provider/bookings']}>
+        <NotificationBell role="PROVIDER" />
+        <LocationDisplay />
+      </MemoryRouter>,
+    );
+    openBell();
+    await screen.findByRole('dialog', { name: 'Notifications' });
+
+    expect(screen.getByRole('link', { name: 'View all notifications' }).getAttribute('href')).toBe('/provider/notifications');
+    fireEvent.click(screen.getByRole('button', { name: /Msg/ }));
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/provider/messages/booking-9'));
+  });
 });

@@ -13,6 +13,11 @@ import {
   SRI_LANKA_PROVINCES_FALLBACK,
 } from '../services/listingService'
 import { CreateEditListingWizardPage } from './CreateEditListingWizardPage'
+import { generateListingDescription } from '../../ai/services/aiApi'
+
+vi.mock('../../ai/services/aiApi', () => ({
+  generateListingDescription: vi.fn(),
+}))
 import { ProviderListingsDashboardPage } from './ProviderListingsDashboardPage'
 
 const MOCK_BACKEND_LISTINGS = [
@@ -352,11 +357,11 @@ describe('WP03 Provider Listings Dashboard & 4-Step Wizard UI', () => {
     fireEvent.click(screen.getByRole('button', { name: /Continue To Pricing & Add-Ons/i }))
     expect(await screen.findByText(/must be at least 50 characters to publish/i)).toBeTruthy()
 
-    // Verify AI Suggest button slot remains visible and disabled pending WP01 AI-003, then type clean description (>= 50 chars)
+    // Verify AI Suggest button slot is enabled (AI-003 connected), then type clean description (>= 50 chars)
     const aiSuggestBtn = screen.getByRole('button', { name: /^AI Suggest$/i })
     expect(aiSuggestBtn.getAttribute('type')).toBe('button')
     expect(aiSuggestBtn.getAttribute('data-testid')).toBe('listing-ai-suggest-btn')
-    expect(aiSuggestBtn.disabled).toBe(true)
+    expect(aiSuggestBtn.disabled).toBe(false)
     fireEvent.change(screen.getByLabelText(/Detailed Service Scope/i), {
       target: {
         value:
@@ -1234,5 +1239,65 @@ describe('WP03 Provider Listings Dashboard & 4-Step Wizard UI', () => {
     expect(screen.getByText('Active Status')).toBeTruthy()
     expect(screen.getByText('2 Publicly Bookable')).toBeTruthy()
     expect(screen.queryByText(/Policy-Disabled/i)).toBeNull()
+  })
+
+  it('AI Suggest button is enabled, opens ListingDescriptionPanel, and applying a suggestion fills description without overwriting title', async () => {
+    generateListingDescription.mockResolvedValueOnce({
+      description: 'Professional solar water heater inspection, pressure testing, and valve seal replacement.',
+      cached: false,
+      remainingToday: 9,
+      screeningIssues: [],
+    })
+
+    renderWithRouter(['/provider/listings/new'])
+    expect(await screen.findByText('Create Service Listing')).toBeTruthy()
+
+    const titleInput = screen.getByLabelText(/Service Title/i)
+    fireEvent.change(titleInput, { target: { value: 'Solar Water Heater Service' } })
+
+    const aiSuggestBtn = screen.getByTestId('listing-ai-suggest-btn')
+    expect(aiSuggestBtn.disabled).toBe(false)
+    fireEvent.click(aiSuggestBtn)
+
+    expect(await screen.findByRole('dialog')).toBeTruthy()
+    expect(generateListingDescription).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: /generate description/i }))
+
+    await waitFor(() => {
+      expect(generateListingDescription).toHaveBeenCalledTimes(1)
+    })
+
+    fireEvent.click(await screen.findByRole('button', { name: /^use this text$/i }))
+
+    expect(screen.getByLabelText(/Detailed Service Scope/i).value).toBe(
+      'Professional solar water heater inspection, pressure testing, and valve seal replacement.'
+    )
+    expect(titleInput.value).toBe('Solar Water Heater Service')
+  })
+
+  it('AI Suggest panel handles 429 AI_LIMIT_REACHED and 503 AI_UNAVAILABLE without modifying form', async () => {
+    generateListingDescription
+      .mockRejectedValueOnce({ status: 429, code: 'AI_LIMIT_REACHED', retryAfterSeconds: 30 })
+      .mockRejectedValueOnce({ status: 503, code: 'AI_UNAVAILABLE' })
+
+    renderWithRouter(['/provider/listings/new'])
+    expect(await screen.findByText('Create Service Listing')).toBeTruthy()
+
+    const titleInput = screen.getByLabelText(/Service Title/i)
+    const descInput = screen.getByLabelText(/Detailed Service Scope/i)
+    fireEvent.change(titleInput, { target: { value: 'Pipe Leak Repair' } })
+    fireEvent.change(descInput, { target: { value: 'Existing description text.' } })
+
+    fireEvent.click(screen.getByTestId('listing-ai-suggest-btn'))
+    expect(await screen.findByRole('dialog')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /generate description/i }))
+    await waitFor(() => {
+      expect(generateListingDescription).toHaveBeenCalledTimes(1)
+    })
+
+    expect(titleInput.value).toBe('Pipe Leak Repair')
+    expect(descInput.value).toBe('Existing description text.')
   })
 })

@@ -3,18 +3,24 @@ import { Link, useNavigate } from 'react-router-dom';
 
 import { EmptyState, Spinner } from '../../../shared/components/feedback';
 import { CustomerIcon } from '../../../shared/layouts/customer/CustomerIcon';
-import sharedStyles from '../../../shared/layouts/customer/CustomerLayout.module.css';
+import customerStyles from '../../../shared/layouts/customer/CustomerLayout.module.css';
+import { ProviderIcon } from '../../../shared/layouts/provider/ProviderIcon';
+import providerStyles from '../../../shared/layouts/provider/ProviderLayout.module.css';
 import { formatBadgeCount, useUnreadCounts } from '../hooks/useUnreadCounts';
 import {
   listNotifications,
   markAllNotificationsRead,
   markNotificationRead,
 } from '../services/notificationsApi';
+import { subscribeNotifications } from '../services/realtimeClient';
+import { createDebouncedTask } from '../utils/createDebouncedTask';
 import { formatRelativeTime } from '../utils/formatRelativeTime';
 import { getNotificationTarget } from '../utils/notificationLink';
 import styles from './NotificationBell.module.css';
 
-export function NotificationBell() {
+export function NotificationBell({ role = 'CUSTOMER' }) {
+  const isProvider = role === 'PROVIDER';
+  const notificationsPath = isProvider ? '/provider/notifications' : '/customer/notifications';
   const { notificationCount, refresh } = useUnreadCounts();
   const [open, setOpen] = useState(false);
   const [notifications, setNotifications] = useState([]);
@@ -72,7 +78,31 @@ export function NotificationBell() {
 
     document.addEventListener('pointerdown', handlePointerDown);
     document.addEventListener('keydown', handleKeyDown);
+
+    let active = true;
+    let refreshRequestId = 0;
+    const debouncedRefresh = createDebouncedTask(() => {
+      if (!active || !mountedRef.current) return;
+      const requestId = ++refreshRequestId;
+      void listNotifications({ page: 0, size: 5 })
+        .then((page) => {
+          if (active && mountedRef.current && requestId === refreshRequestId) {
+            setNotifications(Array.isArray(page.content) ? page.content : []);
+            setError(false);
+          }
+        })
+        .catch(() => {
+          // Keep open preview list intact on background refresh error.
+        });
+    }, 250);
+    const unsubscribe = subscribeNotifications(() => {
+      debouncedRefresh();
+    });
+
     return () => {
+      active = false;
+      debouncedRefresh.cancel();
+      unsubscribe();
       document.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
@@ -88,7 +118,7 @@ export function NotificationBell() {
     } finally {
       void refresh();
       setOpen(false);
-      navigate(getNotificationTarget(notification));
+      navigate(getNotificationTarget(notification, role));
     }
   };
 
@@ -119,12 +149,17 @@ export function NotificationBell() {
     setOpen((value) => !value);
   };
 
+  const buttonClass = isProvider ? providerStyles.iconButton : customerStyles.headerIconButton;
+  const badgeClass = isProvider
+    ? providerStyles.notificationBadge
+    : `${customerStyles.countBadge} ${customerStyles.countBadgeCorner}`;
+
   return (
     <div className={styles.root} ref={rootRef}>
       <button
         ref={buttonRef}
         type="button"
-        className={sharedStyles.headerIconButton}
+        className={buttonClass}
         aria-label={accessibleLabel}
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -132,9 +167,9 @@ export function NotificationBell() {
         title={accessibleLabel}
         onClick={handleBellClick}
       >
-        <CustomerIcon name="notifications" size={20} />
+        {isProvider ? <ProviderIcon name="bell" size={19} /> : <CustomerIcon name="notifications" size={20} />}
         {badgeText && (
-          <span className={`${sharedStyles.countBadge} ${sharedStyles.countBadgeCorner}`} aria-hidden="true">
+          <span className={badgeClass} aria-hidden="true">
             {badgeText}
           </span>
         )}
@@ -188,7 +223,7 @@ export function NotificationBell() {
             >
               Mark all as read
             </button>
-            <Link to="/customer/notifications" onClick={() => setOpen(false)}>View all notifications</Link>
+            <Link to={notificationsPath} onClick={() => setOpen(false)}>View all notifications</Link>
           </div>
         </section>
       )}

@@ -165,3 +165,65 @@
     flex-direction: column;
   }
 }
+/* WP02 queue enhancements: append below the existing stylesheet. */
+.summaryGrid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.summaryCard {
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.summaryHeading {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.summaryIcon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 39px;
+  width: 39px;
+  height: 39px;
+  border-radius: 11px;
+}
+
+.iconSubmitted {
+  background: #e9f2fe;
+  color: #306bc5;
+}
+
+.iconReview {
+  background: #ebf1ff;
+  color: #355fc0;
+}
+
+.iconResubmission {
+  background: #fff5df;
+  color: #af7013;
+}
+
+.iconApproved {
+  background: #e5f8f0;
+  color: #098367;
+}
+
+@media (max-width: 1200px) {
+  .summaryGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 700px) {
+  .summaryGrid {
+    grid-template-columns: 1fr;
+  }
+
+  .summaryCard {
+    min-height: 88px;
+  }
+}
