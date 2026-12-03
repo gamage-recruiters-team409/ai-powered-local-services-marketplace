@@ -16,7 +16,9 @@ import {
   vi,
 } from 'vitest'
 
+import { MemoryRouter } from 'react-router-dom'
 import { ProviderHeader } from './ProviderHeader'
+import { ProviderHeaderIconLink } from './ProviderHeaderIconLink'
 
 const brand = {
   name: 'LocalServe',
@@ -120,5 +122,36 @@ describe('ProviderHeader', () => {
     fireEvent.click(logoutButton)
 
     expect(onLogout).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders custom messagesAction and notificationsAction slots when supplied', () => {
+    render(
+      <MemoryRouter>
+        <ProviderHeader
+          brand={brand}
+          user={user}
+          sidebarId="provider-sidebar"
+          drawerOpen={false}
+          menuButtonRef={createRef()}
+          onMenuClick={vi.fn()}
+          messagesAction={(
+            <ProviderHeaderIconLink
+              to="/provider/messages"
+              icon="messages"
+              label="Messages"
+              count={5}
+            />
+          )}
+          notificationsAction={<button type="button">Custom bell</button>}
+          onLogout={vi.fn()}
+        />
+      </MemoryRouter>,
+    )
+
+    const messagesLink = screen.getByRole('link', { name: 'Messages, 5 unread' })
+    expect(messagesLink.getAttribute('href')).toBe('/provider/messages')
+    expect(within(messagesLink).getByText('5')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Custom bell' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Notifications' })).toBeNull()
   })
 })

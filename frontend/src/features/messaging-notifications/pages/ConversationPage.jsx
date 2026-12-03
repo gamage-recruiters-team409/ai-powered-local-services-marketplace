@@ -3,11 +3,19 @@ import { Link, useParams } from 'react-router-dom';
 
 import { useAuth } from '../../auth';
 import { ConfirmDialog, Spinner, useToast } from '../../../shared/components/feedback';
-import { CustomerPage } from '../../../shared/layouts/customer/CustomerPage';
+import { MessagingPageShell } from '../components/MessagingPageShell';
+import { RealtimeConnectionBanner } from '../components/RealtimeConnectionBanner';
+import { useRealtimeStatus } from '../hooks/useRealtimeStatus';
 import { useUnreadCounts } from '../hooks/useUnreadCounts';
 import { useConversationMessages } from '../hooks/useConversationMessages';
+import {
+  getConversationBookingContext,
+  isContactVisibleBookingStatus,
+} from '../services/bookingContextApi';
 import { reportMessage } from '../services/messagingApi';
 import { listNotifications, markNotificationRead } from '../services/notificationsApi';
+import { registerOpenConversation, subscribeNotifications } from '../services/realtimeClient';
+import { createDebouncedTask } from '../utils/createDebouncedTask';
 import { formatBookingReference } from '../utils/formatBookingReference';
 import { formatRelativeTime } from '../utils/formatRelativeTime';
 import styles from './ConversationPage.module.css';
@@ -21,13 +29,32 @@ function fullDate(isoString) {
   return isoString && !Number.isNaN(Date.parse(isoString)) ? new Date(isoString).toLocaleString() : '';
 }
 
-function ConversationPageContent({ bookingId }) {
+function formatBookingStatus(status) {
+  if (!status || typeof status !== 'string') {
+    return '';
+  }
+  return status
+    .toLowerCase()
+    .split('_')
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
+function ConversationPageContent({ bookingId, role = 'CUSTOMER' }) {
+  const isProvider = role === 'PROVIDER';
+  const messagesBasePath = isProvider ? '/provider/messages' : '/customer/messages';
+  const bookingDetailsPath = `${isProvider ? '/provider/bookings' : '/customer/bookings'}/${encodeURIComponent(bookingId)}`;
+
   const { user } = useAuth();
   const toast = useToast();
+  const { globalBannerMounted } = useRealtimeStatus();
   const { refresh } = useUnreadCounts();
   const { messages, status, error, hasOlder, loadOlder, send, sending, retry, newMessagesWaiting, clearNewMessagesWaiting } = useConversationMessages(bookingId);
   const conversationId = messages[0]?.conversationId;
   const latestIncomingId = [...messages].reverse().find((message) => message.senderId !== user?.id)?.id || null;
+  const contextKey = `${role}:${bookingId}`;
+  const [bookingContextState, setBookingContextState] = useState({ key: null, data: null });
+  const bookingContext = bookingContextState.key === contextKey ? bookingContextState.data : null;
   const [body, setBody] = useState('');
   const [reportTargetId, setReportTargetId] = useState(null);
   const [reporting, setReporting] = useState(false);
@@ -48,6 +75,55 @@ function ConversationPageContent({ bookingId }) {
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!bookingId && !conversationId) {
+      return undefined;
+    }
+    return registerOpenConversation({ bookingId, conversationId });
+  }, [bookingId, conversationId]);
+
+  useEffect(() => {
+    let active = true;
+    const initialController = new AbortController();
+    let refreshController = null;
+
+    void getConversationBookingContext(bookingId, role, initialController.signal).then((context) => {
+      if (active && !initialController.signal.aborted) {
+        setBookingContextState({ key: contextKey, data: context || null });
+      }
+    });
+
+    const debouncedRefresh = createDebouncedTask(() => {
+      if (!active) return;
+      refreshController?.abort();
+      const nextController = new AbortController();
+      refreshController = nextController;
+      void getConversationBookingContext(bookingId, role, nextController.signal).then((context) => {
+        if (active && !nextController.signal.aborted && context) {
+          setBookingContextState({ key: contextKey, data: context });
+        }
+      });
+    }, 200);
+
+    const unsubscribe = subscribeNotifications((notification) => {
+      if (
+        notification?.bookingId === bookingId
+        && notification?.type
+        && notification.type !== 'NEW_MESSAGE'
+      ) {
+        debouncedRefresh();
+      }
+    });
+
+    return () => {
+      active = false;
+      initialController.abort();
+      refreshController?.abort();
+      debouncedRefresh.cancel();
+      unsubscribe();
+    };
+  }, [bookingId, contextKey, role]);
 
   useEffect(() => {
     notificationSweepFirstRunRef.current = false;
@@ -228,34 +304,99 @@ function ConversationPageContent({ bookingId }) {
   };
 
   if (status === 'loading') {
-    return <CustomerPage title="Conversation"><div className={styles.loading}><Spinner label="Loading conversation" /></div></CustomerPage>;
+    return (
+      <MessagingPageShell role={role} title="Conversation">
+        {!globalBannerMounted && <RealtimeConnectionBanner />}
+        <div className={styles.loading}><Spinner label="Loading conversation" /></div>
+      </MessagingPageShell>
+    );
   }
   if (status === 'unavailable') {
-    return <CustomerPage title="Conversation"><div className={styles.state}>This conversation is not available. <Link to="/customer/messages">Back to messages</Link></div></CustomerPage>;
+    return (
+      <MessagingPageShell role={role} title="Conversation">
+        {!globalBannerMounted && <RealtimeConnectionBanner />}
+        <div className={styles.state}>
+          This conversation is not available. <Link to={messagesBasePath}>Back to messages</Link>
+        </div>
+      </MessagingPageShell>
+    );
   }
   if (status === 'error') {
-    return <CustomerPage title="Conversation"><div className={styles.state} role="alert">{error?.message || 'Failed to load conversation'} <button type="button" onClick={retry}>Retry</button></div></CustomerPage>;
+    return (
+      <MessagingPageShell role={role} title="Conversation">
+        {!globalBannerMounted && <RealtimeConnectionBanner />}
+        <div className={styles.state} role="alert">
+          {error?.message || 'Failed to load conversation'} <button type="button" onClick={retry}>Retry</button>
+        </div>
+      </MessagingPageShell>
+    );
   }
 
+  const bookingConfirmed = isContactVisibleBookingStatus(bookingContext?.status);
+  const counterpartyName = isProvider ? bookingContext?.customerName : bookingContext?.providerName;
+  const scheduleSummary = [
+    bookingContext?.localDate,
+    bookingContext?.localStart && bookingContext?.localEnd
+      ? `${bookingContext.localStart}–${bookingContext.localEnd}`
+      : null,
+  ].filter(Boolean).join(' · ');
+
   return (
-    <CustomerPage title="Conversation">
+    <MessagingPageShell role={role} title="Conversation">
+      {!globalBannerMounted && <RealtimeConnectionBanner />}
       <div className={styles.chat}>
-        <header className={styles.header}><Link to="/customer/messages">Back to messages</Link><strong>Booking {formatBookingReference(bookingId)}</strong></header>
-        <p className={styles.notice}>Phone numbers and emails are hidden until your booking is confirmed.</p>
+        <header className={styles.header}>
+          <Link to={messagesBasePath}>Back to messages</Link>
+          <div className={styles.headerMeta}>
+            <strong>Booking {bookingContext?.ref || formatBookingReference(bookingId)}</strong>
+            <Link to={bookingDetailsPath}>View booking</Link>
+          </div>
+        </header>
+
+        {bookingContext && (
+          <section className={styles.contextCard} aria-label="Booking context">
+            <div className={styles.contextPrimary}>
+              <strong>{bookingContext.serviceTitle || `Booking ${bookingContext.ref || formatBookingReference(bookingId)}`}</strong>
+              {bookingContext.status && (
+                <span className={styles.contextStatus}>{formatBookingStatus(bookingContext.status)}</span>
+              )}
+            </div>
+            <div className={styles.contextMeta}>
+              {counterpartyName && (
+                <span>{isProvider ? `Customer: ${counterpartyName}` : `Provider: ${counterpartyName}`}</span>
+              )}
+              {scheduleSummary && <span>{scheduleSummary}</span>}
+              {bookingContext.address?.district && <span>{bookingContext.address.district}</span>}
+            </div>
+          </section>
+        )}
+
+        {!bookingConfirmed ? (
+          <p className={styles.notice}>Phone numbers and emails are hidden until your booking is confirmed.</p>
+        ) : (
+          <p className={styles.notice}>Booking confirmed. Contact details can now be shared in this conversation.</p>
+        )}
+
         {hasOlder && <button type="button" className={styles.older} onClick={() => void loadOlderWithoutScrollJump()}>Load older messages</button>}
         <div ref={listRef} className={styles.messageList} aria-label="Conversation messages">
-          {messages.map((message) => {
-            const mine = message.senderId === user?.id;
-            const hidden = message.status === 'HIDDEN';
-            const canReport = !mine && !hidden && Boolean(message.id);
-            return <div key={message.id} className={`${styles.message} ${mine ? styles.mine : styles.theirs}`}>
-              <div className={`${styles.bubble} ${hidden ? styles.hidden : ''}`}>{hidden ? 'This message was removed by a moderator.' : message.body}</div>
-              <div className={styles.messageMeta}>
-                <time dateTime={message.createdAt} title={fullDate(message.createdAt)}>{formatRelativeTime(message.createdAt)}</time>
-                {canReport && <button type="button" className={styles.report} aria-label="Report message" onClick={() => setReportTargetId(message.id)}>Report</button>}
-              </div>
-            </div>;
-          })}
+          {messages.length === 0 ? (
+            <p className={styles.emptyMessages}>No messages yet. Send a message to start the conversation.</p>
+          ) : (
+            messages.map((message) => {
+              const mine = message.senderId === user?.id;
+              const hidden = message.status === 'HIDDEN';
+              const canReport = !mine && !hidden && Boolean(message.id);
+              return (
+                <div key={message.id} className={`${styles.message} ${mine ? styles.mine : styles.theirs}`}>
+                  <div className={`${styles.bubble} ${hidden ? styles.hidden : ''}`}>{hidden ? 'This message was removed by a moderator.' : message.body}</div>
+                  <div className={styles.messageMeta}>
+                    <time dateTime={message.createdAt} title={fullDate(message.createdAt)}>{formatRelativeTime(message.createdAt)}</time>
+                    {canReport && <button type="button" className={styles.report} aria-label="Report message" onClick={() => setReportTargetId(message.id)}>Report</button>}
+                  </div>
+                </div>
+              );
+            })
+          )}
         </div>
         {newMessagesWaiting && <button type="button" className={styles.newMessages} onClick={() => { listRef.current?.scrollTo({ top: listRef.current.scrollHeight }); clearNewMessagesWaiting(); }}>New messages</button>}
         <div className={styles.composer}>
@@ -275,13 +416,13 @@ function ConversationPageContent({ bookingId }) {
         onConfirm={() => void confirmReport()}
         onCancel={cancelReport}
       />
-    </CustomerPage>
+    </MessagingPageShell>
   );
 }
 
-export function ConversationPage() {
+export function ConversationPage({ role = 'CUSTOMER' }) {
   const { bookingId } = useParams();
-  return <ConversationPageContent key={bookingId} bookingId={bookingId} />;
+  return <ConversationPageContent key={`${role}:${bookingId}`} bookingId={bookingId} role={role} />;
 }
 
 export default ConversationPage;

@@ -120,6 +120,11 @@
   background: var(--fb-warning-tint); color: var(--fb-ink); border-bottom: 2px solid var(--fb-warning);
 }
 .fb-banner-offline { background: var(--fb-error-tint); border-bottom-color: var(--fb-error); }
+.fb-banner-retry {
+  border: 1px solid currentColor; border-radius: 4px; padding: 3px 8px;
+  background: transparent; color: inherit; font: inherit; cursor: pointer;
+}
+.fb-banner-retry:hover, .fb-banner-retry:focus-visible { background: rgba(255, 255, 255, 0.36); }
 
 /* ---------- Inline messages ---------- */
 .fb-inline { display: flex; gap: 6px; align-items: flex-start; margin: 6px 0 0; font-size: 13px; line-height: 1.4; color: var(--fb-ink); }
