@@ -11,7 +11,9 @@ import static org.mockito.Mockito.when;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -78,6 +80,14 @@ class VerificationAdminLegacyProviderResolutionTest {
                 .thenReturn(List.of());
         when(providerProfileRepository.findAllByUserIdIn(List.of(LEGACY_PROVIDER_ID)))
                 .thenReturn(List.of(profile));
+        // Review queue uses the WP01 batch contract; case details retain
+        // the existing single-user lookup.
+        when(userInternalService.getContactsByIds(Set.of(LEGACY_PROVIDER_ID)))
+                .thenReturn(Map.of(LEGACY_PROVIDER_ID,
+                        new UserInternalService.UserContact(
+                                LEGACY_PROVIDER_ID, "Legacy Provider",
+                                "legacy@example.com", UserStatus.ACTIVE
+                        )));
         when(userInternalService.getContactById(LEGACY_PROVIDER_ID))
                 .thenReturn(new UserInternalService.UserContact(
                         LEGACY_PROVIDER_ID, "Legacy Provider",

@@ -3,6 +3,7 @@ package com.gamagerecruiters.marketplace.modules.verification.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -14,7 +15,8 @@ import static org.mockito.Mockito.when;
 
 import java.time.Instant;
 import java.util.List;
-import java.util.Optional;
+import java.util.Map;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -85,11 +87,15 @@ class VerificationReviewQueueServiceTest {
                         profile("provider-3")
                 ));
 
-        when(userInternalService.getContactById(anyString()))
+        when(userInternalService.getContactsByIds(any()))
                 .thenAnswer(invocation -> {
-                    String userId = invocation.getArgument(0);
-
-                    return contact(userId);
+                    Set<String> userIds = invocation.getArgument(0);
+                    return userIds.stream().collect(
+                            java.util.stream.Collectors.toMap(
+                                    id -> id,
+                                    this::contact
+                            )
+                    );
                 });
 
         List<AdminVerificationReviewQueueItemResponse> result =
@@ -128,6 +134,11 @@ class VerificationReviewQueueServiceTest {
                         List.of("provider-1", "provider-2", "provider-3")
                 );
 
+        verify(userInternalService, times(1)).getContactsByIds(
+                Set.of("user-provider-1", "user-provider-2", "user-provider-3")
+        );
+        verify(userInternalService, never()).getContactById(anyString());
+
         verify(providerProfileRepository, never())
                 .findById(anyString());
 
@@ -156,13 +167,17 @@ class VerificationReviewQueueServiceTest {
         when(providerProfileRepository.findAllById(any()))
                 .thenReturn(List.of(profile));
 
-        when(userInternalService.getContactById("user-provider-1"))
-                .thenReturn(new UserInternalService.UserContact(
+        when(userInternalService.getContactsByIds(
+                Set.of("user-provider-1")
+        )).thenReturn(Map.of(
+                "user-provider-1",
+                new UserInternalService.UserContact(
                         "user-provider-1",
                         "Test Provider",
                         "provider@example.com",
                         UserStatus.ACTIVE
-                ));
+                )
+        ));
 
         when(verificationDocumentRepository
                 .countGroupedByProviderIds(any()))
@@ -249,8 +264,11 @@ class VerificationReviewQueueServiceTest {
         when(providerProfileRepository.findAllByUserIdIn(any()))
                 .thenReturn(List.of(profile));
 
-        when(userInternalService.getContactById("provider-user-10"))
-                .thenReturn(contact("provider-user-10"));
+        when(userInternalService.getContactsByIds(
+                Set.of("provider-user-10")
+        )).thenReturn(Map.of(
+                "provider-user-10", contact("provider-user-10")
+        ));
 
         AdminVerificationReviewQueueItemResponse result =
                 service.getReviewQueue().get(0);
@@ -298,10 +316,11 @@ class VerificationReviewQueueServiceTest {
                         countRow("provider-1", 4)
                 ));
 
-        when(userInternalService.getContactById(anyString()))
-                .thenAnswer(invocation ->
-                        contact(invocation.getArgument(0))
-                );
+        when(userInternalService.getContactsByIds(any()))
+                .thenReturn(Map.of(
+                        "user-provider-1", contact("user-provider-1"),
+                        "user-provider-2", contact("user-provider-2")
+                ));
 
         List<AdminVerificationReviewQueueItemResponse> result =
                 service.getReviewQueue();
@@ -323,12 +342,17 @@ class VerificationReviewQueueServiceTest {
                         List.of("provider-1", "provider-2")
                 );
 
+        verify(userInternalService, times(1)).getContactsByIds(
+                Set.of("user-provider-1", "user-provider-2")
+        );
+        verify(userInternalService, never()).getContactById(anyString());
+
         verify(verificationDocumentRepository, never())
                 .countByProviderId(anyString());
     }
 
     @Test
-    void reviewQueueCachesDuplicateEmailLookupWithinRequest() {
+    void reviewQueueBatchesDuplicateEmailLookupWithinRequest() {
 
         ProviderVerification first = verification(
                 "provider-1",
@@ -347,16 +371,23 @@ class VerificationReviewQueueServiceTest {
         when(providerProfileRepository.findAllById(any()))
                 .thenReturn(List.of(profile("provider-1")));
 
-        when(userInternalService.getContactById("user-provider-1"))
-                .thenReturn(contact("user-provider-1"));
+        when(userInternalService.getContactsByIds(
+                Set.of("user-provider-1")
+        )).thenReturn(Map.of(
+                "user-provider-1", contact("user-provider-1")
+        ));
 
         List<AdminVerificationReviewQueueItemResponse> result =
                 service.getReviewQueue();
 
         assertEquals(2, result.size());
 
+        assertEquals("user-provider-1@example.com", result.get(0).email());
+        assertEquals("user-provider-1@example.com", result.get(1).email());
+
         verify(userInternalService, times(1))
-                .getContactById("user-provider-1");
+                .getContactsByIds(Set.of("user-provider-1"));
+        verify(userInternalService, never()).getContactById(anyString());
 
         verify(providerProfileRepository, times(1))
                 .findAllById(List.of("provider-1"));
@@ -384,6 +415,158 @@ class VerificationReviewQueueServiceTest {
                 verificationDocumentRepository,
                 userInternalService
         );
+    }
+
+    @Test
+    void reviewQueueKeepsProvidersMissingFromBatchContactMap() {
+        ProviderVerification first = verification(
+                "provider-1", ProviderVerificationStatus.SUBMITTED
+        );
+        ProviderVerification second = verification(
+                "provider-2", ProviderVerificationStatus.REJECTED
+        );
+
+        when(providerVerificationRepository
+                .findAllByStatusInOrderBySubmittedAtAsc(any()))
+                .thenReturn(List.of(first, second));
+        when(providerProfileRepository.findAllById(any()))
+                .thenReturn(List.of(
+                        profile("provider-1"), profile("provider-2")
+                ));
+
+        // Kalana's requirement: the second user is absent, not mapped to null.
+        when(userInternalService.getContactsByIds(any()))
+                .thenReturn(Map.of(
+                        "user-provider-1", contact("user-provider-1")
+                ));
+
+        List<AdminVerificationReviewQueueItemResponse> result =
+                service.getReviewQueue();
+
+        assertEquals(2, result.size());
+        assertEquals("user-provider-1@example.com", result.get(0).email());
+        assertEquals("provider-2", result.get(1).providerId());
+        assertEquals(ProviderVerificationStatus.REJECTED, result.get(1).status());
+        assertEquals("Test Provider", result.get(1).displayName());
+        assertNull(result.get(1).email());
+
+        verify(userInternalService, times(1)).getContactsByIds(
+                Set.of("user-provider-1", "user-provider-2")
+        );
+        verify(userInternalService, never()).getContactById(anyString());
+    }
+
+    @Test
+    void reviewQueueKeepsProviderWhenAllBatchContactsAreMissing() {
+        when(providerVerificationRepository
+                .findAllByStatusInOrderBySubmittedAtAsc(any()))
+                .thenReturn(List.of(verification(
+                        "provider-1", ProviderVerificationStatus.SUBMITTED
+                )));
+        when(providerProfileRepository.findAllById(any()))
+                .thenReturn(List.of(profile("provider-1")));
+        when(userInternalService.getContactsByIds(any()))
+                .thenReturn(Map.of());
+
+        List<AdminVerificationReviewQueueItemResponse> result =
+                service.getReviewQueue();
+
+        assertEquals(1, result.size());
+        assertEquals("provider-1", result.get(0).providerId());
+        assertNull(result.get(0).email());
+        verify(userInternalService, times(1)).getContactsByIds(
+                Set.of("user-provider-1")
+        );
+    }
+
+    @Test
+    void reviewQueueSkipsContactLookupForBlankOrNullProviderUserIds() {
+        ProviderProfile nullUser = profile("provider-1");
+        nullUser.setUserId(null);
+        ProviderProfile blankUser = profile("provider-2");
+        blankUser.setUserId("  ");
+
+        when(providerVerificationRepository
+                .findAllByStatusInOrderBySubmittedAtAsc(any()))
+                .thenReturn(List.of(
+                        verification("provider-1", ProviderVerificationStatus.SUBMITTED),
+                        verification("provider-2", ProviderVerificationStatus.APPROVED)
+                ));
+        when(providerProfileRepository.findAllById(any()))
+                .thenReturn(List.of(nullUser, blankUser));
+
+        List<AdminVerificationReviewQueueItemResponse> result =
+                service.getReviewQueue();
+
+        assertEquals(2, result.size());
+        assertNull(result.get(0).email());
+        assertNull(result.get(1).email());
+        verifyNoInteractions(userInternalService);
+    }
+
+    @Test
+    void reviewQueueBatchesMultipleProfilesSharingSameUserId() {
+        ProviderProfile firstProfile = profile("provider-1");
+        firstProfile.setUserId("shared-user");
+        ProviderProfile secondProfile = profile("provider-2");
+        secondProfile.setUserId("shared-user");
+
+        when(providerVerificationRepository
+                .findAllByStatusInOrderBySubmittedAtAsc(any()))
+                .thenReturn(List.of(
+                        verification("provider-1", ProviderVerificationStatus.SUBMITTED),
+                        verification("provider-2", ProviderVerificationStatus.UNDER_REVIEW)
+                ));
+        when(providerProfileRepository.findAllById(any()))
+                .thenReturn(List.of(firstProfile, secondProfile));
+        when(userInternalService.getContactsByIds(any()))
+                .thenReturn(Map.of("shared-user", contact("shared-user")));
+
+        List<AdminVerificationReviewQueueItemResponse> result =
+                service.getReviewQueue();
+
+        assertEquals(2, result.size());
+        assertEquals("shared-user@example.com", result.get(0).email());
+        assertEquals("shared-user@example.com", result.get(1).email());
+        verify(userInternalService, times(1)).getContactsByIds(Set.of("shared-user"));
+        verify(userInternalService, never()).getContactById(anyString());
+    }
+
+    @Test
+    void reviewQueuePropagatesUnexpectedAuthBatchFailures() {
+        when(providerVerificationRepository
+                .findAllByStatusInOrderBySubmittedAtAsc(any()))
+                .thenReturn(List.of(verification(
+                        "provider-1", ProviderVerificationStatus.SUBMITTED
+                )));
+        when(providerProfileRepository.findAllById(any()))
+                .thenReturn(List.of(profile("provider-1")));
+        when(userInternalService.getContactsByIds(any()))
+                .thenThrow(new IllegalStateException("Auth unavailable"));
+
+        IllegalStateException thrown = assertThrows(
+                IllegalStateException.class,
+                () -> service.getReviewQueue()
+        );
+        assertEquals("Auth unavailable", thrown.getMessage());
+        verify(userInternalService, never()).getContactById(anyString());
+    }
+
+    @Test
+    void reviewQueueToleratesNullResultFromLegacyBatchMocks() {
+        when(providerVerificationRepository
+                .findAllByStatusInOrderBySubmittedAtAsc(any()))
+                .thenReturn(List.of(verification(
+                        "provider-1", ProviderVerificationStatus.SUBMITTED
+                )));
+        when(providerProfileRepository.findAllById(any()))
+                .thenReturn(List.of(profile("provider-1")));
+        // An unstubbed Mockito method returns null; production WP01 returns Map.of().
+        List<AdminVerificationReviewQueueItemResponse> result =
+                service.getReviewQueue();
+        assertEquals(1, result.size());
+        assertNull(result.get(0).email());
+        verify(userInternalService, times(1)).getContactsByIds(Set.of("user-provider-1"));
     }
 
     private ProviderVerification verification(

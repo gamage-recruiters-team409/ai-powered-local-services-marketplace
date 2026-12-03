@@ -6,7 +6,6 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
@@ -14,7 +13,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
-import com.gamagerecruiters.marketplace.common.exception.ResourceNotFoundException;
 import com.gamagerecruiters.marketplace.modules.auth.service.UserInternalService;
 import com.gamagerecruiters.marketplace.modules.provider.domain.ProviderProfile;
 import com.gamagerecruiters.marketplace.modules.provider.repository.ProviderProfileRepository;
@@ -110,8 +108,11 @@ public class VerificationReviewQueueService {
 
         long afterDocumentCounts = System.nanoTime();
 
-        // Request-scoped cache; never stores information across requests.
-        Map<String, Optional<String>> emailCache = new HashMap<>();
+        // One WP01 batch lookup for all distinct provider user IDs.
+        Map<String, UserInternalService.UserContact> contactsByUserId =
+                loadContacts(profiles);
+
+        long afterContacts = System.nanoTime();
 
         List<AdminVerificationReviewQueueItemResponse> result =
                 verifications.stream()
@@ -119,7 +120,7 @@ public class VerificationReviewQueueService {
                                 verification,
                                 profiles,
                                 documentCounts,
-                                emailCache
+                                contactsByUserId
                         ))
                         .toList();
 
@@ -131,13 +132,14 @@ public class VerificationReviewQueueService {
             LOGGER.warn(
                     "WP02 review queue slow: cases={}, total={}ms, "
                             + "verifications={}ms, profiles={}ms, "
-                            + "documentCounts={}ms, enrichment={}ms",
+                            + "documentCounts={}ms, contacts={}ms, enrichment={}ms",
                     result.size(),
                     totalMs,
                     elapsedMs(started, afterVerifications),
                     elapsedMs(afterVerifications, afterProfiles),
                     elapsedMs(afterProfiles, afterDocumentCounts),
-                    elapsedMs(afterDocumentCounts, finished)
+                    elapsedMs(afterDocumentCounts, afterContacts),
+                    elapsedMs(afterContacts, finished)
             );
         }
 
@@ -236,13 +238,45 @@ public class VerificationReviewQueueService {
     }
 
     /**
+     * Resolves contact information once for all distinct provider user IDs.
+     * Missing users are omitted by WP01; an absent entry means no email.
+     */
+    private Map<String, UserInternalService.UserContact> loadContacts(
+            Map<String, ProviderProfile> profiles
+    ) {
+        Set<String> userIds = new LinkedHashSet<>();
+
+        for (ProviderProfile profile : profiles.values()) {
+            if (profile == null) {
+                continue;
+            }
+
+            String userId = profile.getUserId();
+            if (userId != null && !userId.isBlank()) {
+                userIds.add(userId);
+            }
+        }
+
+        if (userIds.isEmpty()) {
+            return Map.of();
+        }
+
+        Map<String, UserInternalService.UserContact> contacts =
+                userInternalService.getContactsByIds(userIds);
+
+        // The WP01 contract returns a non-null map. Also tolerate null
+        // from legacy mocks without changing the queue's null-email behavior.
+        return contacts == null ? Map.of() : contacts;
+    }
+
+    /**
      * Builds the same API response as the original implementation.
      */
     private AdminVerificationReviewQueueItemResponse toQueueItem(
             ProviderVerification verification,
             Map<String, ProviderProfile> profiles,
             Map<String, Long> documentCounts,
-            Map<String, Optional<String>> emailCache
+            Map<String, UserInternalService.UserContact> contactsByUserId
     ) {
         String providerId = verification.getProviderId();
 
@@ -254,12 +288,11 @@ public class VerificationReviewQueueService {
             String userId = profile.getUserId();
 
             if (userId != null && !userId.isBlank()) {
-                email = emailCache.computeIfAbsent(
-                        userId,
-                        id -> Optional.ofNullable(
-                                findProviderEmail(id)
-                        )
-                ).orElse(null);
+                UserInternalService.UserContact contact =
+                        contactsByUserId.get(userId);
+
+                // A missing map entry is normal for deleted/legacy users.
+                email = contact == null ? null : contact.email();
             }
         }
 
@@ -286,27 +319,6 @@ public class VerificationReviewQueueService {
                 verification.getSubmittedAt(),
                 documentCounts.getOrDefault(providerId, 0L)
         );
-    }
-
-    /**
-     * Keeps the existing read-only WP01 Authentication contract.
-     *
-     * A missing legacy user results in an omitted email.
-     * Other unexpected errors continue to propagate.
-     */
-    private String findProviderEmail(String userId) {
-
-        try {
-            UserInternalService.UserContact contact =
-                    userInternalService.getContactById(userId);
-
-            return contact == null
-                    ? null
-                    : contact.email();
-
-        } catch (ResourceNotFoundException exception) {
-            return null;
-        }
     }
 
     private static long elapsedMs(
