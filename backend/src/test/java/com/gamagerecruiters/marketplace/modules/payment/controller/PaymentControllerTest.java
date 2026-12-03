@@ -36,6 +36,9 @@ import com.gamagerecruiters.marketplace.modules.payment.dto.PaymentResponse;
 import com.gamagerecruiters.marketplace.modules.payment.service.PaymentRetrievalService;
 import com.gamagerecruiters.marketplace.modules.payment.service.CustomerRefundRetrievalService;
 import com.gamagerecruiters.marketplace.modules.payment.service.PaymentReceiptPdfService;
+import com.gamagerecruiters.marketplace.modules.payment.service.PaymentReceiptDetailsService;
+import com.gamagerecruiters.marketplace.modules.payment.dto.PaymentReceiptDetailsResponse;
+import com.gamagerecruiters.marketplace.modules.payment.dto.PaymentReceiptResponse;
 
 /**
  * Unit tests for the customer-facing payment retrieval controller.
@@ -59,6 +62,7 @@ class PaymentControllerTest {
     private PaymentRetrievalService retrievalService;
     private CustomerRefundRetrievalService refundRetrievalService;
     private PaymentReceiptPdfService receiptPdfService;
+    private PaymentReceiptDetailsService receiptDetailsService;
     private PaymentController controller;
 
     @BeforeEach
@@ -68,8 +72,10 @@ class PaymentControllerTest {
         retrievalService = mock(PaymentRetrievalService.class);
         refundRetrievalService = mock(CustomerRefundRetrievalService.class);
         receiptPdfService = mock(PaymentReceiptPdfService.class);
+        receiptDetailsService = mock(PaymentReceiptDetailsService.class);
         controller = new PaymentController(
-                retrievalService, refundRetrievalService, receiptPdfService);
+                retrievalService, refundRetrievalService,
+                receiptPdfService, receiptDetailsService);
     }
 
     @AfterEach
@@ -117,6 +123,75 @@ class PaymentControllerTest {
         payment.setCommissionAmount(new BigDecimal("250.00"));
 
         return payment;
+    }
+
+    @Test
+    void getReceiptDetailsReturnsAuthorizedVerifiedReceipt() {
+        authenticateCustomer();
+
+        PaymentReceiptResponse receipt = new PaymentReceiptResponse(
+                "receipt-123",
+                PAYMENT_ID,
+                BOOKING_ID,
+                new BigDecimal("2500.00"),
+                "LKR",
+                Instant.parse("2026-11-11T17:00:00Z"));
+
+        PaymentReceiptDetailsResponse details =
+                new PaymentReceiptDetailsResponse(
+                        receipt,
+                        "BK-456",
+                        null,
+                        null,
+                        null,
+                        null,
+                        "provider-123",
+                        null,
+                        List.of(
+                                new PaymentReceiptDetailsResponse.LineItem(
+                                        "Verified booking payment",
+                                        new BigDecimal("2500.00"))));
+
+        when(receiptDetailsService.getDetailsForCustomer(
+                PAYMENT_ID, CUSTOMER_ID)).thenReturn(details);
+
+        ResponseEntity<PaymentReceiptDetailsResponse> response =
+                controller.getPaymentReceiptDetails(PAYMENT_ID);
+
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertSame(details, response.getBody());
+        assertEquals("no-store", response.getHeaders().getCacheControl());
+
+        verify(receiptDetailsService).getDetailsForCustomer(
+                PAYMENT_ID, CUSTOMER_ID);
+    }
+
+    @Test
+    void getReceiptDetailsRejectsUnauthenticatedRequest() {
+        assertThrows(
+                ApiException.class,
+                () -> controller.getPaymentReceiptDetails(PAYMENT_ID));
+
+        verifyNoInteractions(receiptDetailsService);
+    }
+
+    @Test
+    void getReceiptDetailsPropagatesOwnershipRejection() {
+        authenticateCustomer();
+
+        ApiException rejection = new ApiException(
+                HttpStatus.NOT_FOUND,
+                "PAYMENT_NOT_FOUND",
+                "Payment not found");
+
+        when(receiptDetailsService.getDetailsForCustomer(
+                PAYMENT_ID, CUSTOMER_ID)).thenThrow(rejection);
+
+        ApiException actual = assertThrows(
+                ApiException.class,
+                () -> controller.getPaymentReceiptDetails(PAYMENT_ID));
+
+        assertSame(rejection, actual);
     }
 
     @Test

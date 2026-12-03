@@ -111,7 +111,7 @@ public class RefundEarningsAllocationService {
         } else {
 
             EarningsBalanceCalculator.EarningsBalance balance =
-                    balanceCalculator.calculate(entries);
+                    balanceCalculator.calculateForPayment(entries);
 
             boolean hasRecognizedEarnings = entries.stream()
                     .anyMatch(entry -> entry.getEventType()
@@ -244,7 +244,7 @@ public class RefundEarningsAllocationService {
         }
 
         EarningsBalanceCalculator.EarningsBalance balance =
-                balanceCalculator.calculate(entries);
+                balanceCalculator.calculateForPayment(entries);
 
         if (balance.held().compareTo(hold.getAmount()) != 0
                 || balance.refundReserved().signum() != 0

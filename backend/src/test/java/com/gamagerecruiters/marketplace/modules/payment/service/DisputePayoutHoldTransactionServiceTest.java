@@ -146,7 +146,7 @@ class DisputePayoutHoldTransactionServiceTest {
                                 EarningsLedgerEventType.EARNING_AVAILABLE,
                                 new BigDecimal("40.00"))));
 
-        when(balanceCalculator.calculate(any()))
+        when(balanceCalculator.calculateForPayment(any()))
                 .thenReturn(new EarningsBalanceCalculator.EarningsBalance(
                         BigDecimal.ZERO,
                         new BigDecimal("40.00"),
@@ -236,7 +236,7 @@ class DisputePayoutHoldTransactionServiceTest {
                                 EarningsLedgerEventType.EARNING_AVAILABLE,
                                 new BigDecimal("80.00"))));
 
-        when(balanceCalculator.calculate(any()))
+        when(balanceCalculator.calculateForPayment(any()))
                 .thenReturn(new EarningsBalanceCalculator.EarningsBalance(
                         BigDecimal.ZERO,
                         new BigDecimal("80.00"),

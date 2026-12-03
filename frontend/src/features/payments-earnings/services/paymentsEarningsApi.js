@@ -1,4 +1,9 @@
 import apiClient from '../../../shared/services/apiClient';
+import {
+  getReceipt,
+  downloadReceipt,
+  getRefunds,
+} from '../../customer-account/services/paymentsApi';
 
 const EARNINGS_PATH = '/provider/earnings';
 const PROVIDER_PAYOUTS_PATH = '/provider/payouts';
@@ -178,4 +183,163 @@ export async function getProviderItemizedEarnings(page = 0, size = 10) {
     params: { page, size },
   });
   return data;
+}
+
+/**
+ * Retrieves booking details for the authenticated booking participant.
+ */
+export async function getCheckoutBookingDetails(bookingId) {
+  const { data } = await apiClient.get(
+    `/bookings/${encodeURIComponent(bookingId)}`,
+  );
+  return data;
+}
+
+/**
+ * Creates or resumes secure Checkout using trusted backend pricing.
+ */
+export async function startCustomerCheckout(bookingId) {
+  const { data } = await apiClient.post(
+    `/payments/booking/${encodeURIComponent(bookingId)}/checkout`,
+  );
+  return data;
+}
+
+/**
+ * Retrieves customer-authorized payment attempts for a booking.
+ */
+export async function getCustomerBookingPayments(bookingId) {
+  const { data } = await apiClient.get(
+    `/payments/booking/${encodeURIComponent(bookingId)}`,
+  );
+  return data;
+}
+
+/**
+ * Retrieves the authoritative customer payment status.
+ */
+export async function getCustomerPaymentDetails(paymentId) {
+  const { data } = await apiClient.get(
+    `/payments/${encodeURIComponent(paymentId)}`,
+  );
+  return data;
+}
+
+/**
+ * Retrieves an issued receipt for a customer-owned payment.
+ */
+export async function getCustomerPaymentReceiptDetails(paymentId) {
+  const { data } = await apiClient.get(
+    `/payments/${encodeURIComponent(paymentId)}/receipt/details`,
+  );
+  return data;
+}
+
+/**
+ * Retrieves the verified customer payment receipt.
+ */
+export async function getCustomerPaymentReceipt(paymentId) {
+  return getReceipt(paymentId);
+}
+
+/**
+ * Downloads the verified payment receipt as a PDF blob.
+ */
+export async function downloadCustomerPaymentReceipt(paymentId) {
+  return downloadReceipt(paymentId);
+}
+
+/**
+ * Retrieves paginated refunds for a customer-owned payment.
+ */
+export async function getCustomerPaymentRefunds(
+  paymentId,
+  page = 0,
+  size = 10,
+) {
+  return getRefunds(paymentId, { page, size });
+}
+
+/**
+ * Retrieves paginated administrative transaction reports.
+ * The reporting interval uses inclusive start and exclusive end timestamps.
+ */
+export async function getAdminTransactions({
+  from,
+  to,
+  page = 0,
+  size = 10,
+}) {
+  const { data } = await apiClient.get('/admin/transactions', {
+    params: { from, to, page, size },
+  });
+
+  return data;
+}
+
+/**
+ * Downloads transaction records for the selected reporting interval.
+ */
+export async function exportAdminTransactions({ from, to }) {
+  const { data } = await apiClient.get('/admin/transactions/export', {
+    params: { from, to },
+    responseType: 'blob',
+    headers: {
+      Accept: 'text/csv',
+    },
+  });
+
+  return data;
+}
+
+
+/**
+ * Retrieves administrative refund operations and global status counts.
+ * Filters are applied by the backend before pagination.
+ */
+export async function getAdminRefunds({
+  status,
+  search,
+  from,
+  to,
+  page = 0,
+  size = 10,
+} = {}) {
+  const params = { page, size };
+
+  if (status) params.status = status;
+  if (search) params.search = search;
+  if (from) params.from = from;
+  if (to) params.to = to;
+
+  const response = await apiClient.get('/admin/refunds', { params });
+
+  return response.data;
+}
+
+/**
+ * Retrieves read-only details of a persisted refund operation.
+ */
+export async function getAdminRefundDetails(refundId) {
+  const response = await apiClient.get(
+    `/admin/refunds/${encodeURIComponent(refundId)}`
+  );
+
+  return response.data;
+}
+
+/**
+ * Downloads transaction, refund and payout reconciliation records
+ * for the selected reporting interval as a ZIP archive.
+ */
+export async function exportAdminReconciliation({ from, to }) {
+  const response = await apiClient.get("/admin/reconciliation/export", {
+    params: { from, to },
+    responseType: "blob",
+    headers: {
+      Accept: "application/zip",
+    },
+  });
+
+  return response.data;
 }

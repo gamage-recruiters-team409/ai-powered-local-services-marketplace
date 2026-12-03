@@ -58,6 +58,7 @@ import com.gamagerecruiters.marketplace.modules.notification.repository.Notifica
 import com.gamagerecruiters.marketplace.modules.payment.repository.DisputePayoutHoldRepository;
 import com.gamagerecruiters.marketplace.modules.payment.repository.EarningsLedgerRepository;
 import com.gamagerecruiters.marketplace.modules.payment.repository.PaymentRepository;
+import com.gamagerecruiters.marketplace.modules.payment.repository.BookingCancellationSettlementRepository;
 import com.gamagerecruiters.marketplace.modules.payment.repository.PayoutAllocationRepository;
 import com.gamagerecruiters.marketplace.modules.payment.repository.PayoutRepository;
 import com.gamagerecruiters.marketplace.modules.payment.repository.ProviderEarningsStateRepository;
@@ -131,6 +132,9 @@ class ApplicationContextRealStartupTest {
 
         @MockitoBean
         private PaymentRepository paymentRepository;
+
+    @MockitoBean
+    private BookingCancellationSettlementRepository bookingCancellationSettlementRepository;
 
         @MockitoBean
         private DisputePayoutHoldRepository disputePayoutHoldRepository;

@@ -235,7 +235,7 @@ public class DisputePayoutHoldService {
                     "Booking earnings ledger contains conflicting payment or provider data");
         }
 
-        return balanceCalculator.calculate(matchingEntries);
+        return balanceCalculator.calculateForPayment(matchingEntries);
     }
     private boolean isEligiblePayment(Payment payment) {
 
