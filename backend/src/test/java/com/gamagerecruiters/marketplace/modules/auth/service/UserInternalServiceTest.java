@@ -23,8 +23,12 @@ import static org.mockito.Mockito.when;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -137,6 +141,116 @@ class UserInternalServiceTest {
         assertEquals("User user-1", contact.fullName());
         assertEquals("user-1@marketplace.local", contact.email());
         assertEquals(UserStatus.ACTIVE, contact.status());
+    }
+
+    @Test
+    @DisplayName("getContactsByIds loads multiple contacts in one projected MongoDB query")
+    void getContactsByIdsUsesOneProjectedQuery() {
+        User active = createUser("user-1", Role.PROVIDER, UserStatus.ACTIVE);
+        User suspended = createUser("user-2", Role.PROVIDER, UserStatus.SUSPENDED);
+        User deactivated = createUser("user-3", Role.PROVIDER, UserStatus.DEACTIVATED);
+        when(mongoTemplate.find(any(Query.class), eq(User.class)))
+                .thenReturn(List.of(active, suspended, deactivated));
+
+        Map<String, UserInternalService.UserContact> contacts =
+                userInternalService.getContactsByIds(Set.of("user-1", "user-2", "user-3"));
+
+        assertEquals(Set.of("user-1", "user-2", "user-3"), contacts.keySet());
+        assertEquals(UserStatus.ACTIVE, contacts.get("user-1").status());
+        assertEquals(UserStatus.SUSPENDED, contacts.get("user-2").status());
+        assertEquals(UserStatus.DEACTIVATED, contacts.get("user-3").status());
+
+        ArgumentCaptor<Query> queryCaptor = ArgumentCaptor.forClass(Query.class);
+        verify(mongoTemplate, times(1)).find(queryCaptor.capture(), eq(User.class));
+        Query query = queryCaptor.getValue();
+        Document idCriterion = (Document) query.getQueryObject().get("_id");
+        assertEquals(Set.of("user-1", "user-2", "user-3"),
+                Set.copyOf((Collection<?>) idCriterion.get("$in")));
+
+        Document includedFields = query.getFieldsObject();
+        assertEquals(Set.of("_id", "name", "email", "status"), includedFields.keySet());
+        for (String field : includedFields.keySet()) {
+            assertEquals(1, ((Number) includedFields.get(field)).intValue());
+        }
+        verifyNoInteractions(userRepository, authTokenRepository);
+    }
+
+    @Test
+    @DisplayName("getContactsByIds handles null, empty and entirely blank input without accessing the database")
+    void getContactsByIdsInvalidInputDoesNotQuery() {
+        assertEquals(Map.of(), userInternalService.getContactsByIds(null));
+        assertEquals(Map.of(), userInternalService.getContactsByIds(Set.of()));
+        assertEquals(Map.of(), userInternalService.getContactsByIds(
+                new HashSet<>(Arrays.asList(null, "", " ", "\t"))));
+        verifyNoInteractions(mongoTemplate, userRepository);
+    }
+
+    @Test
+    @DisplayName("getContactsByIds trims input and deduplicates IDs before its single batch query")
+    void getContactsByIdsIgnoresNullBlankAndDuplicateIds() {
+        User user = createUser("user-1", Role.PROVIDER, UserStatus.ACTIVE);
+        when(mongoTemplate.find(any(Query.class), eq(User.class))).thenReturn(List.of(user));
+
+        Set<String> input = new HashSet<>(Arrays.asList("user-1", " user-1 ", "", " ", null));
+        Map<String, UserInternalService.UserContact> contacts = userInternalService.getContactsByIds(input);
+
+        assertEquals(Set.of("user-1"), contacts.keySet());
+        ArgumentCaptor<Query> queryCaptor = ArgumentCaptor.forClass(Query.class);
+        verify(mongoTemplate, times(1)).find(queryCaptor.capture(), eq(User.class));
+        Document idCriterion = (Document) queryCaptor.getValue().getQueryObject().get("_id");
+        assertEquals(Set.of("user-1"), Set.copyOf((Collection<?>) idCriterion.get("$in")));
+        verify(userRepository, never()).findById(anyString());
+    }
+
+    @Test
+    @DisplayName("getContactsByIds skips missing users without exceptions or null map entries")
+    void getContactsByIdsOmitsMissingUsers() {
+        User existing = createUser("user-1", Role.PROVIDER, UserStatus.ACTIVE);
+        when(mongoTemplate.find(any(Query.class), eq(User.class))).thenReturn(List.of(existing));
+
+        Map<String, UserInternalService.UserContact> result =
+                userInternalService.getContactsByIds(Set.of("user-1", "missing-user"));
+
+        assertEquals(Set.of("user-1"), result.keySet());
+        assertFalse(result.containsKey("missing-user"));
+        assertNotNull(result.get("user-1"));
+        verify(mongoTemplate, times(1)).find(any(Query.class), eq(User.class));
+    }
+
+    @Test
+    @DisplayName("getContactsByIds values equal getContactById values for all user statuses")
+    void getContactsByIdsMatchesSingleContactMapping() {
+        User active = createUser("user-1", Role.PROVIDER, UserStatus.ACTIVE);
+        User suspended = createUser("user-2", Role.PROVIDER, UserStatus.SUSPENDED);
+        User deactivated = createUser("user-3", Role.PROVIDER, UserStatus.DEACTIVATED);
+        when(mongoTemplate.find(any(Query.class), eq(User.class)))
+                .thenReturn(List.of(active, suspended, deactivated));
+        when(userRepository.findById("user-1")).thenReturn(Optional.of(active));
+        when(userRepository.findById("user-2")).thenReturn(Optional.of(suspended));
+        when(userRepository.findById("user-3")).thenReturn(Optional.of(deactivated));
+
+        Map<String, UserInternalService.UserContact> batch =
+                userInternalService.getContactsByIds(Set.of("user-1", "user-2", "user-3"));
+
+        for (String id : Set.of("user-1", "user-2", "user-3")) {
+            assertEquals(userInternalService.getContactById(id), batch.get(id));
+        }
+        verify(mongoTemplate, times(1)).find(any(Query.class), eq(User.class));
+        verify(userRepository, times(3)).findById(anyString()); // Single-contact parity checks only.
+    }
+
+    @Test
+    @DisplayName("getContactsByIds always returns an unmodifiable map")
+    void getContactsByIdsReturnsUnmodifiableMap() {
+        User user = createUser("user-1", Role.PROVIDER, UserStatus.ACTIVE);
+        when(mongoTemplate.find(any(Query.class), eq(User.class))).thenReturn(List.of(user));
+
+        Map<String, UserInternalService.UserContact> contacts =
+                userInternalService.getContactsByIds(Set.of("user-1"));
+        assertThrows(UnsupportedOperationException.class,
+                () -> contacts.put("new-user", new UserInternalService.UserContact(
+                        "new-user", "New User", "new@example.test", UserStatus.ACTIVE)));
+        assertThrows(UnsupportedOperationException.class, () -> contacts.remove("user-1"));
     }
 
     @Test

@@ -15,6 +15,7 @@ import ProviderEarningsPage from "../pages/ProviderEarningsPage";
 
 import {
   getProviderEarningsSummary,
+  getProviderPayoutPolicy,
   getProviderItemizedEarnings,
   getProviderPayoutHistory,
   getProviderPayoutDetails,
@@ -41,6 +42,7 @@ import { useAuth } from "../../auth/hooks/useAuth";
 
 vi.mock("../services/paymentsEarningsApi", () => ({
   getProviderEarningsSummary: vi.fn(),
+  getProviderPayoutPolicy: vi.fn(),
   getProviderItemizedEarnings: vi.fn(),
   getProviderPayoutHistory: vi.fn(),
   getProviderPayoutDetails: vi.fn(),
@@ -52,6 +54,11 @@ vi.mock("../../auth/hooks/useAuth", () => ({
 }));
 
 const PROVIDER_ID = "provider-test-001";
+
+const DEFAULT_PAYOUT_POLICY = {
+  currency: "LKR",
+  minimumAmount: 5000,
+};
 
 const SUMMARY = {
   currency: "LKR",
@@ -217,6 +224,7 @@ beforeEach(() => {
   });
 
   getProviderEarningsSummary.mockResolvedValue(SUMMARY);
+  getProviderPayoutPolicy.mockResolvedValue(DEFAULT_PAYOUT_POLICY);
   getProviderPayoutHistory.mockResolvedValue(EMPTY_HISTORY);
   getProviderPayoutDetails.mockResolvedValue(PAYOUT);
   requestProviderPayout.mockResolvedValue(PAYOUT);
@@ -227,6 +235,304 @@ afterEach(() => {
   window.localStorage.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+/**
+ * Verifies configurable payout policy enforcement without weakening
+ * recovery of previously submitted financial requests.
+ */
+describe("Provider configurable payout policy", () => {
+  it.each([2500, 5000, 7500.50, 0.01])(
+    "accepts a payout exactly at the configured minimum: %s",
+    async (minimumAmount) => {
+      getProviderPayoutPolicy.mockResolvedValue({
+        currency: "LKR",
+        minimumAmount,
+      });
+
+      renderPage();
+      await waitForPage();
+
+      await waitFor(() => {
+        expect(getAmountInput().disabled).toBe(false);
+        expect(getAmountInput().placeholder).toBe(
+          minimumAmount.toFixed(2),
+        );
+      });
+
+      submitAmount(minimumAmount.toFixed(2));
+
+      await waitFor(() => {
+        expect(requestProviderPayout).toHaveBeenCalledTimes(1);
+        expect(requestProviderPayout).toHaveBeenCalledWith(
+          expect.objectContaining({
+            amount: minimumAmount,
+            requestKey: expect.any(String),
+          }),
+        );
+      });
+    },
+  );
+
+  it("rejects an amount below the increased minimum", async () => {
+    getProviderPayoutPolicy.mockResolvedValue({
+      currency: "LKR",
+      minimumAmount: 7500.50,
+    });
+
+    renderPage();
+    await waitForPage();
+
+    await waitFor(() => {
+      expect(getAmountInput().disabled).toBe(false);
+    });
+
+    submitAmount("7500.49");
+
+    await screen.findByText(/The minimum payout amount is/i);
+
+    expect(requestProviderPayout).not.toHaveBeenCalled();
+    expect(loadPendingPayoutRequest(PROVIDER_ID)).toBeNull();
+  });
+
+  it("blocks new requests when balance is below the configured minimum", async () => {
+    getProviderPayoutPolicy.mockResolvedValue({
+      currency: "LKR",
+      minimumAmount: 16000,
+    });
+
+    renderPage();
+    await waitForPage();
+
+    await screen.findByText(
+      "Your available balance is below the minimum payout amount.",
+    );
+
+    confirmRequest();
+
+    expect(getAmountInput().disabled).toBe(true);
+
+    expect(
+      screen.getByRole("button", {
+        name: /^submit payout request$/i,
+      }).disabled,
+    ).toBe(true);
+
+    expect(requestProviderPayout).not.toHaveBeenCalled();
+  });
+
+  it("blocks new requests while the policy is loading", async () => {
+    getProviderPayoutPolicy.mockImplementation(
+      () => new Promise(() => {}),
+    );
+
+    renderPage();
+    await waitForPage();
+
+    await screen.findByText("Loading payout policy");
+
+    confirmRequest();
+
+    expect(getAmountInput().disabled).toBe(true);
+
+    expect(
+      screen.getByRole("button", {
+        name: /^submit payout request$/i,
+      }).disabled,
+    ).toBe(true);
+
+    expect(requestProviderPayout).not.toHaveBeenCalled();
+  });
+
+  it("blocks new requests when the policy API fails", async () => {
+    getProviderPayoutPolicy.mockRejectedValue(
+      new Error("Policy service unavailable"),
+    );
+
+    renderPage();
+    await waitForPage();
+
+    await screen.findByText("Policy service unavailable");
+
+    confirmRequest();
+
+    expect(getAmountInput().disabled).toBe(true);
+
+    expect(
+      screen.getByRole("button", {
+        name: /^submit payout request$/i,
+      }).disabled,
+    ).toBe(true);
+
+    expect(requestProviderPayout).not.toHaveBeenCalled();
+    expect(loadPendingPayoutRequest(PROVIDER_ID)).toBeNull();
+  });
+
+  it("reloads the policy after a temporary API failure", async () => {
+    getProviderPayoutPolicy
+      .mockRejectedValueOnce(new Error("Policy service unavailable"))
+      .mockResolvedValue({
+        currency: "LKR",
+        minimumAmount: 2500,
+      });
+
+    renderPage();
+    await waitForPage();
+
+    await screen.findByText("Policy service unavailable");
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /^retry loading$/i,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(getAmountInput().disabled).toBe(false);
+      expect(getAmountInput().placeholder).toBe("2500.00");
+    });
+
+    expect(getProviderPayoutPolicy).toHaveBeenCalledTimes(2);
+    expect(requestProviderPayout).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    null,
+    {},
+    { currency: "USD", minimumAmount: 5000 },
+    { currency: "LKR", minimumAmount: 0 },
+    { currency: "LKR", minimumAmount: -5000 },
+    { currency: "LKR", minimumAmount: 5000.001 },
+    { currency: "LKR", minimumAmount: "5000" },
+    { currency: "LKR", minimumAmount: NaN },
+    { currency: "LKR", minimumAmount: Infinity },
+    { currency: "LKR", minimumAmount: 1000000000000 },
+  ])("rejects an invalid policy response: %j", async (policy) => {
+    getProviderPayoutPolicy.mockResolvedValue(policy);
+
+    renderPage();
+    await waitForPage();
+
+    await screen.findByText(
+      "The server returned an invalid payout policy.",
+    );
+
+    confirmRequest();
+
+    expect(getAmountInput().disabled).toBe(true);
+
+    expect(
+      screen.getByRole("button", {
+        name: /^submit payout request$/i,
+      }).disabled,
+    ).toBe(true);
+
+    expect(requestProviderPayout).not.toHaveBeenCalled();
+    expect(loadPendingPayoutRequest(PROVIDER_ID)).toBeNull();
+  });
+
+  it("blocks new requests when earnings and policy currencies differ", async () => {
+    getProviderEarningsSummary.mockResolvedValue({
+      ...SUMMARY,
+      currency: "USD",
+    });
+
+    renderPage();
+    await waitForPage();
+
+    await waitFor(() => {
+      expect(getAmountInput().placeholder).toBe("5000.00");
+    });
+
+    confirmRequest();
+
+    expect(getAmountInput().disabled).toBe(true);
+
+    expect(
+      screen.getByRole("button", {
+        name: /^submit payout request$/i,
+      }).disabled,
+    ).toBe(true);
+
+    expect(requestProviderPayout).not.toHaveBeenCalled();
+  });
+
+  it("recovers the original request below the new minimum", async () => {
+    const storedPayload = {
+      requestKey: "original-low-minimum-request",
+      amount: 2500,
+    };
+
+    savePendingPayoutRequest(PROVIDER_ID, storedPayload);
+
+    getProviderPayoutPolicy.mockResolvedValue({
+      currency: "LKR",
+      minimumAmount: 7500.50,
+    });
+
+    renderPage();
+    await waitForPage();
+
+    await waitFor(() => {
+      expect(getAmountInput().placeholder).toBe("7500.50");
+    });
+
+    expect(getAmountInput().value).toBe("2500");
+    expect(getAmountInput().disabled).toBe(true);
+
+    confirmRequest();
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /^retry payout request$/i,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(requestProviderPayout).toHaveBeenCalledTimes(1);
+      expect(requestProviderPayout).toHaveBeenCalledWith(storedPayload);
+      expect(loadPendingPayoutRequest(PROVIDER_ID)).toBeNull();
+    });
+  });
+
+  it("preserves recovery when the policy API is unavailable", async () => {
+    const storedPayload = {
+      requestKey: "original-policy-unavailable-request",
+      amount: 2500,
+    };
+
+    savePendingPayoutRequest(PROVIDER_ID, storedPayload);
+
+    getProviderPayoutPolicy.mockRejectedValue(
+      new Error("Policy service unavailable"),
+    );
+
+    requestProviderPayout.mockRejectedValue(
+      new Error("Network unavailable"),
+    );
+
+    renderPage();
+    await waitForPage();
+
+    await screen.findByText("Policy service unavailable");
+
+    expect(getAmountInput().value).toBe("2500");
+    expect(getAmountInput().disabled).toBe(true);
+
+    confirmRequest();
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /^retry payout request$/i,
+      }),
+    );
+
+    await screen.findByText("Network unavailable");
+
+    expect(requestProviderPayout).toHaveBeenCalledTimes(1);
+    expect(requestProviderPayout).toHaveBeenCalledWith(storedPayload);
+    expect(loadPendingPayoutRequest(PROVIDER_ID)).toEqual(storedPayload);
+  });
 });
 
 describe("ProviderEarningsPage", () => {
@@ -446,7 +752,9 @@ describe("ProviderEarningsPage", () => {
 
     expect(loadPendingPayoutRequest(PROVIDER_ID)).toBeNull();
 
-    expect(getAmountInput().disabled).toBe(false);
+    await waitFor(() => {
+      expect(getAmountInput().disabled).toBe(false);
+    });
   });
 
   it("preserves recovery information when a retry receives an authorization error", async () => {
@@ -699,7 +1007,9 @@ describe("Provider payout recovery safety", () => {
       loadPendingPayoutRequest(PROVIDER_ID),
     ).toBeNull();
 
-    expect(getAmountInput().disabled).toBe(false);
+    await waitFor(() => {
+      expect(getAmountInput().disabled).toBe(false);
+    });
 
     expect(
       screen.queryByRole("button", {
@@ -736,7 +1046,9 @@ describe("Provider payout missing profile recovery", () => {
 
     expect(requestProviderPayout).toHaveBeenCalledTimes(1);
     expect(loadPendingPayoutRequest(PROVIDER_ID)).toBeNull();
-    expect(getAmountInput().disabled).toBe(false);
+    await waitFor(() => {
+      expect(getAmountInput().disabled).toBe(false);
+    });
 
     expect(
       screen.queryByRole("button", {

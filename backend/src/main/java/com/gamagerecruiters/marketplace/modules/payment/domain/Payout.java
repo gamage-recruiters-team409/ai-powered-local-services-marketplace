@@ -28,7 +28,6 @@ import org.springframework.data.mongodb.core.mapping.FieldType;
 public class Payout {
 
     public static final String SUPPORTED_CURRENCY = "LKR";
-    public static final BigDecimal MINIMUM_AMOUNT = new BigDecimal("5000.00");
 
     @Id
     private String id;
@@ -85,10 +84,6 @@ public class Payout {
                 || amount.stripTrailingZeros().scale() > 2) {
             throw new IllegalArgumentException(
                     "Payout amount must be positive with at most two decimal places");
-        }
-        if (amount.compareTo(MINIMUM_AMOUNT) < 0) {
-            throw new IllegalArgumentException(
-                    "Payout amount must be at least LKR 5000.00");
         }
 
         this.amount = amount;

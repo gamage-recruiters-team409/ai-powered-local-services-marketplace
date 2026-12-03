@@ -9,7 +9,9 @@ import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
 import java.time.temporal.TemporalAdjusters;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -126,7 +128,46 @@ public class UserInternalServiceImpl implements UserInternalService {
 
     @Override
     public UserContact getContactById(String userId) {
-        User user = getById(userId);
+        return toUserContact(getById(userId));
+    }
+
+    @Override
+    public Map<String, UserContact> getContactsByIds(Set<String> userIds) {
+        if (userIds == null || userIds.isEmpty()) {
+            return Map.of();
+        }
+
+        Set<String> normalizedIds = new LinkedHashSet<>();
+        for (String userId : userIds) {
+            if (userId != null) {
+                String normalized = userId.strip();
+                if (!normalized.isEmpty()) {
+                    normalizedIds.add(normalized);
+                }
+            }
+        }
+        if (normalizedIds.isEmpty()) {
+            return Map.of();
+        }
+
+        // One projected MongoDB query: do not load password hashes, token/lock fields, or OAuth data.
+        Query query = Query.query(Criteria.where("_id").in(normalizedIds));
+        query.fields().include("_id");
+        query.fields().include("name");
+        query.fields().include("email");
+        query.fields().include("status");
+
+        List<User> users = mongoTemplate.find(query, User.class);
+        Map<String, UserContact> contacts = new LinkedHashMap<>();
+        for (User user : users) {
+            if (user != null && user.getId() != null && normalizedIds.contains(user.getId())) {
+                contacts.put(user.getId(), toUserContact(user));
+            }
+        }
+        return Collections.unmodifiableMap(contacts);
+    }
+
+    private static UserContact toUserContact(User user) {
         return new UserContact(user.getId(), user.getName(), user.getEmail(), user.getStatus());
     }
 

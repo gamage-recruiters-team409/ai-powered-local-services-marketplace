@@ -24,22 +24,39 @@ import org.springframework.test.util.ReflectionTestUtils;
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
 import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
 import com.gamagerecruiters.marketplace.modules.auth.security.UserPrincipal;
+import com.gamagerecruiters.marketplace.modules.payment.config.PayoutProperties;
 import com.gamagerecruiters.marketplace.modules.payment.dto.CreatePayoutRequest;
 import com.gamagerecruiters.marketplace.modules.payment.domain.Payout;
 import com.gamagerecruiters.marketplace.modules.payment.service.PayoutService;
+import com.gamagerecruiters.marketplace.modules.payment.service.ProviderPayoutHistoryService;
+import com.gamagerecruiters.marketplace.modules.payment.service.ProviderPayoutStatementService;
+import com.gamagerecruiters.marketplace.modules.payment.service.ProviderPayoutStatementPdfService;
+import com.gamagerecruiters.marketplace.modules.payment.dto.ProviderPayoutHistoryResponse;
+import com.gamagerecruiters.marketplace.modules.payment.domain.PayoutStatus;
 
 class ProviderPayoutControllerTest {
 
     private static final String USER_ID = "user-provider-1";
 
     private PayoutService payoutService;
+    private ProviderPayoutHistoryService payoutHistoryService;
+    private ProviderPayoutStatementService payoutStatementService;
+    private ProviderPayoutStatementPdfService payoutStatementPdfService;
     private ProviderPayoutController controller;
 
     @BeforeEach
     void setUp() {
         SecurityContextHolder.clearContext();
         payoutService = mock(PayoutService.class);
-        controller = new ProviderPayoutController(payoutService);
+        payoutHistoryService = mock(ProviderPayoutHistoryService.class);
+        payoutStatementService = mock(ProviderPayoutStatementService.class);
+        payoutStatementPdfService = mock(ProviderPayoutStatementPdfService.class);
+        controller = new ProviderPayoutController(
+                payoutService,
+                new PayoutProperties(new BigDecimal("5000.00")),
+                payoutHistoryService,
+                payoutStatementService,
+                payoutStatementPdfService);
     }
 
     @AfterEach
@@ -87,6 +104,102 @@ class ProviderPayoutControllerTest {
 
         assertEquals(HttpStatus.UNAUTHORIZED, exception.getStatus());
         verifyNoInteractions(payoutService);
+    }
+
+    @Test
+    void getPayoutPolicyReturnsDefaultMinimumAndNoStore() {
+        authenticate(Role.PROVIDER);
+
+        var response = controller.getPayoutPolicy();
+
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertEquals("LKR", response.getBody().currency());
+        assertEquals(
+                new BigDecimal("5000.00"),
+                response.getBody().minimumAmount());
+        assertEquals("no-store", response.getHeaders().getCacheControl());
+
+        verifyNoInteractions(payoutService);
+    }
+
+    @Test
+    void getPayoutPolicyReturnsConfiguredMinimum() {
+        authenticate(Role.PROVIDER);
+
+        var customController = new ProviderPayoutController(
+                payoutService,
+                new PayoutProperties(new BigDecimal("7500.50")),
+                payoutHistoryService,
+                payoutStatementService,
+                payoutStatementPdfService);
+
+        var response = customController.getPayoutPolicy();
+
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertEquals("LKR", response.getBody().currency());
+        assertEquals(
+                new BigDecimal("7500.50"),
+                response.getBody().minimumAmount());
+        assertEquals("no-store", response.getHeaders().getCacheControl());
+
+        verifyNoInteractions(payoutService);
+    }
+
+    @Test
+    void getPayoutPolicyRejectsMissingAuthentication() {
+        ApiException exception = assertThrows(
+                ApiException.class,
+                () -> controller.getPayoutPolicy());
+
+        assertEquals(HttpStatus.UNAUTHORIZED, exception.getStatus());
+
+        verifyNoInteractions(payoutService);
+    }
+
+    @Test
+    void historyReturnsFilteredResponseForAuthenticatedProvider() {
+        authenticate(Role.PROVIDER);
+
+        Instant from = Instant.parse("2026-11-01T00:00:00Z");
+        Instant to = Instant.parse("2026-12-01T00:00:00Z");
+
+        var expected = new ProviderPayoutHistoryResponse(
+                "LKR",
+                new ProviderPayoutHistoryResponse.Summary(
+                        new BigDecimal("0.00"), 0, 0, 0),
+                List.of(),
+                0, 10, 0, 0);
+
+        when(payoutHistoryService.getHistory(
+                USER_ID, "payout", PayoutStatus.PAID,
+                from, to, 0, 10))
+                .thenReturn(expected);
+
+        var response = controller.getPayoutHistory(
+                "payout", PayoutStatus.PAID,
+                from, to, 0, 10);
+
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertEquals(expected, response.getBody());
+        assertEquals("no-store", response.getHeaders().getCacheControl());
+
+        verify(payoutHistoryService).getHistory(
+                USER_ID, "payout", PayoutStatus.PAID,
+                from, to, 0, 10);
+
+        verifyNoInteractions(payoutService);
+    }
+
+    @Test
+    void historyRejectsMissingAuthentication() {
+        ApiException exception = assertThrows(
+                ApiException.class,
+                () -> controller.getPayoutHistory(
+                        null, null, null, null, 0, 10));
+
+        assertEquals(HttpStatus.UNAUTHORIZED, exception.getStatus());
+
+        verifyNoInteractions(payoutHistoryService, payoutService);
     }
 
     private void authenticate(Role role) {

@@ -2,6 +2,7 @@ package com.gamagerecruiters.marketplace.modules.auth.service;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.springframework.data.domain.Page;
@@ -28,6 +29,14 @@ public interface UserInternalService {
     record UserContact(String id, String fullName, String email, UserStatus status) {}
 
     UserContact getContactById(String userId);
+
+    /**
+     * Retrieves contact summaries in one database query for the supplied user IDs.
+     * Missing users are omitted. Null, blank and duplicate IDs are ignored.
+     * Returns an unmodifiable map, or an empty map without database access when no valid IDs exist.
+     * Uses the same contact fields and status behavior as {@link #getContactById(String)}.
+     */
+    Map<String, UserContact> getContactsByIds(Set<String> userIds);
 
     User getById(String userId);
 
