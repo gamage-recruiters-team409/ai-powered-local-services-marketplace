@@ -49,6 +49,11 @@ final class PreRecognitionRefundHistoryValidator {
                         || !activeOperationId.equals(operation.getId()))
                 .toList();
 
+        String gatewayPaymentReference = payment.getRecurringSeriesPaymentId() == null
+                ? payment.getGatewayPaymentIntentId()
+                : new PaymentCaptureEvidenceResolver(mongoTemplate)
+                        .resolvePaymentIntent(payment);
+
         for (RefundOperation operation : history) {
 
             RefundReservation reservation = operation.getReservation();
@@ -63,7 +68,7 @@ final class PreRecognitionRefundHistoryValidator {
                             operation.getBookingId())
                     || !Objects.equals(payment.getCurrency(),
                             operation.getCurrency())
-                    || !Objects.equals(payment.getGatewayPaymentIntentId(),
+                    || !Objects.equals(gatewayPaymentReference,
                             operation.getGatewayPaymentReference())
                     || !Objects.equals(providerId, reservation.providerId())
                     || !Boolean.TRUE.equals(

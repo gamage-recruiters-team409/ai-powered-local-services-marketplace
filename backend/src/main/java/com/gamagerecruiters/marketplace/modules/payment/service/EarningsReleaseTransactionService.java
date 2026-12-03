@@ -149,11 +149,17 @@ public class EarningsReleaseTransactionService {
 
         if (payment.getPaidAt() == null
                 || payment.getPaidAt().isAfter(now)
-                || payment.getGatewayPaymentIntentId() == null
-                || payment.getGatewayPaymentIntentId().isBlank()) {
+                || (payment.getRecurringSeriesPaymentId() == null
+                    && (payment.getGatewayPaymentIntentId() == null
+                        || payment.getGatewayPaymentIntentId().isBlank()))) {
 
             throw new IllegalStateException(
                     "Verified payment capture evidence is required");
+        }
+
+        if (payment.getRecurringSeriesPaymentId() != null) {
+            new PaymentCaptureEvidenceResolver(mongoTemplate)
+                    .resolvePaymentIntent(payment);
         }
 
         String bookingId = requireText(
@@ -384,10 +390,18 @@ public class EarningsReleaseTransactionService {
                         .is(payment.getRefundedAmount())
                         .and("currency").is(payment.getCurrency())
                         .and("paidAt").is(payment.getPaidAt())
+                        .and("recurringSeriesPaymentId")
+                        .is(payment.getRecurringSeriesPaymentId())
                         .and("gatewayPaymentIntentId")
                         .is(payment.getGatewayPaymentIntentId())
                         .and("refundReservationToken").is(null)
                         .and("checkoutReservationToken").is(null));
+
+        if (payment.getRecurringSeriesPaymentId() != null) {
+            query.addCriteria(Criteria.where("categoryId").is(payment.getCategoryId())
+                    .and("commissionRate").is(payment.getCommissionRate())
+                    .and("gatewayRef").is(null));
+        }
 
         Update update = new Update()
                 .set("earningsReleaseWriteToken",

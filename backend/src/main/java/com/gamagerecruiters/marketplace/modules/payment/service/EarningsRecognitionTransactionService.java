@@ -101,6 +101,11 @@ public class EarningsRecognitionTransactionService {
 
                     requireActiveMongoTransaction();
 
+                    if (payment.getRecurringSeriesPaymentId() != null) {
+                        new PaymentCaptureEvidenceResolver(mongoTemplate)
+                                .resolvePaymentIntent(payment);
+                    }
+
                     // Preserve evidence of any previous recognition.
                     boolean previouslyMarked = false;
 
@@ -167,10 +172,19 @@ public class EarningsRecognitionTransactionService {
                         .and("refundedAmount")
                         .is(payment.getRefundedAmount())
                         .and("currency").is(payment.getCurrency())
+                        .and("recurringSeriesPaymentId")
+                        .is(payment.getRecurringSeriesPaymentId())
                         .and("gatewayPaymentIntentId")
                         .is(payment.getGatewayPaymentIntentId())
                         .and("refundReservationToken").is(null)
                         .and("checkoutReservationToken").is(null));
+
+        if (payment.getRecurringSeriesPaymentId() != null) {
+            query.addCriteria(Criteria.where("categoryId").is(payment.getCategoryId())
+                    .and("commissionRate").is(payment.getCommissionRate())
+                    .and("gatewayRef").is(null)
+                    .and("paidAt").is(payment.getPaidAt()));
+        }
 
         Update update = new Update()
                 .set("earningsRecognitionWriteToken",
@@ -344,7 +358,10 @@ public class EarningsRecognitionTransactionService {
                     || !Objects.equals(
                             payment.getCurrency(), operation.getCurrency())
                     || !Objects.equals(
-                            payment.getGatewayPaymentIntentId(),
+                            payment.getRecurringSeriesPaymentId() == null
+                                    ? payment.getGatewayPaymentIntentId()
+                                    : new PaymentCaptureEvidenceResolver(mongoTemplate)
+                                            .resolvePaymentIntent(payment),
                             operation.getGatewayPaymentReference())
                     || !Objects.equals(
                             requested.getProviderId(), reservation.providerId())

@@ -438,6 +438,112 @@ class RecurringSeriesCaptureMongoIntegrationTest {
         verifyNoInteractions(confirmation);
     }
 
+    @Test
+    void recognizesCapturedRecurringVisitExactlyOnce() {
+        assertTrue(capture(verified()));
+        Payment visit = mongoTemplate.findOne(visitQuery("booking-1"), Payment.class);
+        var recognition = recurringRecognitionService();
+        var pending = recurringPendingEvent(visit);
+        var first = recognition.recognizeAtomically(visit, pending);
+        var retry = recognition.recognizeAtomically(visit, pending);
+        assertEquals(first.getId(), retry.getId());
+        assertEquals(1L, mongoTemplate.getCollection("earnings_ledger").countDocuments());
+        var state = mongoTemplate.findById(
+                new com.gamagerecruiters.marketplace.modules.payment.domain.ProviderEarningsState("provider-1", "LKR").getId(),
+                com.gamagerecruiters.marketplace.modules.payment.domain.ProviderEarningsState.class);
+        assertNotNull(state);
+        assertEquals(0, new BigDecimal("4500.00").compareTo(state.getPending()));
+    }
+
+    @Test
+    void missingRecurringParentRejectsRecognitionWithoutFinancialWrites() {
+        assertTrue(capture(verified()));
+        Payment visit = mongoTemplate.findOne(visitQuery("booking-1"), Payment.class);
+        mongoTemplate.remove(Query.query(Criteria.where("_id").is(series.id())), RecurringSeriesPayment.class);
+        var recognition = recurringRecognitionService();
+        assertThrows(IllegalStateException.class,
+                () -> recognition.recognizeAtomically(visit, recurringPendingEvent(visit)));
+        assertEquals(0L, mongoTemplate.getCollection("earnings_ledger").countDocuments());
+        assertEquals(0L, mongoTemplate.getCollection("provider_earnings_state").countDocuments());
+    }
+
+    @Test
+    void releasesCapturedRecurringVisitExactlyOnce() {
+        assertTrue(capture(verified()));
+        Payment visit = mongoTemplate.findOne(visitQuery("booking-1"), Payment.class);
+        Instant paidAt = Instant.now().minusSeconds(120L * 3600).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        // Keep parent and all child capture timestamps consistent.
+        mongoTemplate.updateFirst(Query.query(Criteria.where("_id").is(series.id())),
+                new Update().set("paidAt", paidAt).set("createdAt", paidAt.minusSeconds(60)), RecurringSeriesPayment.class);
+        mongoTemplate.updateMulti(Query.query(Criteria.where("recurringSeriesPaymentId").is(series.id())),
+                new Update().set("paidAt", paidAt), Payment.class);
+        visit = mongoTemplate.findOne(visitQuery("booking-1"), Payment.class);
+        var recognition = recurringRecognitionService();
+        recognition.recognizeAtomically(visit, recurringPendingEvent(visit));
+        var release = recurringReleaseService(visit);
+        assertEquals(EarningsReleaseTransactionService.ReleaseResult.RELEASED,
+                release.releaseMaturedEarnings(visit.getId()));
+        assertEquals(EarningsReleaseTransactionService.ReleaseResult.ALREADY_RELEASED,
+                release.releaseMaturedEarnings(visit.getId()));
+        assertEquals(2L, mongoTemplate.getCollection("earnings_ledger").countDocuments());
+        var state = mongoTemplate.findById(
+                new com.gamagerecruiters.marketplace.modules.payment.domain.ProviderEarningsState("provider-1", "LKR").getId(),
+                com.gamagerecruiters.marketplace.modules.payment.domain.ProviderEarningsState.class);
+        assertNotNull(state);
+        assertEquals(0, BigDecimal.ZERO.compareTo(state.getPending()));
+        assertEquals(0, new BigDecimal("4500.00").compareTo(state.getAvailable()));
+    }
+
+    private EarningsReleaseTransactionService recurringReleaseService(Payment visit) {
+        var factory = new org.springframework.data.mongodb.repository.support.MongoRepositoryFactory(mongoTemplate);
+        var ledger = factory.getRepository(com.gamagerecruiters.marketplace.modules.payment.repository.EarningsLedgerRepository.class);
+        var states = factory.getRepository(com.gamagerecruiters.marketplace.modules.payment.repository.ProviderEarningsStateRepository.class);
+        var persistence = mock(PaymentPersistenceService.class);
+        when(persistence.findPaymentById(visit.getId())).thenAnswer(invocation ->
+                java.util.Optional.ofNullable(mongoTemplate.findById(visit.getId(), Payment.class)));
+        var bookings = mock(com.gamagerecruiters.marketplace.modules.booking.service.BookingFacade.class);
+        when(bookings.getBookingParticipants(visit.getBookingId())).thenReturn(
+                new com.gamagerecruiters.marketplace.modules.booking.dto.BookingParticipants(
+                        visit.getBookingId(), null, "listing-1", "customer-1", "provider-1",
+                        com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus.COMPLETED, null, null));
+        var completion = mock(com.gamagerecruiters.marketplace.modules.completion.service.CompletionLookup.class);
+        when(completion.findConfirmedAt(visit.getBookingId())).thenReturn(
+                java.util.Optional.of(Instant.now().minusSeconds(80L * 3600)));
+        var holds = mock(com.gamagerecruiters.marketplace.modules.payment.repository.DisputePayoutHoldRepository.class);
+        when(holds.findByBookingId(visit.getBookingId())).thenReturn(List.of());
+        var manager = new MongoTransactionManager(mongoTemplate.getMongoDatabaseFactory());
+        return new EarningsReleaseTransactionService(persistence, bookings, completion, holds,
+                ledger, new EarningsBalanceCalculator(),
+                new EarningsLedgerTransactionService(ledger, states, mongoTemplate, manager),
+                mongoTemplate, manager, mock(BookingCancellationEligibilityService.class));
+    }
+
+    private EarningsRecognitionTransactionService recurringRecognitionService() {
+        mongoTemplate.createCollection("earnings_ledger");
+        mongoTemplate.createCollection("provider_earnings_state");
+        new com.gamagerecruiters.marketplace.modules.payment.initializer.EarningsLedgerIndexInitializer(mongoTemplate).initializeIndexes();
+        var factory = new org.springframework.data.mongodb.repository.support.MongoRepositoryFactory(mongoTemplate);
+        var ledger = factory.getRepository(com.gamagerecruiters.marketplace.modules.payment.repository.EarningsLedgerRepository.class);
+        var states = factory.getRepository(com.gamagerecruiters.marketplace.modules.payment.repository.ProviderEarningsStateRepository.class);
+        var manager = new MongoTransactionManager(mongoTemplate.getMongoDatabaseFactory());
+        var ledgerTransaction = new EarningsLedgerTransactionService(ledger, states, mongoTemplate, manager);
+        return new EarningsRecognitionTransactionService(mongoTemplate,
+                new EarningsLedgerService(ledger, ledgerTransaction), ledgerTransaction, manager);
+    }
+
+    private com.gamagerecruiters.marketplace.modules.payment.domain.EarningsLedgerEntry recurringPendingEvent(Payment visit) {
+        var entry = new com.gamagerecruiters.marketplace.modules.payment.domain.EarningsLedgerEntry();
+        entry.setEventKey("earning-pending:" + visit.getId());
+        entry.setPaymentId(visit.getId());
+        entry.setBookingId(visit.getBookingId());
+        entry.setProviderId("provider-1");
+        entry.setCurrency("LKR");
+        entry.setAmount(new BigDecimal("4500.00"));
+        entry.setEventType(com.gamagerecruiters.marketplace.modules.payment.domain.EarningsLedgerEventType.EARNING_PENDING);
+        entry.setCreatedAt(Instant.now());
+        return entry;
+    }
+
     private boolean capture(VerifiedCheckoutPayment verified) {
 
         return Boolean.TRUE.equals(
