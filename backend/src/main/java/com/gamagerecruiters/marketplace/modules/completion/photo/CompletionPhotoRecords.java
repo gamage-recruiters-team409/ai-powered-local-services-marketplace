@@ -34,6 +34,30 @@ public class CompletionPhotoRecords {
         NOT_ALLOWED
     }
 
+    /** Result of {@link #finalizeReady} (PR #89 F3-R2): idempotent, so a lost race is never mistaken for a discard. */
+    public enum Finalization {
+        /** This call moved the upload from PENDING to READY. */
+        READY,
+        /** Another request (a same-key retry or the cleanup job) finalized it first – still valid. */
+        ALREADY_READY,
+        /** Discarded or missing – not usable. */
+        DISCARDED
+    }
+
+    /**
+     * Result of {@link #revokeSlot} (PR #89 F3-R1). Revoking is the fence between cleanup and attach: attach requires
+     * the slot, and the slot is only removed while the upload is not attached – in one atomic update on the completion
+     * document. So after REVOKED the upload can never become attachable, and an ATTACHED upload is never revoked.
+     */
+    public enum Revocation {
+        /** The slot was removed now: the upload can no longer be attached, so its asset may be deleted. */
+        REVOKED,
+        /** The upload is attached (mark-completed may use it): it must be kept. */
+        ATTACHED,
+        /** No slot and not attached (released earlier or no completion): it cannot be attached any more. */
+        ABSENT
+    }
+
     private final MongoTemplate mongoTemplate;
 
     public CompletionPhotoRecords(MongoTemplate mongoTemplate) {
@@ -58,14 +82,26 @@ public class CompletionPhotoRecords {
         }
     }
 
-    /** PENDING -> READY. False when the upload is no longer PENDING (for example the cleanup job discarded it). */
-    public boolean markReady(String uploadId, Instant now) {
-        return mongoTemplate.updateFirst(pending(uploadId), new Update()
+    /**
+     * PENDING -> READY, idempotent (F3-R2). Call only for an attached upload. When the update changes nothing, the
+     * stored status decides: READY means another request already finalized it (still valid); anything else is
+     * DISCARDED.
+     */
+    public Finalization finalizeReady(String uploadId, Instant now) {
+        boolean moved = mongoTemplate.updateFirst(pending(uploadId), new Update()
                         .set("status", CompletionPhotoUploadStatus.READY)
                         .set("uploadedAt", now)
                         .set("updatedAt", now)
-                        .unset("cleanupAfter"),
+                        .unset("cleanupAfter")
+                        .unset("revokedAt"),
                 CompletionPhotoUpload.class).getModifiedCount() == 1;
+        if (moved) {
+            return Finalization.READY;
+        }
+        CompletionPhotoUpload current = mongoTemplate.findById(uploadId, CompletionPhotoUpload.class);
+        return current != null && current.getStatus() == CompletionPhotoUploadStatus.READY
+                ? Finalization.ALREADY_READY
+                : Finalization.DISCARDED;
     }
 
     /** PENDING -> DISCARDED; the upload key is removed so the same file can be uploaded again later. */
@@ -76,6 +112,20 @@ public class CompletionPhotoRecords {
                         .unset("uploadKey")
                         .unset("cleanupAfter"),
                 CompletionPhotoUpload.class).getModifiedCount() == 1;
+    }
+
+    /**
+     * The slot is revoked and the asset deleted once; the upload stays PENDING until {@code recheckAt}, when the
+     * cleanup job deletes again in case a slow storage call created the asset afterwards (F3-R1, late completion).
+     * The upload key is removed, so the client can upload the same file again at once.
+     */
+    public void markRevoked(String uploadId, Instant now, Instant recheckAt) {
+        mongoTemplate.updateFirst(pending(uploadId), new Update()
+                        .set("revokedAt", now)
+                        .set("cleanupAfter", recheckAt)
+                        .set("updatedAt", now)
+                        .unset("uploadKey"),
+                CompletionPhotoUpload.class);
     }
 
     /** Leaves a PENDING upload to the cleanup job from {@code at} (after a failed or unknown outcome). */
@@ -153,12 +203,25 @@ public class CompletionPhotoRecords {
                 .and("photoIds").is(uploadId)), ServiceCompletion.class);
     }
 
-    /** Frees the slot of a discarded upload (idempotent). Never touches photos already used by mark-completed. */
-    public void releaseSlot(String bookingId, String uploadId) {
-        mongoTemplate.updateFirst(new Query(Criteria.where("bookingId").is(bookingId)
-                        .and("photoUrls").ne(uploadId)),
-                new Update().pull("photoSlots", uploadId).pull("photoIds", uploadId),
-                ServiceCompletion.class);
+    /** True while photos can still be added (started, not marked completed, no issue raised). */
+    public boolean isEligible(String bookingId) {
+        return mongoTemplate.exists(new Query(eligible(bookingId)), ServiceCompletion.class);
+    }
+
+    /**
+     * Removes the upload's slot only if it is not attached – one atomic update, the fence against attach (F3-R1).
+     * Also frees the slot for the upload limit. An attached upload is never touched.
+     */
+    public Revocation revokeSlot(String bookingId, String uploadId) {
+        boolean revoked = mongoTemplate.updateFirst(new Query(Criteria.where("bookingId").is(bookingId)
+                        .and("photoSlots").is(uploadId)
+                        .and("photoIds").ne(uploadId)),
+                new Update().pull("photoSlots", uploadId),
+                ServiceCompletion.class).getModifiedCount() == 1;
+        if (revoked) {
+            return Revocation.REVOKED;
+        }
+        return isAttached(bookingId, uploadId) ? Revocation.ATTACHED : Revocation.ABSENT;
     }
 
     /** The attachable uploads of the booking (empty when there is no completion). */

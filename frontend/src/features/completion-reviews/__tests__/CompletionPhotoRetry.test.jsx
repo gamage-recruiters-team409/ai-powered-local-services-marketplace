@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
-// PR #89 F4: a failed Mark Completed submit must not upload the same photos again on retry.
-// Successful uploads are kept per selected file; failed ones are retried with the same upload key;
-// removed or replaced files are never submitted; a new booking starts empty.
+// PR #89 F4 / F4-R1: a failed Mark Completed submit must not upload the same photos again on retry.
+// Successful uploads are kept per selected File object (not per name/size/date/type); failed ones are retried
+// with the same upload key; removed or replaced files are never submitted; a new booking starts empty.
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import ServiceCompletionSection from '../components/ServiceCompletionSection'
-import { photoFingerprint, uploadSelectedPhotos } from '../utils/completionUtils'
+import { uploadSelectedPhotos } from '../utils/completionUtils'
 
 vi.setConfig({ testTimeout: 20000 })
 
@@ -89,9 +89,67 @@ describe('uploadSelectedPhotos (F4)', () => {
     expect(api.uploadCompletionPhoto).toHaveBeenCalledTimes(3)
   })
 
-  it('every file gets its own key; the same file chosen again has the same fingerprint', () => {
-    expect(photoFingerprint(photo('a.jpg'))).toBe(photoFingerprint(photo('a.jpg')))
-    expect(photoFingerprint(photo('a.jpg'))).not.toBe(photoFingerprint(photo('a.jpg', 'longer content')))
+})
+
+// F4-R1: files are identified by the selected File object, never by name/size/date/type.
+describe('uploadSelectedPhotos – file identity (F4-R1)', () => {
+  /** Same name, size, lastModified and type – different image data. */
+  const twin = (content) => new File([content], 'IMG_0001.jpg', { type: 'image/jpeg', lastModified: 1700000000000 })
+
+  function countingApi() {
+    let n = 0
+    return { uploadCompletionPhoto: vi.fn(async () => `ref-${++n}`) }
+  }
+
+  it('two different files with identical metadata are uploaded separately and get different references', async () => {
+    const api = countingApi()
+    const first = twin('AAAA')
+    const second = twin('BBBB')
+    expect([first.name, first.size, first.lastModified, first.type]).toEqual([second.name, second.size, second.lastModified, second.type])
+
+    const refs = await uploadSelectedPhotos(api, 'b-1', [first, second], new Map())
+
+    expect(refs).toEqual(['ref-1', 'ref-2'])
+    expect(api.uploadCompletionPhoto).toHaveBeenCalledTimes(2)
+    expect(api.uploadCompletionPhoto.mock.calls[0][2]).not.toBe(api.uploadCompletionPhoto.mock.calls[1][2])
+  })
+
+  it('replacing an uploaded photo with a different file with identical metadata uploads the new one', async () => {
+    const api = countingApi()
+    const uploads = new Map()
+    const original = twin('AAAA')
+    const replacement = twin('CCCC')
+    await uploadSelectedPhotos(api, 'b-1', [original], uploads)
+
+    const refs = await uploadSelectedPhotos(api, 'b-1', [replacement], uploads)
+
+    expect(refs).toEqual(['ref-2'])
+    expect(api.uploadCompletionPhoto).toHaveBeenCalledTimes(2)
+    expect(api.uploadCompletionPhoto.mock.calls[1][1]).toBe(replacement)
+  })
+
+  it('retrying the same unchanged selected file does not upload it again', async () => {
+    const api = countingApi()
+    const uploads = new Map()
+    const file = twin('AAAA')
+
+    const first = await uploadSelectedPhotos(api, 'b-1', [file], uploads)
+    const again = await uploadSelectedPhotos(api, 'b-1', [file], uploads)
+
+    expect(again).toEqual(first)
+    expect(api.uploadCompletionPhoto).toHaveBeenCalledTimes(1)
+  })
+
+  it('submits only the references of the current selection', async () => {
+    const api = countingApi()
+    const uploads = new Map()
+    const a = twin('AAAA')
+    const b = twin('BBBB')
+    await uploadSelectedPhotos(api, 'b-1', [a, b], uploads)
+
+    expect(await uploadSelectedPhotos(api, 'b-1', [b], uploads)).toEqual(['ref-2'])
+    expect(await uploadSelectedPhotos(api, 'b-1', [], uploads)).toEqual([])
+    expect(api.uploadCompletionPhoto).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -148,6 +206,23 @@ describe('Mark Completed retries on the provider card (F4)', () => {
     await waitFor(() => expect(fake.markCompleted).toHaveBeenCalledTimes(2))
     expect(fake.markCompleted.mock.calls[1][1].photoUrls).toEqual(['ref-b-1-a.jpg'])
     expect(fake.uploadCompletionPhoto).toHaveBeenCalledTimes(2)
+  })
+
+  it('two selected photos with identical metadata but different content are both uploaded and submitted (F4-R1)', async () => {
+    const user = userEvent.setup()
+    const fake = api()
+    let n = 0
+    fake.uploadCompletionPhoto = vi.fn(async () => `ref-${++n}`)
+    fake.markCompleted = vi.fn().mockResolvedValue({ ...started, markedCompletedAt: '2026-11-11T05:00:00Z' })
+    render(<ServiceCompletionSection booking={bookingFor('b-1')} api={fake} now={NOW} />)
+
+    const twinA = new File(['AAAA'], 'IMG_0001.jpg', { type: 'image/jpeg', lastModified: 1700000000000 })
+    const twinB = new File(['BBBB'], 'IMG_0001.jpg', { type: 'image/jpeg', lastModified: 1700000000000 })
+    await addPhotosAndSubmit(user, [twinA, twinB])
+
+    await waitFor(() => expect(fake.markCompleted).toHaveBeenCalledTimes(1))
+    expect(fake.uploadCompletionPhoto).toHaveBeenCalledTimes(2)
+    expect(fake.markCompleted.mock.calls[0][1].photoUrls).toEqual(['ref-1', 'ref-2'])
   })
 
   it('another booking never reuses the earlier booking\'s photo references', async () => {

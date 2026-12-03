@@ -31,6 +31,8 @@ public class CompletionPhotoUpload {
     /** PENDING only: from this time the cleanup job may resolve the upload. */
     private Instant cleanupAfter;
     private int cleanupAttempts;
+    /** PENDING only: when the cleanup job revoked the slot and deleted the asset once (a second delete follows). */
+    private Instant revokedAt;
     private Instant updatedAt;
 
     public String getId() {
@@ -119,6 +121,14 @@ public class CompletionPhotoUpload {
 
     public void setCleanupAttempts(int cleanupAttempts) {
         this.cleanupAttempts = cleanupAttempts;
+    }
+
+    public Instant getRevokedAt() {
+        return revokedAt;
+    }
+
+    public void setRevokedAt(Instant revokedAt) {
+        this.revokedAt = revokedAt;
     }
 
     public Instant getUpdatedAt() {

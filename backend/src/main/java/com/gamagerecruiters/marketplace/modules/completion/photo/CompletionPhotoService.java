@@ -52,6 +52,12 @@ import com.gamagerecruiters.marketplace.modules.completion.service.CompletionPho
  * A failure after step 2 deletes what may have been stored and releases the slot. When that cannot be confirmed –
  * or the outcome of a step is unknown – the record stays PENDING and {@link #cleanUp} resolves it later; an asset
  * that was attached is never deleted (F3).
+ *
+ * <p>Re-review (F3-R1, F3-R2): disposal always revokes the slot first, in one atomic update that succeeds only if
+ * the upload is not attached; attach needs the slot. So cleanup and attach are mutually exclusive – an attached
+ * photo is never deleted, and a revoked upload can never be attached. Because a slow storage call may still create
+ * the asset after it was deleted, a revoked upload is deleted once more after {@link #LATE_UPLOAD_GRACE}. Finalizing
+ * READY is idempotent: a lost race with a same-key retry or the cleanup job is "already READY", never a discard.
  */
 @Service
 public class CompletionPhotoService implements CompletionPhotos {
@@ -62,6 +68,8 @@ public class CompletionPhotoService implements CompletionPhotos {
     static final Duration LINK_LIFETIME = Duration.ofHours(1);
     /** A PENDING upload older than this is treated as abandoned by the cleanup job. */
     static final Duration PENDING_LEASE = Duration.ofMinutes(15);
+    /** After a revoke-and-delete, the asset is deleted once more after this time, in case a slow upload created it late. */
+    static final Duration LATE_UPLOAD_GRACE = Duration.ofMinutes(15);
     static final Duration CLEANUP_FIRST_RETRY = Duration.ofMinutes(10);
     static final Duration CLEANUP_MAX_RETRY = Duration.ofHours(6);
     static final String REFERENCE_PREFIX = "completion/";
@@ -165,11 +173,11 @@ public class CompletionPhotoService implements CompletionPhotos {
                     : notAllowed();
         }
 
-        // 3. Storage (no transaction open). A failure may still have created the asset, so it is deleted.
+        // 3. Storage (no transaction open). A failure may still create the asset later, so it is deleted twice.
         try {
             storage.store(photoRef, content, type);
         } catch (RuntimeException ex) {
-            discardOrLeaveToCleanup(record, "STORE_FAILED");
+            dispose(record, "STORE_FAILED", true);
             throw new ApiException(HttpStatus.BAD_GATEWAY, "COMPLETION_PHOTO_UPLOAD_FAILED",
                     "The photo could not be uploaded. Please try again");
         }
@@ -186,24 +194,31 @@ public class CompletionPhotoService implements CompletionPhotos {
                     "The photo is still being saved. Please try again in a moment");
         }
         if (!attached) {
-            discardOrLeaveToCleanup(record, "COMPLETION_MOVED_ON");
+            // The completion moved on, or the cleanup job revoked this slow upload (F3-R1): not attachable, so delete
+            boolean expired = records.isEligible(bookingId);
+            dispose(record, expired ? "SLOT_REVOKED" : "COMPLETION_MOVED_ON", false);
+            if (expired) {
+                throw new ResourceConflictException("COMPLETION_PHOTO_UPLOAD_EXPIRED",
+                        "The photo took too long to upload. Please add it again");
+            }
             throw notAllowed();
         }
 
-        // 5. READY. If the cleanup job discarded it meanwhile (abandoned for longer than the lease), it is not kept.
-        boolean ready;
+        // 5. READY – idempotent (F3-R2). Attached is authoritative: a finalized or deferred READY never undoes it.
+        CompletionPhotoRecords.Finalization finalization;
         try {
-            ready = records.markReady(photoRef, clock.instant());
+            finalization = records.finalizeReady(photoRef, clock.instant());
         } catch (RuntimeException ex) {
-            // Attached already: the photo can be used; the cleanup job marks it READY later
+            // Attached already: the photo can be used; the cleanup job or a retry marks it READY later
             log.warn("event=COMPLETION_PHOTO_READY_DEFERRED bookingId={} photoRef={} cause={}",
                     bookingId, photoRef, ex.getClass().getSimpleName());
-            ready = true;
+            finalization = CompletionPhotoRecords.Finalization.READY;
         }
-        if (!ready) {
-            records.releaseSlot(bookingId, photoRef);
-            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "COMPLETION_PHOTO_UPLOAD_EXPIRED",
-                    "The photo took too long to upload. Please add it again");
+        if (finalization == CompletionPhotoRecords.Finalization.DISCARDED) {
+            // Cannot happen with the revoke fence (an attached upload is never discarded); never undo the attachment
+            log.error("event=COMPLETION_PHOTO_FINALIZE_CONFLICT bookingId={} photoRef={}", bookingId, photoRef);
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "COMPLETION_PHOTO_UPLOAD_PENDING",
+                    "The photo is still being saved. Please try again in a moment");
         }
         log.info("event=COMPLETION_PHOTO_UPLOADED bookingId={} photoRef={}", bookingId, photoRef);
         return response(photoRef, record.getFormat());
@@ -215,9 +230,10 @@ public class CompletionPhotoService implements CompletionPhotos {
             return response(earlier.getId(), earlier.getFormat());
         }
         if (earlier.getStatus() == CompletionPhotoUploadStatus.PENDING
-                && records.isAttached(earlier.getBookingId(), earlier.getId())) {
-            // Attached, but READY was not saved (for example after a failure): finish it now
-            records.markReady(earlier.getId(), clock.instant());
+                && records.isAttached(earlier.getBookingId(), earlier.getId())
+                && records.finalizeReady(earlier.getId(), clock.instant())
+                        != CompletionPhotoRecords.Finalization.DISCARDED) {
+            // Attached, but READY was not saved yet (in flight or after a failure): finish it now (idempotent)
             return response(earlier.getId(), earlier.getFormat());
         }
         throw inProgress();
@@ -237,16 +253,27 @@ public class CompletionPhotoService implements CompletionPhotos {
     // ------------------------------------------------------------------ cleanup (F3)
 
     /**
-     * Deletes the asset (it may exist), then releases the slot and marks the upload DISCARDED. When the delete or the
-     * database step fails, the upload stays PENDING for the cleanup job – nothing is lost or counted twice.
+     * Disposes of an upload that must not be kept: revoke the slot first (atomic, only if not attached – after that
+     * it can never be attached), then delete the asset. When the storage call itself failed, it may still create the
+     * asset later, so the upload stays PENDING (revoked) and is deleted once more after {@link #LATE_UPLOAD_GRACE};
+     * otherwise it is DISCARDED now. When a step fails, the cleanup job takes over. Never deletes an attached upload.
      */
-    private void discardOrLeaveToCleanup(CompletionPhotoUpload record, String reason) {
+    private void dispose(CompletionPhotoUpload record, String reason, boolean storageMayCompleteLater) {
         String photoRef = record.getId();
         try {
+            if (records.revokeSlot(record.getBookingId(), photoRef) == CompletionPhotoRecords.Revocation.ATTACHED) {
+                log.error("event=COMPLETION_PHOTO_DISPOSE_SKIPPED_ATTACHED bookingId={} photoRef={} reason={}",
+                        record.getBookingId(), photoRef, reason);
+                return;
+            }
             storage.delete(photoRef);
-            records.releaseSlot(record.getBookingId(), photoRef);
-            records.markDiscarded(photoRef, clock.instant());
-            log.info("event=COMPLETION_PHOTO_DISCARDED bookingId={} photoRef={} reason={}",
+            Instant now = clock.instant();
+            if (storageMayCompleteLater) {
+                records.markRevoked(photoRef, now, now.plus(LATE_UPLOAD_GRACE));
+            } else {
+                records.markDiscarded(photoRef, now);
+            }
+            log.info("event=COMPLETION_PHOTO_DISPOSED bookingId={} photoRef={} reason={}",
                     record.getBookingId(), photoRef, reason);
         } catch (RuntimeException ex) {
             log.warn("event=COMPLETION_PHOTO_CLEANUP_DEFERRED bookingId={} photoRef={} reason={} cause={}",
@@ -260,9 +287,16 @@ public class CompletionPhotoService implements CompletionPhotos {
     }
 
     /**
-     * Resolves abandoned or failed PENDING uploads (called by {@link CompletionPhotoCleanupJob}): attached ones become
-     * READY; the others are deleted from storage, their slot released and marked DISCARDED. A failed delete is
-     * retried later (10 min, doubling, at most 6 h). Returns how many uploads were resolved.
+     * Resolves abandoned or failed PENDING uploads (called by {@link CompletionPhotoCleanupJob}). For each due upload
+     * (claimed with a lease, so only one instance works on it):
+     * <ol>
+     *   <li>Revoke the slot atomically – only if not attached (F3-R1). If it is attached, it is finalized READY
+     *       (idempotent) and never deleted.</li>
+     *   <li>Delete the asset.</li>
+     *   <li>First pass: keep it PENDING (revoked) and delete again after {@link #LATE_UPLOAD_GRACE}, in case a slow
+     *       upload created the asset after this delete. Second pass: DISCARDED.</li>
+     * </ol>
+     * A failed delete is retried later (10 min, doubling, at most 6 h). Returns how many uploads were handled.
      */
     public int cleanUp(Instant now, int limit) {
         int resolved = 0;
@@ -273,15 +307,20 @@ public class CompletionPhotoService implements CompletionPhotos {
             }
             CompletionPhotoUpload upload = claimed.get();
             try {
-                if (records.isAttached(upload.getBookingId(), upload.getId())) {
-                    records.markReady(upload.getId(), now);
+                CompletionPhotoRecords.Revocation revocation = records.revokeSlot(upload.getBookingId(), upload.getId());
+                if (revocation == CompletionPhotoRecords.Revocation.ATTACHED) {
+                    records.finalizeReady(upload.getId(), now);
                     resolved++;
                     continue;
                 }
                 storage.delete(upload.getId());
-                records.releaseSlot(upload.getBookingId(), upload.getId());
-                records.markDiscarded(upload.getId(), now);
-                log.info("event=COMPLETION_PHOTO_CLEANED bookingId={} photoRef={}", upload.getBookingId(), upload.getId());
+                if (upload.getRevokedAt() == null) {
+                    records.markRevoked(upload.getId(), now, now.plus(LATE_UPLOAD_GRACE));
+                    log.info("event=COMPLETION_PHOTO_REVOKED bookingId={} photoRef={}", upload.getBookingId(), upload.getId());
+                } else {
+                    records.markDiscarded(upload.getId(), now);
+                    log.info("event=COMPLETION_PHOTO_CLEANED bookingId={} photoRef={}", upload.getBookingId(), upload.getId());
+                }
                 resolved++;
             } catch (RuntimeException ex) {
                 int attempts = upload.getCleanupAttempts() + 1;

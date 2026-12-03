@@ -100,8 +100,10 @@ class CompletionPhotoServiceTest {
         when(records.reserveSlot(eq(BOOKING), anyString(), anyInt(), any()))
                 .thenReturn(CompletionPhotoRecords.Reservation.RESERVED);
         when(records.attach(eq(BOOKING), anyString(), any())).thenReturn(true);
-        when(records.markReady(anyString(), any())).thenReturn(true);
+        when(records.finalizeReady(anyString(), any())).thenReturn(CompletionPhotoRecords.Finalization.READY);
         when(records.markDiscarded(anyString(), any())).thenReturn(true);
+        when(records.revokeSlot(eq(BOOKING), anyString())).thenReturn(CompletionPhotoRecords.Revocation.REVOKED);
+        when(records.isEligible(BOOKING)).thenReturn(false);
     }
 
     private static BookingParticipants booking(BookingStatus status) {
@@ -160,8 +162,9 @@ class CompletionPhotoServiceTest {
         order.verify(records).reserveSlot(BOOKING, record.getId(), CompletionPhotoService.MAX_UPLOADS_PER_BOOKING, NOW);
         order.verify(storage).store(record.getId(), JPEG, CompletionPhotoType.JPEG);
         order.verify(records).attach(BOOKING, record.getId(), NOW);
-        order.verify(records).markReady(record.getId(), NOW);
+        order.verify(records).finalizeReady(record.getId(), NOW);
         verify(storage, never()).delete(anyString());
+        verify(records, never()).revokeSlot(anyString(), anyString());
     }
 
     @Test
@@ -268,7 +271,7 @@ class CompletionPhotoServiceTest {
     // ------------------------------------------------------------------ F2 lifecycle
 
     @Test
-    @DisplayName("F2: marked completed during the upload -> attach fails -> asset deleted, slot released, discarded, 409")
+    @DisplayName("F2: marked completed during the upload -> attach fails -> slot revoked, asset deleted, discarded, 409")
     void completionMovedOnDuringUpload() {
         when(records.attach(eq(BOOKING), anyString(), any())).thenReturn(false);
 
@@ -277,16 +280,43 @@ class CompletionPhotoServiceTest {
 
         String ref = insertedRecord().getId();
         InOrder order = inOrder(storage, records);
+        order.verify(records).revokeSlot(BOOKING, ref);
         order.verify(storage).delete(ref);
-        order.verify(records).releaseSlot(BOOKING, ref);
         order.verify(records).markDiscarded(ref, NOW);
-        verify(records, never()).markReady(anyString(), any());
+        verify(records, never()).finalizeReady(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("F3-R1: the cleanup job revoked a slow upload -> attach fails -> asset deleted, discarded, 409 UPLOAD_EXPIRED")
+    void slotRevokedDuringSlowUpload() {
+        when(records.attach(eq(BOOKING), anyString(), any())).thenReturn(false);
+        when(records.isEligible(BOOKING)).thenReturn(true);
+        when(records.revokeSlot(eq(BOOKING), anyString())).thenReturn(CompletionPhotoRecords.Revocation.ABSENT);
+
+        assertCode(assertThrows(ApiException.class, () -> service.upload(BOOKING, PROVIDER, KEY, jpegFile())),
+                HttpStatus.CONFLICT, "COMPLETION_PHOTO_UPLOAD_EXPIRED");
+
+        String ref = insertedRecord().getId();
+        verify(storage).delete(ref);
+        verify(records).markDiscarded(ref, NOW);
+    }
+
+    @Test
+    @DisplayName("F3-R1: disposal never deletes an attached upload")
+    void neverDeletesAttached() {
+        when(records.attach(eq(BOOKING), anyString(), any())).thenReturn(false);
+        when(records.revokeSlot(eq(BOOKING), anyString())).thenReturn(CompletionPhotoRecords.Revocation.ATTACHED);
+
+        assertThrows(ApiException.class, () -> service.upload(BOOKING, PROVIDER, KEY, jpegFile()));
+
+        verify(storage, never()).delete(anyString());
+        verify(records, never()).markDiscarded(anyString(), any());
     }
 
     // ------------------------------------------------------------------ F3 partial failures
 
     @Test
-    @DisplayName("F3: storage fails -> the possibly created asset is deleted, slot released, discarded, 502")
+    @DisplayName("F3/F3-R1: storage fails -> slot revoked, asset deleted, kept revoked for a second delete (late upload), 502")
     void storeFails() {
         when(storage.store(anyString(), any(), any())).thenThrow(new IllegalStateException("timeout"));
 
@@ -294,9 +324,11 @@ class CompletionPhotoServiceTest {
                 HttpStatus.BAD_GATEWAY, "COMPLETION_PHOTO_UPLOAD_FAILED");
 
         String ref = insertedRecord().getId();
-        verify(storage).delete(ref);
-        verify(records).releaseSlot(BOOKING, ref);
-        verify(records).markDiscarded(ref, NOW);
+        InOrder order = inOrder(storage, records);
+        order.verify(records).revokeSlot(BOOKING, ref);
+        order.verify(storage).delete(ref);
+        order.verify(records).markRevoked(ref, NOW, NOW.plus(CompletionPhotoService.LATE_UPLOAD_GRACE));
+        verify(records, never()).markDiscarded(anyString(), any());
     }
 
     @Test
@@ -310,7 +342,7 @@ class CompletionPhotoServiceTest {
 
         String ref = insertedRecord().getId();
         verify(records).scheduleCleanup(ref, NOW, NOW);
-        verify(records, never()).releaseSlot(anyString(), anyString());
+        verify(records, never()).markRevoked(anyString(), any(), any());
         verify(records, never()).markDiscarded(anyString(), any());
     }
 
@@ -323,7 +355,7 @@ class CompletionPhotoServiceTest {
                 HttpStatus.SERVICE_UNAVAILABLE, "COMPLETION_PHOTO_UPLOAD_PENDING");
 
         verify(storage, never()).delete(anyString());
-        verify(records, never()).releaseSlot(anyString(), anyString());
+        verify(records, never()).revokeSlot(anyString(), anyString());
     }
 
     @Test
@@ -335,7 +367,7 @@ class CompletionPhotoServiceTest {
 
         assertEquals(insertedRecord().getId(), response.photoRef());
         assertNull(response.url());
-        verify(records).markReady(response.photoRef(), NOW);
+        verify(records).finalizeReady(response.photoRef(), NOW);
         verify(storage, never()).delete(anyString());
     }
 
@@ -371,6 +403,77 @@ class CompletionPhotoServiceTest {
         assertCode(assertThrows(ApiException.class, () -> service.upload(BOOKING, PROVIDER, KEY, jpegFile())),
                 HttpStatus.CONFLICT, "COMPLETION_PHOTO_UPLOAD_IN_PROGRESS");
         verify(storage, never()).store(anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("F3-R2: a same-key retry or the cleanup job finalized it first (ALREADY_READY) -> success, attachment untouched")
+    void alreadyReadyIsSuccess() {
+        when(records.finalizeReady(anyString(), any())).thenReturn(CompletionPhotoRecords.Finalization.ALREADY_READY);
+
+        CompletionPhotoResponse response = service.upload(BOOKING, PROVIDER, KEY, jpegFile());
+
+        assertEquals(insertedRecord().getId(), response.photoRef());
+        verify(records, never()).revokeSlot(anyString(), anyString());
+        verify(storage, never()).delete(anyString());
+    }
+
+    @Test
+    @DisplayName("F3-R2: finalize reports DISCARDED after attach -> 503, but the attachment is never removed")
+    void discardedAfterAttachNeverReleases() {
+        when(records.finalizeReady(anyString(), any())).thenReturn(CompletionPhotoRecords.Finalization.DISCARDED);
+
+        assertCode(assertThrows(ApiException.class, () -> service.upload(BOOKING, PROVIDER, KEY, jpegFile())),
+                HttpStatus.SERVICE_UNAVAILABLE, "COMPLETION_PHOTO_UPLOAD_PENDING");
+        verify(records, never()).revokeSlot(anyString(), anyString());
+        verify(storage, never()).delete(anyString());
+    }
+
+    @Test
+    @DisplayName("F3-R2: retry while the same key is PENDING but already attached -> finalized (idempotent) and returned")
+    void retryWhileAttachedPending() {
+        CompletionPhotoUpload pending = new CompletionPhotoUpload();
+        pending.setId("completion/booking-1/abc");
+        pending.setBookingId(BOOKING);
+        pending.setStatus(CompletionPhotoUploadStatus.PENDING);
+        pending.setFormat("jpg");
+        when(records.findByKey(BOOKING, PROVIDER, KEY)).thenReturn(Optional.of(pending));
+        when(records.isAttached(BOOKING, "completion/booking-1/abc")).thenReturn(true);
+        when(records.finalizeReady(anyString(), any())).thenReturn(CompletionPhotoRecords.Finalization.ALREADY_READY);
+
+        assertEquals("completion/booking-1/abc", service.upload(BOOKING, PROVIDER, KEY, jpegFile()).photoRef());
+        verify(storage, never()).store(anyString(), any(), any());
+    }
+
+    private CompletionPhotoUpload due(String id, Instant revokedAt) {
+        CompletionPhotoUpload upload = new CompletionPhotoUpload();
+        upload.setId(id);
+        upload.setBookingId(BOOKING);
+        upload.setStatus(CompletionPhotoUploadStatus.PENDING);
+        upload.setRevokedAt(revokedAt);
+        when(records.claimForCleanup(eq(id), any(), any())).thenReturn(Optional.of(upload));
+        return upload;
+    }
+
+    @Test
+    @DisplayName("F3-R1 cleanup: attached -> READY and never deleted; first pass revoke + delete + recheck; second pass DISCARDED")
+    void cleanupPasses() {
+        CompletionPhotoUpload attached = due("completion/booking-1/attached", null);
+        CompletionPhotoUpload first = due("completion/booking-1/first", null);
+        CompletionPhotoUpload second = due("completion/booking-1/second", NOW.minusSeconds(1000));
+        when(records.findDueForCleanup(NOW, 10)).thenReturn(List.of(attached, first, second));
+        when(records.revokeSlot(BOOKING, attached.getId())).thenReturn(CompletionPhotoRecords.Revocation.ATTACHED);
+        when(records.revokeSlot(BOOKING, second.getId())).thenReturn(CompletionPhotoRecords.Revocation.ABSENT);
+
+        assertEquals(3, service.cleanUp(NOW, 10));
+
+        verify(records).finalizeReady(attached.getId(), NOW);
+        verify(storage, never()).delete(attached.getId());
+        InOrder order = inOrder(records, storage);
+        order.verify(records).revokeSlot(BOOKING, first.getId());
+        order.verify(storage).delete(first.getId());
+        order.verify(records).markRevoked(first.getId(), NOW, NOW.plus(CompletionPhotoService.LATE_UPLOAD_GRACE));
+        verify(storage).delete(second.getId());
+        verify(records).markDiscarded(second.getId(), NOW);
     }
 
     @Test

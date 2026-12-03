@@ -69,7 +69,7 @@ export default function ServiceCompletionSection({
   const [justStarted, setJustStarted] = useState(false)
   const [tick, setTick] = useState(() => new Date())
   const mounted = useRef(false)
-  // Successful photo uploads of this booking, kept between Mark Completed attempts (PR #89 F4)
+  // Successful photo uploads of this booking, keyed by the selected File object, kept between attempts (F4, F4-R1)
   const photoUploads = useRef({ bookingId: booking.id, byFile: new Map() })
 
   useEffect(() => {

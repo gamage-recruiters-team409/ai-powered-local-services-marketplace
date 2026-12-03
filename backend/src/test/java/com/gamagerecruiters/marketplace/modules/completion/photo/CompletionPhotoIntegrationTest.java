@@ -26,6 +26,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.AfterAll;
@@ -71,7 +72,8 @@ import com.gamagerecruiters.marketplace.modules.completion.service.ServiceComple
 /**
  * Real MongoDB (replica set): completion photo uploads end to end, including the PR #89 corrections –
  * F1 the upload limit under concurrent requests, F2 an upload racing mark-completed, F3 partial failures between
- * storage and the database with cleanup, and the same-key retries behind F4. Cloudinary is replaced by a Mockito
+ * storage and the database with cleanup, the same-key retries behind F4, and the re-review fixes: F3-R1 cleanup and
+ * attach are mutually exclusive (latches force each interleaving), F3-R2 idempotent READY. Cloudinary is replaced by a Mockito
  * fake (real Cloudinary is verified separately); the MongoDB steps are a spy, so failures can be injected.
  */
 @SpringBootTest(properties = {
@@ -367,8 +369,13 @@ class CompletionPhotoIntegrationTest {
 
     // ------------------------------------------------------------------ F3 partial failures
 
+    /** Grace period after the first revoke-and-delete, plus a margin. */
+    private static Instant afterGrace(Instant firstPass) {
+        return firstPass.plus(CompletionPhotoService.LATE_UPLOAD_GRACE).plusSeconds(60);
+    }
+
     @Test
-    @DisplayName("F3: stored, then the database step fails -> asset kept for now; the cleanup job deletes it and releases the slot")
+    @DisplayName("F3: stored, then the database step fails -> asset kept for now; cleanup revokes the slot, deletes, deletes again after the grace period and discards")
     void databaseFailureAfterStorage() {
         String bookingId = inProgressBooking();
         doThrow(new DataAccessResourceFailureException("MongoDB down"))
@@ -380,13 +387,18 @@ class CompletionPhotoIntegrationTest {
         assertEquals(CompletionPhotoUploadStatus.PENDING, record.getStatus());
         verify(storage, never()).delete(anyString());
 
-        assertEquals(1, photoService.cleanUp(afterLease(), 10));
-
-        verify(storage).delete(record.getId());
-        CompletionPhotoUpload cleaned = upload(record.getId());
-        assertEquals(CompletionPhotoUploadStatus.DISCARDED, cleaned.getStatus());
-        assertNull(cleaned.getUploadKey());
+        Instant firstPass = afterLease();
+        assertEquals(1, photoService.cleanUp(firstPass, 10));
+        verify(storage, times(1)).delete(record.getId());
+        CompletionPhotoUpload revoked = upload(record.getId());
+        assertEquals(CompletionPhotoUploadStatus.PENDING, revoked.getStatus());
+        assertTrue(revoked.getRevokedAt() != null);
+        assertNull(revoked.getUploadKey());
         assertTrue(completion(bookingId).getPhotoSlots().isEmpty());
+
+        assertEquals(1, photoService.cleanUp(afterGrace(firstPass), 10));
+        verify(storage, times(2)).delete(record.getId());
+        assertEquals(CompletionPhotoUploadStatus.DISCARDED, upload(record.getId()).getStatus());
         ApiException rejected = assertThrows(ApiException.class, () -> completionService.markCompleted(bookingId, PROVIDER,
                 new MarkCompletedRequest("Done", List.of(record.getId()))));
         assertEquals("INVALID_COMPLETION_PHOTO", rejected.getErrorCode());
@@ -436,7 +448,7 @@ class CompletionPhotoIntegrationTest {
     }
 
     @Test
-    @DisplayName("F3: storage and cleanup both fail -> PENDING with the slot held; retried later; once the delete works the slot is released and the key can be used again")
+    @DisplayName("F3: storage and delete both fail -> slot revoked at once (never attachable), PENDING; delete retried with backoff, then deleted twice and discarded; the key can be used again")
     void cleanupFailureThenRecovery() {
         String bookingId = inProgressBooking();
         String key = key();
@@ -447,7 +459,7 @@ class CompletionPhotoIntegrationTest {
         assertEquals("COMPLETION_PHOTO_UPLOAD_FAILED", ex.getErrorCode());
         CompletionPhotoUpload record = uploadsOf(bookingId).get(0);
         assertEquals(CompletionPhotoUploadStatus.PENDING, record.getStatus());
-        assertEquals(1, completion(bookingId).getPhotoSlots().size());
+        assertTrue(completion(bookingId).getPhotoSlots().isEmpty());
 
         Instant firstRun = Instant.now().plusSeconds(5);
         assertEquals(0, photoService.cleanUp(firstRun, 10));
@@ -455,18 +467,229 @@ class CompletionPhotoIntegrationTest {
         assertEquals(CompletionPhotoUploadStatus.PENDING, stillPending.getStatus());
         assertEquals(1, stillPending.getCleanupAttempts());
         assertFalse(stillPending.getCleanupAfter().isBefore(firstRun.plus(CompletionPhotoService.CLEANUP_FIRST_RETRY).minusSeconds(1)));
-        assertEquals(1, completion(bookingId).getPhotoSlots().size());
 
         doNothing().when(storage).delete(anyString());
-        assertEquals(1, photoService.cleanUp(firstRun.plus(Duration.ofMinutes(11)), 10));
+        Instant secondRun = firstRun.plus(Duration.ofMinutes(11));
+        assertEquals(1, photoService.cleanUp(secondRun, 10));
+        assertEquals(CompletionPhotoUploadStatus.PENDING, upload(record.getId()).getStatus());
+        assertEquals(1, photoService.cleanUp(afterGrace(secondRun), 10));
         assertEquals(CompletionPhotoUploadStatus.DISCARDED, upload(record.getId()).getStatus());
-        assertTrue(completion(bookingId).getPhotoSlots().isEmpty());
 
         doAnswer(inv -> new CompletionPhotoStorage.StoredPhoto(inv.getArgument(0), "jpg"))
                 .when(storage).store(anyString(), any(), any());
         CompletionPhotoResponse again = photoService.upload(bookingId, PROVIDER, key, photo());
         assertEquals(CompletionPhotoUploadStatus.READY, upload(again.photoRef()).getStatus());
         assertEquals(List.of(again.photoRef()), completion(bookingId).getPhotoSlots());
+    }
+
+    // ------------------------------------------------------------------ F3-R1 cleanup vs attach (re-review)
+
+    /** Blocks the first storage upload inside Cloudinary until released; reports when it started. */
+    private CountDownLatch[] blockFirstStore() {
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicBoolean first = new AtomicBoolean(true);
+        doAnswer(inv -> {
+            if (first.getAndSet(false)) {
+                started.countDown();
+                assertTrue(release.await(30, TimeUnit.SECONDS));
+            }
+            return new CompletionPhotoStorage.StoredPhoto(inv.getArgument(0), "jpg");
+        }).when(storage).store(anyString(), any(), any());
+        return new CountDownLatch[] {started, release};
+    }
+
+    @Test
+    @DisplayName("F3-R1: upload delayed beyond its lease -> cleanup revokes and deletes; the late upload cannot attach, deletes its own asset, 409 UPLOAD_EXPIRED; mark completed rejects the reference")
+    void slowUploadRevokedByCleanup() throws Exception {
+        String bookingId = inProgressBooking();
+        CountDownLatch[] store = blockFirstStore();
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<CompletionPhotoResponse> slow = pool.submit(() -> photoService.upload(bookingId, PROVIDER, key(), photo()));
+            assertTrue(store[0].await(20, TimeUnit.SECONDS));
+            String ref = uploadsOf(bookingId).get(0).getId();
+
+            // Cleanup claims the expired upload while Cloudinary is still busy: slot revoked, asset deleted (absent)
+            Instant firstPass = afterLease();
+            assertEquals(1, photoService.cleanUp(firstPass, 10));
+            verify(storage, times(1)).delete(ref);
+            assertFalse(completion(bookingId).getPhotoSlots().contains(ref));
+
+            store[1].countDown(); // the late storage upload finishes now
+            Throwable failure = assertThrows(Exception.class, () -> slow.get(20, TimeUnit.SECONDS)).getCause();
+            assertEquals("COMPLETION_PHOTO_UPLOAD_EXPIRED", errorCode(failure));
+
+            verify(storage, times(2)).delete(ref); // the request deleted the late asset itself
+            assertFalse(completion(bookingId).getPhotoIds().contains(ref));
+            assertEquals(CompletionPhotoUploadStatus.DISCARDED, upload(ref).getStatus());
+            signIn(PROVIDER, Role.PROVIDER);
+            ApiException rejected = assertThrows(ApiException.class, () -> completionService.markCompleted(bookingId,
+                    PROVIDER, new MarkCompletedRequest("Done", List.of(ref))));
+            assertEquals("INVALID_COMPLETION_PHOTO", rejected.getErrorCode());
+            completionService.markCompleted(bookingId, PROVIDER, new MarkCompletedRequest("Done", List.of()));
+            assertEquals(BookingStatus.COMPLETION_PENDING, bookingRepository.findById(bookingId).orElseThrow().getStatus());
+        } finally {
+            store[1].countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("F3-R1: attach wins the race -> cleanup finds it attached, marks READY and never deletes it; mark completed keeps it")
+    void attachBeforeCleanupIsKept() {
+        String bookingId = inProgressBooking();
+        // The request attached, then stopped before READY (unknown outcome), so it is still PENDING
+        doAnswer(inv -> {
+            inv.callRealMethod();
+            throw new DataAccessResourceFailureException("reply lost");
+        }).when(records).attach(anyString(), anyString(), any());
+        assertThrows(ApiException.class, () -> photoService.upload(bookingId, PROVIDER, key(), photo()));
+        String ref = uploadsOf(bookingId).get(0).getId();
+        signIn(PROVIDER, Role.PROVIDER);
+        completionService.markCompleted(bookingId, PROVIDER, new MarkCompletedRequest("Done", List.of(ref)));
+
+        assertEquals(1, photoService.cleanUp(afterLease(), 10));
+
+        verify(storage, never()).delete(anyString());
+        assertEquals(CompletionPhotoUploadStatus.READY, upload(ref).getStatus());
+        assertEquals(List.of(ref), completion(bookingId).getPhotoUrls());
+        assertEquals(List.of("https://signed/" + ref), completionService.getCompletion(bookingId, PROVIDER).photoUrls());
+    }
+
+    @Test
+    @DisplayName("F3-R1: cleanup revokes while the asset is being deleted, attach comes in between -> attach refused; attached evidence never deleted")
+    void attachDuringDisposalIsRefused() throws Exception {
+        String bookingId = inProgressBooking();
+        CountDownLatch[] store = blockFirstStore();
+        CountDownLatch deleteStarted = new CountDownLatch(1);
+        CountDownLatch releaseDelete = new CountDownLatch(1);
+        AtomicBoolean firstDelete = new AtomicBoolean(true);
+        doAnswer(inv -> {
+            if (firstDelete.getAndSet(false)) {
+                deleteStarted.countDown();
+                assertTrue(releaseDelete.await(30, TimeUnit.SECONDS));
+            }
+            return null;
+        }).when(storage).delete(anyString());
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<CompletionPhotoResponse> upload = pool.submit(() -> photoService.upload(bookingId, PROVIDER, key(), photo()));
+            assertTrue(store[0].await(20, TimeUnit.SECONDS));
+            String ref = uploadsOf(bookingId).get(0).getId();
+
+            Future<Integer> cleanup = pool.submit(() -> photoService.cleanUp(afterLease(), 10));
+            assertTrue(deleteStarted.await(20, TimeUnit.SECONDS)); // slot already revoked, delete in progress
+
+            store[1].countDown(); // the upload finishes and tries to attach during the delete
+            Throwable failure = assertThrows(Exception.class, () -> upload.get(20, TimeUnit.SECONDS)).getCause();
+            assertEquals("COMPLETION_PHOTO_UPLOAD_EXPIRED", errorCode(failure));
+            releaseDelete.countDown();
+            assertEquals(1, cleanup.get(20, TimeUnit.SECONDS));
+
+            assertFalse(completion(bookingId).getPhotoIds().contains(ref));
+            assertTrue(completion(bookingId).getPhotoSlots().isEmpty());
+        } finally {
+            store[1].countDown();
+            releaseDelete.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("F3-R1: late storage completion after cleanup, request gone -> the second cleanup pass deletes the late asset and discards")
+    void lateCompletionCaughtBySecondPass() {
+        String bookingId = inProgressBooking();
+        // The request stored the photo, then failed before attaching (unknown outcome) – nobody deletes it inline
+        doThrow(new DataAccessResourceFailureException("MongoDB down")).when(records).attach(anyString(), anyString(), any());
+        assertThrows(ApiException.class, () -> photoService.upload(bookingId, PROVIDER, key(), photo()));
+        String ref = uploadsOf(bookingId).get(0).getId();
+
+        Instant firstPass = afterLease();
+        assertEquals(1, photoService.cleanUp(firstPass, 10));
+        // Not deleted for good yet: a slow upload could still create the asset, so a second delete is planned
+        assertEquals(CompletionPhotoUploadStatus.PENDING, upload(ref).getStatus());
+        assertEquals(0, photoService.cleanUp(firstPass.plusSeconds(60), 10));
+
+        assertEquals(1, photoService.cleanUp(afterGrace(firstPass), 10));
+        verify(storage, times(2)).delete(ref);
+        assertEquals(CompletionPhotoUploadStatus.DISCARDED, upload(ref).getStatus());
+        assertTrue(completion(bookingId).getPhotoSlots().isEmpty());
+        assertFalse(completion(bookingId).getPhotoIds().contains(ref));
+    }
+
+    // ------------------------------------------------------------------ F3-R2 idempotent READY (re-review)
+
+    /** Holds the first finalizeReady call (the original request) until released. */
+    private CountDownLatch[] holdFirstFinalize() {
+        CountDownLatch reached = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicBoolean first = new AtomicBoolean(true);
+        doAnswer(inv -> {
+            if (first.getAndSet(false)) {
+                reached.countDown();
+                assertTrue(release.await(30, TimeUnit.SECONDS));
+            }
+            return inv.callRealMethod();
+        }).when(records).finalizeReady(anyString(), any());
+        return new CountDownLatch[] {reached, release};
+    }
+
+    @Test
+    @DisplayName("F3-R2: original request and a same-key retry finalize the same attached upload -> both get the same valid reference; one asset, one slot, mark completed accepts it")
+    void originalAndRetryFinalizeConcurrently() throws Exception {
+        String bookingId = inProgressBooking();
+        String key = key();
+        CountDownLatch[] finalize = holdFirstFinalize();
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<CompletionPhotoResponse> original = pool.submit(() -> photoService.upload(bookingId, PROVIDER, key, photo()));
+            assertTrue(finalize[0].await(20, TimeUnit.SECONDS)); // attached, READY not saved yet
+
+            CompletionPhotoResponse retry = photoService.upload(bookingId, PROVIDER, key, photo());
+            finalize[1].countDown();
+            CompletionPhotoResponse first = original.get(20, TimeUnit.SECONDS);
+
+            assertEquals(first.photoRef(), retry.photoRef());
+            assertEquals(CompletionPhotoUploadStatus.READY, upload(first.photoRef()).getStatus());
+            verify(storage, times(1)).store(anyString(), any(), any());
+            verify(storage, never()).delete(anyString());
+            assertEquals(List.of(first.photoRef()), completion(bookingId).getPhotoSlots());
+            assertEquals(List.of(first.photoRef()), completion(bookingId).getPhotoIds());
+            signIn(PROVIDER, Role.PROVIDER);
+            completionService.markCompleted(bookingId, PROVIDER, new MarkCompletedRequest("Done", List.of(first.photoRef())));
+            assertEquals(List.of(first.photoRef()), completion(bookingId).getPhotoUrls());
+        } finally {
+            finalize[1].countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("F3-R2: original request and the cleanup job finalize the same attached upload -> the request succeeds, nothing deleted or released")
+    void originalAndCleanupFinalizeConcurrently() throws Exception {
+        String bookingId = inProgressBooking();
+        CountDownLatch[] finalize = holdFirstFinalize();
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<CompletionPhotoResponse> original = pool.submit(() -> photoService.upload(bookingId, PROVIDER, key(), photo()));
+            assertTrue(finalize[0].await(20, TimeUnit.SECONDS));
+
+            assertEquals(1, photoService.cleanUp(afterLease(), 10)); // finds it attached -> READY
+            finalize[1].countDown();
+            CompletionPhotoResponse result = original.get(20, TimeUnit.SECONDS);
+
+            assertEquals(CompletionPhotoUploadStatus.READY, upload(result.photoRef()).getStatus());
+            verify(storage, never()).delete(anyString());
+            assertEquals(List.of(result.photoRef()), completion(bookingId).getPhotoSlots());
+            assertEquals(List.of(result.photoRef()), completion(bookingId).getPhotoIds());
+            signIn(PROVIDER, Role.PROVIDER);
+            completionService.markCompleted(bookingId, PROVIDER, new MarkCompletedRequest("Done", List.of(result.photoRef())));
+        } finally {
+            finalize[1].countDown();
+            pool.shutdownNow();
+        }
     }
 
     // ------------------------------------------------------------------ helpers

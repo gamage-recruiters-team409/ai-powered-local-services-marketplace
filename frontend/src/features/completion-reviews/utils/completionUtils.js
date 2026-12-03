@@ -209,12 +209,7 @@ export function toPhotoItems(files, currentValidCount) {
   })
 }
 
-// ---------------------------------------------------------------- photo upload retries (PR #89 F4)
-
-/** Identifies a selected file across retries (same file chosen again = same fingerprint). */
-export function photoFingerprint(file) {
-  return [file?.name, file?.size, file?.lastModified, file?.type].join('|')
-}
+// ---------------------------------------------------------------- photo upload retries (PR #89 F4, F4-R1)
 
 /** Key the backend uses to return the same photo when the same file is sent again. */
 export function newUploadKey() {
@@ -226,19 +221,20 @@ export function newUploadKey() {
 
 /**
  * Uploads the selected files for one booking, reusing earlier successful uploads (PR #89 F4).
- * `uploads` is a Map kept between submit attempts: fingerprint -> { key, ref }.
- * A file that was uploaded before is not sent again; a file whose upload failed is sent again with the same
- * key (the backend then returns the same photo if it was stored after all). Only the files selected now are
- * returned, so removed or replaced files are never submitted.
+ * `uploads` is a Map kept between submit attempts, keyed by the selected File object itself (F4-R1):
+ * the photo picker keeps the same File objects between attempts, so an unchanged selection is recognised,
+ * while any newly chosen file – even one with the same name, size, date and type – is a different object and
+ * is uploaded as new evidence. A file whose upload failed is sent again with the same key (the backend then
+ * returns the same photo if it was stored after all). Only the files selected now are returned, so removed or
+ * replaced files are never submitted.
  */
 export async function uploadSelectedPhotos(api, bookingId, files, uploads) {
   const refs = []
   for (const file of files ?? []) {
-    const id = photoFingerprint(file)
-    let entry = uploads.get(id)
+    let entry = uploads.get(file)
     if (!entry) {
       entry = { key: newUploadKey(), ref: null }
-      uploads.set(id, entry)
+      uploads.set(file, entry)
     }
     if (!entry.ref) {
       entry.ref = await api.uploadCompletionPhoto(bookingId, file, entry.key)
