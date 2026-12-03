@@ -268,6 +268,21 @@ class CompletionPhotoServiceTest {
         verify(storage, never()).store(anyString(), any(), any());
     }
 
+    @Test
+    @DisplayName("F3-R3: upload already revoked by cleanup before reserving -> 409 UPLOAD_EXPIRED, discarded, nothing stored")
+    void reservationRevoked() {
+        when(records.reserveSlot(eq(BOOKING), anyString(), anyInt(), any()))
+                .thenReturn(CompletionPhotoRecords.Reservation.REVOKED);
+
+        assertCode(assertThrows(ApiException.class, () -> service.upload(BOOKING, PROVIDER, KEY, jpegFile())),
+                HttpStatus.CONFLICT, "COMPLETION_PHOTO_UPLOAD_EXPIRED");
+
+        String ref = insertedRecord().getId();
+        verify(records).markDiscarded(ref, NOW);
+        verify(storage, never()).store(anyString(), any(), any());
+        verify(records, never()).attach(anyString(), anyString(), any());
+    }
+
     // ------------------------------------------------------------------ F2 lifecycle
 
     @Test

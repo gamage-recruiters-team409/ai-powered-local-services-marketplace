@@ -31,7 +31,9 @@ public class CompletionPhotoRecords {
     public enum Reservation {
         RESERVED,
         LIMIT_REACHED,
-        NOT_ALLOWED
+        NOT_ALLOWED,
+        /** The upload ID was already revoked by cleanup (F3-R3): it can never reserve a slot again. */
+        REVOKED
     }
 
     /** Result of {@link #finalizeReady} (PR #89 F3-R2): idempotent, so a lost race is never mistaken for a discard. */
@@ -45,9 +47,11 @@ public class CompletionPhotoRecords {
     }
 
     /**
-     * Result of {@link #revokeSlot} (PR #89 F3-R1). Revoking is the fence between cleanup and attach: attach requires
-     * the slot, and the slot is only removed while the upload is not attached – in one atomic update on the completion
-     * document. So after REVOKED the upload can never become attachable, and an ATTACHED upload is never revoked.
+     * Result of {@link #revokeSlot} (PR #89 F3-R1, F3-R3). Revoking is the fence between cleanup and the upload
+     * request: in one atomic update on the completion document, the upload ID is recorded in {@code photoRevoked} and
+     * its slot removed – only while it is not attached. Reserving a slot and attaching both require the ID not to be
+     * revoked, so after a revoke the upload can never reserve, re-reserve or attach (even if its request was paused
+     * before {@link #reserveSlot}), and an ATTACHED upload is never revoked.
      */
     public enum Revocation {
         /** The slot was removed now: the upload can no longer be attached, so its asset may be deleted. */
@@ -173,13 +177,19 @@ public class CompletionPhotoRecords {
      * and fewer than {@code maxSlots} slots taken. One atomic update, so concurrent uploads cannot pass the limit.
      */
     public Reservation reserveSlot(String bookingId, String uploadId, int maxSlots, Instant now) {
-        Query query = new Query(eligible(bookingId).and("photoSlots." + (maxSlots - 1)).exists(false));
+        Query query = new Query(eligible(bookingId)
+                .and("photoSlots." + (maxSlots - 1)).exists(false)
+                .and("photoRevoked").ne(uploadId));
         boolean reserved = mongoTemplate.updateFirst(query, new Update()
                         .push("photoSlots", uploadId)
                         .set("updatedAt", now),
                 ServiceCompletion.class).getModifiedCount() == 1;
         if (reserved) {
             return Reservation.RESERVED;
+        }
+        if (mongoTemplate.exists(new Query(Criteria.where("bookingId").is(bookingId)
+                .and("photoRevoked").is(uploadId)), ServiceCompletion.class)) {
+            return Reservation.REVOKED;
         }
         boolean stillEligible = mongoTemplate.exists(new Query(eligible(bookingId)), ServiceCompletion.class);
         return stillEligible ? Reservation.LIMIT_REACHED : Reservation.NOT_ALLOWED;
@@ -190,7 +200,7 @@ public class CompletionPhotoRecords {
      * raised. False when the completion moved on during the upload (the photo must then be discarded).
      */
     public boolean attach(String bookingId, String uploadId, Instant now) {
-        Query query = new Query(eligible(bookingId).and("photoSlots").is(uploadId));
+        Query query = new Query(eligible(bookingId).and("photoSlots").is(uploadId).and("photoRevoked").ne(uploadId));
         return mongoTemplate.updateFirst(query, new Update()
                         .addToSet("photoIds", uploadId)
                         .set("updatedAt", now),
@@ -209,14 +219,14 @@ public class CompletionPhotoRecords {
     }
 
     /**
-     * Removes the upload's slot only if it is not attached – one atomic update, the fence against attach (F3-R1).
-     * Also frees the slot for the upload limit. An attached upload is never touched.
+     * Revokes the upload only if it is not attached – one atomic update, the fence against reserve and attach
+     * (F3-R1, F3-R3): records the ID in {@code photoRevoked} (so a paused request can never reserve it later) and
+     * removes its slot if it has one (which also frees it for the upload limit). An attached upload is never touched.
      */
     public Revocation revokeSlot(String bookingId, String uploadId) {
         boolean revoked = mongoTemplate.updateFirst(new Query(Criteria.where("bookingId").is(bookingId)
-                        .and("photoSlots").is(uploadId)
                         .and("photoIds").ne(uploadId)),
-                new Update().pull("photoSlots", uploadId),
+                new Update().addToSet("photoRevoked", uploadId).pull("photoSlots", uploadId),
                 ServiceCompletion.class).getModifiedCount() == 1;
         if (revoked) {
             return Revocation.REVOKED;

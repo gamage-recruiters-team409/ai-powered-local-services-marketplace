@@ -53,8 +53,9 @@ import com.gamagerecruiters.marketplace.modules.completion.service.CompletionPho
  * or the outcome of a step is unknown – the record stays PENDING and {@link #cleanUp} resolves it later; an asset
  * that was attached is never deleted (F3).
  *
- * <p>Re-review (F3-R1, F3-R2): disposal always revokes the slot first, in one atomic update that succeeds only if
- * the upload is not attached; attach needs the slot. So cleanup and attach are mutually exclusive – an attached
+ * <p>Re-review (F3-R1, F3-R2, F3-R3): disposal always revokes the upload first, in one atomic update that succeeds
+ * only if it is not attached, recording its ID as revoked; reserving a slot and attaching both refuse a revoked ID.
+ * So cleanup is mutually exclusive with reserve and attach – also for a request paused before reserving – an attached
  * photo is never deleted, and a revoked upload can never be attached. Because a slow storage call may still create
  * the asset after it was deleted, a revoked upload is deleted once more after {@link #LATE_UPLOAD_GRACE}. Finalizing
  * READY is idempotent: a lost race with a same-key retry or the cleanup job is "already READY", never a discard.
@@ -165,6 +166,12 @@ public class CompletionPhotoService implements CompletionPhotos {
         // 2. Atomic slot reservation (F1) – nothing is stored when the limit is reached
         CompletionPhotoRecords.Reservation reservation =
                 records.reserveSlot(bookingId, photoRef, MAX_UPLOADS_PER_BOOKING, now);
+        if (reservation == CompletionPhotoRecords.Reservation.REVOKED) {
+            // Paused before reserving and cleanup revoked it meanwhile (F3-R3): nothing stored, simply discard it
+            records.markDiscarded(photoRef, clock.instant());
+            throw new ResourceConflictException("COMPLETION_PHOTO_UPLOAD_EXPIRED",
+                    "The photo took too long to upload. Please add it again");
+        }
         if (reservation != CompletionPhotoRecords.Reservation.RESERVED) {
             records.markDiscarded(photoRef, clock.instant());
             throw reservation == CompletionPhotoRecords.Reservation.LIMIT_REACHED

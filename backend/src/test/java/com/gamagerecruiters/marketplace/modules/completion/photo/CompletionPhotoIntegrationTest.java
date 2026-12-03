@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
@@ -73,8 +74,9 @@ import com.gamagerecruiters.marketplace.modules.completion.service.ServiceComple
  * Real MongoDB (replica set): completion photo uploads end to end, including the PR #89 corrections –
  * F1 the upload limit under concurrent requests, F2 an upload racing mark-completed, F3 partial failures between
  * storage and the database with cleanup, the same-key retries behind F4, and the re-review fixes: F3-R1 cleanup and
- * attach are mutually exclusive (latches force each interleaving), F3-R2 idempotent READY. Cloudinary is replaced by a Mockito
- * fake (real Cloudinary is verified separately); the MongoDB steps are a spy, so failures can be injected.
+ * attach are mutually exclusive (latches force each interleaving), F3-R2 idempotent READY, F3-R3 a request paused
+ * before reserving cannot reserve after cleanup revoked it. Cloudinary is replaced by a Mockito fake (real Cloudinary
+ * is verified separately); the MongoDB steps are a spy, so failures can be injected.
  */
 @SpringBootTest(properties = {
         "app.completion.auto-confirm.enabled=false",
@@ -531,6 +533,66 @@ class CompletionPhotoIntegrationTest {
             assertEquals(BookingStatus.COMPLETION_PENDING, bookingRepository.findById(bookingId).orElseThrow().getStatus());
         } finally {
             store[1].countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("F3-R3: request paused after insertPending, before reserveSlot; cleanup revokes and discards it -> the resumed request cannot reserve, stores nothing, 409 UPLOAD_EXPIRED; a same-key retry works")
+    void pausedBeforeReservationRevokedByCleanup() throws Exception {
+        String bookingId = inProgressBooking();
+        String key = key();
+        CountDownLatch reached = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicBoolean first = new AtomicBoolean(true);
+        doAnswer(inv -> {
+            if (first.getAndSet(false)) {
+                reached.countDown();
+                assertTrue(release.await(30, TimeUnit.SECONDS));
+            }
+            return inv.callRealMethod();
+        }).when(records).reserveSlot(anyString(), anyString(), anyInt(), any());
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<CompletionPhotoResponse> paused = pool.submit(() -> photoService.upload(bookingId, PROVIDER, key, photo()));
+            assertTrue(reached.await(20, TimeUnit.SECONDS)); // insertPending done, reserveSlot not yet run
+            String ref = uploadsOf(bookingId).get(0).getId();
+            assertTrue(completion(bookingId).getPhotoSlots().isEmpty());
+
+            // Cleanup runs to the end while the request is paused: revoke (fence) + delete, then delete again + discard
+            Instant firstPass = afterLease();
+            assertEquals(1, photoService.cleanUp(firstPass, 10));
+            assertTrue(completion(bookingId).getPhotoRevoked().contains(ref));
+            assertEquals(1, photoService.cleanUp(afterGrace(firstPass), 10));
+            assertEquals(CompletionPhotoUploadStatus.DISCARDED, upload(ref).getStatus());
+            verify(storage, times(2)).delete(ref);
+
+            release.countDown(); // the delayed reserveSlot runs now
+            Throwable failure = assertThrows(Exception.class, () -> paused.get(20, TimeUnit.SECONDS)).getCause();
+            assertEquals("COMPLETION_PHOTO_UPLOAD_EXPIRED", errorCode(failure));
+
+            verify(storage, never()).store(anyString(), any(), any()); // no asset was ever created
+            ServiceCompletion afterResume = completion(bookingId);
+            assertFalse(afterResume.getPhotoSlots().contains(ref));
+            assertFalse(afterResume.getPhotoIds().contains(ref));
+            assertEquals(CompletionPhotoUploadStatus.DISCARDED, upload(ref).getStatus());
+            assertEquals(0, photoService.cleanUp(afterGrace(afterGrace(firstPass)), 10));
+
+            // A valid retry with the same key proceeds safely: new reference, one slot, attachable
+            CompletionPhotoResponse retried = photoService.upload(bookingId, PROVIDER, key, photo());
+            assertFalse(ref.equals(retried.photoRef()));
+            assertEquals(CompletionPhotoUploadStatus.READY, upload(retried.photoRef()).getStatus());
+            assertEquals(List.of(retried.photoRef()), completion(bookingId).getPhotoSlots());
+            verify(storage, times(1)).store(anyString(), any(), any());
+
+            signIn(PROVIDER, Role.PROVIDER);
+            ApiException rejected = assertThrows(ApiException.class, () -> completionService.markCompleted(bookingId,
+                    PROVIDER, new MarkCompletedRequest("Done", List.of(ref))));
+            assertEquals("INVALID_COMPLETION_PHOTO", rejected.getErrorCode());
+            completionService.markCompleted(bookingId, PROVIDER, new MarkCompletedRequest("Done", List.of(retried.photoRef())));
+            assertEquals(List.of(retried.photoRef()), completion(bookingId).getPhotoUrls());
+        } finally {
+            release.countDown();
             pool.shutdownNow();
         }
     }

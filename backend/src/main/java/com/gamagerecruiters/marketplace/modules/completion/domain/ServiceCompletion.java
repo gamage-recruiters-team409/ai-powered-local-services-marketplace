@@ -15,7 +15,8 @@ import org.springframework.data.mongodb.core.mapping.Document;
  * (only used while an issue has no dispute ID; missing on older documents = never tried).
  * photoSlots / photoIds: completion photo uploads (S02). A slot is reserved atomically before a photo is sent to
  * storage (at most 10 per booking); an upload becomes attachable (photoIds) only while the service is not yet marked
- * completed. Both are changed on this document only, so they are serialized with mark-completed.
+ * completed. photoRevoked: upload IDs revoked by cleanup or a failed upload – they can never reserve or attach again
+ * (PR #89 F3-R3). All are changed on this document only, so they are serialized with mark-completed.
  */
 @Document(collection = "service_completions")
 public class ServiceCompletion {
@@ -30,6 +31,7 @@ public class ServiceCompletion {
     private List<String> photoUrls = new ArrayList<>();
     private List<String> photoSlots = new ArrayList<>();
     private List<String> photoIds = new ArrayList<>();
+    private List<String> photoRevoked = new ArrayList<>();
     private Instant markedCompletedAt;
     private Instant confirmedAt;
     private CompletionConfirmationType confirmationType;
@@ -117,6 +119,14 @@ public class ServiceCompletion {
 
     public void setPhotoIds(List<String> photoIds) {
         this.photoIds = photoIds;
+    }
+
+    public List<String> getPhotoRevoked() {
+        return photoRevoked;
+    }
+
+    public void setPhotoRevoked(List<String> photoRevoked) {
+        this.photoRevoked = photoRevoked;
     }
 
     public Instant getMarkedCompletedAt() {
