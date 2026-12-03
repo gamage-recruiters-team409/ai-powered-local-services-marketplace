@@ -8,6 +8,8 @@ import { ServiceCompletionCard } from '../../completion-reviews'
 import { EmptyBox, StatusBadge } from '../components/BookingParts'
 import { BookingIcon } from '../components/BookingIcon'
 import { CancelBookingModal } from '../components/CancelBookingModal'
+import { PendingRescheduleCard, RescheduleModal } from '../components/Reschedule'
+import { canRequestNewTime } from '../utils/scheduling'
 import {
   BOOKING_STATUS,
   CANCELLABLE_PAID_STATUSES,
@@ -17,7 +19,7 @@ import {
 } from '../config/bookingStatus'
 import { useBookingDetails } from '../hooks/useBookingDetails'
 import { paymentStateOf } from '../utils/paymentState'
-import { bookServicePath, CUSTOMER_BOOKINGS_PATH } from '../routes/bookingPaths'
+import { bookServicePath, CUSTOMER_BOOKINGS_PATH, seriesDetailsPath } from '../routes/bookingPaths'
 import {
   formatAddress,
   formatDateTime,
@@ -146,6 +148,7 @@ export function BookingDetailsPage() {
   const toast = useToast()
   const { status, booking, provider, reload } = useBookingDetails(bookingId)
   const [cancelOpen, setCancelOpen] = useState(false)
+  const [rescheduleOpen, setRescheduleOpen] = useState(false)
 
   if (status === 'loading') {
     return <PageLoader label="Loading booking" />
@@ -187,6 +190,12 @@ export function BookingDetailsPage() {
   const cancellable = CANCELLABLE_PAID_STATUSES.includes(booking.status)
   const price = booking.price ?? {}
   const payment = paymentStateOf(booking)
+  const canMove = canRequestNewTime(booking)
+
+  const onRescheduleChanged = (message, variant = 'success') => {
+    toast[variant](message)
+    reload()
+  }
 
   const onCancelled = (result, { withdraw }) => {
     setCancelOpen(false)
@@ -214,6 +223,16 @@ export function BookingDetailsPage() {
       <div className={`${styles.page} ${styles.twoColumn}`}>
         <div className={styles.mainColumn}>
           <StatusPanel booking={booking} providerName={providerName} onWithdraw={() => setCancelOpen(true)} />
+
+          {booking.seriesId && (
+            <Alert variant="info" title="Part of a recurring booking">
+              <Link to={seriesDetailsPath(booking.seriesId)} className={styles.linkButton}>
+                View all visits
+              </Link>
+            </Alert>
+          )}
+
+          <PendingRescheduleCard booking={booking} onChanged={onRescheduleChanged} />
 
           <section className={styles.card} aria-labelledby="bk-info-title">
             <h2 id="bk-info-title" className={styles.cardTitle}>
@@ -328,6 +347,11 @@ export function BookingDetailsPage() {
               Actions
             </h2>
             <div className={styles.stack}>
+              {canMove && (
+                <Button variant="outline" className={styles.fullWidth} onClick={() => setRescheduleOpen(true)}>
+                  Request new time
+                </Button>
+              )}
               {withdrawable && (
                 <Button variant="outline" className={`${styles.fullWidth} ${styles.dangerOutline}`} onClick={() => setCancelOpen(true)}>
                   Withdraw request
@@ -352,6 +376,16 @@ export function BookingDetailsPage() {
         isOpen={cancelOpen}
         onClose={() => setCancelOpen(false)}
         onCancelled={onCancelled}
+      />
+      <RescheduleModal
+        booking={booking}
+        isOpen={rescheduleOpen}
+        onClose={() => setRescheduleOpen(false)}
+        onRequested={() => {
+          setRescheduleOpen(false)
+          toast.success('Request for a new time sent. The provider has to approve it.')
+          reload()
+        }}
       />
     </CustomerPage>
   )

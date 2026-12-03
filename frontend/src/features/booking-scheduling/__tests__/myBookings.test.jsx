@@ -12,6 +12,12 @@ vi.mock('../services/bookingApi', async (importOriginal) => ({
   cancelBooking: vi.fn(),
 }))
 
+// Calendar sync has its own tests (scheduling.test.jsx); here it stays off.
+vi.mock('../services/schedulingApi', async (importOriginal) => ({
+  ...(await importOriginal()),
+  getCalendarSubscription: vi.fn(async () => ({ active: false })),
+}))
+
 // WP08's card has its own tests; here we only check that Booking Details mounts it with the right props.
 vi.mock('../../completion-reviews', () => ({
   ServiceCompletionCard: ({ bookingId, status, role }) => (
