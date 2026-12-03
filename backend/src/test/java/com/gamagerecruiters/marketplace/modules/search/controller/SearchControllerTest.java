@@ -10,6 +10,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 
@@ -27,6 +28,7 @@ import com.gamagerecruiters.marketplace.modules.listing.service.ListingService;
 import com.gamagerecruiters.marketplace.modules.provider.repository.ProviderProfileRepository;
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewService;
 import com.gamagerecruiters.marketplace.modules.search.dto.SearchRequest;
+import com.gamagerecruiters.marketplace.modules.search.semantic.ProviderRankingService;
 import com.gamagerecruiters.marketplace.modules.search.service.SearchServiceImpl;
 import com.gamagerecruiters.marketplace.modules.verification.repository.ProviderVerificationRepository;
 
@@ -41,6 +43,7 @@ class SearchControllerTest {
         ProviderProfileRepository profileRepository = mock(ProviderProfileRepository.class);
         ReviewService reviewService = mock(ReviewService.class);
         ProviderVerificationRepository verificationRepository = mock(ProviderVerificationRepository.class);
+        ProviderRankingService rankingService = mock(ProviderRankingService.class);
 
         when(listingService.searchPublicListings(any(), any(), any(), any(), any(), any()))
                 .thenAnswer(invocation -> {
@@ -50,7 +53,7 @@ class SearchControllerTest {
         when(reviewService.getRatingSummaries(any())).thenReturn(Map.of());
 
         searchService = spy(new SearchServiceImpl(
-                listingService, profileRepository, reviewService, verificationRepository));
+                listingService, profileRepository, reviewService, verificationRepository, rankingService));
         mockMvc = MockMvcBuilders.standaloneSetup(new SearchController(searchService))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
@@ -64,7 +67,7 @@ class SearchControllerTest {
                 .andExpect(jsonPath("$.results").isArray())
                 .andExpect(jsonPath("$.results").isEmpty())
                 .andExpect(jsonPath("$.page").value(0))
-                .andExpect(jsonPath("$.size").value(12))
+                .andExpect(jsonPath("$.size").value(20))
                 .andExpect(jsonPath("$.totalCount").value(0))
                 .andExpect(jsonPath("$.unsupportedFilters").isArray())
                 .andExpect(jsonPath("$.unsupportedFilters").isEmpty());
@@ -74,7 +77,7 @@ class SearchControllerTest {
         SearchRequest captured = captor.getValue();
         assertThat(captured.sort()).isEqualTo("recommended");
         assertThat(captured.page()).isZero();
-        assertThat(captured.size()).isEqualTo(12);
+        assertThat(captured.size()).isEqualTo(20);
         assertThat(captured.verified()).isFalse();
     }
 
@@ -105,16 +108,22 @@ class SearchControllerTest {
         assertThat(captured.sort()).isEqualTo("price_asc");
         assertThat(captured.presentParams()).contains(
                 "q", "location", "category", "maxPrice", "verified", "sort", "page", "size");
+
+        mockMvc.perform(get("/api/v1/search")
+                        .param("minPrice", "1000.00")
+                        .param("minRating", "4")
+                        .param("latitude", "6.9271")
+                        .param("longitude", "79.8612")
+                        .param("radiusKm", "10")
+                        .param("availableDate", LocalDate.now().plusDays(3).toString())
+                        .param("sort", "distance"))
+                .andExpect(status().isOk());
     }
 
     @Test
-    @DisplayName("Legacy filters and sort=rating are rejected with 400 UNSUPPORTED_SEARCH_FILTER")
+    @DisplayName("Legacy unsupported filters are rejected with 400 UNSUPPORTED_SEARCH_FILTER")
     void rejectsUnsupportedFilters() throws Exception {
         mockMvc.perform(get("/api/v1/search").param("serviceTypes", "standard"))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.error").value("UNSUPPORTED_SEARCH_FILTER"));
-
-        mockMvc.perform(get("/api/v1/search").param("sort", "rating"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error").value("UNSUPPORTED_SEARCH_FILTER"));
     }

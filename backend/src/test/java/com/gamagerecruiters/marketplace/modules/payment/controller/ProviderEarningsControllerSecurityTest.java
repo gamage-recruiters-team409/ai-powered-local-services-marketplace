@@ -196,6 +196,7 @@ class ProviderEarningsControllerSecurityTest {
                 BigDecimal.ZERO,
                 BigDecimal.ZERO,
                 BigDecimal.ZERO,
+                BigDecimal.ZERO,
                 BigDecimal.ZERO);
 
         when(summaryService.getSummary(PROVIDER_ID, "LKR"))
@@ -224,7 +225,8 @@ class ProviderEarningsControllerSecurityTest {
                 new BigDecimal("1500.00"),
                 new BigDecimal("4000.00"),
                 new BigDecimal("2000.00"),
-                new BigDecimal("5000.00"));
+                new BigDecimal("5000.00"),
+                new BigDecimal("1250.00"));
     }
 
     /**

@@ -45,6 +45,7 @@ import com.gamagerecruiters.marketplace.modules.payment.domain.PaymentStatus;
 import com.gamagerecruiters.marketplace.modules.payment.service.PaymentRetrievalService;
 import com.gamagerecruiters.marketplace.modules.payment.service.CustomerRefundRetrievalService;
 import com.gamagerecruiters.marketplace.modules.payment.service.PaymentReceiptPdfService;
+import com.gamagerecruiters.marketplace.modules.payment.service.PaymentReceiptDetailsService;
 import com.gamagerecruiters.marketplace.modules.payment.dto.PaymentReceiptResponse;
 import com.gamagerecruiters.marketplace.modules.payment.dto.CustomerRefundResponse;
 import com.gamagerecruiters.marketplace.modules.payment.dto.CustomerRefundPageResponse;
@@ -91,6 +92,9 @@ class PaymentControllerSecurityTest {
 
         @MockitoBean
         private PaymentReceiptPdfService receiptPdfService;
+
+        @MockitoBean
+        private PaymentReceiptDetailsService receiptDetailsService;
 
         @MockitoBean
         private TokenService tokenService;

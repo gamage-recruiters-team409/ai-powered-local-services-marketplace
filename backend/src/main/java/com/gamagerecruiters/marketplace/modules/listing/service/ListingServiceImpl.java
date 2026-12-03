@@ -18,6 +18,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
+import org.bson.types.Decimal128;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.OptimisticLockingFailureException;
@@ -621,16 +622,10 @@ public class ListingServiceImpl implements ListingService {
     }
 
     @Override
-    public Page<ListingResponse> searchPublicListings(
-            String q,
-            String location,
-            String categoryId,
-            BigDecimal maxPrice,
-            Collection<String> providerIds,
-            Pageable pageable
-    ) {
+    public Page<ListingResponse> searchPublicListings(PublicListingSearch search, Pageable pageable) {
         requireMongoTemplate();
         Pageable effectivePageable = normalizeBoundedPageable(pageable, DEFAULT_PAGE_SIZE, RECOMMENDED_LISTING_SORT);
+        Collection<String> providerIds = search == null ? null : search.providerIds();
 
         if (providerIds != null && providerIds.isEmpty()) {
             return new PageImpl<>(List.of(), effectivePageable, 0L);
@@ -640,10 +635,31 @@ public class ListingServiceImpl implements ListingService {
         Set<String> activeCategoryIds = activeCategories == null
                 ? null
                 : activeCategoryIds(activeCategories);
-        Criteria criteria = buildPublicListingCriteria(
-                q, location, categoryId, maxPrice, providerIds, activeCategoryIds);
-        List<ServiceListing> content = mongoTemplate.find(new Query(criteria).with(effectivePageable), ServiceListing.class);
-        long total = mongoTemplate.count(new Query(criteria), ServiceListing.class);
+        Criteria criteria = buildPublicListingCriteria(search, activeCategoryIds);
+
+        boolean sortByDistance = effectivePageable.getSort().getOrderFor("distance") != null;
+        boolean radiusFilter = search != null && search.latitude() != null && search.longitude() != null
+                && search.radiusKm() != null && search.radiusKm() > 0;
+        List<ServiceListing> content;
+        long total;
+        if (sortByDistance || radiusFilter) {
+            List<ServiceListing> all = new ArrayList<>(mongoTemplate.find(new Query(criteria), ServiceListing.class));
+            if (radiusFilter) {
+                double radius = search.radiusKm();
+                all.removeIf(listing -> {
+                    Double distance = distanceKm(search, listing);
+                    return distance == null || distance > radius;
+                });
+            }
+            all.sort(listingComparator(search, effectivePageable));
+            int from = (int) Math.min(effectivePageable.getOffset(), all.size());
+            int to = Math.min(from + effectivePageable.getPageSize(), all.size());
+            content = all.subList(from, to);
+            total = all.size();
+        } else {
+            content = mongoTemplate.find(new Query(criteria).with(effectivePageable), ServiceListing.class);
+            total = mongoTemplate.count(new Query(criteria), ServiceListing.class);
+        }
 
         Map<String, CategorySnapshot> categories =
                 resolveEffectiveCategoriesForPage(content, activeCategories);
@@ -661,6 +677,54 @@ public class ListingServiceImpl implements ListingService {
         );
     }
 
+    private static Comparator<ServiceListing> listingComparator(
+            PublicListingSearch search,
+            Pageable pageable
+    ) {
+        Comparator<ServiceListing> comparator = (left, right) -> 0;
+        for (Sort.Order order : pageable.getSort()) {
+            Comparator<ServiceListing> next = switch (order.getProperty()) {
+                case "distance" -> Comparator.comparing(
+                        (ServiceListing listing) -> distanceKm(search, listing),
+                        Comparator.nullsLast(Double::compareTo));
+                case "basePrice" -> Comparator.comparing(
+                        ServiceListing::getBasePrice, Comparator.nullsLast(BigDecimal::compareTo));
+                case "ratingAvg" -> Comparator.comparingDouble(ServiceListing::getRatingAvg);
+                case "createdAt" -> Comparator.comparing(
+                        ServiceListing::getCreatedAt, Comparator.nullsLast(Instant::compareTo));
+                case "updatedAt" -> Comparator.comparing(
+                        ServiceListing::getUpdatedAt, Comparator.nullsLast(Instant::compareTo));
+                case "id" -> Comparator.comparing(
+                        ServiceListing::getId, Comparator.nullsLast(String::compareTo));
+                default -> (left, right) -> 0;
+            };
+            if (order.isDescending()) {
+                next = next.reversed();
+            }
+            comparator = comparator.thenComparing(next);
+        }
+        return comparator.thenComparing(ServiceListing::getId, Comparator.nullsLast(String::compareTo));
+    }
+
+    private static Double distanceKm(PublicListingSearch search, ServiceListing listing) {
+        if (search == null || search.latitude() == null || search.longitude() == null
+                || listing.getLocation() == null) {
+            return null;
+        }
+        return haversineKm(search.latitude(), search.longitude(),
+                listing.getLocation().getY(), listing.getLocation().getX());
+    }
+
+    static double haversineKm(double latitude, double longitude, double otherLatitude, double otherLongitude) {
+        double earthRadiusKm = 6371.0088;
+        double latDistance = Math.toRadians(otherLatitude - latitude);
+        double lonDistance = Math.toRadians(otherLongitude - longitude);
+        double a = Math.sin(latDistance / 2) * Math.sin(latDistance / 2)
+                + Math.cos(Math.toRadians(latitude)) * Math.cos(Math.toRadians(otherLatitude))
+                * Math.sin(lonDistance / 2) * Math.sin(lonDistance / 2);
+        return earthRadiusKm * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
     @Override
     public List<ListingResponse> getPublicListingsByProviderId(String providerId) {
         requireMongoTemplate();
@@ -673,7 +737,9 @@ public class ListingServiceImpl implements ListingService {
         Set<String> activeCategoryIds = activeCategories == null
                 ? null
                 : activeCategoryIds(activeCategories);
-        Criteria criteria = buildPublicListingCriteria(null, null, null, null, null, activeCategoryIds)
+        Criteria criteria = buildPublicListingCriteria(
+                new PublicListingSearch(null, null, null, null, null, null, null, null, null, null),
+                activeCategoryIds)
                 .and("providerId").is(trimmedProviderId);
         List<ServiceListing> listings = mongoTemplate.find(
                 new Query(criteria).with(RECOMMENDED_LISTING_SORT), ServiceListing.class);
@@ -1356,18 +1422,17 @@ public class ListingServiceImpl implements ListingService {
     }
 
     private Criteria buildPublicListingCriteria(
-            String q,
-            String location,
-            String categoryId,
-            BigDecimal maxPrice,
-            Collection<String> providerIds,
+            PublicListingSearch search,
             Collection<String> activeCategoryIds
     ) {
+        PublicListingSearch safeSearch = search == null
+                ? new PublicListingSearch(null, null, null, null, null, null, null, null, null, null)
+                : search;
         List<Criteria> filters = new ArrayList<>();
         filters.add(Criteria.where("status").in(ListingStatus.PUBLIC_DISCOVERY_STATUSES));
         filters.add(Criteria.where("hiddenByProviderSuspension").ne(true));
 
-        String queryText = trimToNull(q);
+        String queryText = trimToNull(safeSearch.q());
         if (queryText != null) {
             String regex = Pattern.quote(queryText);
             filters.add(new Criteria().orOperator(
@@ -1376,7 +1441,7 @@ public class ListingServiceImpl implements ListingService {
             ));
         }
 
-        String locationText = trimToNull(location);
+        String locationText = trimToNull(safeSearch.location());
         if (locationText != null) {
             String regex = Pattern.quote(locationText);
             filters.add(new Criteria().orOperator(
@@ -1386,17 +1451,25 @@ public class ListingServiceImpl implements ListingService {
             ));
         }
 
-        String category = trimToNull(categoryId);
+        String category = trimToNull(safeSearch.categoryId());
         if (category != null) {
             filters.add(Criteria.where("categoryId").is(category));
         }
 
-        if (maxPrice != null) {
-            filters.add(Criteria.where("basePrice").lte(maxPrice));
+        if (safeSearch.minPrice() != null) {
+            filters.add(Criteria.where("basePrice").gte(new Decimal128(safeSearch.minPrice())));
         }
 
-        if (providerIds != null) {
-            filters.add(Criteria.where("providerId").in(providerIds));
+        if (safeSearch.maxPrice() != null) {
+            filters.add(Criteria.where("basePrice").lte(new Decimal128(safeSearch.maxPrice())));
+        }
+
+        if (safeSearch.minRating() != null) {
+            filters.add(Criteria.where("ratingAvg").gte(safeSearch.minRating()));
+        }
+
+        if (safeSearch.providerIds() != null) {
+            filters.add(Criteria.where("providerId").in(safeSearch.providerIds()));
         }
 
         if (activeCategoryIds != null) {

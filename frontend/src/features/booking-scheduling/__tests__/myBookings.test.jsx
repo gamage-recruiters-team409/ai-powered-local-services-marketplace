@@ -12,6 +12,12 @@ vi.mock('../services/bookingApi', async (importOriginal) => ({
   cancelBooking: vi.fn(),
 }))
 
+// Calendar sync has its own tests (scheduling.test.jsx); here it stays off.
+vi.mock('../services/schedulingApi', async (importOriginal) => ({
+  ...(await importOriginal()),
+  getCalendarSubscription: vi.fn(async () => ({ active: false })),
+}))
+
 // WP08's card has its own tests; here we only check that Booking Details mounts it with the right props.
 vi.mock('../../completion-reviews', () => ({
   ServiceCompletionCard: ({ bookingId, status, role }) => (
@@ -135,7 +141,7 @@ describe('My Bookings', () => {
     fireEvent.change(screen.getByPlaceholderText('A short note for the provider…'), { target: { value: 'Moving house' } })
     fireEvent.click(dialog.getByRole('button', { name: 'Withdraw', exact: true }))
 
-    await waitFor(() => expect(api.cancelBooking).toHaveBeenCalledWith('b2', { reason: 'OTHER', note: 'Moving house' }))
+    await waitFor(() => expect(api.cancelBooking).toHaveBeenCalledWith('b2', { reason: 'OTHER', note: 'Moving house', paidTermsId: null }))
     expect(await screen.findByText('Request withdrawn. There is no charge.')).toBeTruthy()
     const list = await screen.findByRole('list', { name: 'Bookings' })
     expect(await within(list).findByText('Cancelled')).toBeTruthy()
@@ -204,7 +210,7 @@ describe('Booking Details', () => {
 
     expect(await screen.findByText('Kamal Services accepted!')).toBeTruthy()
     expect(screen.getByText('Sun, 29 Nov, 11:20 AM')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Pay now' }).disabled).toBe(true)
+    expect(screen.getByRole('link', { name: 'Pay now' }).getAttribute('href')).toBe('/customer/payments/checkout/b3')
     expect(screen.getByText('12, Flower Road, Colombo 07, Colombo')).toBeTruthy()
     expect(screen.getByText('2:00 PM – 5:00 PM (3 hours)')).toBeTruthy()
     expect(screen.getByText('Accepted by provider')).toBeTruthy()
@@ -213,18 +219,30 @@ describe('Booking Details', () => {
     expect(screen.getAllByRole('button', { name: 'Withdraw request' }).length).toBeGreaterThan(0)
   })
 
-  it('explains that a paid booking is cancelled through support for now', async () => {
-    api.getBooking.mockResolvedValue({
+  it('cancels a paid booking: shows the refund first, then confirms and reloads (I-01, BR-006)', async () => {
+    const confirmed = {
       ...base,
       status: 'CONFIRMED',
       timeline: [...base.timeline, { fromStatus: 'AWAITING_PAYMENT', toStatus: 'CONFIRMED', changedAt: '2026-11-28T06:00:00Z' }],
-    })
+    }
+    api.getBooking.mockResolvedValue(confirmed)
     api.getCancellationPreview.mockResolvedValue({
       bookingId: 'b3',
-      canCancel: false,
-      unavailableCode: 'PAID_CANCELLATION_UNAVAILABLE',
+      party: 'CUSTOMER',
+      canCancel: true,
+      unavailableCode: null,
       withdraw: false,
-      reasons: [],
+      countsTowardsLimit: true,
+      cancellationsInWindow: 0,
+      windowDays: 30,
+      warningThreshold: 3,
+      reasons: [{ code: 'CHANGE_OF_PLANS', label: 'Change of plans', noteRequired: false }],
+      paid: { basisAmount: 6500, currency: 'LKR', refundPercent: 50, refundAmount: 3250, penaltyPercent: 0, penaltyAmount: 0, afterStart: false, termsId: 'terms-50' },
+    })
+    api.cancelBooking.mockResolvedValue({
+      bookingId: 'b3',
+      status: 'CANCELLED_BY_CUSTOMER',
+      paid: { basisAmount: 6500, currency: 'LKR', refundPercent: 50, refundAmount: 3250, penaltyPercent: 0, penaltyAmount: 0, afterStart: false },
     })
 
     renderRoutes(BOOKING_ACCOUNT_ROUTES, '/customer/bookings/b3')
@@ -233,9 +251,89 @@ describe('Booking Details', () => {
     expect(screen.getByTestId('completion-card').textContent).toBe('CUSTOMER b3 CONFIRMED')
     fireEvent.click(screen.getByRole('button', { name: 'Cancel booking' }))
 
-    expect(await screen.findByText(/Cancelling a paid booking online is not available yet/)).toBeTruthy()
-    expect(screen.getByText('100% refund')).toBeTruthy()
-    expect(api.cancelBooking).not.toHaveBeenCalled()
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(await dialog.findByText('Your refund')).toBeTruthy()
+    expect(dialog.getByText('LKR 3,250 (50%)')).toBeTruthy()
+    expect(dialog.getByText('The refund depends on how long before the start you cancel.')).toBeTruthy()
+
+    fireEvent.change(dialog.getByLabelText(/^Reason/), { target: { value: 'CHANGE_OF_PLANS' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel booking' }))
+
+    await waitFor(() => expect(api.cancelBooking).toHaveBeenCalledWith('b3', { reason: 'CHANGE_OF_PLANS', note: null, paidTermsId: 'terms-50' }),
+    )
+    expect(await screen.findByText('Booking cancelled. LKR 3,250 will be refunded to you.')).toBeTruthy()
+  })
+
+  it('PR #90 F2: refund changed before confirming → nothing cancelled, new amounts shown, confirmed again', async () => {
+    api.getBooking.mockResolvedValue({
+      ...base,
+      status: 'CONFIRMED',
+      timeline: [...base.timeline, { fromStatus: 'AWAITING_PAYMENT', toStatus: 'CONFIRMED', changedAt: '2026-11-28T06:00:00Z' }],
+    })
+    const preview = (paid) => ({
+      bookingId: 'b3',
+      party: 'CUSTOMER',
+      canCancel: true,
+      withdraw: false,
+      countsTowardsLimit: true,
+      cancellationsInWindow: 0,
+      windowDays: 30,
+      warningThreshold: 3,
+      reasons: [{ code: 'CHANGE_OF_PLANS', label: 'Change of plans', noteRequired: false }],
+      paid: { basisAmount: 6500, currency: 'LKR', penaltyPercent: 0, penaltyAmount: 0, afterStart: false, ...paid },
+    })
+    api.getCancellationPreview
+      .mockResolvedValueOnce(preview({ refundPercent: 100, refundAmount: 6500, termsId: 'terms-100' }))
+      .mockResolvedValue(preview({ refundPercent: 50, refundAmount: 3250, termsId: 'terms-50' }))
+    api.cancelBooking
+      .mockRejectedValueOnce({ response: { status: 409, data: { error: 'CANCELLATION_TERMS_CHANGED' } } })
+      .mockResolvedValue({ bookingId: 'b3', status: 'CANCELLED_BY_CUSTOMER', paid: { refundAmount: 3250, currency: 'LKR' } })
+
+    renderRoutes(BOOKING_ACCOUNT_ROUTES, '/customer/bookings/b3')
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel booking' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(await dialog.findByText('LKR 6,500 (100%)')).toBeTruthy()
+    fireEvent.change(dialog.getByLabelText(/^Reason/), { target: { value: 'CHANGE_OF_PLANS' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel booking' }))
+
+    expect(await dialog.findByText('The amounts have changed')).toBeTruthy()
+    expect(await dialog.findByText('LKR 3,250 (50%)')).toBeTruthy()
+    expect(api.cancelBooking).toHaveBeenNthCalledWith(1, 'b3', { reason: 'CHANGE_OF_PLANS', note: null, paidTermsId: 'terms-100' })
+    expect(screen.queryByText(/Booking cancelled/)).toBeNull()
+
+    // The reason is kept; confirming now uses the new terms.
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel booking' }))
+    await waitFor(() =>
+      expect(api.cancelBooking).toHaveBeenNthCalledWith(2, 'b3', { reason: 'CHANGE_OF_PLANS', note: null, paidTermsId: 'terms-50' }),
+    )
+    expect(await screen.findByText('Booking cancelled. LKR 3,250 will be refunded to you.')).toBeTruthy()
+  })
+
+  it('warns that there is no refund after the start and points to the no-show report', async () => {
+    api.getBooking.mockResolvedValue({
+      ...base,
+      status: 'IN_PROGRESS',
+      timeline: [...base.timeline, { fromStatus: 'AWAITING_PAYMENT', toStatus: 'CONFIRMED', changedAt: '2026-11-28T06:00:00Z' }],
+    })
+    api.getCancellationPreview.mockResolvedValue({
+      bookingId: 'b3',
+      party: 'CUSTOMER',
+      canCancel: true,
+      withdraw: false,
+      countsTowardsLimit: true,
+      cancellationsInWindow: 0,
+      windowDays: 30,
+      warningThreshold: 3,
+      reasons: [{ code: 'CHANGE_OF_PLANS', label: 'Change of plans', noteRequired: false }],
+      paid: { basisAmount: 6500, currency: 'LKR', refundPercent: 0, refundAmount: 0, penaltyPercent: 0, penaltyAmount: 0, afterStart: true },
+    })
+
+    renderRoutes(BOOKING_ACCOUNT_ROUTES, '/customer/bookings/b3')
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel booking' }))
+
+    expect(await screen.findByText('The service time has already started')).toBeTruthy()
+    expect(screen.getByText('LKR 0 (0%)')).toBeTruthy()
+    expect(screen.getByText(/report a no-show in the Service Completion section/)).toBeTruthy()
   })
 
   it('offers "Book again" after a cancellation', async () => {

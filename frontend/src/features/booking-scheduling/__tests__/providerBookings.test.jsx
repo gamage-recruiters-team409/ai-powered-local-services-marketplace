@@ -36,6 +36,12 @@ vi.mock('../../completion-reviews', () => ({
   ),
 }))
 
+// Calendar sync has its own tests (scheduling.test.jsx); here it stays off.
+vi.mock('../services/schedulingApi', async (importOriginal) => ({
+  ...(await importOriginal()),
+  getCalendarSubscription: vi.fn(async () => ({ active: false })),
+}))
+
 import { ProviderAvailabilityPage } from '../pages/ProviderAvailabilityPage'
 import { ProviderBookingDetailsPage } from '../pages/ProviderBookingDetailsPage'
 import { ProviderBookingsPage } from '../pages/ProviderBookingsPage'
@@ -487,6 +493,54 @@ describe('Booking request details (provider)', () => {
     expect((await screen.findByTestId('completion-card')).textContent).toBe(
       'PROVIDER b5 CONFIRMED 2026-12-02T04:30:00Z 2026-12-02T07:30:00Z',
     )
+  })
+
+  it('cancels a paid booking as provider: shows the full refund and the penalty first', async () => {
+    const confirmed = {
+      ...item('b7', { status: 'CONFIRMED' }),
+      viewerRole: 'PROVIDER',
+      slotEnd: '2026-12-02T07:30:00Z',
+      durationMinutes: 180,
+      addressVisible: true,
+      address: { line1: '12, Flower Road', city: 'Colombo 07', district: 'Colombo' },
+      price: { totalPrice: 6500, currency: 'LKR' },
+      timeline: [
+        { fromStatus: 'AWAITING_PAYMENT', toStatus: 'CONFIRMED', changedAt: '2026-11-30T06:00:00Z' },
+      ],
+    }
+    bookingApi.getBooking.mockResolvedValue(confirmed)
+    const paid = { basisAmount: 6500, currency: 'LKR', refundPercent: 100, refundAmount: 6500, penaltyPercent: 30, penaltyAmount: 1950, afterStart: false, termsId: 'terms-p30' }
+    bookingApi.getCancellationPreview.mockResolvedValue({
+      bookingId: 'b7',
+      party: 'PROVIDER',
+      canCancel: true,
+      withdraw: false,
+      countsTowardsLimit: true,
+      cancellationsInWindow: 0,
+      windowDays: 30,
+      warningThreshold: 3,
+      reasons: [{ code: 'EMERGENCY', label: 'Emergency', noteRequired: false }],
+      paid,
+    })
+    bookingApi.cancelBooking.mockResolvedValue({ bookingId: 'b7', status: 'CANCELLED_BY_PROVIDER', paid })
+
+    renderRoutes(ROUTES, '/provider/bookings/b7')
+    expect(await screen.findByText('A penalty applies – shown before you confirm')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel booking' }))
+
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(await dialog.findByText('Penalty for you')).toBeTruthy()
+    expect(dialog.getByText('LKR 6,500 (100%)')).toBeTruthy()
+    expect(dialog.getByText('LKR 1,950 (30%)')).toBeTruthy()
+    expect(dialog.queryByText('100% refund')).toBeNull()
+
+    fireEvent.change(dialog.getByLabelText(/^Reason/), { target: { value: 'EMERGENCY' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Cancel booking' }))
+
+    await waitFor(() => expect(bookingApi.cancelBooking).toHaveBeenCalledWith('b7', { reason: 'EMERGENCY', note: null, paidTermsId: 'terms-p30' }))
+    expect(
+      await screen.findByText('Booking cancelled. The customer gets a full refund; LKR 1,950 will be deducted from your earnings.'),
+    ).toBeTruthy()
   })
 
   it('shows a booking cancelled after payment as paid, not as unpaid', async () => {

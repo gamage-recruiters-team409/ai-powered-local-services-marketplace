@@ -9,9 +9,13 @@ import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.springframework.beans.factory.annotation.Autowired;
@@ -94,6 +98,31 @@ public class AvailabilityServiceImpl implements AvailabilityService {
         AvailabilityRule rule = availabilityRuleRepository.findByProviderId(providerId)
                 .orElseGet(() -> defaultRule(providerId));
         return AvailabilityMapper.toResponse(rule);
+    }
+
+    @Override
+    public Map<String, AvailabilityResponse> getAvailabilities(Collection<String> providerIds) {
+        if (providerIds == null || providerIds.isEmpty()) {
+            return Map.of();
+        }
+        Set<String> ids = new LinkedHashSet<>();
+        for (String providerId : providerIds) {
+            if (providerId != null && !providerId.isBlank()) {
+                ids.add(providerId.trim());
+            }
+        }
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, AvailabilityRule> saved = new LinkedHashMap<>();
+        for (AvailabilityRule rule : availabilityRuleRepository.findAllByProviderIdIn(ids)) {
+            saved.put(rule.getProviderId(), rule);
+        }
+        Map<String, AvailabilityResponse> result = new LinkedHashMap<>();
+        for (String id : ids) {
+            result.put(id, AvailabilityMapper.toResponse(saved.getOrDefault(id, defaultRule(id))));
+        }
+        return result;
     }
 
     /**

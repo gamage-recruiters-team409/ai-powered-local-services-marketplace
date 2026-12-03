@@ -10,7 +10,9 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingParty;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
+import com.gamagerecruiters.marketplace.modules.booking.dto.BookingCancellationInfo;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingParticipants;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingPaymentSnapshot;
 import com.gamagerecruiters.marketplace.modules.booking.service.BookingFacade;
@@ -127,35 +129,35 @@ public class BookingPaymentConfirmationService {
     }
 
     /**
-     * Revalidates whether a verified payment belongs to an expired booking.
+     * Revalidates whether a payment belongs to an expired or unpaid cancelled booking.
      * This check must participate in the refund reservation transaction.
      */
-    void requireExpiredBookingForRefund(Payment payment) {
-        requireExpiredBooking(
+    void requireTerminalUnpaidBookingForRefund(Payment payment) {
+        requireTerminalUnpaidBooking(
                 payment,
-                "Booking is not eligible for expired payment refund");
+                "Booking is not eligible for unpaid terminal payment refund");
     }
 
     /**
-     * Verifies authoritative booking expiry before Checkout expiration
+     * Verifies authoritative unpaid terminal booking status before Checkout expiration
      * or local payment failure finalization.
      */
-    void requireExpiredBookingForCheckout(Payment payment) {
-        requireExpiredBooking(
+    void requireTerminalUnpaidBookingForCheckout(Payment payment) {
+        requireTerminalUnpaidBooking(
                 payment,
                 "Booking is not eligible for checkout expiration");
     }
 
     /**
-     * Validates expired booking eligibility within a trusted transaction.
+     * Validates terminal unpaid booking eligibility within a trusted transaction.
      */
-    private void requireExpiredBooking(
+    private void requireTerminalUnpaidBooking(
             Payment payment,
             String ineligibleBookingMessage) {
 
         if (!TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException(
-                    "Expired booking validation requires an active transaction");
+                    "Terminal unpaid booking validation requires an active transaction");
         }
 
         Objects.requireNonNull(payment, "Payment is required");
@@ -169,7 +171,7 @@ public class BookingPaymentConfirmationService {
         if (authentication != null
                 && !(authentication instanceof AnonymousAuthenticationToken)) {
             throw new IllegalStateException(
-                    "Expired payment recovery requires a trusted system context");
+                    "Terminal unpaid payment recovery requires a trusted system context");
         }
 
         try {
@@ -187,7 +189,9 @@ public class BookingPaymentConfirmationService {
                         validateFinancialSnapshot(
                                 payment, snapshot, bookingId, customerId);
 
-                        if (snapshot.status() != BookingStatus.EXPIRED) {
+                        if (snapshot.status() != BookingStatus.EXPIRED
+                                && !isEligibleUnpaidCancellation(
+                                        bookingId, snapshot.status())) {
                             throw new IllegalStateException(
                                     ineligibleBookingMessage);
                         }
@@ -198,6 +202,38 @@ public class BookingPaymentConfirmationService {
         } finally {
             SecurityContextHolder.setContext(previousContext);
         }
+    }
+
+    /**
+     * Validates trusted pre-payment cancellation facts.
+     */
+    private boolean isEligibleUnpaidCancellation(
+            String bookingId,
+            BookingStatus status) {
+
+        BookingParty expectedParty;
+
+        if (status == BookingStatus.CANCELLED_BY_CUSTOMER) {
+            expectedParty = BookingParty.CUSTOMER;
+        } else if (status == BookingStatus.CANCELLED_BY_PROVIDER) {
+            expectedParty = BookingParty.PROVIDER;
+        } else {
+            return false;
+        }
+
+        BookingCancellationInfo cancellation =
+                bookingFacade.getCancellationInfo(bookingId);
+
+        // Reject incomplete or inconsistent cancellation facts.
+        return cancellation != null
+                && bookingId.equals(cancellation.bookingId())
+                && cancellation.status() == status
+                && cancellation.cancelled()
+                && cancellation.cancelledBy() == expectedParty
+                && cancellation.cancelledFrom() == BookingStatus.AWAITING_PAYMENT
+                && cancellation.cancelledAt() != null
+                && !cancellation.everConfirmed()
+                && cancellation.unpaidCancellation();
     }
 
     /**

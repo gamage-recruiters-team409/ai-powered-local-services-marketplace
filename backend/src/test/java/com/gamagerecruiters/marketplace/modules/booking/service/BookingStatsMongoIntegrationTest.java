@@ -51,6 +51,7 @@ import com.gamagerecruiters.marketplace.modules.booking.dto.stats.LateStart;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.MonthlyCompletion;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.MonthlyCount;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.ProviderCompletion;
+import com.gamagerecruiters.marketplace.modules.booking.dto.stats.PublicProviderMetrics;
 import com.gamagerecruiters.marketplace.modules.booking.dto.stats.RepeatCancellation;
 import com.gamagerecruiters.marketplace.modules.booking.repository.BookingRepository;
 
@@ -211,6 +212,38 @@ class BookingStatsMongoIntegrationTest {
         assertThat(stats.findOverdueBookings(10)).extracting(BookingSummary::bookingId)
                 .containsExactly(twoDays.getId(), yesterday.getId());
         assertThat(stats.findOverdueBookings(1)).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("Bookings by slot end (WP08 reminder): status + window filter, keyset pages split a slotEnd tie safely")
+    void findBookingsBySlotEndPagesThroughEveryBooking() {
+        Instant from = daysAgo(3);
+        Instant to = NOW;
+        Instant t1 = daysAgo(2);
+        Instant t2 = daysAgo(1);
+        Instant t3 = NOW.minus(Duration.ofHours(1));
+        Booking first = save("c", "p", BookingStatus.CONFIRMED, t1.minus(Duration.ofHours(2)), daysAgo(9));
+        Booking tieA = save("c", "p", BookingStatus.CONFIRMED, t2.minus(Duration.ofHours(2)), daysAgo(9));
+        Booking tieB = save("c", "p", BookingStatus.CONFIRMED, t2.minus(Duration.ofHours(2)), daysAgo(9));
+        Booking last = save("c", "p", BookingStatus.CONFIRMED, t3.minus(Duration.ofHours(2)), daysAgo(9));
+        // Not returned: other status, slot ended before the window, slot ends exactly at the (exclusive) upper bound.
+        save("c", "p", BookingStatus.COMPLETED, t2.minus(Duration.ofHours(2)), daysAgo(9));
+        save("c", "p", BookingStatus.CONFIRMED, from.minus(Duration.ofHours(3)), daysAgo(9));
+        save("c", "p", BookingStatus.CONFIRMED, to.minus(Duration.ofHours(2)), daysAgo(9));
+
+        List<BookingSummary> page1 = stats.findBookingsBySlotEnd(BookingStatus.CONFIRMED, from, to, null, null, 2);
+        BookingSummary end1 = page1.get(page1.size() - 1);
+        List<BookingSummary> page2 = stats.findBookingsBySlotEnd(BookingStatus.CONFIRMED, from, to,
+                end1.slotEnd(), end1.bookingId(), 2);
+        BookingSummary end2 = page2.get(page2.size() - 1);
+        List<BookingSummary> page3 = stats.findBookingsBySlotEnd(BookingStatus.CONFIRMED, from, to,
+                end2.slotEnd(), end2.bookingId(), 2);
+
+        // The two bookings sharing slotEnd t2 fall on different pages; the id tie-break keeps both, once each.
+        assertThat(page1).extracting(BookingSummary::bookingId).containsExactly(first.getId(), tieA.getId());
+        assertThat(page2).extracting(BookingSummary::bookingId).containsExactly(tieB.getId(), last.getId());
+        assertThat(page3).isEmpty();
+        assertThat(page1).allSatisfy(b -> assertThat(b.status()).isEqualTo(BookingStatus.CONFIRMED));
     }
 
     @Test
@@ -512,6 +545,30 @@ class BookingStatsMongoIntegrationTest {
                 new MonthlyCompletion(YearMonth.of(2026, 9), 1, 0, 0, 100.0),
                 new MonthlyCompletion(YearMonth.of(2026, 10), 0, 0, 0, null),
                 new MonthlyCompletion(YearMonth.of(2026, 11), 1, 1, 0, 50.0));
+    }
+
+    @Test
+    @DisplayName("Batch public metrics: counts and recent response time per provider in two aggregations")
+    void publicMetricsBatch() {
+        Booking accepted = save("c", "p1", BookingStatus.COMPLETED, daysAgo(2), daysAgo(3));
+        accepted.setAcceptedAt(accepted.getCreatedAt().plus(Duration.ofMinutes(10)));
+        mongoTemplate.save(accepted);
+        save("c", "p1", BookingStatus.CANCELLED_BY_PROVIDER, daysAgo(4), daysAgo(5));
+        save("c", "p1", BookingStatus.CANCELLED_BY_CUSTOMER, daysAgo(6), daysAgo(7));
+        save("c", "p2", BookingStatus.COMPLETED, daysAgo(2), daysAgo(3));
+
+        Map<String, PublicProviderMetrics> metrics =
+                stats.getPublicProviderMetrics(List.of("p1", "p2", "none"));
+
+        assertThat(metrics.get("p1").completedBookings()).isEqualTo(1L);
+        assertThat(metrics.get("p1").completionRate()).isEqualTo(0.5);
+        assertThat(metrics.get("p1").responseTimeText()).isEqualTo("Replies within 10 min");
+        assertThat(metrics.get("p2").completedBookings()).isEqualTo(1L);
+        assertThat(metrics.get("p2").completionRate()).isEqualTo(1.0);
+        assertThat(metrics.get("p2").responseTimeText()).isNull();
+        assertThat(metrics.get("none").completedBookings()).isZero();
+        assertThat(metrics.get("none").completionRate()).isNull();
+        assertThat(metrics.get("none").responseTimeText()).isNull();
     }
 
     @Test

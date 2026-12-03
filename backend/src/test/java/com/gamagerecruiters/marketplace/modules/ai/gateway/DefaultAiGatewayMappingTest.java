@@ -86,6 +86,20 @@ class DefaultAiGatewayMappingTest {
     }
 
     @Test
+    @DisplayName("per-request API key overrides the configured platform key")
+    void perRequestApiKeyOverridesConfiguredKey() {
+        when(client.generate(any(AiProviderRequest.class)))
+                .thenReturn(new AiProviderResult("Generated description", "provider-x", "model-y"));
+
+        gateway.generate(listingRequest(), "user-supplied-key-1234567890");
+
+        ArgumentCaptor<AiProviderRequest> captor = ArgumentCaptor.forClass(AiProviderRequest.class);
+        verify(client).generate(captor.capture());
+        assertThat(captor.getValue().apiKey()).isEqualTo("user-supplied-key-1234567890");
+        assertThat(captor.getValue().toString()).doesNotContain("user-supplied-key-1234567890");
+    }
+
+    @Test
     @DisplayName("dispute summary success echoes DISPUTE_SUMMARY and AI-005")
     void disputeSummarySuccessMapsFeature() {
         when(client.generate(any(AiProviderRequest.class)))

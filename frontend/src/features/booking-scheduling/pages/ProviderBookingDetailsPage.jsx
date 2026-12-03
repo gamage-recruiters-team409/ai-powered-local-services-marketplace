@@ -9,6 +9,8 @@ import { EmptyBox, StatusBadge } from '../components/BookingParts'
 import { BookingIcon } from '../components/BookingIcon'
 import { CancelBookingModal } from '../components/CancelBookingModal'
 import { DeclineRequestModal } from '../components/DeclineRequestModal'
+import { PendingRescheduleCard, RescheduleModal } from '../components/Reschedule'
+import { canRequestNewTime } from '../utils/scheduling'
 import { BOOKING_STATUS, HAPPY_PATH } from '../config/bookingStatus'
 import {
   DEADLINE_SOON_MINUTES,
@@ -144,6 +146,7 @@ export function ProviderBookingDetailsPage() {
   const [series, setSeries] = useState({ key: null, visits: 0 })
   const [declineOpen, setDeclineOpen] = useState(false)
   const [cancelOpen, setCancelOpen] = useState(false)
+  const [rescheduleOpen, setRescheduleOpen] = useState(false)
   const { accept, busyId } = useAcceptRequest(() => reload())
   const day = useYourDay(status === 'ready' && booking?.status === S.PENDING_PROVIDER ? booking : null)
   const now = useNow()
@@ -207,9 +210,14 @@ export function ProviderBookingDetailsPage() {
   const cancellable = [S.AWAITING_PAYMENT, S.CONFIRMED, S.IN_PROGRESS].includes(booking.status)
   const area = booking.addressVisible ? formatAddress(booking.address) : booking.address?.district
 
-  const onCancelled = () => {
+  const onCancelled = (result) => {
     setCancelOpen(false)
-    toast.success('Booking cancelled. The customer has been told.')
+    const penalty = Number(result?.paid?.penaltyAmount)
+    toast.success(
+      penalty > 0
+        ? `Booking cancelled. The customer gets a full refund; ${formatMoney(penalty, result.paid.currency)} will be deducted from your earnings.`
+        : 'Booking cancelled. The customer has been told.',
+    )
     reload()
   }
 
@@ -339,6 +347,14 @@ export function ProviderBookingDetailsPage() {
               </section>
             )}
 
+            <PendingRescheduleCard
+              booking={booking}
+              onChanged={(message, variant = 'success') => {
+                toast[variant](message)
+                reload()
+              }}
+            />
+
             {/* WP08 Service Completion (agreed on 19/10): below the booking summary, above the timeline.
                 The card shows itself only for statuses of the completion flow (from CONFIRMED on). */}
             <ServiceCompletionCard
@@ -403,6 +419,11 @@ export function ProviderBookingDetailsPage() {
                     Actions
                   </h2>
                   <div className={styles.stack}>
+                    {canRequestNewTime(booking) && (
+                      <Button variant="outline" className={styles.fullWidth} onClick={() => setRescheduleOpen(true)}>
+                        Request new time
+                      </Button>
+                    )}
                     {cancellable && (
                       <>
                         <Button
@@ -442,6 +463,16 @@ export function ProviderBookingDetailsPage() {
         }}
       />
       <CancelBookingModal booking={booking} isOpen={cancelOpen} onClose={() => setCancelOpen(false)} onCancelled={onCancelled} />
+      <RescheduleModal
+        booking={booking}
+        isOpen={rescheduleOpen}
+        onClose={() => setRescheduleOpen(false)}
+        onRequested={() => {
+          setRescheduleOpen(false)
+          toast.success('Request for a new time sent. The customer has to approve it.')
+          reload()
+        }}
+      />
     </ProviderPage>
   )
 }

@@ -26,6 +26,11 @@ public interface BookingRepository extends MongoRepository<Booking, String> {
     List<Booking> findByProviderIdAndStatusInAndSlotStartLessThanAndSlotEndGreaterThan(
             String providerId, Collection<BookingStatus> statuses, Instant to, Instant from);
 
+    /** The same overlap query for several providers in one round-trip (search enrichment). */
+    @Query("{ 'providerId': { $in: ?0 }, 'status': { $in: ?1 }, 'slotStart': { $lt: ?2 }, 'slotEnd': { $gt: ?3 } }")
+    List<Booking> findOpenBookingsForProvidersInRange(
+            Collection<String> providerIds, Collection<BookingStatus> statuses, Instant to, Instant from);
+
     /** Requests whose provider response deadline has passed (expiry job). */
     List<Booking> findTop100ByStatusAndResponseDeadlineBeforeOrderByResponseDeadlineAsc(
             BookingStatus status, Instant before);

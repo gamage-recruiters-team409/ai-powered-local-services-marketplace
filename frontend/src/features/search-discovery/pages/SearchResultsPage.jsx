@@ -1,13 +1,19 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useContext, useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { PublicLayout } from '../../../shared/layouts/public';
+import { resolveAccountNavigation } from '../../../shared/layouts/public/accountNavigation';
+import { AuthContext } from '../../auth/context/authContextValue';
 import { fetchSearchResults, isFixtureModeEnabled } from '../services/searchAdapter';
-import LocalServeNavbar from '../components/LocalServeNavbar';
+import { fetchRecommendations } from '../services/recommendationsApi';
+import { resolveCategoryId } from '../services/categoryCatalogApi.js';
 import SearchInputHeader from '../components/SearchInputHeader';
 import SearchFiltersSidebar from '../components/SearchFiltersSidebar';
 import SearchResultCard from '../components/SearchResultCard';
 import SearchComparisonBanner from '../components/SearchComparisonBanner';
-import LocalServeFooter from '../components/LocalServeFooter';
 import FeaturePendingModal from '../components/FeaturePendingModal';
 import ProviderComparisonModal from '../components/ProviderComparisonModal';
+import SearchQueryOverlay from '../components/SearchQueryOverlay';
+import FilterDrawer from '../components/FilterDrawer';
 import {
   SearchResultSkeleton,
   SearchEmptyState,
@@ -90,16 +96,39 @@ function getPaginationItems(currentPage, totalPages, siblingCount = 1) {
  * Features full-width responsive header/footer, sidebar filters,
  * provider cards with authentic images, comparison tray, and pagination.
  */
+function parsePage(value) {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed >= 0 ? parsed : 0;
+}
+
 export function SearchResultsPage() {
+  const auth = useContext(AuthContext);
+  const signedInUser = auth?.isAuthenticated && auth?.user ? auth.user : null;
+  const { items: accountMenuItems, showBecomeProvider } = useMemo(
+    () => resolveAccountNavigation(signedInUser, Boolean(auth?.mustChangePassword)),
+    [auth?.mustChangePassword, signedInUser],
+  );
+
+  const [searchParams] = useSearchParams();
   const [defaultSearchValues] = useState(getDefaultSearchValues);
-  const [query, setQuery] = useState(defaultSearchValues.query);
-  const [location, setLocation] = useState(defaultSearchValues.location);
-  const [activeQuery, setActiveQuery] = useState(defaultSearchValues.query);
-  const [activeLocation, setActiveLocation] = useState(defaultSearchValues.location);
-  const [sortBy, setSortBy] = useState('recommended');
+  const initialQuery = searchParams.get('q') ?? defaultSearchValues.query;
+  const initialLocation = searchParams.get('location') ?? defaultSearchValues.location;
+  const initialCategory = searchParams.get('category') ?? '';
+  const initialSort = searchParams.get('sort') ?? 'recommended';
+  const initialPage = parsePage(searchParams.get('page'));
+
+  const [query, setQuery] = useState(initialQuery);
+  const [location, setLocation] = useState(initialLocation);
+  const [activeQuery, setActiveQuery] = useState(initialQuery);
+  const [activeLocation, setActiveLocation] = useState(initialLocation);
+  const [activeCategory, setActiveCategory] = useState(initialCategory);
+  const [coordinates, setCoordinates] = useState(null);
+  const [sortBy, setSortBy] = useState(initialSort);
   const [filters, setFilters] = useState(DEFAULT_FILTERS);
-  const [page, setPage] = useState(0);
+  const [page, setPage] = useState(initialPage);
   const [pageSize, setPageSize] = useState(PAGE_SIZE);
+  const [isOverlayOpen, setIsOverlayOpen] = useState(false);
+  const [isFilterDrawerOpen, setIsFilterDrawerOpen] = useState(false);
 
   const [results, setResults] = useState([]);
   const [totalCount, setTotalCount] = useState(3);
@@ -109,6 +138,7 @@ export function SearchResultsPage() {
   const [isLive, setIsLive] = useState(false);
   const [unsupportedFilters, setUnsupportedFilters] = useState([]);
   const [selectedProviders, setSelectedProviders] = useState([]);
+  const [recommendations, setRecommendations] = useState([]);
   // Incremented by every explicit Search / Retry / Reset action so the request
   // effect runs even when the query and filters are unchanged.
   const [searchNonce, setSearchNonce] = useState(0);
@@ -145,19 +175,39 @@ export function SearchResultsPage() {
   }, [isComparisonOpen]);
 
   useEffect(() => {
+    let cancelled = false;
+    fetchRecommendations()
+      .then((data) => {
+        if (!cancelled) setRecommendations(data.results ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setRecommendations([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
     let isCancelled = false;
 
     async function loadData() {
       setIsLoading(true);
       setError(null);
       try {
+        const resolvedCategory = activeCategory
+          ? await resolveCategoryId(activeCategory)
+          : '';
+        if (isCancelled) return;
         const data = await fetchSearchResults({
           query: activeQuery,
           location: activeLocation,
+          category: resolvedCategory,
           filters,
           sortBy,
           page,
           size: pageSize,
+          coordinates,
         });
         if (!isCancelled) {
           const items = data.results || [];
@@ -206,13 +256,27 @@ export function SearchResultsPage() {
     return () => {
       isCancelled = true;
     };
-  }, [activeQuery, activeLocation, filters, sortBy, page, pageSize, searchNonce]);
+  }, [activeQuery, activeLocation, activeCategory, filters, sortBy, page, pageSize, searchNonce, coordinates]);
 
-  const handleSearchSubmit = ({ query: newQuery, location: newLocation }) => {
+  const handleSearchSubmit = ({ query: newQuery, location: newLocation, category }) => {
+    setIsLoading(true);
+    setPage(0);
+    setCoordinates(null);
+    setActiveQuery(newQuery);
+    setActiveLocation(newLocation);
+    setActiveCategory(category ?? activeCategory);
+    setSearchNonce((n) => n + 1);
+  };
+
+  const handleOverlaySearch = ({ query: newQuery, location: newLocation, coordinates: coords }) => {
+    setQuery(newQuery);
+    setLocation(newLocation);
     setIsLoading(true);
     setPage(0);
     setActiveQuery(newQuery);
     setActiveLocation(newLocation);
+    setActiveCategory('');
+    setCoordinates(coords ?? null);
     setSearchNonce((n) => n + 1);
   };
 
@@ -246,6 +310,7 @@ export function SearchResultsPage() {
     setPage(0);
     setActiveQuery(defaults.query);
     setActiveLocation(defaults.location);
+    setActiveCategory('');
     setSortBy('recommended');
     setFilters(DEFAULT_FILTERS);
     setSearchNonce((n) => n + 1);
@@ -322,7 +387,6 @@ export function SearchResultsPage() {
   const hasActiveUnsupportedFilters =
     filters.highRating ||
     filters.backgroundChecked ||
-    typeof filters.budgetMax === 'number' ||
     (filters.distance != null && String(filters.distance).trim() !== '') ||
     Boolean(filters.availability && filters.availability !== 'any') ||
     Boolean(
@@ -333,30 +397,42 @@ export function SearchResultsPage() {
     );
   const showUnsupportedNotice =
     isLive &&
-    (unsupportedFilters.length > 0 || hasActiveUnsupportedFilters || sortBy === 'rating');
+    (unsupportedFilters.length > 0 || hasActiveUnsupportedFilters);
 
   return (
-    <div className="localserve-page-wrapper">
-      {/* Top Navigation */}
-      <LocalServeNavbar />
-
-      {/* Main Body */}
-      <main className="localserve-main-content" id="main-content">
-        <div className="localserve-content-container">
-          {/* Search Inputs, Breadcrumbs, Title & Active Chips */}
-          <SearchInputHeader
-            query={query}
-            location={location}
-            onQueryChange={setQuery}
-            onLocationChange={setLocation}
-            onSearch={handleSearchSubmit}
-            totalCount={totalCount}
-            sortBy={sortBy}
-            onSortChange={handleSortChange}
-            filters={filters}
-            onToggleFilter={handleFilterChange}
-            onClearAll={handleClearAllChips}
-          />
+    <PublicLayout
+      selectedCity={location || 'Colombo'}
+      onCityChange={(city) => {
+        setLocation(city);
+        handleSearchSubmit({ query, location: city });
+      }}
+      user={signedInUser}
+      accountMenuItems={accountMenuItems}
+      showBecomeProvider={showBecomeProvider}
+      onLogout={auth?.logout}
+    >
+      <div className="localserve-page-wrapper search-page-shell">
+        {/* Main Body */}
+        <div className="localserve-main-content" id="main-content">
+          <div className="localserve-content-container">
+            {/* Search Inputs, Breadcrumbs, Title & Active Chips */}
+            <SearchInputHeader
+              query={query}
+              location={location}
+              activeQuery={activeQuery}
+              activeLocation={activeLocation}
+              onQueryChange={setQuery}
+              onLocationChange={setLocation}
+              onSearch={handleSearchSubmit}
+              totalCount={totalCount}
+              sortBy={sortBy}
+              onSortChange={handleSortChange}
+              filters={filters}
+              onToggleFilter={handleFilterChange}
+              onClearAll={handleClearAllChips}
+              onOpenOverlay={() => setIsOverlayOpen(true)}
+              onOpenFilters={() => setIsFilterDrawerOpen(true)}
+            />
 
           {/* Two-Column Search Layout */}
           <div className="search-layout-grid">
@@ -383,10 +459,8 @@ export function SearchResultsPage() {
 
               {showUnsupportedNotice && (
                 <p className="search-unsupported-notice" role="status">
-                  Live search does not enforce availability, distance, background check,
-                  service type, rating, or budget filters. Results may not reflect these
-                  preferences.
-                  {sortBy === 'rating' && ' Highest-rated sorting is also not supported.'}
+                  Live search does not enforce background checks or the selected service
+                  sub-types yet. Results may not reflect these preferences.
                 </p>
               )}
 
@@ -398,6 +472,25 @@ export function SearchResultsPage() {
                     setSearchNonce((n) => n + 1);
                   }}
                 />
+              )}
+
+              {!error && recommendations.length > 0 && (
+                <section className="search-recommendations" aria-label="Recommended providers">
+                  <div className="search-recommendations-heading">
+                    <h2>Recommended for you</h2>
+                    <p>Based on your booking history and top-rated local providers.</p>
+                  </div>
+                  <div className="results-cards-list">
+                    {recommendations.map((item) => (
+                      <SearchResultCard
+                        key={`rec:${item.providerId || item.id || 'provider'}:${item.listingId || 'profile'}`}
+                        item={item}
+                        isSelected={selectedProviders.some((p) => p.id === item.id)}
+                        onToggleComparison={handleToggleComparison}
+                      />
+                    ))}
+                  </div>
+                </section>
               )}
 
               {!error && (isLoading ? (
@@ -477,11 +570,8 @@ export function SearchResultsPage() {
               ))}
             </section>
           </div>
+          </div>
         </div>
-      </main>
-
-      {/* Footer */}
-      <LocalServeFooter />
 
       {/* Full side-by-side provider comparison */}
       {isComparisonOpen && (
@@ -504,7 +594,21 @@ export function SearchResultsPage() {
         triggerRef={modalTriggerRef}
         onClose={() => setModalState({ isOpen: false, title: '', message: '', badgeText: '' })}
       />
-    </div>
+      <SearchQueryOverlay
+        isOpen={isOverlayOpen}
+        onClose={() => setIsOverlayOpen(false)}
+        onSearch={handleOverlaySearch}
+      />
+      <FilterDrawer
+        isOpen={isFilterDrawerOpen}
+        onClose={() => setIsFilterDrawerOpen(false)}
+        filters={filters}
+        onFilterChange={handleFilterChange}
+        onReset={handleResetAll}
+        resultCount={totalCount}
+      />
+      </div>
+    </PublicLayout>
   );
 }
 

@@ -50,6 +50,14 @@ describe('shared application router definitions', () => {
     expect(paths).toContain('/search');
   });
 
+  it('mounts AI-assisted search at /search/ai', () => {
+    expect(paths).toContain('/search/ai');
+  });
+
+  it('mounts category browsing at /categories', () => {
+    expect(paths).toContain('/categories');
+  });
+
   it('mounts public provider profiles at /providers/:providerId', () => {
     expect(paths).toContain('/providers/:providerId');
   });
@@ -88,7 +96,7 @@ describe('application entry point uses the shared router', () => {
   it('renders the search page at /search', async () => {
     await renderAppAt('/search');
 
-    expect(await screen.findByText('Home cleaning in Austin')).toBeTruthy();
+    expect(await screen.findByRole('search')).toBeTruthy();
   });
 
   it('renders the LocalServe public landing page at /', async () => {

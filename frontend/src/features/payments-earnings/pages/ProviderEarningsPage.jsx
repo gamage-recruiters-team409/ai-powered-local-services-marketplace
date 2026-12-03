@@ -1,4 +1,4 @@
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
 
 import { ProviderPage } from "../../../shared/layouts/provider/ProviderPage";
@@ -14,6 +14,7 @@ import PageLoader from "../../../shared/components/feedback/PageLoader";
 
 import {
   getProviderEarningsSummary,
+  getProviderPayoutPolicy,
   getProviderItemizedEarnings,
   requestProviderPayout,
   getProviderPayoutHistory,
@@ -35,7 +36,6 @@ import styles from "./ProviderEarningsPage.module.css";
 
 const PAGE_SIZE = 10;
 const RECENT_EARNINGS_SIZE = 5;
-const MINIMUM_PAYOUT = 5000;
 
 const STATUS_VARIANTS = {
   PENDING: "warning",
@@ -67,8 +67,24 @@ function formatDate(value) {
   return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("en-LK");
 }
 
-/** Validates the amount against the backend request contract. */
-function validateAmount(value, available) {
+/** Validates the supported monetary policy returned by the server. */
+function isValidPayoutPolicy(policy) {
+  return (
+    policy?.currency === "LKR" &&
+    typeof policy.minimumAmount === "number" &&
+    Number.isFinite(policy.minimumAmount) &&
+    policy.minimumAmount > 0 &&
+    policy.minimumAmount <= 999999999999.99 &&
+    /^\d{1,12}(\.\d{1,2})?$/.test(String(policy.minimumAmount))
+  );
+}
+
+/** Validates new payout amounts against the verified server policy. */
+function validateAmount(value, available, policy) {
+  if (!isValidPayoutPolicy(policy)) {
+    return "The current payout policy could not be verified.";
+  }
+
   const normalized = value.trim();
 
   if (!/^\d{1,12}(\.\d{1,2})?$/.test(normalized)) {
@@ -77,8 +93,11 @@ function validateAmount(value, available) {
 
   const amount = Number(normalized);
 
-  if (amount < MINIMUM_PAYOUT) {
-    return "The minimum payout amount is LKR 5,000.00.";
+  if (amount < policy.minimumAmount) {
+    return `The minimum payout amount is ${formatMoney(
+      policy.minimumAmount,
+      policy.currency,
+    )}.`;
   }
 
   if (available == null || !Number.isFinite(Number(available))) {
@@ -236,6 +255,7 @@ function restoreRecoveryState(providerId) {
 
 /** Account-scoped provider earnings and payout content. */
 function ProviderEarningsContent({ providerId }) {
+  const navigate = useNavigate();
   const [recovery] = useState(() =>
     restoreRecoveryState(providerId),
   );
@@ -246,6 +266,8 @@ function ProviderEarningsContent({ providerId }) {
   const [summary, setSummary] = useState(null);
   const [summaryLoading, setSummaryLoading] = useState(true);
   const [summaryError, setSummaryError] = useState("");
+
+  const [payoutPolicyResult, setPayoutPolicyResult] = useState(null);
 
   const [recentEarningsResult, setRecentEarningsResult] = useState(null);
 
@@ -289,10 +311,42 @@ function ProviderEarningsContent({ providerId }) {
 
   const currency = summary?.currency ?? "LKR";
 
-  const insufficientBalance =
+  const currentPayoutPolicyResult =
+    payoutPolicyResult?.version === refreshVersion
+      ? payoutPolicyResult
+      : null;
+
+  const payoutPolicy = currentPayoutPolicyResult?.policy ?? null;
+  const payoutPolicyLoading = currentPayoutPolicyResult === null;
+  const payoutPolicyError = currentPayoutPolicyResult?.error ?? "";
+
+  const minimumPayout = payoutPolicy?.minimumAmount ?? null;
+
+  const verifiedAvailableBalance =
     !summaryLoading &&
-    summary != null &&
-    Number(summary.available) < MINIMUM_PAYOUT;
+    summary?.currency === payoutPolicy?.currency &&
+    summary?.available != null &&
+    summary.available !== "" &&
+    Number.isFinite(Number(summary.available)) &&
+    Number(summary.available) >= 0;
+
+  const insufficientBalance =
+    minimumPayout !== null &&
+    verifiedAvailableBalance &&
+    Number(summary.available) < minimumPayout;
+
+  const newPayoutUnavailable =
+    payoutPolicyLoading ||
+    payoutPolicy === null ||
+    !verifiedAvailableBalance ||
+    insufficientBalance;
+
+  const minimumPayoutLabel =
+    minimumPayout !== null
+      ? formatMoney(minimumPayout, payoutPolicy.currency)
+      : payoutPolicyLoading
+        ? "Loading..."
+        : "Unavailable";
 
   /** Opens the payout dialog without discarding recovery information. */
   function openRequest() {
@@ -345,6 +399,42 @@ function ProviderEarningsContent({ providerId }) {
     }
 
     loadSummary();
+
+    return () => {
+      active = false;
+    };
+  }, [refreshVersion]);
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadPayoutPolicy() {
+      try {
+        const result = await getProviderPayoutPolicy();
+
+        if (!isValidPayoutPolicy(result)) {
+          throw new Error("The server returned an invalid payout policy.");
+        }
+
+        if (active) {
+          setPayoutPolicyResult({
+            version: refreshVersion,
+            policy: result,
+            error: "",
+          });
+        }
+      } catch (error) {
+        if (active) {
+          setPayoutPolicyResult({
+            version: refreshVersion,
+            policy: null,
+            error: error.message || "Unable to load the payout policy.",
+          });
+        }
+      }
+    }
+
+    loadPayoutPolicy();
 
     return () => {
       active = false;
@@ -571,9 +661,19 @@ function ProviderEarningsContent({ providerId }) {
       wasRecovery = Boolean(payload);
 
       if (!payload) {
+        if (newPayoutUnavailable) {
+          setAmountError(
+            insufficientBalance
+              ? "Your available balance is below the minimum payout amount."
+              : "The current payout policy or available earnings could not be verified.",
+          );
+          return;
+        }
+
         const validationError = validateAmount(
           amount,
           summary?.available,
+          payoutPolicy,
         );
 
         if (validationError) {
@@ -823,6 +923,13 @@ function ProviderEarningsContent({ providerId }) {
               currency={currency}
               description="Earnings already paid to you."
             />
+
+            <EarningsCard
+              label="Total Commission Deducted"
+              amount={summary.totalCommissionDeducted}
+              currency={currency}
+              description="Platform commission retained after successful refunds."
+            />
           </div>
         ) : null}
 
@@ -862,17 +969,14 @@ function ProviderEarningsContent({ providerId }) {
               <h2>Payout Actions</h2>
               <p className={styles.description}>
                 Manual payouts require Finance Admin review.
-                Minimum payout: LKR 5,000.00.
+                Minimum payout: {minimumPayoutLabel}.
               </p>
             </div>
 
             <div className={styles.payoutActions}>
               <Button
                 variant="secondary"
-                onClick={() =>
-                  document.getElementById("wp07-payout-history")
-                    ?.scrollIntoView({ behavior: "smooth" })
-                }
+                onClick={() => navigate("/provider/earnings/payout-history")}
               >
                 View Payout History
               </Button>
@@ -922,7 +1026,7 @@ function ProviderEarningsContent({ providerId }) {
               <span>Available payout balance</span>
               <strong>{formatMoney(summary?.available, currency)}</strong>
               <small>Held earnings: {formatMoney(summary?.held, currency)}</small>
-              <small>Minimum manual payout: LKR 5,000.00</small>
+              <small>Minimum manual payout: {minimumPayoutLabel}</small>
             </div>
 
             {insufficientBalance && !retryRequired && (
@@ -932,9 +1036,32 @@ function ProviderEarningsContent({ providerId }) {
             )}
 
           <p className={styles.description}>
-            Request a manual payout from your eligible earnings. The minimum
-            payout amount is LKR 5,000.00.
+            Request a manual payout from your eligible earnings.
+            Minimum payout: {minimumPayoutLabel}.
           </p>
+
+          {payoutPolicyLoading && (
+            <Alert variant="info" title="Loading payout policy">
+              Verifying the current minimum payout amount.
+            </Alert>
+          )}
+
+          {payoutPolicyError && (
+            <Alert variant="error" title="Payout policy unavailable">
+              {payoutPolicyError}
+              {!retryRequired && (
+                <p>New payout requests are temporarily unavailable.</p>
+              )}
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={refreshData}
+                disabled={submitting}
+              >
+                Retry Loading
+              </Button>
+            </Alert>
+          )}
 
           <Alert variant="info" title="Payout eligibility">
             Eligible completed bookings must satisfy the 72-hour maturity
@@ -970,7 +1097,11 @@ function ProviderEarningsContent({ providerId }) {
               label="Payout amount (LKR)"
               type="text"
               inputMode="decimal"
-              placeholder="5000.00"
+              placeholder={
+                minimumPayout !== null
+                  ? minimumPayout.toFixed(2)
+                  : "Enter amount"
+              }
               value={amount}
               onChange={handleAmountChange}
               error={amountError || undefined}
@@ -982,7 +1113,7 @@ function ProviderEarningsContent({ providerId }) {
                 submitting ||
                 retryRequired ||
                 Boolean(storageError) ||
-                insufficientBalance
+                newPayoutUnavailable
               }
               required
             />
@@ -1017,10 +1148,7 @@ function ProviderEarningsContent({ providerId }) {
               disabled={
                 !requestConfirmed ||
                 Boolean(storageError) ||
-                (!retryRequired &&
-                  (summaryLoading ||
-                    !summary ||
-                    Number(summary.available) < MINIMUM_PAYOUT))
+                (!retryRequired && newPayoutUnavailable)
               }
             >
               {retryRequired ? "Retry Payout Request" : "Submit Payout Request"}

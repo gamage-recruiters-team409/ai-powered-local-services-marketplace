@@ -23,6 +23,7 @@ import {
   hoursSinceSlotEnded,
   payoutReleaseDate,
   shortName,
+  uploadSelectedPhotos,
 } from '../utils/completionUtils'
 import '../styles/completion.css'
 
@@ -68,6 +69,8 @@ export default function ServiceCompletionSection({
   const [justStarted, setJustStarted] = useState(false)
   const [tick, setTick] = useState(() => new Date())
   const mounted = useRef(false)
+  // Successful photo uploads of this booking, keyed by the selected File object, kept between attempts (F4, F4-R1)
+  const photoUploads = useRef({ bookingId: booking.id, byFile: new Map() })
 
   useEffect(() => {
     mounted.current = true
@@ -140,13 +143,15 @@ export default function ServiceCompletionSection({
   const handleMarkCompleted = async ({ completionNote, files }) => {
     setAction({ loading: true, error: null })
     try {
-      const photoUrls = []
+      let photoUrls = []
       if (api.supportsCompletionPhotos) {
-        for (const file of files ?? []) {
-          photoUrls.push(await api.uploadCompletionPhoto(file))
+        if (photoUploads.current.bookingId !== booking.id) {
+          photoUploads.current = { bookingId: booking.id, byFile: new Map() }
         }
+        photoUrls = await uploadSelectedPhotos(api, booking.id, files, photoUploads.current.byFile)
       }
       const result = await api.markCompleted(booking.id, { completionNote, photoUrls })
+      photoUploads.current = { bookingId: booking.id, byFile: new Map() }
       setLoad({ loading: false, completion: result, error: null })
       setJustStarted(false)
       setAction({ loading: false, error: null })

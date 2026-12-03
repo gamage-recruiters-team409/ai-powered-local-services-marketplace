@@ -34,7 +34,26 @@ export function estimateBookingPrice(listing) {
   const durationMinutes = Number(listing?.durationMin)
   const pricingModel = listing?.pricingModel === PRICING_MODEL.HOURLY ? PRICING_MODEL.HOURLY : PRICING_MODEL.FIXED
   if (base === null || base < 0 || !Number.isFinite(durationMinutes) || durationMinutes <= 0) {
-    return { total: null, durationMinutes: null, pricingModel, isEstimate: true }
+    return {
+      total: null,
+      durationMinutes: null,
+      pricingModel,
+      isEstimate: true,
+      platformFee: null,
+      commissionRate: null,
+    }
   }
-  return { total: base, durationMinutes, pricingModel, isEstimate: true }
+
+  const rate = Number(listing?.commissionRate)
+  const commissionRate = Number.isFinite(rate) && rate >= 0 && rate <= 1 ? rate : null
+  const platformFee = commissionRate === null ? null : roundMoney(base * commissionRate)
+
+  return {
+    total: base,
+    durationMinutes,
+    pricingModel,
+    isEstimate: true,
+    platformFee,
+    commissionRate,
+  }
 }

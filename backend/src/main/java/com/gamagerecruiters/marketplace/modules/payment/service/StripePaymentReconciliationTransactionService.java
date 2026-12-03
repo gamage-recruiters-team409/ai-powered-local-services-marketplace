@@ -164,7 +164,7 @@ public class StripePaymentReconciliationTransactionService {
                                 "Expired payment recovery requires an initiated payment");
                     }
 
-                    confirmationService.requireExpiredBookingForRefund(payment);
+                    confirmationService.requireTerminalUnpaidBookingForRefund(payment);
 
                     capturePayment(payment, verified);
 
@@ -550,7 +550,7 @@ public class StripePaymentReconciliationTransactionService {
                             payment, operation);
 
                     confirmationService
-                            .requireExpiredBookingForRefund(payment);
+                            .requireTerminalUnpaidBookingForRefund(payment);
 
                     return operation;
                 }));
@@ -619,7 +619,7 @@ public class StripePaymentReconciliationTransactionService {
                     operation,
                     RefundOperation.RefundStatus.PROCESSING);
 
-            confirmationService.requireExpiredBookingForRefund(payment);
+            confirmationService.requireTerminalUnpaidBookingForRefund(payment);
         });
     }
 
@@ -645,7 +645,7 @@ public class StripePaymentReconciliationTransactionService {
 
                     validateCheckoutExpiryPayment(payment, paymentId);
 
-                    confirmationService.requireExpiredBookingForCheckout(
+                    confirmationService.requireTerminalUnpaidBookingForCheckout(
                             payment);
 
                     return payment;
@@ -772,7 +772,7 @@ public class StripePaymentReconciliationTransactionService {
                         "Payment changed during checkout expiration");
             }
 
-            confirmationService.requireExpiredBookingForCheckout(current);
+            confirmationService.requireTerminalUnpaidBookingForCheckout(current);
 
             Query query = Query.query(
                     Criteria.where("_id").is(paymentId)

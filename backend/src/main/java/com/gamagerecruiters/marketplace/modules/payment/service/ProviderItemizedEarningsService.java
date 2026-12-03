@@ -140,6 +140,78 @@ public class ProviderItemizedEarningsService {
     }
 
     /**
+     * Calculates net commission across recognized provider payments.
+     *
+     * Successful refunds reduce the retained commission. Balance
+     * transfers and payout events do not create additional commission.
+     */
+    BigDecimal calculateTotalCommissionDeducted(
+            String providerId,
+            java.util.List<EarningsLedgerEntry> entries) {
+
+        Set<String> paymentIds = new HashSet<>();
+        Map<String, EarningsLedgerEntry> recognitions = new HashMap<>();
+
+        for (EarningsLedgerEntry entry : entries) {
+            if (entry.getEventType() != EarningsLedgerEventType.EARNING_PENDING) {
+                continue;
+            }
+
+            validateRecognition(entry, providerId);
+
+            if (!paymentIds.add(entry.getPaymentId())) {
+                throw inconsistentData();
+            }
+
+            recognitions.put(entry.getPaymentId(), entry);
+        }
+
+        if (paymentIds.isEmpty()) {
+            return BigDecimal.ZERO.setScale(2);
+        }
+
+        BigDecimal total = BigDecimal.ZERO.setScale(2);
+        Set<String> loadedIds = new HashSet<>();
+
+        // Bound each repository lookup to avoid oversized database queries.
+        java.util.List<String> ids = new java.util.ArrayList<>(paymentIds);
+
+        for (int start = 0; start < ids.size(); start += MAX_PAGE_SIZE) {
+            int end = Math.min(start + MAX_PAGE_SIZE, ids.size());
+            java.util.List<String> batch = ids.subList(start, end);
+
+            for (Payment payment : paymentRepository.findAllById(batch)) {
+                if (payment == null
+                        || !batch.contains(payment.getId())
+                        || !loadedIds.add(payment.getId())) {
+                    throw inconsistentData();
+                }
+
+                ItemizedEarningsResponse item = toResponse(
+                        recognitions.get(payment.getId()), payment);
+
+                // Remaining commission equals retained payment minus
+                // the provider's refund-adjusted financial entitlement.
+                BigDecimal remainingCommission = item.grossAmount()
+                        .subtract(item.refundedAmount())
+                        .subtract(item.netEarnings());
+
+                if (remainingCommission.signum() < 0) {
+                    throw inconsistentData();
+                }
+
+                total = total.add(remainingCommission);
+            }
+        }
+
+        if (!loadedIds.equals(paymentIds)) {
+            throw inconsistentData();
+        }
+
+        return total;
+    }
+
+    /**
      * Validates provider ownership and recognition event integrity.
      */
     private void validateRecognition(

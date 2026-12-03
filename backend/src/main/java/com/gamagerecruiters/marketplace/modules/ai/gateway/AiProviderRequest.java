@@ -7,5 +7,16 @@ record AiProviderRequest(
         AiTone tone,
         AiLength length,
         String model,
-        long timeoutMs) {
+        long timeoutMs,
+        String apiKey) {
+
+    @Override
+    public String toString() {
+        return "AiProviderRequest[featureId=" + featureId
+                + ", tone=" + tone
+                + ", length=" + length
+                + ", model=" + model
+                + ", timeoutMs=" + timeoutMs
+                + "]";
+    }
 }
