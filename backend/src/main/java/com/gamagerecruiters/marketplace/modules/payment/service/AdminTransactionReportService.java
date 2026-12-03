@@ -79,13 +79,31 @@ public class AdminTransactionReportService {
             int page,
             int size) {
 
+        return getReport(from, to, page, size, null);
+    }
+
+    /**
+     * Retrieves transactions filtered by historical service category.
+     *
+     * A null category ID includes all categories and legacy payments.
+     * Callers must enforce administrative authorization.
+     */
+    public AdminTransactionReportResponse getReport(
+            Instant from,
+            Instant to,
+            int page,
+            int size,
+            String categoryId) {
+
         validateRequest(from, to, page, size);
+        validateCategoryFilter(categoryId);
 
         long totalElements = mongoTemplate.count(
-                Query.query(reportCriteria(from, to)),
+                Query.query(reportCriteria(from, to, categoryId)),
                 Payment.class);
 
-        Query pageQuery = Query.query(reportCriteria(from, to))
+        Query pageQuery = Query.query(
+                reportCriteria(from, to, categoryId))
                 .with(Sort.by(
                         Sort.Order.desc("createdAt"),
                         Sort.Order.desc("id")))
@@ -101,7 +119,8 @@ public class AdminTransactionReportService {
                 .map(payment -> toRow(payment, bookingCache))
                 .toList();
 
-        AdminTransactionReportSummary summary = calculateSummary(from, to, totalElements);
+        AdminTransactionReportSummary summary = calculateSummary(
+                from, to, totalElements, categoryId);
 
         long totalPages = totalElements / size;
 
@@ -132,7 +151,32 @@ public class AdminTransactionReportService {
             Instant to,
             Writer writer) throws IOException {
 
-        exportCsv(from, to, writer, new ReconciliationExportBudget());
+        exportCsv(
+                from,
+                to,
+                new BoundedReportWriter(writer),
+                new ReconciliationExportBudget());
+    }
+
+    /**
+     * Streams transaction rows for a historical service category.
+     *
+     * A null category ID exports all categories and legacy payments.
+     * Callers must enforce finance administrator authorization.
+     * The caller retains ownership of the supplied writer.
+     */
+    public void exportCsv(
+            Instant from,
+            Instant to,
+            String categoryId,
+            Writer writer) throws IOException {
+
+        exportCsv(
+                from,
+                to,
+                new BoundedReportWriter(writer),
+                new ReconciliationExportBudget(),
+                categoryId);
     }
 
     void exportCsv(
@@ -141,10 +185,23 @@ public class AdminTransactionReportService {
             Writer writer,
             ReconciliationExportBudget budget) throws IOException {
 
+        exportCsv(from, to, writer, budget, null);
+    }
+
+    private void exportCsv(
+            Instant from,
+            Instant to,
+            Writer writer,
+            ReconciliationExportBudget budget,
+            String categoryId) throws IOException {
+
         validateRequest(from, to, 0, MAX_PAGE_SIZE);
+        validateCategoryFilter(categoryId);
+
         Objects.requireNonNull(writer, "CSV writer is required");
 
-        Query query = Query.query(reportCriteria(from, to))
+        Query query = Query.query(
+                reportCriteria(from, to, categoryId))
                 .with(Sort.by(
                         Sort.Order.desc("createdAt"),
                         Sort.Order.desc("id")))
@@ -216,12 +273,34 @@ public class AdminTransactionReportService {
         return "\"" + value.replace("\"", "\"\"") + "\"";
     }
 
+    /**
+     * Builds consistent criteria for report counts, rows,
+     * financial summaries and CSV exports.
+     */
     private Criteria reportCriteria(
             Instant from,
-            Instant to) {
+            Instant to,
+            String categoryId) {
 
-        return Criteria.where("currency").is(CURRENCY)
+        Criteria criteria = Criteria.where("currency").is(CURRENCY)
                 .and("createdAt").gte(from).lt(to);
+
+        if (categoryId != null) {
+            criteria.and("categoryId").is(categoryId);
+        }
+
+        return criteria;
+    }
+
+    /**
+     * Rejects invalid category filters without inferring category IDs.
+     */
+    private void validateCategoryFilter(String categoryId) {
+
+        if (categoryId != null && categoryId.isBlank()) {
+            throw new IllegalArgumentException(
+                    "Category ID must not be blank");
+        }
     }
 
     private AdminTransactionReportRow toRow(
@@ -312,9 +391,10 @@ public class AdminTransactionReportService {
     private AdminTransactionReportSummary calculateSummary(
             Instant from,
             Instant to,
-            long totalTransactions) {
+            long totalTransactions,
+            String categoryId) {
 
-        Criteria criteria = reportCriteria(from, to)
+        Criteria criteria = reportCriteria(from, to, categoryId)
                 .and("paidAt").ne(null)
                 .and("status").in(CAPTURED_STATUSES);
 

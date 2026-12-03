@@ -59,6 +59,8 @@ class BookingPaymentCreationMongoIntegrationTest {
 
     private static final String CUSTOMER_ID = "customer-001";
 
+    private static final String CATEGORY_ID = "category-001";
+
     private static final int REQUEST_COUNT = 8;
 
     @BeforeAll
@@ -116,7 +118,8 @@ class BookingPaymentCreationMongoIntegrationTest {
                                 "LKR",
                                 new BigDecimal("0.10"),
                                 now.minusSeconds(60),
-                                now.plusSeconds(840));
+                                now.plusSeconds(840),
+                                CATEGORY_ID);
 
                 PaymentCreationService creationService =
                         new PaymentCreationService(
@@ -217,6 +220,9 @@ class BookingPaymentCreationMongoIntegrationTest {
                             CUSTOMER_ID, payment.getCustomerId());
 
                     assertEquals(
+                            CATEGORY_ID, payment.getCategoryId());
+
+                    assertEquals(
                             PaymentStatus.INITIATED,
                             payment.getStatus());
 
@@ -242,6 +248,10 @@ class BookingPaymentCreationMongoIntegrationTest {
                         expectedPaymentId,
                         persisted.get(0).getId());
 
+                assertEquals(
+                        CATEGORY_ID,
+                        persisted.get(0).getCategoryId());
+
                 assertNull(persisted.get(0).getGatewayRef());
 
                 assertNull(
@@ -260,6 +270,7 @@ class BookingPaymentCreationMongoIntegrationTest {
                         BOOKING_ID, CUSTOMER_ID);
 
                 assertEquals(expectedPaymentId, retry.getId());
+                assertEquals(CATEGORY_ID, retry.getCategoryId());
                 assertEquals(1L, repository.count());
 
                 verify(authorization, times(REQUEST_COUNT + 1))
