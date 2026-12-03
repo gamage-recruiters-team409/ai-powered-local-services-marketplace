@@ -518,8 +518,25 @@ private static final Instant REPORT_FROM =
 
         return new Document("_id", categoryId)
                 .append("paymentCount", count)
+                .append("invalidPaymentCount", 0L)
                 .append("totalAmount",
                         new Decimal128(new BigDecimal(amount)));
+    }
+
+    @Test
+    void shouldRejectInvalidCategoryGrossIntegrityCount() {
+        for (Object count : java.util.Arrays.asList(1L, -1L, "0", null)) {
+            Document row = categorySummaryRow("category-a", 2L, "9000.00");
+            row.put("invalidPaymentCount", count);
+            mockGrossAggregationResults(List.of(row));
+            assertThrows(IllegalStateException.class,
+                    () -> service.getCategoryGrossPaymentSummaries(REPORT_FROM, REPORT_TO));
+        }
+        Document row = categorySummaryRow("category-a", 2L, "9000.00");
+        row.remove("invalidPaymentCount");
+        mockGrossAggregationResults(List.of(row));
+        assertThrows(IllegalStateException.class,
+                () -> service.getCategoryGrossPaymentSummaries(REPORT_FROM, REPORT_TO));
     }
 
     @Test
@@ -578,6 +595,7 @@ private static final Instant REPORT_FROM =
 
         mockGrossAggregationResults(List.of(
                 new Document("paymentCount", 2L)
+                        .append("invalidPaymentCount", 0L)
                         .append("totalAmount",
                                 new Decimal128(
                                         new BigDecimal("2000.00")))));

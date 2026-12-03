@@ -855,6 +855,63 @@ class AdminFinancialReportingMongoIntegrationTest {
     }
 
     @Test
+    void categoryGrossRejectsMixedValidAndInvalidAmounts() {
+        seedPerformanceIntegrityFixtures();
+        for (Object value : java.util.Arrays.asList(
+                decimal("-1000.00"), decimal("0.00"), decimal("1.001"),
+                "100.00", 100, 100.0, null, Decimal128.NaN,
+                Decimal128.POSITIVE_INFINITY, Decimal128.NEGATIVE_INFINITY)) {
+            updatePerformanceIntegrityField("amount", value);
+            assertThrows(IllegalStateException.class,
+                    () -> service.getCategoryGrossPaymentSummaries(START, END),
+                    "Invalid amount: " + value);
+        }
+        template.getCollection(template.getCollectionName(Payment.class))
+                .updateOne(new Document("_id", "invalid-payment"),
+                        new Document("$unset", new Document("amount", "")));
+        assertThrows(IllegalStateException.class,
+                () -> service.getCategoryGrossPaymentSummaries(START, END));
+        resetPerformanceIntegrityFixture();
+        assertEquals(money("11000.00"), service.getCategoryGrossPaymentSummaries(START, END).get(0).volume());
+    }
+
+    @Test
+    void refundLifecycleRejectsIncompatibleAmountsInBothReports() {
+        seedPerformanceIntegrityFixtures();
+        for (PaymentStatus status : List.of(PaymentStatus.REFUNDED, PaymentStatus.PARTIALLY_REFUNDED)) {
+            updatePerformanceIntegrityField("status", status.name());
+            for (Object value : java.util.Arrays.asList(null, decimal("0.00"),
+                    decimal(status == PaymentStatus.REFUNDED ? "500.00" : "1000.00"))) {
+                updatePerformanceIntegrityField("refundedAmount", value);
+                assertInvalidCategoryPerformance();
+                assertThrows(IllegalStateException.class,
+                        () -> service.getCapturedFinancialSummary(START, END));
+            }
+            template.getCollection(template.getCollectionName(Payment.class))
+                    .updateOne(new Document("_id", "invalid-payment"),
+                            new Document("$unset", new Document("refundedAmount", "")));
+            assertInvalidCategoryPerformance();
+            assertThrows(IllegalStateException.class,
+                    () -> service.getCapturedFinancialSummary(START, END));
+            updatePerformanceIntegrityField("refundedAmount",
+                    decimal(status == PaymentStatus.REFUNDED ? "1000.00" : "500.00"));
+            assertEquals(2L, service.getCapturedFinancialSummary(START, END).capturedPaymentCount());
+            assertEquals(2L, service.getCategoryFinancialPerformanceSummaries(START, END).get(0).capturedPaymentCount());
+        }
+    }
+
+    @Test
+    void refundPendingPreservesValidAndLegacyRefundAmounts() {
+        seedPerformanceIntegrityFixtures();
+        updatePerformanceIntegrityField("status", PaymentStatus.REFUND_PENDING.name());
+        for (String amount : List.of("0.00", "250.00")) {
+            updatePerformanceIntegrityField("refundedAmount", decimal(amount));
+            assertEquals(money(amount), service.getCapturedFinancialSummary(START, END).refundVolume());
+            assertEquals(money(amount), service.getCategoryFinancialPerformanceSummaries(START, END).get(0).refundVolume());
+        }
+    }
+
+    @Test
     void categoryPerformanceRejectsMissingCommissionSnapshot() {
 
         seedPerformanceIntegrityFixtures();
