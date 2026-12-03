@@ -36,6 +36,12 @@ import com.gamagerecruiters.marketplace.modules.payment.repository.EarningsLedge
  */
 @Service
 public class EarningsReleaseTransactionService {
+    private FinancialNotificationService financialNotifications = FinancialNotificationService.none();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setFinancialNotifications(FinancialNotificationService notifications) {
+        this.financialNotifications = java.util.Objects.requireNonNull(notifications);
+    }
 
     private static final Duration MATURITY_DURATION = Duration.ofHours(72);
 
@@ -369,6 +375,7 @@ public class EarningsReleaseTransactionService {
                     "Committed earnings release does not match request");
         }
 
+        financialNotifications.send("EARNINGS_AVAILABLE", providerId, bookingId);
         return ReleaseResult.RELEASED;
     }
 

@@ -36,6 +36,12 @@ import com.gamagerecruiters.marketplace.modules.payment.repository.PayoutReposit
 /** Atomically reserves, settles, and releases provider manual payouts. */
 @Service
 public class PayoutTransactionService {
+    private FinancialNotificationService financialNotifications = FinancialNotificationService.none();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setFinancialNotifications(FinancialNotificationService notifications) {
+        this.financialNotifications = java.util.Objects.requireNonNull(notifications);
+    }
 
     private final PayoutRepository payoutRepository;
     private final PayoutAllocationRepository allocationRepository;
@@ -222,7 +228,9 @@ public class PayoutTransactionService {
                 earningsLedgerService.appendEvent(reserve);
             }
 
-            return payoutRepository.save(payout);
+            Payout saved = payoutRepository.save(payout);
+            financialNotifications.send("PAYOUT_REQUESTED", saved.getProviderId(), null);
+            return saved;
         }));
     }
 
@@ -338,7 +346,9 @@ public class PayoutTransactionService {
                         allocation.getAmount()));
             }
 
-            return payoutRepository.save(payout);
+            Payout saved = payoutRepository.save(payout);
+            financialNotifications.send("PAYOUT_PAID", saved.getProviderId(), null);
+            return saved;
         });
     }
 
@@ -372,7 +382,9 @@ public class PayoutTransactionService {
                         allocation.getAmount()));
             }
 
-            return payoutRepository.save(payout);
+            Payout saved = payoutRepository.save(payout);
+            financialNotifications.send("PAYOUT_FAILED", saved.getProviderId(), null);
+            return saved;
         });
     }
 

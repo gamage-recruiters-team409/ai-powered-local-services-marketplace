@@ -30,6 +30,11 @@ import com.gamagerecruiters.marketplace.modules.payment.gateway.PaymentCheckoutG
  */
 @Service
 public class StripePaymentReconciliationTransactionService {
+    private FinancialNotificationService financialNotifications = FinancialNotificationService.none();
+    @org.springframework.beans.factory.annotation.Autowired
+    void setFinancialNotifications(FinancialNotificationService notifications) {
+        this.financialNotifications = java.util.Objects.requireNonNull(notifications);
+    }
 
     private final MongoTemplate mongoTemplate;
     private final TransactionTemplate transactionTemplate;
@@ -84,9 +89,7 @@ public class StripePaymentReconciliationTransactionService {
                     }
 
                     if (verified.paymentId().startsWith("wp07-series-")) {
-                        return new RecurringSeriesCaptureService(mongoTemplate,
-                                confirmationService, bookingConfirmationEnabled)
-                                .captureWithinTransaction(verified);
+                        boolean captured = new RecurringSeriesCaptureService(mongoTemplate, confirmationService, bookingConfirmationEnabled).captureWithinTransaction(verified); if (captured) { financialNotifications.send("PAYMENT_SUCCESSFUL", loadRecurringSeries(verified.paymentId()).plan().customerId(), null); } return captured;
                     }
                     Payment payment = mongoTemplate.findById(
                             verified.paymentId(), Payment.class);
@@ -120,7 +123,8 @@ public class StripePaymentReconciliationTransactionService {
                         throw exception;
                     }
 
-                    return !alreadyCaptured;
+                    if (!alreadyCaptured && bookingConfirmationEnabled) { financialNotifications.send("PAYMENT_SUCCESSFUL", payment.getCustomerId(), payment.getBookingId()); }
+            return !alreadyCaptured;
                 }));
     }
 
@@ -861,6 +865,7 @@ public class StripePaymentReconciliationTransactionService {
                 throw new IllegalStateException(
                         "Concurrent payment change prevented checkout finalization");
             }
+            financialNotifications.send("PAYMENT_FAILED", current.getCustomerId(), current.getBookingId());
         });
     }
 
@@ -963,6 +968,7 @@ public class StripePaymentReconciliationTransactionService {
                     throw new IllegalStateException("Concurrent recurring visit expiry detected");
                 }
             }
+            financialNotifications.send("PAYMENT_FAILED", current.plan().customerId(), null);
         });
     }
 

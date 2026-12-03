@@ -17,11 +17,13 @@ import CustomerPaymentResultPage from "../pages/CustomerPaymentResultPage";
 import {
   getCheckoutBookingDetails,
   getCustomerPaymentDetails,
+  getRecurringPaymentStatus,
 } from "../services/paymentsEarningsApi";
 
 vi.mock("../services/paymentsEarningsApi", () => ({
   getCheckoutBookingDetails: vi.fn(),
   getCustomerPaymentDetails: vi.fn(),
+  getRecurringPaymentStatus: vi.fn(),
 }));
 
 vi.mock("../../../shared/layouts/customer", () => ({
@@ -392,5 +394,52 @@ describe("CustomerPaymentResultPage", () => {
     await waitFor(() => {
       expect(screen.getByText("Payment Successful")).toBeTruthy();
     });
+  });
+
+  it("verifies recurring capture and all booking confirmations", async () => {
+    saveContext({ seriesId: "series-001" });
+
+    getRecurringPaymentStatus.mockResolvedValue({
+      paymentId: "payment-001",
+      seriesId: "series-001",
+      status: "CAPTURED",
+      currency: "LKR",
+      totalAmount: 9000,
+      visits: [
+        { bookingId: "booking-001", paymentId: "child-001", amount: 4500, refundedAmount: 0, status: "CAPTURED" },
+        { bookingId: "booking-002", paymentId: "child-002", amount: 4500, refundedAmount: 0, status: "CAPTURED" },
+      ],
+    });
+
+    getCheckoutBookingDetails.mockImplementation(async id =>
+      createBooking({ id, seriesId: "series-001" })
+    );
+
+    renderPage();
+
+    await screen.findByText("ALL VISITS CONFIRMED");
+
+    expect(getRecurringPaymentStatus).toHaveBeenCalledWith("series-001");
+    expect(getCheckoutBookingDetails).toHaveBeenCalledWith("booking-002");
+    expect(getCustomerPaymentDetails).not.toHaveBeenCalled();
+  });
+
+  it("rejects mismatched recurring payment references", async () => {
+    saveContext({ seriesId: "series-001" });
+
+    getRecurringPaymentStatus.mockResolvedValue({
+      paymentId: "wrong-payment",
+      seriesId: "series-001",
+      status: "CAPTURED",
+    });
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.queryByText("Checking payment status...")).toBeNull();
+    });
+
+    expect(screen.queryByText("ALL VISITS CONFIRMED")).toBeNull();
+    expect(getCheckoutBookingDetails).not.toHaveBeenCalled();
   });
 });

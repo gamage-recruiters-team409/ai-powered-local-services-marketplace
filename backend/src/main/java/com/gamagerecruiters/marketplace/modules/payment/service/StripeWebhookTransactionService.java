@@ -31,6 +31,11 @@ import com.gamagerecruiters.marketplace.modules.payment.domain.StripeWebhookEven
  */
 @Service
 public class StripeWebhookTransactionService {
+    private FinancialNotificationService financialNotifications = FinancialNotificationService.none();
+    @org.springframework.beans.factory.annotation.Autowired
+    void setFinancialNotifications(FinancialNotificationService notifications) {
+        this.financialNotifications = java.util.Objects.requireNonNull(notifications);
+    }
 
     private final MongoTemplate mongoTemplate;
     private final TransactionTemplate transactionTemplate;
@@ -264,6 +269,7 @@ public class StripeWebhookTransactionService {
                         "Webhook completion update failed");
             }
 
+            if (!alreadyCaptured && bookingConfirmationEnabled) { financialNotifications.send("PAYMENT_SUCCESSFUL", payment.getCustomerId(), payment.getBookingId()); }
             return !alreadyCaptured;
         }));
     }
@@ -354,6 +360,7 @@ public class StripeWebhookTransactionService {
                 .getModifiedCount() != 1) {
             throw new IllegalStateException("Recurring webhook completion update failed");
         }
+        if (captured) { var parent = mongoTemplate.findById(verified.paymentId(), RecurringSeriesPayment.class); financialNotifications.send("PAYMENT_SUCCESSFUL", parent.plan().customerId(), null); }
         return captured;
     }
 

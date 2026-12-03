@@ -6,6 +6,7 @@ import { CustomerPage } from "../../../shared/layouts/customer";
 import {
   getCheckoutBookingDetails,
   getCustomerPaymentDetails,
+  getRecurringPaymentStatus,
 } from "../services/paymentsEarningsApi";
 
 import styles from "./CustomerPaymentResultPage.module.css";
@@ -98,6 +99,7 @@ function readCheckoutContext() {
     return {
       bookingId: context.bookingId,
       paymentId: context.paymentId,
+      seriesId: typeof context.seriesId === 'string' ? context.seriesId : null,
     };
   } catch {
     return null;
@@ -183,6 +185,13 @@ function resolveResult(payment, booking) {
  * Session storage is used only for correlation, not authorization.
  */
 export default function CustomerPaymentResultPage() {
+  const [context] = useState(readCheckoutContext);
+  return context?.seriesId
+    ? <RecurringPaymentResult context={context} />
+    : <IndividualPaymentResult />;
+}
+
+function IndividualPaymentResult() {
   const [context] = useState(readCheckoutContext);
 
   const [payment, setPayment] = useState(null);
@@ -423,6 +432,166 @@ export default function CustomerPaymentResultPage() {
                 Back to Payments
               </Link>
             )}
+          </div>
+        </section>
+      </div>
+    </CustomerPage>
+  );
+}
+
+function RecurringPaymentResult({ context }) {
+  const [payment, setPayment] = useState(null);
+  const [result, setResult] = useState("PENDING");
+  const [loading, setLoading] = useState(true);
+  const [refresh, setRefresh] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    let timer;
+
+    async function verify() {
+      try {
+        const response = await getRecurringPaymentStatus(context.seriesId);
+
+        if (
+          !response ||
+          response.seriesId !== context.seriesId ||
+          response.paymentId !== context.paymentId ||
+          response.currency !== "LKR" ||
+          !["INITIATED", "CAPTURED", "FAILED"].includes(response.status) ||
+          !Array.isArray(response.visits) ||
+          !response.visits.length ||
+          !Number.isFinite(Number(response.totalAmount)) ||
+          Number(response.totalAmount) <= 0 ||
+          new Set(response.visits.map(v => v.bookingId)).size !== response.visits.length ||
+          new Set(response.visits.map(v => v.paymentId)).size !== response.visits.length ||
+          Math.round(Number(response.totalAmount) * 100) !==
+            response.visits.reduce((sum, v) => sum + Math.round(Number(v.amount) * 100), 0) ||
+          !response.visits.some(v => v.bookingId === context.bookingId) ||
+          response.visits.some(v =>
+            !v.bookingId || !v.paymentId ||
+            !Number.isFinite(Number(v.amount)) ||
+            Number(v.amount) <= 0 ||
+            typeof v.status !== "string"
+          )
+        ) {
+          throw new Error("Invalid series payment response.");
+        }
+
+        let next = "PENDING";
+
+        if (response.status === "FAILED") {
+          next = "FAILED";
+        } else if (response.status === "CAPTURED") {
+          if (response.visits.some(v => REFUND_STATES.has(v.status))) {
+            next = "UPDATED";
+          } else if (response.visits.every(v => CAPTURED_STATES.has(v.status))) {
+            const bookings = await Promise.all(
+              response.visits.map(v => getCheckoutBookingDetails(v.bookingId))
+            );
+
+            if (bookings.some((b, i) =>
+              !b || b.id !== response.visits[i].bookingId ||
+              b.viewerRole !== "CUSTOMER" ||
+              b.seriesId !== context.seriesId
+            )) {
+              throw new Error("Invalid series booking response.");
+            }
+
+            next = bookings.every(b => b.status === "CONFIRMED")
+              ? "SUCCESS"
+              : bookings.some(b => b.status === "AWAITING_PAYMENT")
+                ? "PENDING"
+                : "UPDATED";
+          }
+        }
+
+        if (!active) return;
+
+        setPayment(response);
+        setResult(next);
+
+        if (next === "PENDING") {
+          timer = window.setTimeout(verify, 5000);
+        }
+      } catch {
+        if (active) {
+          setPayment(null);
+          setResult("ERROR");
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+
+    verify();
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [context, refresh]);
+
+  const state = RESULT_STATES[result];
+
+  return (
+    <CustomerPage title="Payment Result" breadcrumbs={[
+      { label: "Home", to: "/" },
+      { label: "Payments", to: HISTORY_PATH },
+      { label: "Payment Result" },
+    ]}>
+      <div className={styles.container}>
+        <section className={styles.card}
+          aria-busy={loading} data-result={result.toLowerCase()}>
+          <header className={styles.header}>
+            <div className={styles.resultIcon} aria-hidden="true">{state.icon}</div>
+            <h2>{state.title}</h2>
+            <p>Recurring series payment</p>
+            <div className={styles.badges}>
+              <span className={styles.resultBadge}>{state.badge}</span>
+              {result === "SUCCESS" && (
+                <span className={styles.confirmedBadge}>ALL VISITS CONFIRMED</span>
+              )}
+            </div>
+          </header>
+
+          {loading && <p role="status">Checking payment status...</p>}
+
+          {payment && (
+            <dl className={styles.details}>
+              <div><dt>Series ID</dt><dd>{payment.seriesId}</dd></div>
+              <div><dt>Payment ID</dt><dd>{payment.paymentId}</dd></div>
+              <div><dt>Total Series Amount</dt>
+                <dd>{formatMoney(payment.totalAmount, payment.currency)}</dd>
+              </div>
+              {payment.visits.map((visit, index) => (
+                <div key={visit.bookingId}>
+                  <dt>Visit {index + 1} - {visit.bookingId}</dt>
+                  <dd>{formatMoney(visit.amount, payment.currency)}
+                    {" - "}{formatStatus(visit.status)}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+
+          <div className={styles.notice}>
+            {result === "SUCCESS"
+              ? "Payment and all booking confirmations have been verified."
+              : result === "PENDING"
+                ? "Payment verification is pending. Do not submit another payment."
+                : state.notice}
+          </div>
+
+          <div className={styles.actions}>
+            <button type="button" className={styles.primaryButton}
+              disabled={loading}
+              onClick={() => {
+                setLoading(true);
+                setRefresh(value => value + 1);
+              }}>
+              Check Status
+            </button>
+            <Link to={HISTORY_PATH}>Back to Payments</Link>
           </div>
         </section>
       </div>

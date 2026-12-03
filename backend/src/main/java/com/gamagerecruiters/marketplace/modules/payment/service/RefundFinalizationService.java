@@ -38,6 +38,12 @@ import com.gamagerecruiters.marketplace.modules.payment.repository.RefundOperati
  */
 @Service
 public class RefundFinalizationService {
+    private FinancialNotificationService financialNotifications = FinancialNotificationService.none();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setFinancialNotifications(FinancialNotificationService notifications) {
+        this.financialNotifications = java.util.Objects.requireNonNull(notifications);
+    }
 
     private final PaymentRepository paymentRepository;
     private final RefundOperationRepository refundRepository;
@@ -193,7 +199,11 @@ public class RefundFinalizationService {
             }
         }
 
-        return refundRepository.save(operation);
+        RefundOperation saved = refundRepository.save(operation);
+        if (saved.getStatus() == RefundStatus.SUCCEEDED) {
+            financialNotifications.send("REFUND_PROCESSED", payment.getCustomerId(), payment.getBookingId());
+        }
+        return saved;
     }
 
     /**
