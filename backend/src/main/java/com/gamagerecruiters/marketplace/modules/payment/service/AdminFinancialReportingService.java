@@ -212,7 +212,9 @@ public class AdminFinancialReportingService {
                 Aggregation.match(capturedPaymentCriteria(from, to)),
                 Aggregation.group("categoryId")
                         .count().as("paymentCount")
-                        .sum("amount").as("totalAmount"));
+                        .sum("amount").as("totalAmount")
+                        .sum(context -> invalidCategoryGrossAmountIndicator())
+                                .as("invalidPaymentCount"));
 
         var results = mongoTemplate.aggregate(
                 aggregation,
@@ -241,6 +243,12 @@ public class AdminFinancialReportingService {
             if (!processedCategories.add(categoryId)) {
                 throw new IllegalStateException(
                         "Duplicate category reporting group");
+            }
+
+            if (requireNonNegativeCategoryCount(
+                    result.get("invalidPaymentCount")) != 0) {
+                throw new IllegalStateException(
+                        "Invalid individual category gross payment amount");
             }
 
             long count = requirePositiveCount(
@@ -527,6 +535,14 @@ public class AdminFinancialReportingService {
      * Validation is evaluated for every captured payment before
      * category totals are accepted.
      */
+    private Document invalidCategoryGrossAmountIndicator() {
+        Decimal128 zero = new Decimal128(BigDecimal.ZERO);
+        Document valid = new Document("$and", List.of(
+                validCategoryMoney("$amount"),
+                new Document("$gt", List.of("$amount", zero))));
+        return new Document("$cond", List.of(valid, 0, 1));
+    }
+
     private Document invalidCategoryPaymentIndicator() {
 
         Decimal128 zero = new Decimal128(BigDecimal.ZERO);
@@ -542,7 +558,19 @@ public class AdminFinancialReportingService {
                 new Document("$lte",
                         List.of("$commissionAmount", "$amount")),
                 new Document("$lte",
-                        List.of(refund, "$amount"))));
+                        List.of(refund, "$amount")),
+                new Document("$cond", List.of(
+                        new Document("$eq", List.of(
+                                "$status", "REFUNDED")),
+                        new Document("$eq", List.of(refund, "$amount")),
+                        true)),
+                new Document("$cond", List.of(
+                        new Document("$eq", List.of(
+                                "$status", "PARTIALLY_REFUNDED")),
+                        new Document("$and", List.of(
+                                new Document("$gt", List.of(refund, zero)),
+                                new Document("$lt", List.of(refund, "$amount")))),
+                        true))));
 
         return new Document("$cond", List.of(valid, 0, 1));
     }
