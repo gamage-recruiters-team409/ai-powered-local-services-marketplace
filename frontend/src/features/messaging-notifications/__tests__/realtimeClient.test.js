@@ -25,6 +25,7 @@ import {
   isTokenExpiringSoon,
   registerOpenConversation,
   resetSession,
+  retryConnection,
   subscribeMessages,
   subscribeNotifications,
   subscribeStatus,
@@ -197,6 +198,34 @@ describe('realtimeClient', () => {
     await vi.advanceTimersByTimeAsync(60000);
     expect(refreshMock.refreshSession).toHaveBeenCalledTimes(1);
 
+    vi.useRealTimers();
+  });
+
+  it('exposes polling fallback after bounded recovery is exhausted and allows manual retry', async () => {
+    vi.useFakeTimers();
+    const clients = createFakeStompHarness();
+    const expiredJwt = makeJwtWithExp(Math.floor(Date.now() / 1000) - 60);
+    tokenStore.getAccessToken.mockReturnValue(expiredJwt);
+    refreshMock.refreshSession.mockRejectedValue(new Error('Temporary outage'));
+
+    connectSession('user-1');
+    await expect(clients[0].triggerConnect()).rejects.toThrow('Temporary outage');
+    await vi.advanceTimersByTimeAsync(63000);
+
+    expect(getRealtimeSnapshot()).toMatchObject({
+      sessionId: 'user-1',
+      status: 'degraded',
+      connected: false,
+      bannerStatus: 'degraded',
+    });
+
+    tokenStore.getAccessToken.mockReturnValue('recovered-access-token');
+    refreshMock.refreshSession.mockResolvedValue({ accessToken: 'recovered-access-token' });
+    retryConnection();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(getRealtimeSnapshot().status).toBe('reconnecting');
+    expect(clients[0].activate).toHaveBeenCalledTimes(2);
     vi.useRealTimers();
   });
 

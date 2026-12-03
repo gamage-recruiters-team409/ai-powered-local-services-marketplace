@@ -203,6 +203,10 @@ describe('useUnreadCounts', () => {
       auth.user = { id: 'customer-b' };
       rerender();
     });
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+      await Promise.resolve();
+    });
     await waitFor(() => expect(apiClient.get).toHaveBeenCalledTimes(2));
     await act(async () => {
       resolveCurrent(notificationPage(2, [{ type: 'NEW_MESSAGE' }]));
@@ -350,6 +354,81 @@ describe('useUnreadCounts', () => {
     await waitFor(() => expect(result.current.notificationCount).toBe(61));
     expect(result.current.messageCount).toBe(0);
     expect(result.current.messageCountCapped).toBe(true);
+  });
+
+  it('queues one further reconciliation when a second push arrives during reconciliation', async () => {
+    let resolveInitial;
+    let resolveFirstReconciliation;
+    let client;
+    __setClientFactoryForTests((config) => {
+      const subs = new Map();
+      client = {
+        config,
+        connectHeaders: {},
+        activate: () => {},
+        deactivate: () => Promise.resolve(),
+        subscribe: (dest, cb) => { subs.set(dest, cb); return { unsubscribe: () => subs.delete(dest) }; },
+        async triggerConnect() { await config.beforeConnect?.(); config.onConnect?.({}); },
+        pushNotification(notif) { subs.get('/user/queue/notifications')?.({ body: JSON.stringify(notif) }); },
+      };
+      return client;
+    });
+    apiClient.get
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveInitial = resolve; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveFirstReconciliation = resolve; }))
+      .mockResolvedValueOnce(notificationPage(62, []));
+
+    const { result } = renderHook(() => useUnreadCounts());
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledTimes(1));
+    connectSession('customer-a');
+    await act(async () => { await client.triggerConnect(); });
+
+    await act(async () => {
+      client.pushNotification({ id: 'push-1', type: 'BOOKING_CONFIRMED', read: false });
+      resolveInitial(notificationPage(60, []));
+    });
+    await act(async () => { vi.advanceTimersByTime(200); await Promise.resolve(); });
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      client.pushNotification({ id: 'push-2', type: 'BOOKING_CONFIRMED', read: false });
+      // This older snapshot must not be the final state after push-2.
+      resolveFirstReconciliation(notificationPage(61, []));
+    });
+    await act(async () => { vi.advanceTimersByTime(200); await Promise.resolve(); });
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(result.current.notificationCount).toBe(62));
+  });
+
+  it('cancels a pending reconciliation on logout or account switch', async () => {
+    let resolveInitial;
+    let client;
+    __setClientFactoryForTests((config) => {
+      const subs = new Map();
+      client = {
+        config,
+        connectHeaders: {},
+        activate: () => {},
+        deactivate: () => Promise.resolve(),
+        subscribe: (dest, cb) => { subs.set(dest, cb); return { unsubscribe: () => subs.delete(dest) }; },
+        async triggerConnect() { await config.beforeConnect?.(); config.onConnect?.({}); },
+        pushNotification(notif) { subs.get('/user/queue/notifications')?.({ body: JSON.stringify(notif) }); },
+      };
+      return client;
+    });
+    apiClient.get.mockImplementationOnce(() => new Promise((resolve) => { resolveInitial = resolve; }));
+    const { rerender } = renderHook(() => useUnreadCounts());
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledTimes(1));
+    connectSession('customer-a');
+    await act(async () => { await client.triggerConnect(); });
+    await act(async () => {
+      client.pushNotification({ id: 'push-before-switch', type: 'BOOKING_CONFIRMED', read: false });
+      resolveInitial(notificationPage(10, []));
+      auth.user = { id: 'customer-b' };
+      rerender();
+    });
+    await act(async () => { vi.advanceTimersByTime(500); await Promise.resolve(); });
+    expect(apiClient.get).toHaveBeenCalledTimes(2); // account B's initial poll only
   });
 });
 

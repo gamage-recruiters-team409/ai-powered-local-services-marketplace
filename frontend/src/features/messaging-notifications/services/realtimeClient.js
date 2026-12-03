@@ -63,6 +63,9 @@ function computeBannerStatus(status, sessionId) {
   if (status === 'reconnecting') {
     return 'reconnecting';
   }
+  if (status === 'degraded') {
+    return 'degraded';
+  }
   return 'online';
 }
 
@@ -269,7 +272,7 @@ function scheduleRefreshRecovery(connectVersion, normalizedSession, client) {
     return;
   }
   if (refreshRetryAttempt >= MAX_REFRESH_RETRY_ATTEMPTS) {
-    emitStatus({ status: 'reconnecting' });
+    emitStatus({ status: 'degraded' });
     return;
   }
 
@@ -591,6 +594,21 @@ export function resetSession() {
   openConversations.clear();
   teardownClient();
   emitStatus({ sessionId: null, status: 'idle' });
+}
+
+/**
+ * Restarts bounded recovery after it has fallen back to REST polling. This is
+ * intentionally session-scoped so a stale banner cannot revive a logged-out
+ * or switched identity.
+ */
+export function retryConnection() {
+  if (!activeSessionId || !stompClient || intentionalDisconnect) {
+    return;
+  }
+  refreshRetryAttempt = 0;
+  clearRecoveryTimer();
+  emitStatus({ status: isBrowserOffline() ? 'offline' : 'reconnecting' });
+  void attemptRecoveryReconnect(sessionVersion, activeSessionId, stompClient);
 }
 
 export function subscribeStatus(listener) {
