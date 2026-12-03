@@ -7,6 +7,12 @@ import styles from './ImageAttachmentModal.module.css';
 
 const MAX_CAPTION_LENGTH = 2000;
 const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
+const DELIVERY_UNCERTAIN_MESSAGE = 'The image upload timed out. It may still have been sent, so please check the conversation before trying again.';
+
+function isTimeoutError(error) {
+  const code = error?.code || error?.originalError?.code;
+  return code === 'ECONNABORTED' || /timeout/i.test(error?.message || '');
+}
 
 function getFocusable(root) {
   return [...root.querySelectorAll(FOCUSABLE)].filter(
@@ -41,6 +47,7 @@ function ImageAttachmentDialogBody({ initialFile = null, onClose, onSend }) {
   const [validationError, setValidationError] = useState(() =>
     initialFile ? validateChatImageFile(initialFile) : null);
   const [uploadError, setUploadError] = useState(null);
+  const [deliveryUncertain, setDeliveryUncertain] = useState(false);
   const [uploading, setUploading] = useState(false);
 
   const overlayRef = useRef(null);
@@ -103,6 +110,7 @@ function ImageAttachmentDialogBody({ initialFile = null, onClose, onSend }) {
     setSelectedFile(file);
     setValidationError(validateChatImageFile(file));
     setUploadError(null);
+    setDeliveryUncertain(false);
   };
 
   const handleSubmit = async (event) => {
@@ -115,6 +123,7 @@ function ImageAttachmentDialogBody({ initialFile = null, onClose, onSend }) {
     }
     setUploading(true);
     setUploadError(null);
+    setDeliveryUncertain(false);
     try {
       await onSend({ file: selectedFile, body: caption.trim() });
       if (activeRef.current) {
@@ -122,9 +131,11 @@ function ImageAttachmentDialogBody({ initialFile = null, onClose, onSend }) {
       }
     } catch (error) {
       if (activeRef.current) {
-        setUploadError(
-          error?.message || 'Image upload failed. You can retry or send a text message instead.',
-        );
+        const timedOut = isTimeoutError(error);
+        setDeliveryUncertain(timedOut);
+        setUploadError(timedOut
+          ? DELIVERY_UNCERTAIN_MESSAGE
+          : error?.message || 'Image upload failed. You can retry or send a text message instead.');
       }
     } finally {
       if (activeRef.current) {
@@ -260,13 +271,18 @@ function ImageAttachmentDialogBody({ initialFile = null, onClose, onSend }) {
             >
               Cancel
             </button>
-            <button type="submit" className={styles.sendButton} disabled={!canSend}>
+            <button
+              type={deliveryUncertain ? 'button' : 'submit'}
+              className={styles.sendButton}
+              disabled={!deliveryUncertain && !canSend}
+              onClick={deliveryUncertain ? onClose : undefined}
+            >
               {uploading ? (
                 <>
                   <Spinner size="sm" label="Uploading image" />
                   <span>Uploading...</span>
                 </>
-              ) : uploadError ? 'Retry send' : 'Send image'}
+              ) : deliveryUncertain ? 'Check conversation' : uploadError ? 'Retry send' : 'Send image'}
             </button>
           </div>
         </form>

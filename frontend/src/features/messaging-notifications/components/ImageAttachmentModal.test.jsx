@@ -80,4 +80,22 @@ describe('ImageAttachmentModal', () => {
     fireEvent.click(retryButton);
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   });
+
+  it('explains uncertain delivery after a timeout and sends the user back to the conversation', async () => {
+    const onClose = vi.fn();
+    const validFile = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'photo.jpg', { type: 'image/jpeg' });
+    render(
+      <ImageAttachmentModal
+        open
+        initialFile={validFile}
+        onClose={onClose}
+        onSend={vi.fn().mockRejectedValue({ code: 'ECONNABORTED', message: 'timeout of 60000ms exceeded' })}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send image' }));
+    expect(await screen.findByText(/may still have been sent/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Check conversation' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

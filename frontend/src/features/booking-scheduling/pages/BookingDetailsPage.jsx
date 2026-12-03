@@ -283,7 +283,12 @@ export function BookingDetailsPage() {
                   </p>
                 )}
               </div>
-              {/* WP06: "Message" button goes here when the messaging page is available. */}
+              <Link
+                to={`/customer/messages/${encodeURIComponent(booking.id)}`}
+                className={`${styles.btnLink} shared-btn shared-btn--secondary shared-btn--small`}
+              >
+                Message provider
+              </Link>
             </section>
           )}
 

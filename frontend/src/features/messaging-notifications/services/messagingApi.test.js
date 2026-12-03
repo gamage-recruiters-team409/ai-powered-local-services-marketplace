@@ -121,15 +121,15 @@ describe('messagingApi', () => {
     apiClient.post.mockResolvedValue({ data: { id: 'm-img' } });
 
     await sendBookingAttachment('booking-1', file, 'Pipe leak');
-    expect(apiClient.post).toHaveBeenCalledWith('/bookings/booking-1/messages/attachments', expect.any(FormData));
+    expect(apiClient.post).toHaveBeenCalledWith('/bookings/booking-1/messages/attachments', expect.any(FormData), { timeout: 60000 });
     const bookingForm = apiClient.post.mock.calls[0][1];
     expect(bookingForm.get('file')).toBe(file);
     expect(bookingForm.get('body')).toBe('Pipe leak');
 
     await sendConversationAttachment('conv-1', file, '');
-    expect(apiClient.post).toHaveBeenCalledWith('/conversations/conv-1/messages/attachments', expect.any(FormData));
+    expect(apiClient.post).toHaveBeenCalledWith('/conversations/conv-1/messages/attachments', expect.any(FormData), { timeout: 60000 });
 
     await startConversation({ listingId: 'l-1', body: 'First photo', file });
-    expect(apiClient.post).toHaveBeenCalledWith('/conversations', expect.any(FormData));
+    expect(apiClient.post).toHaveBeenCalledWith('/conversations', expect.any(FormData), { timeout: 60000 });
   });
 });

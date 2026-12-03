@@ -915,8 +915,8 @@ describe('ProviderProfilePage states', () => {
   });
 });
 
-describe('ProviderProfilePage booking and pending actions', () => {
-  it('navigates to the booking slot page from Request booking and keeps messaging pending', async () => {
+describe('ProviderProfilePage booking and messaging actions', () => {
+  it('navigates to the booking slot page and exposes the pre-booking message route', async () => {
     const user = userEvent.setup();
     renderProfile();
 
@@ -925,20 +925,10 @@ describe('ProviderProfilePage booking and pending actions', () => {
     });
     expect(bookingButton.disabled).toBe(false);
 
-    const messageButton = screen.getByRole('button', {
+    const messageButton = screen.getByRole('link', {
       name: 'Message provider',
     });
-    await user.click(messageButton);
-
-    const messageDialog = await screen.findByRole('dialog', {
-      name: 'Messaging is not available yet',
-    });
-    await user.click(
-      within(messageDialog).getByRole('button', { name: 'Understood' }),
-    );
-    await waitFor(() =>
-      expect(document.activeElement).toBe(messageButton),
-    );
+    expect(messageButton.getAttribute('href')).toBe('/customer/messages/new?listingId=prv-001&providerId=prv-001');
 
     await user.click(bookingButton);
     expect(

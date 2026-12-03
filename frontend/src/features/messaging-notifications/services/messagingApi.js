@@ -1,5 +1,7 @@
 import apiClient from '../../../shared/services/apiClient';
 
+const CHAT_IMAGE_UPLOAD_TIMEOUT_MS = 60_000;
+
 /**
  * Retrieves conversations for the authenticated user.
  *
@@ -51,7 +53,7 @@ export async function startConversation({ bookingId, listingId, providerId, body
     if (providerId) formData.append('providerId', providerId);
     if (body) formData.append('body', body);
     formData.append('file', file);
-    const response = await apiClient.post('/conversations', formData);
+    const response = await apiClient.post('/conversations', formData, { timeout: CHAT_IMAGE_UPLOAD_TIMEOUT_MS });
     return response.data;
   }
   const response = await apiClient.post('/conversations', {
@@ -159,7 +161,11 @@ export async function sendBookingAttachment(bookingId, file, body = '') {
   const formData = new FormData();
   formData.append('file', file);
   if (body) formData.append('body', body);
-  const response = await apiClient.post(`/bookings/${encodeURIComponent(bookingId)}/messages/attachments`, formData);
+  const response = await apiClient.post(
+    `/bookings/${encodeURIComponent(bookingId)}/messages/attachments`,
+    formData,
+    { timeout: CHAT_IMAGE_UPLOAD_TIMEOUT_MS },
+  );
   return response.data;
 }
 
@@ -178,6 +184,7 @@ export async function sendConversationAttachment(conversationId, file, body = ''
   const response = await apiClient.post(
     `/conversations/${encodeURIComponent(conversationId)}/messages/attachments`,
     formData,
+    { timeout: CHAT_IMAGE_UPLOAD_TIMEOUT_MS },
   );
   return response.data;
 }

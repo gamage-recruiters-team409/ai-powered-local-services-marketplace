@@ -330,6 +330,7 @@ describe('Response deadline countdown (F4)', () => {
     renderRoutes(ROUTES, '/provider/bookings/d2')
 
     expect(await screen.findByRole('button', { name: 'Accept request' })).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Message customer' }).getAttribute('href')).toBe('/provider/messages/d2')
     expect(screen.getByText(/2m left/)).toBeTruthy()
 
     act(() => {

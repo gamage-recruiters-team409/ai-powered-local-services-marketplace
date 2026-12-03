@@ -151,7 +151,19 @@
   font: inherit;
   font-size: 0.92rem;
   resize: vertical;
+  background: #ffffff;
   color: var(--cus-color-heading, var(--prv-color-heading, #0f172a));
+  caret-color: var(--cus-color-heading, var(--prv-color-heading, #0f172a));
+}
+
+.captionInput::placeholder {
+  color: var(--cus-color-muted, var(--prv-color-muted, #64748b));
+  opacity: 1;
+}
+
+.captionInput:focus {
+  outline: 2px solid var(--cus-color-primary, var(--prv-color-primary, #0f766e));
+  outline-offset: 1px;
 }
 
 .captionFooter {
