@@ -33,6 +33,7 @@ import com.gamagerecruiters.marketplace.modules.provider.repository.ProviderProf
 public class ProviderPayoutHistoryService {
 
     private static final int MAX_SEARCH_LENGTH = 128;
+    private static final long MAX_PAGE_OFFSET = 100_000L;
 
     private final MongoTemplate mongoTemplate;
     private final ProviderProfileRepository providerProfileRepository;
@@ -298,6 +299,12 @@ public class ProviderPayoutHistoryService {
             throw invalidFilter(
                     "Page size must be between 1 and "
                             + PayoutService.MAX_PAGE_SIZE);
+        }
+
+        if ((long) page * size > MAX_PAGE_OFFSET) {
+            throw invalidFilter(
+                    "Pagination offset must not exceed "
+                            + MAX_PAGE_OFFSET);
         }
 
         if (search != null

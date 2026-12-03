@@ -475,6 +475,63 @@ class ProviderPayoutHistoryMongoIntegrationTest {
     }
 
     @Test
+    void acceptsPaginationBelowMaximumOffset() {
+
+        ProviderPayoutHistoryResponse response =
+                history(null, null, null, null, 99_999, 1);
+
+        assertTrue(response.content().isEmpty());
+        assertEquals(99_999, response.page());
+    }
+
+    @Test
+    void acceptsPaginationAtMaximumOffset() {
+
+        ProviderPayoutHistoryResponse response =
+                history(null, null, null, null, 100_000, 1);
+
+        assertTrue(response.content().isEmpty());
+        assertEquals(100_000, response.page());
+    }
+
+    @Test
+    void rejectsPaginationAboveMaximumOffset() {
+
+        ApiException exception = assertThrows(
+                ApiException.class,
+                () -> history(null, null, null, null, 100_001, 1));
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
+    }
+
+    @Test
+    void validatesMaximumOffsetAcrossDifferentPageSizes() {
+
+        ProviderPayoutHistoryResponse response =
+                history(null, null, null, null, 1_000, 100);
+
+        assertTrue(response.content().isEmpty());
+        assertEquals(1_000, response.page());
+
+        ApiException exception = assertThrows(
+                ApiException.class,
+                () -> history(null, null, null, null, 1_001, 100));
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
+    }
+
+    @Test
+    void rejectsPaginationOffsetWithoutIntegerOverflow() {
+
+        ApiException exception = assertThrows(
+                ApiException.class,
+                () -> history(null, null, null, null,
+                        Integer.MAX_VALUE, 100));
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
+    }
+
+    @Test
     void rejectsInvalidDateRange() {
 
         assertThrows(ApiException.class,
