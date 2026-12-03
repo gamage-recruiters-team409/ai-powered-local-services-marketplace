@@ -21,8 +21,6 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
-import org.junit.jupiter.api.condition.DisabledIfSystemProperty;
 import org.testcontainers.containers.MongoDBContainer;
 import org.springframework.data.mongodb.MongoTransactionManager;
 import org.springframework.data.mongodb.core.MongoTemplate;
@@ -47,9 +45,24 @@ import com.mongodb.client.model.Indexes;
  * Testcontainers MongoDB replica set. No external payment gateway is contacted.
  */
 @Tag("integration")
-@DisabledIfSystemProperty(named = "SKIP_DOCKER_TESTS", matches = "(?i)true")
-@DisabledIfEnvironmentVariable(named = "SKIP_DOCKER_TESTS", matches = "(?i)true")
+@org.junit.jupiter.api.condition.EnabledIf("integrationEnvironmentAvailable")
 class RefundTransactionMongoIntegrationTest {
+
+    private static final boolean USE_LOCAL_REPLICA =
+            Boolean.getBoolean("WP07_LOCAL_REPLICA_TESTS");
+
+    static boolean integrationEnvironmentAvailable() {
+        return USE_LOCAL_REPLICA
+                || (!Boolean.getBoolean("SKIP_DOCKER_TESTS")
+                && !"true".equalsIgnoreCase(
+                        System.getenv("SKIP_DOCKER_TESTS")));
+    }
+
+    private static String mongoReplicaSetUrl() {
+        return USE_LOCAL_REPLICA
+                ? "mongodb://127.0.0.1:27018/?replicaSet=wp07test&serverSelectionTimeoutMS=5000"
+                : MONGO.getReplicaSetUrl();
+    }
 
     private static final MongoDBContainer MONGO =
             new MongoDBContainer("mongo:7.0");
@@ -59,7 +72,7 @@ class RefundTransactionMongoIntegrationTest {
      */
     @BeforeAll
     static void startContainer() {
-        if (!MONGO.isRunning()) {
+        if (!USE_LOCAL_REPLICA && !MONGO.isRunning()) {
             MONGO.start();
         }
     }
@@ -69,7 +82,7 @@ class RefundTransactionMongoIntegrationTest {
      */
     @AfterAll
     static void stopContainer() {
-        if (MONGO.isRunning()) {
+        if (!USE_LOCAL_REPLICA && MONGO.isRunning()) {
             MONGO.stop();
         }
     }
@@ -2506,7 +2519,7 @@ class RefundTransactionMongoIntegrationTest {
         String databaseName = "wp07_refund_test_"
                 + UUID.randomUUID().toString().replace("-", "");
 
-        try (MongoClient client = MongoClients.create(MONGO.getReplicaSetUrl())) {
+        try (MongoClient client = MongoClients.create(mongoReplicaSetUrl())) {
 
             try {
                 MongoTemplate template =

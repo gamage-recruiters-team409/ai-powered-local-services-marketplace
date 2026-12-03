@@ -22,8 +22,6 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfSystemProperty;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 import org.testcontainers.containers.MongoDBContainer;
 import org.testcontainers.utility.DockerImageName;
 import org.springframework.data.mongodb.MongoTransactionManager;
@@ -81,22 +79,41 @@ import com.mongodb.client.model.Indexes;
  * </p>
  */
 @Tag("integration")
-@DisabledIfSystemProperty(named = "SKIP_DOCKER_TESTS", matches = "true")
-@DisabledIfEnvironmentVariable(named = "SKIP_DOCKER_TESTS", matches = "true")
+@org.junit.jupiter.api.condition.EnabledIf("integrationEnvironmentAvailable")
 class EarningsLedgerMongoIntegrationTest {
 
     // Managed replica set for real MongoDB transaction verification.
+    private static final boolean USE_LOCAL_REPLICA =
+            Boolean.getBoolean("WP07_LOCAL_REPLICA_TESTS");
+
+    static boolean integrationEnvironmentAvailable() {
+        return USE_LOCAL_REPLICA
+                || (!Boolean.getBoolean("SKIP_DOCKER_TESTS")
+                && !"true".equalsIgnoreCase(
+                        System.getenv("SKIP_DOCKER_TESTS")));
+    }
+
+    private static String mongoReplicaSetUrl() {
+        return USE_LOCAL_REPLICA
+                ? "mongodb://127.0.0.1:27018/?replicaSet=wp07test&serverSelectionTimeoutMS=5000"
+                : MONGO.getReplicaSetUrl();
+    }
+
     private static final MongoDBContainer MONGO =
             new MongoDBContainer(DockerImageName.parse("mongo:7.0"));
 
     @BeforeAll
     static void startMongo() {
-        MONGO.start();
+        if (!USE_LOCAL_REPLICA) {
+            MONGO.start();
+        }
     }
 
     @AfterAll
     static void stopMongo() {
-        MONGO.stop();
+        if (!USE_LOCAL_REPLICA) {
+            MONGO.stop();
+        }
     }
 
     @Test
@@ -881,7 +898,7 @@ class EarningsLedgerMongoIntegrationTest {
         String databaseName = "wp07_earnings_ledger_test_"
                 + UUID.randomUUID().toString().replace("-", "");
 
-        try (MongoClient client = MongoClients.create(MONGO.getReplicaSetUrl())) {
+        try (MongoClient client = MongoClients.create(mongoReplicaSetUrl())) {
 
             MongoDatabase database = client.getDatabase(databaseName);
 

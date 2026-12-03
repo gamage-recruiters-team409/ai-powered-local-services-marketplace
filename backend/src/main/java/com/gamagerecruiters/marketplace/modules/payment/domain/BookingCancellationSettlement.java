@@ -162,13 +162,8 @@ public class BookingCancellationSettlement {
 
         if (cancelledBy == BookingParty.CUSTOMER) {
 
-            if (refundPercent != 0
-                    && refundPercent != 50
-                    && refundPercent != 100) {
-
-                throw new IllegalArgumentException(
-                        "Unsupported customer cancellation refund");
-            }
+            // Policy eligibility is verified before settlement creation.
+            requirePercentage(refundPercent, "Refund percentage");
 
             if (penaltyPercent != 0 || penaltyAmount.signum() != 0) {
                 throw new IllegalArgumentException(

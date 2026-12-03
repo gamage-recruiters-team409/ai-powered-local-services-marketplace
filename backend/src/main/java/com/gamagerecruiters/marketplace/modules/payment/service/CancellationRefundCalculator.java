@@ -29,6 +29,43 @@ public class CancellationRefundCalculator {
             Instant cancelledAt,
             Instant slotStart) {
 
+        return calculate(
+                capturedAmount,
+                cancelledBy,
+                cancelledAt,
+                slotStart,
+                FULL_REFUND_WINDOW.toHours(),
+                PARTIAL_REFUND_WINDOW.toHours(),
+                50);
+    }
+
+    /**
+     * Calculates refunds using the policy captured at cancellation time.
+     */
+    public CancellationRefundDecision calculate(
+            BigDecimal capturedAmount,
+            BookingParty cancelledBy,
+            Instant cancelledAt,
+            Instant slotStart,
+            long fullRefundBeforeHours,
+            long partialRefundBeforeHours,
+            int partialRefundPercent) {
+
+        if (partialRefundBeforeHours < 0
+                || fullRefundBeforeHours < partialRefundBeforeHours
+                || partialRefundPercent < 0
+                || partialRefundPercent > 100) {
+
+            throw new IllegalArgumentException(
+                    "Invalid cancellation refund policy");
+        }
+
+        Duration fullRefundWindow =
+                Duration.ofHours(fullRefundBeforeHours);
+
+        Duration partialRefundWindow =
+                Duration.ofHours(partialRefundBeforeHours);
+
         Objects.requireNonNull(cancelledBy, "Cancellation party is required");
         Objects.requireNonNull(cancelledAt, "Cancellation time is required");
         Objects.requireNonNull(slotStart, "Booking start time is required");
@@ -45,12 +82,12 @@ public class CancellationRefundCalculator {
         int refundPercent = switch (cancelledBy) {
             case PROVIDER -> 100;
             case CUSTOMER -> {
-                if (notice.compareTo(FULL_REFUND_WINDOW) >= 0) {
+                if (notice.compareTo(fullRefundWindow) >= 0) {
                     yield 100;
                 }
 
-                if (notice.compareTo(PARTIAL_REFUND_WINDOW) >= 0) {
-                    yield 50;
+                if (notice.compareTo(partialRefundWindow) >= 0) {
+                    yield partialRefundPercent;
                 }
 
                 yield 0;
