@@ -458,7 +458,7 @@ function RecurringPaymentResult({ context }) {
           response.seriesId !== context.seriesId ||
           response.paymentId !== context.paymentId ||
           response.currency !== "LKR" ||
-          !["INITIATED", "CAPTURED", "FAILED"].includes(response.status) ||
+          !["INITIATED", "CAPTURED", "FAILED"].includes(response.parentStatus) ||
           !Array.isArray(response.visits) ||
           !response.visits.length ||
           !Number.isFinite(Number(response.totalAmount)) ||
@@ -480,9 +480,9 @@ function RecurringPaymentResult({ context }) {
 
         let next = "PENDING";
 
-        if (response.status === "FAILED") {
+        if (response.parentStatus === "FAILED") {
           next = "FAILED";
-        } else if (response.status === "CAPTURED") {
+        } else if (response.parentStatus === "CAPTURED") {
           if (response.visits.some(v => REFUND_STATES.has(v.status))) {
             next = "UPDATED";
           } else if (response.visits.every(v => CAPTURED_STATES.has(v.status))) {
@@ -591,7 +591,7 @@ function RecurringPaymentResult({ context }) {
               }}>
               Check Status
             </button>
-            <Link to={HISTORY_PATH}>Back to Payments</Link>
+            <Link to={HISTORY_PATH} className={styles.secondaryButton}>Back to Payments</Link>
           </div>
         </section>
       </div>

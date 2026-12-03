@@ -402,7 +402,7 @@ describe("CustomerPaymentResultPage", () => {
     getRecurringPaymentStatus.mockResolvedValue({
       paymentId: "payment-001",
       seriesId: "series-001",
-      status: "CAPTURED",
+      parentStatus: "CAPTURED",
       currency: "LKR",
       totalAmount: 9000,
       visits: [
@@ -430,7 +430,7 @@ describe("CustomerPaymentResultPage", () => {
     getRecurringPaymentStatus.mockResolvedValue({
       paymentId: "wrong-payment",
       seriesId: "series-001",
-      status: "CAPTURED",
+      parentStatus: "CAPTURED",
     });
 
     renderPage();
