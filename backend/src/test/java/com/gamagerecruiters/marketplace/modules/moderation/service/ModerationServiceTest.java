@@ -41,6 +41,7 @@ import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationDecisio
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ReportAcknowledgementResponse;
 import com.gamagerecruiters.marketplace.modules.moderation.port.ContentModerationGateway;
 import com.gamagerecruiters.marketplace.modules.moderation.port.ContentModerationUnavailableException;
+import com.gamagerecruiters.marketplace.modules.moderation.port.ContentTakedownNotAppliedException;
 import com.gamagerecruiters.marketplace.modules.moderation.repository.ModerationCaseRepository;
 
 class ModerationServiceTest {
@@ -156,7 +157,7 @@ class ModerationServiceTest {
     }
 
     @Test
-    void hideFailureReleasesClaimAndLeavesCasePending() {
+    void hideAmbiguousFailurePreservesHideClaimForReconciliation() {
         ModerationCase c = pendingCase();
         when(repository.findById("case-1")).thenReturn(Optional.of(c));
         when(repository.save(any(ModerationCase.class))).thenAnswer(inv -> inv.getArgument(0));
@@ -167,10 +168,49 @@ class ModerationServiceTest {
         assertThatThrownBy(() -> service.decide("mod-1", "case-1", req))
                 .isInstanceOf(ContentModerationUnavailableException.class);
 
-        // F3-R3: Ambiguous HIDE failure preserves the HIDE claim for reconciliation, never HIDDEN or freely REJECTed.
+        // F3-R3: an ambiguous HIDE failure does NOT prove the content was left visible, so the HIDE claim is preserved
+        // for reconciliation — never released, so a later REJECT cannot overwrite an already-hidden case.
         assertThat(c.getStatus()).isEqualTo(CaseStatus.PENDING);
         assertThat(c.getPendingAction()).isEqualTo(ModerationActionType.HIDE);
         assertThat(c.isOwnerActionApplied()).isFalse();
+    }
+
+    @Test
+    void hideExplicitNoMutationFailureReleasesClaimBackToCleanPending() {
+        ModerationCase c = pendingCase();
+        when(repository.findById("case-1")).thenReturn(Optional.of(c));
+        when(repository.save(any(ModerationCase.class))).thenAnswer(inv -> inv.getArgument(0));
+        // The owning module explicitly confirms nothing was mutated (definitive, not a bare/opaque exception).
+        doThrow(new ContentTakedownNotAppliedException("no take-down action wired"))
+                .when(gateway).hide(any(), any(), any(), any(), any());
+
+        ModerationDecisionRequest req = new ModerationDecisionRequest(ModerationActionType.HIDE, "SPAM", "Taken down");
+        assertThatThrownBy(() -> service.decide("mod-1", "case-1", req))
+                .isInstanceOf(ContentTakedownNotAppliedException.class);
+
+        // Only an explicit no-mutation result releases the claim: the case returns to a freely decidable PENDING.
+        assertThat(c.getStatus()).isEqualTo(CaseStatus.PENDING);
+        assertThat(c.getPendingAction()).isNull();
+        assertThat(c.getPendingReason()).isNull();
+        assertThat(c.getDecisionBy()).isNull();
+        assertThat(c.isOwnerActionApplied()).isFalse();
+    }
+
+    @Test
+    void competingRejectCannotOverwriteAnAmbiguousHideClaimWhileItIsInFlight() {
+        // After an ambiguous HIDE failure the claim is preserved and fresh; a competing REJECT must be refused (409),
+        // so a case whose content may already be hidden is never flipped to REJECTED by another moderator.
+        ModerationCase c = pendingCase();
+        c.claim(ModerationActionType.HIDE, "mod-1", "SPAM", "Taken down", clock.instant()); // fresh preserved claim
+        when(repository.findById("case-1")).thenReturn(Optional.of(c));
+
+        ModerationDecisionRequest reject = new ModerationDecisionRequest(ModerationActionType.REJECT, null, "late");
+        assertThatThrownBy(() -> service.decide("mod-2", "case-1", reject))
+                .isInstanceOf(ResourceConflictException.class)
+                .hasMessageContaining("being decided");
+
+        verify(gateway, never()).onReject(any(), any());
+        assertThat(c.getPendingAction()).isEqualTo(ModerationActionType.HIDE);
     }
 
     @Test
@@ -455,7 +495,8 @@ class ModerationServiceTest {
                 new ModerationDecisionRequest(ModerationActionType.HIDE, "SPAM", "Note")))
                 .isInstanceOf(IllegalStateException.class);
 
-        // Claim must be preserved (not released) so a subsequent REJECT cannot overwrite an ambiguous HIDE
+        // F3-R3: a bare owning-module exception is ambiguous — the claim must be preserved (not released) so a
+        // subsequent REJECT cannot overwrite an ambiguous HIDE.
         assertThat(c.getStatus()).isEqualTo(CaseStatus.PENDING);
         assertThat(c.getPendingAction()).isEqualTo(ModerationActionType.HIDE);
         assertThat(c.getPendingReason()).isEqualTo("SPAM");
