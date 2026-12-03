@@ -35,6 +35,8 @@ import com.gamagerecruiters.marketplace.modules.payment.domain.PaymentStatus;
 @ExtendWith(MockitoExtension.class)
 class AdminTransactionReportServiceTest {
 
+    private static final int EXPECTED_CSV_CHARACTER_LIMIT = 8 * 1024 * 1024;
+
     private static final Instant FROM = Instant.parse("2026-11-01T00:00:00Z");
 
     private static final Instant TO = Instant.parse("2026-12-01T00:00:00Z");
@@ -306,7 +308,11 @@ class AdminTransactionReportServiceTest {
 
         doAnswer(invocation -> {
 
-            String value = invocation.getArgument(0);
+            char[] characters = invocation.getArgument(0);
+            int offset = invocation.getArgument(1);
+            int length = invocation.getArgument(2);
+
+            String value = new String(characters, offset, length);
 
             if (value.startsWith("\"payment-1\",")) {
                 throw new IOException("CSV write failed");
@@ -314,7 +320,7 @@ class AdminTransactionReportServiceTest {
 
             return null;
 
-        }).when(writer).write(anyString());
+        }).when(writer).write(any(char[].class), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyInt());
 
         assertThrows(
                 IOException.class,
@@ -836,6 +842,355 @@ class AdminTransactionReportServiceTest {
 
         assertEquals(100_000L, captor.getValue().getSkip());
     }
+
+    @Test
+    void appliesCategoryFilterToCountAndPaginatedRows() {
+
+        stubPage(25L, List.of());
+        stubAggregation(null);
+
+        var report = service.getReport(
+                FROM, TO, 2, 10, "category-001");
+
+        ArgumentCaptor<Query> countCaptor =
+                ArgumentCaptor.forClass(Query.class);
+
+        ArgumentCaptor<Query> pageCaptor =
+                ArgumentCaptor.forClass(Query.class);
+
+        verify(mongoTemplate).count(
+                countCaptor.capture(), eq(Payment.class));
+
+        verify(mongoTemplate).find(
+                pageCaptor.capture(), eq(Payment.class));
+
+        Document countFilter = countCaptor.getValue().getQueryObject();
+        Query pageQuery = pageCaptor.getValue();
+
+        assertEquals("category-001",
+                countFilter.getString("categoryId"));
+
+        assertEquals("LKR", countFilter.getString("currency"));
+
+        Document dates = countFilter.get("createdAt", Document.class);
+
+        assertEquals(FROM, dates.get("$gte"));
+        assertEquals(TO, dates.get("$lt"));
+
+        assertEquals(countFilter, pageQuery.getQueryObject());
+
+        assertEquals(20L, pageQuery.getSkip());
+        assertEquals(10, pageQuery.getLimit());
+
+        assertEquals(-1, pageQuery.getSortObject().get("createdAt"));
+        assertEquals(-1, pageQuery.getSortObject().get("id"));
+
+        assertEquals(25L, report.totalElements());
+        assertEquals(3L, report.totalPages());
+    }
+
+    @Test
+    void appliesCategoryFilterToCompleteFinancialSummary() {
+
+        stubPage(3L, List.of());
+
+        stubAggregation(summary(
+                2L, "3000.00", "500.00", "300.00"));
+
+        var report = service.getReport(
+                FROM, TO, 1, 2, "category-001");
+
+        ArgumentCaptor<Aggregation> captor =
+                ArgumentCaptor.forClass(Aggregation.class);
+
+        verify(mongoTemplate).aggregate(
+                captor.capture(),
+                eq(Payment.class),
+                eq(Document.class));
+
+        Document match = captor.getValue()
+                .toPipeline(Aggregation.DEFAULT_CONTEXT)
+                .get(0)
+                .get("$match", Document.class);
+
+        assertEquals("category-001",
+                match.getString("categoryId"));
+
+        assertEquals("LKR", match.getString("currency"));
+
+        Document dates = match.get("createdAt", Document.class);
+
+        assertEquals(FROM, dates.get("$gte"));
+        assertEquals(TO, dates.get("$lt"));
+
+        Document paidAt = match.get("paidAt", Document.class);
+
+        assertTrue(paidAt.containsKey("$ne"));
+        assertNull(paidAt.get("$ne"));
+
+        assertTrue(match.containsKey("status"));
+
+        assertEquals(3L, report.summary().totalTransactions());
+        assertEquals(2L, report.summary().capturedTransactions());
+
+        assertEquals(money("3000.00"),
+                report.summary().grossVolume());
+
+        assertEquals(money("500.00"),
+                report.summary().refundVolume());
+
+        assertEquals(money("2500.00"),
+                report.summary().netVolume());
+
+        assertEquals(money("300.00"),
+                report.summary().totalPlatformCommissionCaptured());
+    }
+
+    @Test
+    void preservesUnfilteredReportWhenCategoryIsNull() {
+
+        stubPage(0L, List.of());
+        stubAggregation(null);
+
+        service.getReport(FROM, TO, 0, 10, null);
+
+        ArgumentCaptor<Query> countCaptor =
+                ArgumentCaptor.forClass(Query.class);
+
+        ArgumentCaptor<Query> pageCaptor =
+                ArgumentCaptor.forClass(Query.class);
+
+        ArgumentCaptor<Aggregation> aggregationCaptor =
+                ArgumentCaptor.forClass(Aggregation.class);
+
+        verify(mongoTemplate).count(
+                countCaptor.capture(), eq(Payment.class));
+
+        verify(mongoTemplate).find(
+                pageCaptor.capture(), eq(Payment.class));
+
+        verify(mongoTemplate).aggregate(
+                aggregationCaptor.capture(),
+                eq(Payment.class),
+                eq(Document.class));
+
+        assertFalse(countCaptor.getValue()
+                .getQueryObject().containsKey("categoryId"));
+
+        assertFalse(pageCaptor.getValue()
+                .getQueryObject().containsKey("categoryId"));
+
+        Document match = aggregationCaptor.getValue()
+                .toPipeline(Aggregation.DEFAULT_CONTEXT)
+                .get(0)
+                .get("$match", Document.class);
+
+        assertFalse(match.containsKey("categoryId"));
+    }
+
+    @Test
+    void returnsEmptyReportForCategoryWithoutTransactions() {
+
+        stubPage(0L, List.of());
+        stubAggregation(null);
+
+        var report = service.getReport(
+                FROM, TO, 0, 10, "unknown-category");
+
+        assertTrue(report.rows().isEmpty());
+        assertEquals(0L, report.totalElements());
+        assertEquals(0L, report.totalPages());
+
+        assertEquals(0L,
+                report.summary().capturedTransactions());
+
+        assertEquals(money("0.00"),
+                report.summary().grossVolume());
+
+        assertEquals(money("0.00"),
+                report.summary().netVolume());
+    }
+
+    @Test
+    void rejectsBlankReportCategoryBeforeDatabaseAccess() {
+
+        for (String categoryId : List.of("", " ", "\t", "\n")) {
+
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> service.getReport(
+                            FROM, TO, 0, 10, categoryId));
+        }
+
+        verifyNoInteractions(mongoTemplate, bookingFacade);
+    }
+
+    @Test
+    void appliesCategoryFilterToCsvExport() throws IOException {
+
+        when(mongoTemplate.stream(
+                any(Query.class), eq(Payment.class)))
+                .thenReturn(java.util.stream.Stream.empty());
+
+        service.exportCsv(
+                FROM, TO, "category-001", new StringWriter());
+
+        ArgumentCaptor<Query> captor =
+                ArgumentCaptor.forClass(Query.class);
+
+        verify(mongoTemplate).stream(
+                captor.capture(), eq(Payment.class));
+
+        Query query = captor.getValue();
+        Document filter = query.getQueryObject();
+
+        assertEquals("category-001",
+                filter.getString("categoryId"));
+
+        assertEquals("LKR", filter.getString("currency"));
+
+        Document dates = filter.get("createdAt", Document.class);
+
+        assertEquals(FROM, dates.get("$gte"));
+        assertEquals(TO, dates.get("$lt"));
+
+        assertEquals(-1, query.getSortObject().get("createdAt"));
+        assertEquals(-1, query.getSortObject().get("id"));
+
+        assertTrue(query.getLimit() > 0);
+
+        verifyNoInteractions(bookingFacade);
+    }
+
+    @Test
+    void preservesUnfilteredCsvExportWhenCategoryIsNull()
+            throws IOException {
+
+        when(mongoTemplate.stream(
+                any(Query.class), eq(Payment.class)))
+                .thenReturn(java.util.stream.Stream.empty());
+
+        service.exportCsv(
+                FROM, TO, (String) null, new StringWriter());
+
+        ArgumentCaptor<Query> captor =
+                ArgumentCaptor.forClass(Query.class);
+
+        verify(mongoTemplate).stream(
+                captor.capture(), eq(Payment.class));
+
+        assertFalse(captor.getValue()
+                .getQueryObject().containsKey("categoryId"));
+    }
+
+    @Test
+    void rejectsBlankCsvCategoryBeforeWritingOrDatabaseAccess() {
+
+        StringWriter writer = new StringWriter();
+
+        for (String categoryId : List.of("", " ", "\t", "\n")) {
+
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> service.exportCsv(
+                            FROM, TO, categoryId, writer));
+        }
+
+        assertEquals("", writer.toString());
+
+        verifyNoInteractions(mongoTemplate, bookingFacade);
+    }
+
+    @Test
+    void rejectsOversizedStandaloneCsvExport() throws IOException {
+
+        assertStandaloneCsvOutputLimit(null);
+    }
+
+    @Test
+    void rejectsOversizedCategoryCsvExport() throws IOException {
+
+        assertStandaloneCsvOutputLimit("category-001");
+    }
+
+    private void assertStandaloneCsvOutputLimit(String categoryId) throws IOException {
+
+        AtomicBoolean closed = new AtomicBoolean(false);
+
+        Payment oversized = payment(
+                "x".repeat(
+                        EXPECTED_CSV_CHARACTER_LIMIT));
+
+        oversized.setCategoryId("category-001");
+
+        Stream<Payment> stream = Stream.of(oversized)
+                .onClose(() -> closed.set(true));
+
+        when(mongoTemplate.stream(
+                any(Query.class), eq(Payment.class)))
+                .thenReturn(stream);
+
+        stubBooking();
+
+        Writer writer = mock(Writer.class);
+
+        var exception = assertThrows(
+                com.gamagerecruiters.marketplace.common.exception.ApiException.class,
+                () -> {
+                    if (categoryId == null) {
+                        service.exportCsv(FROM, TO, writer);
+                    } else {
+                        service.exportCsv(
+                                FROM, TO, categoryId, writer);
+                    }
+                });
+
+        assertEquals(
+                "EXPORT_LIMIT_EXCEEDED",
+                exception.getErrorCode());
+
+        assertEquals(
+                org.springframework.http.HttpStatus.BAD_REQUEST,
+                exception.getStatus());
+
+        assertTrue(closed.get());
+
+        verify(writer, never()).close();
+    }
+
+    @Test
+    void preservesSharedReconciliationCsvOutputBudget()
+            throws IOException {
+
+        AtomicBoolean closed = new AtomicBoolean(false);
+
+        Payment oversized = payment(
+                "x".repeat(
+                        EXPECTED_CSV_CHARACTER_LIMIT));
+
+        Stream<Payment> stream = Stream.of(oversized)
+                .onClose(() -> closed.set(true));
+
+        when(mongoTemplate.stream(
+                any(Query.class), eq(Payment.class)))
+                .thenReturn(stream);
+
+        stubBooking();
+
+        StringWriter writer = new StringWriter();
+
+        service.exportCsv(
+                FROM,
+                TO,
+                writer,
+                new ReconciliationExportBudget());
+
+        assertTrue(writer.getBuffer().length()
+                > EXPECTED_CSV_CHARACTER_LIMIT);
+
+        assertTrue(closed.get());
+    }
+
 
     private void stubPage(
             long count,

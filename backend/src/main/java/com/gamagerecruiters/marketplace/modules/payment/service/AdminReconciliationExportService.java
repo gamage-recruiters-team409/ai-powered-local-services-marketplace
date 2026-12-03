@@ -19,9 +19,9 @@ import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.stereotype.Service;
 
 import com.gamagerecruiters.marketplace.modules.payment.domain.Payout;
-import com.gamagerecruiters.marketplace.modules.payment.domain.PayoutStatus;
 import com.gamagerecruiters.marketplace.modules.payment.domain.RefundOperation;
 import com.gamagerecruiters.marketplace.modules.payment.domain.RefundOperation.RefundStatus;
+import com.gamagerecruiters.marketplace.modules.payment.dto.AdminPayoutReportRow;
 
 /**
  * Exports persisted financial records for administrative reconciliation.
@@ -108,6 +108,37 @@ public class AdminReconciliationExportService {
         }
     }
 
+    /**
+     * Streams payout requests created within the requested reporting interval.
+     *
+     * <p>
+     * Uses the same row validation, CSV escaping and record limit as
+     * reconciliation exports. Statuses reflect the persisted values
+     * observed during export.
+     * </p>
+     *
+     * <p>
+     * Standalone exports enforce both record and character limits.
+     * The caller must enforce finance administrator authorization,
+     * retain ownership of the writer and discard incomplete output
+     * if the export fails.
+     * </p>
+     */
+    public void exportPayoutCsv(
+            Instant from,
+            Instant to,
+            Writer writer) throws IOException {
+
+        validateExportInterval(from, to);
+        Objects.requireNonNull(writer, "Writer is required");
+
+        writePayouts(
+                from,
+                to,
+                new BoundedReportWriter(writer),
+                new ReconciliationExportBudget());
+    }
+
     private void writeRefunds(
             Instant from,
             Instant to,
@@ -157,26 +188,28 @@ public class AdminReconciliationExportService {
                         + "transferReference,createdAt,updatedAt,paidAt\r\n");
 
         try (Stream<Payout> records = mongoTemplate.stream(
-                reportingQuery(from, to).limit(budget.queryLimit()), Payout.class)) {
+                PayoutReportingQuery.filter(from, to)
+                        .with(PayoutReportingQuery.sort())
+                        .cursorBatchSize(BATCH_SIZE)
+                        .limit(budget.queryLimit()), Payout.class)) {
 
             var iterator = records.iterator();
 
             while (iterator.hasNext()) {
                 budget.consumeRecord();
-                Payout payout = iterator.next();
-
-                validatePayout(payout);
+                AdminPayoutReportRow payout =
+                        AdminPayoutReportRow.from(iterator.next());
 
                 writeRow(writer,
-                        csvText(payout.getId()),
-                        csvText(payout.getProviderId()),
-                        payout.getAmount().toPlainString(),
-                        csvText(payout.getCurrency()),
-                        csvText(payout.getStatus().name()),
-                        csvText(payout.getTransferReference()),
-                        csvInstant(payout.getCreatedAt()),
-                        csvInstant(payout.getUpdatedAt()),
-                        csvInstant(payout.getPaidAt()));
+                        csvText(payout.payoutId()),
+                        csvText(payout.providerId()),
+                        payout.amount().toPlainString(),
+                        csvText(payout.currency()),
+                        csvText(payout.status().name()),
+                        csvText(payout.transferReference()),
+                        csvInstant(payout.createdAt()),
+                        csvInstant(payout.updatedAt()),
+                        csvInstant(payout.paidAt()));
             }
         }
     }
@@ -211,24 +244,6 @@ public class AdminReconciliationExportService {
         }
     }
 
-    private void validatePayout(Payout payout) {
-
-        if (payout == null
-                || isBlank(payout.getId())
-                || isBlank(payout.getProviderId())
-                || !CURRENCY.equals(payout.getCurrency())
-                || !validAmount(payout.getAmount())
-                || payout.getStatus() == null
-                || payout.getCreatedAt() == null
-                || payout.getUpdatedAt() == null
-                || (payout.getStatus() == PayoutStatus.PAID
-                        && (payout.getPaidAt() == null
-                                || isBlank(payout.getTransferReference())))) {
-
-            throw new IllegalStateException(
-                    "Inconsistent payout record in reconciliation export");
-        }
-    }
 
     private boolean validAmount(BigDecimal amount) {
 

@@ -18,7 +18,7 @@ import com.mongodb.client.model.IndexOptions;
 
 /**
  * Provisions and verifies MongoDB indexes for WP07 payout
- * reservations, provider payout history, and dispute payout holds.
+ * reservations, provider payout history, dispute payout holds and financial reporting.
  *
  * <p>
  * Existing financial indexes are never dropped or replaced.
@@ -37,6 +37,7 @@ public class PayoutIndexInitializer {
     static final String DISPUTE_ID_INDEX = "disputeId_1";
     static final String ALLOCATION_INDEX = "uq_payout_payment_booking";
     static final String HISTORY_INDEX = "idx_payout_provider_currency_created_id";
+    static final String REPORTING_INDEX = "currency_1_createdAt_-1__id_-1";
 
     private static final Logger log = LoggerFactory.getLogger(PayoutIndexInitializer.class);
 
@@ -47,7 +48,7 @@ public class PayoutIndexInitializer {
     }
 
     /**
-     * Ensures financial uniqueness and history query indexes at startup.
+     * Ensures financial uniqueness, history and reporting indexes at startup.
      */
     @EventListener(ApplicationReadyEvent.class)
     public void initializeIndexes() {
@@ -73,6 +74,14 @@ public class PayoutIndexInitializer {
                 HISTORY_INDEX,
                 new Document("providerId", 1)
                         .append("currency", 1)
+                        .append("createdAt", -1)
+                        .append("_id", -1),
+                false);
+
+        ensureIndex(
+                PAYOUTS,
+                REPORTING_INDEX,
+                new Document("currency", 1)
                         .append("createdAt", -1)
                         .append("_id", -1),
                 false);

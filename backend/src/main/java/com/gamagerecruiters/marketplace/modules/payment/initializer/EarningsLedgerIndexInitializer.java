@@ -47,6 +47,8 @@ public class EarningsLedgerIndexInitializer {
 
     static final String PROVIDER_ITEMIZED_INDEX = "providerId_1_currency_1_eventType_1_sequenceNumber_-1__id_-1";
 
+    static final String COMMISSION_REPORTING_INDEX = "currency_1_eventType_1_createdAt_1_eventKey_1__id_1";
+
     private static final Logger log = LoggerFactory.getLogger(EarningsLedgerIndexInitializer.class);
 
     private final MongoTemplate mongoTemplate;
@@ -69,6 +71,7 @@ public class EarningsLedgerIndexInitializer {
         ensureProviderSequenceIndex();
         ensureProviderHistoryIndex();
         ensureProviderItemizedIndex();
+        ensureCommissionReportingIndex();
 
         log.info("Earnings ledger indexes verified successfully.");
     }
@@ -492,6 +495,81 @@ public class EarningsLedgerIndexInitializer {
             throw new IllegalStateException(
                     "Unable to create or verify earnings ledger index '"
                             + PROVIDER_ITEMIZED_INDEX + "'.",
+                    exception);
+        }
+    }
+
+
+    /**
+     * Creates or verifies the date-first index supporting global
+     * commission reporting across all providers.
+     */
+    void ensureCommissionReportingIndex() {
+        try {
+            ensureCollectionExists();
+
+            MongoCollection<Document> collection =
+                    mongoTemplate.getCollection(LEDGER_COLLECTION);
+
+            Document expectedKey = new Document("currency", 1)
+                    .append("eventType", 1)
+                    .append("createdAt", 1)
+                    .append("eventKey", 1)
+                    .append("_id", 1);
+
+            List<Document> indexes =
+                    collection.listIndexes().into(new ArrayList<>());
+
+            Document existing =
+                    findByName(indexes, COMMISSION_REPORTING_INDEX);
+
+            if (existing == null) {
+                for (Document index : indexes) {
+                    if (hasExpectedHistoryKey(index, expectedKey)) {
+                        throw incompatible(
+                                COMMISSION_REPORTING_INDEX, index);
+                    }
+                }
+
+                collection.createIndex(
+                        expectedKey,
+                        new IndexOptions()
+                                .name(COMMISSION_REPORTING_INDEX)
+                                .unique(false));
+
+                indexes = collection.listIndexes().into(new ArrayList<>());
+
+                existing = findByName(
+                        indexes, COMMISSION_REPORTING_INDEX);
+            }
+
+            if (existing == null) {
+                throw new IllegalStateException(
+                        "Commission reporting index was not found after creation.");
+            }
+
+            if (!hasExpectedHistoryKey(existing, expectedKey)
+                    || hasExpectedUniqueness(existing)
+                    || existing.containsKey("partialFilterExpression")
+                    || Boolean.TRUE.equals(existing.get("sparse"))
+                    || Boolean.TRUE.equals(existing.get("hidden"))
+                    || existing.containsKey("expireAfterSeconds")
+                    || existing.containsKey("collation")) {
+
+                throw incompatible(
+                        COMMISSION_REPORTING_INDEX, existing);
+            }
+
+            log.info(
+                    "Earnings ledger index verified: {}",
+                    COMMISSION_REPORTING_INDEX);
+
+        } catch (IllegalStateException exception) {
+            throw exception;
+        } catch (Exception exception) {
+            throw new IllegalStateException(
+                    "Unable to create or verify earnings ledger index '"
+                            + COMMISSION_REPORTING_INDEX + "'.",
                     exception);
         }
     }

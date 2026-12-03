@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
@@ -12,6 +13,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import com.gamagerecruiters.marketplace.common.exception.ResourceNotFoundException;
 import com.gamagerecruiters.marketplace.modules.auth.security.CurrentUser;
+import com.gamagerecruiters.marketplace.modules.auth.service.UserInternalService;
 import com.gamagerecruiters.marketplace.modules.provider.domain.ProviderProfile;
 import com.gamagerecruiters.marketplace.modules.provider.repository.ProviderProfileRepository;
 import com.gamagerecruiters.marketplace.modules.verification.domain.ProviderVerification;
@@ -37,7 +39,9 @@ public class VerificationAdminServiceImpl implements VerificationAdminService {
     private final ProviderProfileRepository providerProfileRepository;
     private final VerificationFileStorageService verificationFileStorageService;
     private final VerificationAtomicUpdates verificationAtomicUpdates;
+    private final UserInternalService userInternalService;
 
+    /** Existing five-argument construction remains source compatible for older tests. */
     public VerificationAdminServiceImpl(
             ProviderVerificationRepository providerVerificationRepository,
             VerificationDocumentRepository verificationDocumentRepository,
@@ -45,11 +49,27 @@ public class VerificationAdminServiceImpl implements VerificationAdminService {
             VerificationFileStorageService verificationFileStorageService,
             VerificationAtomicUpdates verificationAtomicUpdates
     ) {
+        this(providerVerificationRepository, verificationDocumentRepository,
+                providerProfileRepository, verificationFileStorageService,
+                verificationAtomicUpdates, null);
+    }
+
+    /** Spring injects the existing internal Auth read-only contact service. */
+    @Autowired
+    public VerificationAdminServiceImpl(
+            ProviderVerificationRepository providerVerificationRepository,
+            VerificationDocumentRepository verificationDocumentRepository,
+            ProviderProfileRepository providerProfileRepository,
+            VerificationFileStorageService verificationFileStorageService,
+            VerificationAtomicUpdates verificationAtomicUpdates,
+            UserInternalService userInternalService
+    ) {
         this.providerVerificationRepository = providerVerificationRepository;
         this.verificationDocumentRepository = verificationDocumentRepository;
         this.providerProfileRepository = providerProfileRepository;
         this.verificationFileStorageService = verificationFileStorageService;
         this.verificationAtomicUpdates = verificationAtomicUpdates;
+        this.userInternalService = userInternalService;
     }
 
     @Override
@@ -91,8 +111,29 @@ public class VerificationAdminServiceImpl implements VerificationAdminService {
                 verification.getSubmittedAt(),
                 verification.getReviewedAt(),
                 verification.getDecisionReason(),
-                documents
+                documents,
+                profile.getProfileImageUrl(),
+                findProviderEmail(profile.getUserId()),
+                profile.getCategoryIds()
         );
+    }
+
+    /**
+     * A missing legacy Auth user does not break case viewing. Other errors
+     * remain visible instead of being mistaken for missing contact data.
+     */
+    private String findProviderEmail(String userId) {
+        if (userInternalService == null || userId == null || userId.isBlank()) {
+            return null;
+        }
+
+        try {
+            UserInternalService.UserContact contact =
+                    userInternalService.getContactById(userId);
+            return contact == null ? null : contact.email();
+        } catch (ResourceNotFoundException notFound) {
+            return null;
+        }
     }
 
     @Override
@@ -292,8 +333,20 @@ public class VerificationAdminServiceImpl implements VerificationAdminService {
                 ));
     }
 
+    /**
+     * Match the Admin review queue's legacy provider identity resolution.
+     *
+     * Some older verification records reference the ProviderProfile MongoDB
+     * document ID, while others reference the authenticated provider user ID.
+     * Preserve document-ID precedence and use the user-ID fallback only if
+     * no document-ID match exists.
+     *
+     * The original verification providerId must continue to be used for
+     * document ownership, decision operations and response identifiers.
+     */
     private ProviderProfile requireProviderProfile(String providerId) {
         return providerProfileRepository.findById(providerId)
+                .or(() -> providerProfileRepository.findByUserId(providerId))
                 .orElseThrow(() -> new ResourceNotFoundException(
                         "PROVIDER_PROFILE_NOT_FOUND",
                         "Provider profile not found"
