@@ -97,6 +97,44 @@ class BookingFinancialSnapshotServiceTest {
                 () -> service.getSnapshot("booking-1"));
     }
 
+    @Test
+    void detectsActiveCheckoutReservation() {
+        Payment payment = payment(
+                "1000.00", "150.00", PaymentStatus.CAPTURED);
+
+        payment.setCheckoutReservationToken("checkout-token");
+
+        when(paymentPersistenceService.findPaymentsByBookingId("booking-1"))
+                .thenReturn(List.of(payment));
+
+        assertTrue(service.getSnapshot("booking-1")
+                .activeFinancialReservation());
+    }
+
+    @Test
+    void detectsActiveRefundReservation() {
+        Payment payment = payment(
+                "1000.00", "150.00", PaymentStatus.CAPTURED);
+
+        payment.setRefundReservationToken("refund-token");
+
+        when(paymentPersistenceService.findPaymentsByBookingId("booking-1"))
+                .thenReturn(List.of(payment));
+
+        assertTrue(service.getSnapshot("booking-1")
+                .activeFinancialReservation());
+    }
+
+    @Test
+    void reportsNoReservationForUnreservedPayment() {
+        when(paymentPersistenceService.findPaymentsByBookingId("booking-1"))
+                .thenReturn(List.of(payment(
+                        "1000.00", "150.00", PaymentStatus.CAPTURED)));
+
+        assertFalse(service.getSnapshot("booking-1")
+                .activeFinancialReservation());
+    }
+
     private Payment payment(
             String amount, String commission, PaymentStatus status) {
 

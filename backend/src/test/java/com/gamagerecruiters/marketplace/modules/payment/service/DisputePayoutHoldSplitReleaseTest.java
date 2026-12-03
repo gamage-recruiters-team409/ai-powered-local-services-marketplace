@@ -235,7 +235,7 @@ class DisputePayoutHoldSplitReleaseTest {
                         EarningsLedgerEventType.EARNING_PENDING,
                         "80.00")));
 
-        when(balanceCalculator.calculate(any()))
+        when(balanceCalculator.calculateForPayment(any()))
                 .thenReturn(new EarningsBalanceCalculator.EarningsBalance(
                         new BigDecimal(pending),
                         new BigDecimal(available),

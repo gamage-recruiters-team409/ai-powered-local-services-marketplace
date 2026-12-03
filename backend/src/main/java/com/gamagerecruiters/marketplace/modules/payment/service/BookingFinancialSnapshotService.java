@@ -132,7 +132,9 @@ public class BookingFinancialSnapshotService {
                 amount,
                 commission,
                 amount.subtract(commission),
-                refundedAmount);
+                refundedAmount,
+                payment.getCheckoutReservationToken() != null
+                        || payment.getRefundReservationToken() != null);
     }
 
     private static String requireText(String value, String field) {
@@ -168,6 +170,25 @@ public class BookingFinancialSnapshotService {
             BigDecimal capturedAmount,
             BigDecimal commissionAmount,
             BigDecimal providerEarnings,
-            BigDecimal refundedAmount) {
+            BigDecimal refundedAmount,
+            boolean activeFinancialReservation) {
+
+        public FinancialSnapshot(
+                String paymentId,
+                String bookingId,
+                String customerId,
+                String providerId,
+                String currency,
+                PaymentStatus paymentStatus,
+                BigDecimal capturedAmount,
+                BigDecimal commissionAmount,
+                BigDecimal providerEarnings,
+                BigDecimal refundedAmount) {
+
+            this(paymentId, bookingId, customerId, providerId,
+                    currency, paymentStatus, capturedAmount,
+                    commissionAmount, providerEarnings,
+                    refundedAmount, false);
+        }
     }
 }
