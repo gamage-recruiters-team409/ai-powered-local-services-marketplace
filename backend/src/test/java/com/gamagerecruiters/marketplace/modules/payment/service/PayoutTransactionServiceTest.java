@@ -76,7 +76,14 @@ class PayoutTransactionServiceTest {
                 holdRepository, bookingFacade, completionLookup,
                 transactionManager,
                 Clock.fixed(NOW, ZoneOffset.UTC),
-                Duration.ofHours(72));
+                Duration.ofHours(72),
+                new BookingEarningsEligibilityService(
+                        snapshotService,
+                        bookingFacade,
+                        completionLookup,
+                        holdRepository,
+                        allocationCalculator,
+                        mock(BookingCancellationEligibilityService.class)));
     }
 
     @Test

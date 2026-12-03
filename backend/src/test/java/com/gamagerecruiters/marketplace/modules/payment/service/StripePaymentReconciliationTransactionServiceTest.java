@@ -523,7 +523,7 @@ class StripePaymentReconciliationTransactionServiceTest {
                 refundService, transactionManager);
 
         order.verify(confirmationService)
-                .requireExpiredBookingForRefund(payment);
+                .requireTerminalUnpaidBookingForRefund(payment);
 
         order.verify(mongoTemplate)
                 .updateFirst(any(Query.class),
@@ -573,7 +573,7 @@ class StripePaymentReconciliationTransactionServiceTest {
         doThrow(new IllegalStateException(
                 "Booking is not expired"))
                 .when(confirmationService)
-                .requireExpiredBookingForRefund(payment);
+                .requireTerminalUnpaidBookingForRefund(payment);
 
         assertThrows(IllegalStateException.class,
                 () -> service.reserveExpiredPaymentRefund(
@@ -784,7 +784,7 @@ class StripePaymentReconciliationTransactionServiceTest {
                 service.recoverExpiredPaymentRefund(payment.getId()));
 
         verify(confirmationService)
-                .requireExpiredBookingForRefund(reservedPayment);
+                .requireTerminalUnpaidBookingForRefund(reservedPayment);
 
         verify(mongoTemplate, never())
                 .updateFirst(any(Query.class), any(Update.class), eq(Payment.class));
@@ -969,7 +969,7 @@ class StripePaymentReconciliationTransactionServiceTest {
                         "refund_123", "pay_123"));
 
         verify(confirmationService)
-                .requireExpiredBookingForRefund(payment);
+                .requireTerminalUnpaidBookingForRefund(payment);
 
         verify(transactionManager).commit(transactionStatus);
 
@@ -1013,7 +1013,7 @@ class StripePaymentReconciliationTransactionServiceTest {
 
         doThrow(new IllegalStateException("Booking is not expired"))
                 .when(confirmationService)
-                .requireExpiredBookingForRefund(payment);
+                .requireTerminalUnpaidBookingForRefund(payment);
 
         assertThrows(IllegalStateException.class, () ->
                 service.validateClaimedExpiredRefund(
@@ -1065,7 +1065,7 @@ class StripePaymentReconciliationTransactionServiceTest {
                 service.requireCheckoutExpiryEligibility("pay_123"));
 
         verify(confirmationService)
-                .requireExpiredBookingForCheckout(payment);
+                .requireTerminalUnpaidBookingForCheckout(payment);
 
         verify(transactionManager).commit(transactionStatus);
         verify(mongoTemplate, never()).updateFirst(
@@ -1075,7 +1075,7 @@ class StripePaymentReconciliationTransactionServiceTest {
                 .confirmVerifiedPayment(any());
 
         verify(confirmationService)
-                .requireExpiredBookingForCheckout(payment);
+                .requireTerminalUnpaidBookingForCheckout(payment);
 
         verifyNoMoreInteractions(confirmationService);
     }
@@ -1152,7 +1152,7 @@ class StripePaymentReconciliationTransactionServiceTest {
 
         doThrow(new IllegalStateException("Booking not expired"))
                 .when(confirmationService)
-                .requireExpiredBookingForCheckout(payment);
+                .requireTerminalUnpaidBookingForCheckout(payment);
 
         assertThrows(IllegalStateException.class,
                 () -> service.requireCheckoutExpiryEligibility("pay_123"));
@@ -1165,7 +1165,7 @@ class StripePaymentReconciliationTransactionServiceTest {
                 .confirmVerifiedPayment(any());
 
         verify(confirmationService)
-                .requireExpiredBookingForCheckout(payment);
+                .requireTerminalUnpaidBookingForCheckout(payment);
 
         verifyNoMoreInteractions(confirmationService);
     }
@@ -1215,7 +1215,7 @@ class StripePaymentReconciliationTransactionServiceTest {
         assertFalse(update.containsKey("$unset"));
 
         verify(confirmationService)
-                .requireExpiredBookingForCheckout(payment);
+                .requireTerminalUnpaidBookingForCheckout(payment);
 
         verify(transactionManager).commit(transactionStatus);
     }
@@ -1287,7 +1287,7 @@ class StripePaymentReconciliationTransactionServiceTest {
 
         doThrow(new IllegalStateException("Booking not eligible"))
                 .when(confirmationService)
-                .requireExpiredBookingForCheckout(payment);
+                .requireTerminalUnpaidBookingForCheckout(payment);
 
         assertThrows(IllegalStateException.class,
                 () -> service.finalizeExpiredCheckout(
@@ -1300,7 +1300,7 @@ class StripePaymentReconciliationTransactionServiceTest {
                 .confirmVerifiedPayment(any());
 
         verify(confirmationService)
-                .requireExpiredBookingForCheckout(payment);
+                .requireTerminalUnpaidBookingForCheckout(payment);
 
         verifyNoMoreInteractions(confirmationService);
         verify(transactionManager).rollback(transactionStatus);

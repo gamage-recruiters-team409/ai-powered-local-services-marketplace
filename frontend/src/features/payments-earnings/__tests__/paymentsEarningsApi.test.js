@@ -15,6 +15,11 @@ import {
   markPayoutProcessing,
   markPayoutPaid,
   markPayoutFailed,
+  getAdminTransactions,
+  exportAdminTransactions,
+  exportAdminReconciliation,
+  getAdminRefunds,
+  getAdminRefundDetails,
 } from '../services/paymentsEarningsApi';
 
 vi.mock('../../../shared/services/apiClient');
@@ -615,5 +620,219 @@ describe("getProviderItemizedEarnings", () => {
     apiClient.get.mockRejectedValueOnce(error);
 
     await expect(getProviderItemizedEarnings()).rejects.toBe(error);
+  });
+});
+
+
+describe('Finance Admin transaction and refund APIs', () => {
+  const from = '2026-11-01T00:00:00Z';
+  const to = '2026-12-01T00:00:00Z';
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+  });
+
+  it('retrieves transactions with default pagination', async () => {
+    const response = {
+      rows: [],
+      page: 0,
+      size: 10,
+      totalElements: 0,
+      totalPages: 0,
+    };
+
+    apiClient.get.mockResolvedValueOnce({ data: response });
+
+    expect(await getAdminTransactions({ from, to })).toBe(response);
+
+    expect(apiClient.get).toHaveBeenCalledExactlyOnceWith(
+      '/admin/transactions',
+      { params: { from, to, page: 0, size: 10 } },
+    );
+  });
+
+  it('supports custom transaction pagination', async () => {
+    apiClient.get.mockResolvedValueOnce({ data: {} });
+
+    await getAdminTransactions({
+      from,
+      to,
+      page: 2,
+      size: 20,
+    });
+
+    expect(apiClient.get).toHaveBeenCalledExactlyOnceWith(
+      '/admin/transactions',
+      { params: { from, to, page: 2, size: 20 } },
+    );
+  });
+
+  it('downloads the transaction CSV without modifying its contents', async () => {
+    const csv = new Blob(
+      ['transactionId,amount\r\npayment-1,4500.00\r\n'],
+      { type: 'text/csv' },
+    );
+
+    apiClient.get.mockResolvedValueOnce({ data: csv });
+
+    expect(await exportAdminTransactions({ from, to })).toBe(csv);
+
+    expect(apiClient.get).toHaveBeenCalledExactlyOnceWith(
+      '/admin/transactions/export',
+      {
+        params: { from, to },
+        responseType: 'blob',
+        headers: { Accept: 'text/csv' },
+      },
+    );
+  });
+
+  it('requests reconciliation export as a ZIP blob', async () => {
+    const zip = new Blob(
+      [new Uint8Array([80, 75, 3, 4])],
+      { type: 'application/zip' },
+    );
+
+    apiClient.get.mockResolvedValueOnce({ data: zip });
+
+    expect(await exportAdminReconciliation({ from, to })).toBe(zip);
+
+    expect(apiClient.get).toHaveBeenCalledExactlyOnceWith(
+      '/admin/reconciliation/export',
+      {
+        params: { from, to },
+        responseType: 'blob',
+        headers: { Accept: 'application/zip' },
+      },
+    );
+  });
+
+  it('retrieves refunds with default pagination', async () => {
+    const response = {
+      content: [],
+      page: 0,
+      size: 10,
+      totalElements: 0,
+      totalPages: 0,
+      summary: {
+        processingRefunds: 0,
+        completedRefunds: 0,
+        failedRefunds: 0,
+        pendingRefunds: 0,
+        reconciliationRequired: 0,
+      },
+    };
+
+    apiClient.get.mockResolvedValueOnce({ data: response });
+
+    expect(await getAdminRefunds()).toBe(response);
+
+    expect(apiClient.get).toHaveBeenCalledExactlyOnceWith(
+      '/admin/refunds',
+      { params: { page: 0, size: 10 } },
+    );
+  });
+
+  it('sends supported refund filters and pagination', async () => {
+    apiClient.get.mockResolvedValueOnce({ data: {} });
+
+    await getAdminRefunds({
+      status: 'SUCCEEDED',
+      search: 'booking-001',
+      from,
+      to,
+      page: 1,
+      size: 20,
+    });
+
+    expect(apiClient.get).toHaveBeenCalledExactlyOnceWith(
+      '/admin/refunds',
+      {
+        params: {
+          page: 1,
+          size: 20,
+          status: 'SUCCEEDED',
+          search: 'booking-001',
+          from,
+          to,
+        },
+      },
+    );
+  });
+
+  it('omits empty optional refund filters', async () => {
+    apiClient.get.mockResolvedValueOnce({ data: {} });
+
+    await getAdminRefunds({
+      status: '',
+      search: '',
+      from: null,
+      to: undefined,
+    });
+
+    expect(apiClient.get).toHaveBeenCalledExactlyOnceWith(
+      '/admin/refunds',
+      { params: { page: 0, size: 10 } },
+    );
+  });
+
+  it('supports an independent refund date boundary', async () => {
+    apiClient.get.mockResolvedValueOnce({ data: {} });
+
+    await getAdminRefunds({ to });
+
+    expect(apiClient.get).toHaveBeenCalledExactlyOnceWith(
+      '/admin/refunds',
+      { params: { page: 0, size: 10, to } },
+    );
+  });
+
+  it('retrieves refund details without changing financial values', async () => {
+    const response = {
+      refundId: 'refund-001',
+      paymentId: 'payment-001',
+      bookingId: 'booking-001',
+      amount: 4500.25,
+      currency: 'LKR',
+      status: 'SUCCEEDED',
+      completedAt: to,
+    };
+
+    apiClient.get.mockResolvedValueOnce({ data: response });
+
+    expect(await getAdminRefundDetails('refund-001')).toBe(response);
+
+    expect(apiClient.get).toHaveBeenCalledExactlyOnceWith(
+      '/admin/refunds/refund-001',
+    );
+  });
+
+  it('encodes refund identifiers in endpoint paths', async () => {
+    const refundId = 'refund/001?ref=2';
+
+    apiClient.get.mockResolvedValueOnce({ data: {} });
+
+    await getAdminRefundDetails(refundId);
+
+    expect(apiClient.get).toHaveBeenCalledExactlyOnceWith(
+      `/admin/refunds/${encodeURIComponent(refundId)}`,
+    );
+  });
+
+  it.each([
+    ['transaction list', () => getAdminTransactions({ from, to })],
+    ['transaction export', () => exportAdminTransactions({ from, to })],
+    ['reconciliation export', () => exportAdminReconciliation({ from, to })],
+    ['refund list', () => getAdminRefunds()],
+    ['refund details', () => getAdminRefundDetails('refund-001')],
+  ])('propagates %s API errors', async (_name, request) => {
+    const error = Object.assign(
+      new Error('Access denied'),
+      { status: 403 },
+    );
+
+    apiClient.get.mockRejectedValueOnce(error);
+
+    await expect(request()).rejects.toBe(error);
   });
 });

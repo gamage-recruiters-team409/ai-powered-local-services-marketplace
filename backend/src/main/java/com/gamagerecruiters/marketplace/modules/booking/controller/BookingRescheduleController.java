@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.RestController;
 import com.gamagerecruiters.marketplace.common.util.ApiPaths;
 import com.gamagerecruiters.marketplace.modules.booking.dto.AvailableSlotsResponse;
 import com.gamagerecruiters.marketplace.modules.booking.dto.RescheduleBookingRequest;
+import com.gamagerecruiters.marketplace.modules.booking.dto.RescheduleDecisionRequest;
 import com.gamagerecruiters.marketplace.modules.booking.dto.RescheduleResponse;
 import com.gamagerecruiters.marketplace.modules.booking.service.BookingRescheduleService;
 
@@ -44,18 +45,22 @@ public class BookingRescheduleController {
         return ResponseEntity.ok(rescheduleService.request(bookingId, request));
     }
 
+    /** Body {@code {"requestId": "<pendingReschedule.id>"}}: the decision applies only to that request. */
     @PostMapping("/approve")
-    public ResponseEntity<RescheduleResponse> approve(@PathVariable String bookingId) {
-        return ResponseEntity.ok(rescheduleService.approve(bookingId));
+    public ResponseEntity<RescheduleResponse> approve(@PathVariable String bookingId,
+                                                      @Valid @RequestBody RescheduleDecisionRequest body) {
+        return ResponseEntity.ok(rescheduleService.approve(bookingId, body.requestId()));
     }
 
     @PostMapping("/reject")
-    public ResponseEntity<RescheduleResponse> reject(@PathVariable String bookingId) {
-        return ResponseEntity.ok(rescheduleService.reject(bookingId));
+    public ResponseEntity<RescheduleResponse> reject(@PathVariable String bookingId,
+                                                     @Valid @RequestBody RescheduleDecisionRequest body) {
+        return ResponseEntity.ok(rescheduleService.reject(bookingId, body.requestId()));
     }
 
     @PostMapping("/withdraw")
-    public ResponseEntity<RescheduleResponse> withdraw(@PathVariable String bookingId) {
-        return ResponseEntity.ok(rescheduleService.withdraw(bookingId));
+    public ResponseEntity<RescheduleResponse> withdraw(@PathVariable String bookingId,
+                                                       @Valid @RequestBody RescheduleDecisionRequest body) {
+        return ResponseEntity.ok(rescheduleService.withdraw(bookingId, body.requestId()));
     }
 }

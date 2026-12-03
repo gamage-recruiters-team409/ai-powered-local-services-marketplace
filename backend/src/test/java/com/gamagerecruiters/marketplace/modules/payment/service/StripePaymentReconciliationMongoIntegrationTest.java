@@ -24,6 +24,8 @@ import java.util.function.Consumer;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.data.mongodb.MongoTransactionManager;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Query;
@@ -162,12 +164,15 @@ class StripePaymentReconciliationMongoIntegrationTest {
         });
     }
 
-    @Test
-    void verifiedExpiredCheckoutFinalizesLocalPayment() {
+    @ParameterizedTest
+    @EnumSource(value = BookingStatus.class, names = {
+            "EXPIRED", "CANCELLED_BY_CUSTOMER", "CANCELLED_BY_PROVIDER"
+    })
+    void verifiedTerminalUnpaidCheckoutFinalizesLocalPayment(BookingStatus terminalStatus) {
         withDatabase(context -> {
-            Booking booking = seedBooking(
+            Booking booking = seedTerminalUnpaidBooking(
                     context,
-                    BookingStatus.EXPIRED,
+                    terminalStatus,
                     NOW.minusSeconds(3600));
 
             seedPayment(context, booking.getId(), AMOUNT);
@@ -195,12 +200,15 @@ class StripePaymentReconciliationMongoIntegrationTest {
         });
     }
 
-    @Test
-    void reservesExpiredPaymentRefundAtomically() {
+    @ParameterizedTest
+    @EnumSource(value = BookingStatus.class, names = {
+            "EXPIRED", "CANCELLED_BY_CUSTOMER", "CANCELLED_BY_PROVIDER"
+    })
+    void reservesTerminalUnpaidPaymentRefundAtomically(BookingStatus terminalStatus) {
         withDatabase(context -> {
-            Booking booking = seedBooking(
+            Booking booking = seedTerminalUnpaidBooking(
                     context,
-                    BookingStatus.EXPIRED,
+                    terminalStatus,
                     NOW.minusSeconds(3600));
 
             seedPayment(context, booking.getId(), AMOUNT);
@@ -251,7 +259,7 @@ class StripePaymentReconciliationMongoIntegrationTest {
                     .count(new Query(), RefundOperation.class));
 
             assertEquals(
-                    BookingStatus.EXPIRED,
+                    terminalStatus,
                     context.template()
                             .findById(booking.getId(), Booking.class)
                             .getStatus());
@@ -350,11 +358,14 @@ class StripePaymentReconciliationMongoIntegrationTest {
         });
     }
 
-    @Test
-    void executesExpiredRefundAndPreventsDuplicateSubmission() {
+    @ParameterizedTest
+    @EnumSource(value = BookingStatus.class, names = {
+            "EXPIRED", "CANCELLED_BY_CUSTOMER", "CANCELLED_BY_PROVIDER"
+    })
+    void executesTerminalUnpaidRefundAndPreventsDuplicateSubmission(BookingStatus terminalStatus) {
         withDatabase(context -> {
-            Booking booking = seedBooking(
-                    context, BookingStatus.EXPIRED,
+            Booking booking = seedTerminalUnpaidBooking(
+                    context, terminalStatus,
                     NOW.minusSeconds(3600));
 
             seedPayment(context, booking.getId(), AMOUNT);
@@ -423,7 +434,7 @@ class StripePaymentReconciliationMongoIntegrationTest {
                     .count(new Query(), EarningsLedgerEntry.class));
 
             assertEquals(
-                    BookingStatus.EXPIRED,
+                    terminalStatus,
                     context.template()
                             .findById(booking.getId(), Booking.class)
                             .getStatus());
@@ -1209,6 +1220,39 @@ class StripePaymentReconciliationMongoIntegrationTest {
                 SecurityContextHolder.clearContext();
             }
         }
+    }
+
+    /**
+     * Creates a terminal unpaid booking using the WP05 status transition model.
+     */
+    private Booking seedTerminalUnpaidBooking(
+            TestContext context,
+            BookingStatus terminalStatus,
+            Instant paymentDueAt) {
+
+        if (terminalStatus == BookingStatus.EXPIRED) {
+            return seedBooking(context, terminalStatus, paymentDueAt);
+        }
+
+        Booking booking = seedBooking(
+                context,
+                BookingStatus.AWAITING_PAYMENT,
+                paymentDueAt);
+
+        String actor = switch (terminalStatus) {
+            case CANCELLED_BY_CUSTOMER -> CUSTOMER_ID;
+            case CANCELLED_BY_PROVIDER -> PROVIDER_ID;
+            default -> throw new IllegalArgumentException(
+                    "Unsupported cancellation status");
+        };
+
+        booking.changeStatus(
+                terminalStatus,
+                actor,
+                "Integration test pre-payment cancellation",
+                booking.getAcceptedAt().plusSeconds(60));
+
+        return context.bookingRepository().save(booking);
     }
 
     private Booking seedBooking(
