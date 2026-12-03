@@ -97,3 +97,14 @@ docker-compose.override.yml
 private/
 secrets/
 
+# =========================
+# AI-004 moderation model artifacts (large; regenerate from the Kaggle notebook)
+# =========================
+*.keras
+*.pkl
+*.h5
+# Python caches for the inference service
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
