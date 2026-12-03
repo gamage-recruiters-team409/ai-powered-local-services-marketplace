@@ -135,8 +135,10 @@ export function CalendarSyncCard() {
             </>
           ) : active ? (
             <p className={styles.muted} style={{ margin: 0 }}>
-              Connected. Google Calendar updates your bookings on its own
-              {state.subscription.lastUsedAt ? ` (last checked ${formatShortDateTime(state.subscription.lastUsedAt)})` : ''}.
+              Calendar feed enabled. Add your private link to Google Calendar to receive booking updates.
+              {state.subscription.lastUsedAt
+                ? ` The feed was last read by a calendar app on ${formatShortDateTime(state.subscription.lastUsedAt)}.`
+                : ' No calendar app has read the feed yet.'}{' '}
               Lost the link? Get a new one – the old one stops working.
             </p>
           ) : (

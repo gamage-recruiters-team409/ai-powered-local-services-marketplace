@@ -349,8 +349,8 @@ export function ProviderBookingDetailsPage() {
 
             <PendingRescheduleCard
               booking={booking}
-              onChanged={(message) => {
-                toast.success(message)
+              onChanged={(message, variant = 'success') => {
+                toast[variant](message)
                 reload()
               }}
             />

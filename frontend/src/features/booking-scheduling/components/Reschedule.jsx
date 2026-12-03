@@ -26,12 +26,14 @@ function errorText(error) {
 export function RescheduleModal({ booking, isOpen, onClose, onRequested }) {
   const [date, setDate] = useState('')
   const [slots, setSlots] = useState({ key: null, list: [], error: null })
+  // Bumped to load the free times again for the same date (e.g. after the chosen time was taken).
+  const [slotsAttempt, setSlotsAttempt] = useState(0)
   const [slotStart, setSlotStart] = useState('')
   const [note, setNote] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState(null)
   const bookingId = booking?.id
-  const slotsKey = isOpen && bookingId && date ? `${bookingId}#${date}` : null
+  const slotsKey = isOpen && bookingId && date ? `${bookingId}#${date}#${slotsAttempt}` : null
 
   useEffect(() => {
     if (!slotsKey) return undefined
@@ -82,9 +84,9 @@ export function RescheduleModal({ booking, isOpen, onClose, onRequested }) {
       const parsed = parseBookingError(err)
       setError(errorText(parsed))
       if (parsed.code === 'RESCHEDULE_SLOT_UNAVAILABLE') {
-        // Load the free times again so the taken one disappears.
+        // Keep the date and the note; clear the taken time and load the free times of that date again.
         setSlotStart('')
-        setSlots({ key: null, list: [], error: null })
+        setSlotsAttempt((n) => n + 1)
       }
     }
   }
@@ -150,9 +152,14 @@ export function RescheduleModal({ booking, isOpen, onClose, onRequested }) {
   )
 }
 
+/** Errors that mean the card shows an old request: reload the booking to show the current one. */
+const STALE_REQUEST = new Set(['RESCHEDULE_REQUEST_CHANGED', 'NO_PENDING_RESCHEDULE', 'RESCHEDULE_REQUEST_EXPIRED'])
+
 /**
  * The open request for a new time. The one who asked can withdraw it; the other party approves or rejects it
- * before it expires. {@code onChanged(message)} is called after any answer so the page reloads the booking.
+ * before it expires. Every answer names this request's id, so it can never apply to a replacement request.
+ * {@code onChanged(message, variant)} is called after an answer (or when the request turned out to be outdated)
+ * so the page reloads the booking.
  */
 export function PendingRescheduleCard({ booking, onChanged }) {
   const [busy, setBusy] = useState(null)
@@ -165,16 +172,22 @@ export function PendingRescheduleCard({ booking, onChanged }) {
   const otherParty = booking.viewerRole === 'PROVIDER' ? 'the customer' : 'the provider'
   const asker = request.requestedByRole === 'PROVIDER' ? 'The provider' : 'The customer'
 
-  const run = async (action, call, message) => {
+  const run = async (action, call, messageOf) => {
     setBusy(action)
     setError(null)
     try {
-      await call(booking.id)
+      const result = await call(booking.id, request.id)
       setBusy(null)
-      onChanged(message)
+      onChanged(messageOf(result), 'success')
     } catch (err) {
       setBusy(null)
-      setError(errorText(parseBookingError(err)))
+      const parsed = parseBookingError(err)
+      if (STALE_REQUEST.has(parsed.code)) {
+        // Nothing was changed: show the current state of the booking instead of this old card.
+        onChanged(errorText(parsed), 'warning')
+        return
+      }
+      setError(errorText(parsed))
     }
   }
 
@@ -224,7 +237,7 @@ export function PendingRescheduleCard({ booking, onChanged }) {
             variant="outline"
             loading={busy === 'withdraw'}
             disabled={Boolean(busy)}
-            onClick={() => run('withdraw', withdrawReschedule, 'Request for a new time withdrawn.')}
+            onClick={() => run('withdraw', withdrawReschedule, () => 'Request for a new time withdrawn.')}
           >
             Withdraw request
           </Button>
@@ -234,14 +247,25 @@ export function PendingRescheduleCard({ booking, onChanged }) {
               variant="outline"
               loading={busy === 'reject'}
               disabled={Boolean(busy)}
-              onClick={() => run('reject', rejectReschedule, 'New time rejected. The booking keeps the current time.')}
+              onClick={() =>
+                run('reject', rejectReschedule, (result) =>
+                  result?.slotStart
+                    ? `New time rejected. The booking stays at ${formatDateTime(result.slotStart)}.`
+                    : 'New time rejected. The booking keeps the current time.',
+                )
+              }
             >
               Keep current time
             </Button>
             <Button
               loading={busy === 'approve'}
               disabled={Boolean(busy)}
-              onClick={() => run('approve', approveReschedule, `Booking moved to ${formatDateTime(request.proposedSlotStart)}.`)}
+              onClick={() =>
+                run('approve', approveReschedule, (result) =>
+                  // The server's result is the truth for the new time.
+                  result?.slotStart ? `Booking moved to ${formatDateTime(result.slotStart)}.` : 'New time approved.',
+                )
+              }
             >
               Approve new time
             </Button>

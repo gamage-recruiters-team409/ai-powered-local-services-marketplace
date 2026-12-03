@@ -189,8 +189,8 @@ export function BookingDetailsPage() {
   const payment = paymentStateOf(booking)
   const canMove = canRequestNewTime(booking)
 
-  const onRescheduleChanged = (message) => {
-    toast.success(message)
+  const onRescheduleChanged = (message, variant = 'success') => {
+    toast[variant](message)
     reload()
   }
 

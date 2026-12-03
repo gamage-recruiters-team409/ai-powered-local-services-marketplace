@@ -47,6 +47,7 @@ export const RESCHEDULE_ERRORS = Object.freeze({
   RESCHEDULE_REQUEST_EXPIRED: 'This request has expired. Refresh the page.',
   RESCHEDULE_NOT_ALLOWED: 'This booking cannot be moved now.',
   NO_PENDING_RESCHEDULE: 'This request has already been answered. Refresh the page.',
+  RESCHEDULE_REQUEST_CHANGED: 'This request for a new time has changed. Showing the current request.',
   BOOKING_UPDATE_CONFLICT: 'This booking has just changed. Refresh the page.',
   BOOKING_BUSY: 'This booking is changing right now. Please try again.',
 })

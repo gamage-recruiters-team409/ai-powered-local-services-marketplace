@@ -73,6 +73,8 @@ export function SeriesVisitsCard({ listing, repeat, preview, choices, onChoose, 
   const data = preview.data
   const chosen = chosenVisits(data, choices)
   const total = Number(data.pricePerVisit) * chosen.length
+  // The server numbers visits from 1; the first one is the time the customer picked and cannot be skipped.
+  const firstIndex = data.visits[0]?.index
 
   return (
     <section className={styles.card} aria-labelledby="bk-visits-title">
@@ -82,7 +84,7 @@ export function SeriesVisitsCard({ listing, repeat, preview, choices, onChoose, 
       <ol className={styles.visitList}>
         {data.visits.map((visit) => {
           const choice = choices[visit.index] ?? {}
-          const first = visit.index === 0
+          const first = visit.index === firstIndex
           const moved = Boolean(choice.start)
           const included = !choice.skip && (visit.available || moved)
           const start = moved ? choice.localStart : visit.localStart
@@ -90,7 +92,7 @@ export function SeriesVisitsCard({ listing, repeat, preview, choices, onChoose, 
             <li key={visit.index} className={`${styles.visitItem} ${included ? '' : styles.visitSkipped}`}>
               <div className={styles.visitText}>
                 <p className={styles.visitTitle}>
-                  Visit {visit.index + 1} · {formatDay(visit.localDate, { withYear: false })} · {formatClock(start)}
+                  Visit {visit.index} · {formatDay(visit.localDate, { withYear: false })} · {formatClock(start)}
                 </p>
                 <p className={styles.small}>
                   {choice.skip

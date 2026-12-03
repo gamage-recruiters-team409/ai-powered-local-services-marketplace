@@ -69,18 +69,22 @@ export async function requestReschedule(bookingId, { newSlotStart, note }) {
   return data
 }
 
-export async function approveReschedule(bookingId) {
-  const { data } = await apiClient.post(`/bookings/${id(bookingId)}/reschedule/approve`)
+/*
+ * Answers act only on the request the user saw: {@code requestId} is {@code pendingReschedule.id}. If that request
+ * was replaced meanwhile, the server answers 409 RESCHEDULE_REQUEST_CHANGED and changes nothing.
+ */
+export async function approveReschedule(bookingId, requestId) {
+  const { data } = await apiClient.post(`/bookings/${id(bookingId)}/reschedule/approve`, { requestId })
   return data
 }
 
-export async function rejectReschedule(bookingId) {
-  const { data } = await apiClient.post(`/bookings/${id(bookingId)}/reschedule/reject`)
+export async function rejectReschedule(bookingId, requestId) {
+  const { data } = await apiClient.post(`/bookings/${id(bookingId)}/reschedule/reject`, { requestId })
   return data
 }
 
-export async function withdrawReschedule(bookingId) {
-  const { data } = await apiClient.post(`/bookings/${id(bookingId)}/reschedule/withdraw`)
+export async function withdrawReschedule(bookingId, requestId) {
+  const { data } = await apiClient.post(`/bookings/${id(bookingId)}/reschedule/withdraw`, { requestId })
   return data
 }
 

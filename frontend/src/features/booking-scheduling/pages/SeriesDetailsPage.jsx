@@ -41,9 +41,10 @@ function useSeries(seriesId) {
   }, [seriesId, key])
 
   const reload = () => setAttempt((n) => n + 1)
-  if (state.key === key) return { ...state, reload }
-  if (state.series?.seriesId === seriesId) return { ...state, reload }
-  return { status: 'loading', series: null, reload }
+  if (state.key === key) return { ...state, refreshing: false, reload }
+  // Same series being loaded again (e.g. after a cancellation): keep showing it, but its actions may be outdated.
+  if (state.series?.seriesId === seriesId) return { ...state, refreshing: true, reload }
+  return { status: 'loading', series: null, refreshing: false, reload }
 }
 
 /** Cancel every future visit with one reason (UC-13 A3). Only for unpaid visits; counts as one cancellation. */
@@ -102,7 +103,9 @@ function CancelSeriesModal({ series, isOpen, onClose, onCancelled }) {
     >
       <div className={styles.modalBody}>
         <p className={styles.muted}>
-          These visits are not paid yet, so there is <strong>no charge</strong>. Past and completed visits are not changed.
+          All future visits that are <strong>not paid yet</strong> are cancelled together, with no charge. A visit that
+          is already paid has to be cancelled on its own booking page, where its refund is shown. Past and completed
+          visits are not changed.
         </p>
         <Select
           label="Reason for cancelling"
@@ -135,7 +138,7 @@ export function SeriesDetailsPage() {
   const { seriesId } = useParams()
   const location = useLocation()
   const toast = useToast()
-  const { status, series, reload } = useSeries(seriesId)
+  const { status, series, refreshing, reload } = useSeries(seriesId)
   const [cancelOpen, setCancelOpen] = useState(false)
   const crumbs = [
     { label: 'Home', to: '/' },
@@ -230,7 +233,7 @@ export function SeriesDetailsPage() {
               <li key={visit.bookingId} className={styles.visitItem}>
                 <div className={styles.visitText}>
                   <p className={styles.visitTitle}>
-                    Visit {visit.index + 1} · {formatDay(visit.localDate, { withYear: false })} · {formatClock(visit.localStart)}
+                    Visit {visit.index} · {formatDay(visit.localDate, { withYear: false })} · {formatClock(visit.localStart)}
                   </p>
                   <p className={styles.small}>{visit.ref}</p>
                 </div>
@@ -254,7 +257,13 @@ export function SeriesDetailsPage() {
               <p className={styles.muted} style={{ margin: 0 }}>
                 Cancel every future visit at once. This counts as one cancellation.
               </p>
-              <Button variant="outline" className={styles.dangerOutline} onClick={() => setCancelOpen(true)}>
+              <Button
+                variant="outline"
+                className={styles.dangerOutline}
+                onClick={() => setCancelOpen(true)}
+                disabled={refreshing}
+                title={refreshing ? 'Updating…' : undefined}
+              >
                 Cancel all future visits
               </Button>
             </div>
