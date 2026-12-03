@@ -4,7 +4,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
@@ -27,6 +29,7 @@ import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingParticipants;
 import com.gamagerecruiters.marketplace.modules.booking.service.BookingFacade;
 import com.gamagerecruiters.marketplace.modules.completion.service.CompletionLookup;
+import com.gamagerecruiters.marketplace.modules.payment.config.PayoutProperties;
 import com.gamagerecruiters.marketplace.modules.payment.domain.DisputePayoutHold;
 import com.gamagerecruiters.marketplace.modules.payment.domain.EarningsLedgerEntry;
 import com.gamagerecruiters.marketplace.modules.payment.domain.EarningsLedgerEventType;
@@ -83,7 +86,201 @@ class PayoutTransactionServiceTest {
                         completionLookup,
                         holdRepository,
                         allocationCalculator,
-                        mock(BookingCancellationEligibilityService.class)));
+                        mock(BookingCancellationEligibilityService.class)),
+                new PayoutProperties(new BigDecimal("5000.00")));
+    }
+
+    @Test
+    void reserveRejectsAmountBelowDefaultMinimumBeforePersistence() {
+        Payout payout = new Payout(
+                "payout-1", "provider-1",
+                new BigDecimal("4999.99"), "LKR");
+
+        when(payoutRepository.findByRequestKey("payout-1"))
+                .thenReturn(Optional.empty());
+
+        ApiException exception = assertThrows(
+                ApiException.class,
+                () -> service.reserve(payout));
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
+        assertEquals("PAYOUT_BELOW_MINIMUM", exception.getErrorCode());
+        assertEquals("Payout amount must be at least LKR 5000.00",
+                exception.getMessage());
+
+        verify(payoutRepository, never()).save(any(Payout.class));
+        verifyNoInteractions(allocationRepository, ledgerRepository,
+                earningsLedgerService);
+    }
+
+    @Test
+    void reserveRejectsAmountBelowCustomMinimum() {
+        PayoutTransactionService customService =
+                serviceWithMinimum("7500.00");
+
+        Payout payout = new Payout(
+                "payout-1", "provider-1",
+                new BigDecimal("7499.99"), "LKR");
+
+        when(payoutRepository.findByRequestKey("payout-1"))
+                .thenReturn(Optional.empty());
+
+        ApiException exception = assertThrows(
+                ApiException.class,
+                () -> customService.reserve(payout));
+
+        assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
+        assertEquals("PAYOUT_BELOW_MINIMUM", exception.getErrorCode());
+        assertEquals("Payout amount must be at least LKR 7500.00",
+                exception.getMessage());
+
+        verify(payoutRepository, never()).save(any(Payout.class));
+        verifyNoInteractions(allocationRepository, ledgerRepository,
+                earningsLedgerService);
+    }
+
+    @Test
+    void reserveAllowsExistingRequestAfterMinimumIncreases() {
+        Payout existing = payoutRequest();
+        existing.markProcessing("admin-1");
+
+        Payout requested = payoutRequest();
+
+        PayoutTransactionService customService =
+                serviceWithMinimum("7500.00");
+
+        when(payoutRepository.findByRequestKey(requested.getRequestKey()))
+                .thenReturn(Optional.of(existing));
+
+        Payout result = customService.reserve(requested);
+
+        assertEquals(existing, result);
+        assertEquals(PayoutStatus.PROCESSING, result.getStatus());
+
+        verify(payoutRepository, never()).save(any(Payout.class));
+        verifyNoInteractions(allocationRepository, ledgerRepository,
+                earningsLedgerService);
+    }
+
+    @Test
+    void reserveAcceptsAmountExactlyAtCustomMinimum() {
+        arrangeMixedBookingReservation(new BigDecimal("8000.00"));
+
+        Payout requested = new Payout(
+                "payout-1", "provider-1",
+                new BigDecimal("7500.00"), "LKR");
+
+        Payout result = serviceWithMinimum("7500.00")
+                .reserve(requested);
+
+        assertEquals("payout-db-1", result.getId());
+        assertEquals(new BigDecimal("7500.00"), result.getAmount());
+
+        org.mockito.ArgumentCaptor<PayoutAllocation> captor =
+                org.mockito.ArgumentCaptor.forClass(PayoutAllocation.class);
+
+        verify(allocationRepository).save(captor.capture());
+        assertEquals(0, requested.getAmount()
+                .compareTo(captor.getValue().getAmount()));
+
+        verify(earningsLedgerService)
+                .appendEvent(any(EarningsLedgerEntry.class));
+    }
+
+    @Test
+    void reserveAcceptsAmountAboveCustomMinimum() {
+        arrangeMixedBookingReservation(new BigDecimal("8000.00"));
+
+        Payout requested = new Payout(
+                "payout-1", "provider-1",
+                new BigDecimal("7500.01"), "LKR");
+
+        Payout result = serviceWithMinimum("7500.00")
+                .reserve(requested);
+
+        assertEquals("payout-db-1", result.getId());
+        assertEquals(new BigDecimal("7500.01"), result.getAmount());
+
+        org.mockito.ArgumentCaptor<PayoutAllocation> captor =
+                org.mockito.ArgumentCaptor.forClass(PayoutAllocation.class);
+
+        verify(allocationRepository).save(captor.capture());
+        assertEquals(0, requested.getAmount()
+                .compareTo(captor.getValue().getAmount()));
+    }
+
+    @Test
+    void reserveAcceptsLowerConfiguredMinimum() {
+        arrangeSuccessfulReservationInputs(
+                NOW.minus(Duration.ofHours(73)));
+
+        Payout requested = new Payout(
+                "payout-1", "provider-1",
+                new BigDecimal("2500.00"), "LKR");
+
+        Payout result = serviceWithMinimum("2500.00")
+                .reserve(requested);
+
+        assertEquals("payout-db-1", result.getId());
+        assertEquals(new BigDecimal("2500.00"), result.getAmount());
+
+        org.mockito.ArgumentCaptor<PayoutAllocation> captor =
+                org.mockito.ArgumentCaptor.forClass(PayoutAllocation.class);
+
+        verify(allocationRepository).save(captor.capture());
+        assertEquals(0, requested.getAmount()
+                .compareTo(captor.getValue().getAmount()));
+    }
+
+    @Test
+    void reserveRetryPreservesVerifiedPendingPayoutAfterMinimumIncrease() {
+        Payout existing = arrangeExistingPendingPayout();
+
+        PayoutAllocation allocation = new PayoutAllocation(
+                "payout-db-1", "provider-1", "payment-1",
+                "booking-1", new BigDecimal("5000.00"), "LKR");
+
+        when(allocationRepository.findByPayoutId("payout-db-1"))
+                .thenReturn(List.of(allocation));
+
+        when(ledgerRepository.findByEventKey(reserveKey(allocation)))
+                .thenReturn(Optional.of(reserveEvidence(
+                        allocation, new BigDecimal("5000.00"))));
+
+        Payout result = serviceWithMinimum("7500.00")
+                .reserve(payoutRequest());
+
+        org.junit.jupiter.api.Assertions.assertSame(existing, result);
+        assertEquals(PayoutStatus.PENDING, result.getStatus());
+
+        verify(payoutRepository, never()).save(any(Payout.class));
+        verify(allocationRepository, never())
+                .save(any(PayoutAllocation.class));
+        verifyNoInteractions(earningsLedgerService);
+    }
+
+    private PayoutTransactionService serviceWithMinimum(String minimum) {
+        PlatformTransactionManager transactionManager =
+                mock(PlatformTransactionManager.class);
+
+        when(transactionManager.getTransaction(any()))
+                .thenAnswer(invocation -> new SimpleTransactionStatus());
+
+        return new PayoutTransactionService(
+                payoutRepository, allocationRepository, ledgerRepository,
+                earningsLedgerService, allocationCalculator, snapshotService,
+                holdRepository, bookingFacade, completionLookup,
+                transactionManager,
+                Clock.fixed(NOW, ZoneOffset.UTC),
+                Duration.ofHours(72),
+                new BookingEarningsEligibilityService(
+                        snapshotService,
+                        bookingFacade,
+                        completionLookup,
+                        holdRepository,
+                        allocationCalculator,
+                        mock(BookingCancellationEligibilityService.class)),
+                new PayoutProperties(new BigDecimal(minimum)));
     }
 
     @Test
