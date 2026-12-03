@@ -24,5 +24,21 @@ curl -fsS -X POST "${BASE_URL}/score" \
   --data '{"text":"Thanks, see you at the appointment tomorrow.","contentType":"MESSAGE"}'
 echo
 
+echo "== POST ${BASE_URL}/score (empty input -> 422) =="
+empty_code=$(curl -s -o /dev/null -w "%{http_code}" -X POST "${BASE_URL}/score" \
+  -H 'Content-Type: application/json' \
+  --data '{"text":"","contentType":"MESSAGE"}')
+test "${empty_code}" = "422"
+echo "HTTP ${empty_code} (expected 422)"
+
+echo
+echo "== POST ${BASE_URL}/score (oversized >4000 chars -> 422) =="
+oversized_text=$(python3 -c "print('a' * 4001)")
+oversized_code=$(curl -s -o /dev/null -w "%{http_code}" -X POST "${BASE_URL}/score" \
+  -H 'Content-Type: application/json' \
+  --data "{\"text\":\"${oversized_text}\",\"contentType\":\"MESSAGE\"}")
+test "${oversized_code}" = "422"
+echo "HTTP ${oversized_code} (expected 422)"
+
 echo
 echo "Smoke test complete."

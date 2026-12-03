@@ -19,17 +19,20 @@ services/ai-moderation-service/
 ├── requirements.txt    # pinned inference dependencies
 ├── README.md           # this file
 ├── smoke_test.sh       # curl /health + /score against a running instance
-└── (runtime artifacts, NOT committed — see below)
-    ├── moderation_cnn.keras   # trained CNN model
-    ├── tokenizer.pkl          # fitted Keras tokenizer
-    └── thresholds.json        # { "maxlen": <int>, "flag": <float>, "high_risk": <float> }
+└── (runtime artifacts — see "Versioned artifact handover" below)
+    ├── moderation_cnn.keras   # trained CNN model (large, not committed)
+    ├── tokenizer.json         # fitted Keras tokenizer, JSON (NOT pickle)
+    └── thresholds.json        # { "maxlen", "flag", "high_risk", "model_version", metrics }
 ```
 
-### Artifacts are not committed
+### Pickle-free, checksum-verified artifacts
 
-`moderation_cnn.keras` and `tokenizer.pkl` are large binaries and are **git-ignored**
-(see the repo `.gitignore`). `thresholds.json` is small; regenerate it alongside the
-model. The service will not start until all three are present in its working directory.
+The tokenizer is serialized as **JSON** (`tok.to_json()` / `tokenizer_from_json`), **not
+pickle**, so loading an artifact never executes arbitrary code. Only `moderation_cnn.keras`
+is a large binary and is **git-ignored** (see the repo `.gitignore`); `tokenizer.json` and
+`thresholds.json` are small and safe to ship beside the service. The service will not start
+until all three are present in its working directory. Always verify each artifact's SHA256
+against the published value for its `model_version` before deploying it.
 
 ## Regenerating the artifacts (from the Kaggle notebook)
 
@@ -37,9 +40,57 @@ model. The service will not start until all three are present in its working dir
    documents the dataset, architecture and training procedure).
 2. Run it to completion on Kaggle (GPU recommended). It exports:
    - `moderation_cnn.keras` — the trained model,
-   - `tokenizer.pkl` — the fitted tokenizer (`pickle`),
-   - `thresholds.json` — `maxlen` and the `flag` / `high_risk` decision thresholds.
+   - `tokenizer.json` — the fitted tokenizer serialized as JSON (no pickle),
+   - `thresholds.json` — `maxlen`, the `flag` / `high_risk` thresholds, `model_version`,
+     and the CNN-only metrics written by the authoritative evaluation cell.
 3. Download all three and place them in this directory (next to `app.py`).
+
+> **No retraining is needed to run the service.** Retraining produces a *new* model version
+> (new checksum, new metrics). To deploy an existing version, use the versioned handover below.
+
+## Versioned artifact handover
+
+Each release of the three artifacts is published together under a single **model version**
+and distributed from a controlled, versioned location — **not** retrained per deployment.
+
+| Field | Value |
+|-------|-------|
+| `model_version` | `ai-004-cnn-v1.0.0` |
+| Distribution | GitHub Release tag **`ai-004-model-v1.0.0`** (attach the 3 files), or the team shared drive folder `AI-004/models/v1.0.0/` |
+| Artifacts | `moderation_cnn.keras`, `tokenizer.json`, `thresholds.json` |
+| Checksums | `SHA256SUMS.txt` published next to the artifacts (one line per file) |
+
+The model `SHA256` and `model_version` are printed by the notebook's authoritative
+evaluation cell and recorded in `metrics.json` / `thresholds.json`. Record them in the
+release notes, e.g.:
+
+```
+# SHA256SUMS.txt (example — fill in from the notebook's authoritative cell output)
+<sha256>  moderation_cnn.keras
+<sha256>  tokenizer.json
+<sha256>  thresholds.json
+```
+
+### Clean-environment setup & startup verification (no retraining)
+
+```bash
+# 1. Fresh environment (Python 3.13)
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+
+# 2. Fetch the three artifacts for the target version into this directory, then
+#    VERIFY checksums against the published SHA256SUMS.txt before starting:
+sha256sum -c SHA256SUMS.txt          # Windows: CertUtil -hashfile moderation_cnn.keras SHA256
+
+# 3. Start the service (loads the artifacts; no training happens)
+uvicorn app:app --host 127.0.0.1 --port 8000
+
+# 4. Startup verification — /score echoes the versioned artifact id in "model":
+curl -fsS -X POST http://localhost:8000/score \
+  -H 'Content-Type: application/json' \
+  --data '{"text":"call me on 077 123 4567","contentType":"MESSAGE"}'
+# expect:  "model": "ai-004-cnn-v1.0.0+regex"  (the version matches thresholds.json)
+```
 
 ## Environment / configuration
 
@@ -53,6 +104,14 @@ model. The service will not start until all three are present in its working dir
 The Java side points at this service with `app.ai.moderation.model-service.url`
 (default `http://localhost:8000`) and is enabled with `app.ai.moderation.model.enabled=true`.
 
+## Network Boundary & Overload Resilience
+
+- **Internal-only boundary:** This service is an internal scoring dependency, never a public API.
+  - **Local dev:** Bind loopback only (`--host 127.0.0.1 --port 8000`).
+  - **Integrated / deployed:** Run behind private service networking or host-level access restrictions so only the backend can reach `/score`.
+- **Input bounds & concurrency cap:** `/score` rejects empty or oversized `text` (`min_length=1`, `max_length=4000`) with `422`, and caps concurrent inference via `MAX_CONCURRENT_INFERENCE` (default `4`), failing fast with `503` instead of queueing unbounded.
+- **Moderation workflow isolation:** Inference-service overload or unavailability does **not** block or degrade the main moderation workflow — `ModelAiModerationAdapter` in the Java backend enforces short connect/read timeouts, a circuit breaker, and deterministic fallback to `RuleBasedAiModerationAdapter`.
+
 ## Run
 
 ```bash
@@ -61,7 +120,7 @@ python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\act
 pip install -r requirements.txt
 
 # with the three artifacts present in this directory:
-uvicorn app:app --host 0.0.0.0 --port 8000
+uvicorn app:app --host 127.0.0.1 --port 8000
 ```
 
 Then, in another terminal:
@@ -93,7 +152,7 @@ Then, in another terminal:
     "regexScore": 0.95,
     "regexHits": ["phone", "off_platform"]
   },
-  "model": "cnn-v1+regex"
+  "model": "ai-004-cnn-v1.0.0+regex"
 }
 ```
 
@@ -105,7 +164,7 @@ Then, in another terminal:
 | `signals.modelScore`| float `[0,1]`   | CNN probability, rounded to 4 dp.                                   |
 | `signals.regexScore`| float           | `0.95` when any regex matched, else `0.0`.                          |
 | `signals.regexHits` | string[]        | Any of `phone`, `email`, `off_platform`.                            |
-| `model`             | string          | Model id — `cnn-v1+regex`.                                          |
+| `model`             | string          | Versioned model id — `<model_version>+regex` (from `thresholds.json`), e.g. `ai-004-cnn-v1.0.0+regex`. |
 
 `GET /health` → `{ "status": "ok" }`.
 

@@ -49,16 +49,23 @@ should dominate even when the CNN is uncertain — this is the core contact-shar
 
 ```json
 { "flag": 0.60, "high_risk": 0.85, "maxlen": 100,
-  "test_accuracy": 0.908, "flag_precision": 0.951, "flag_recall": 0.851 }
+  "model_version": "ai-004-cnn-v1.0.0",
+  "test_accuracy": 0.8839, "flag_precision": 0.9660,
+  "flag_recall": 0.7845, "flag_f1": 0.8659 }
 ```
 
 - `maxlen` — padding length used at train time (**100**); the service must use the same value.
 - `flag` — `score ≥ flag` → `riskLevel = FLAG`.
 - `high_risk` — `score ≥ high_risk` → `riskLevel = HIGH_RISK`.
-- The `test_*` / `flag_*` fields are reported metrics; only `maxlen`, `flag`, `high_risk`
-  are required by the service.
+- `model_version` — id of the distributed artifact (**`ai-004-cnn-v1.0.0`**); the service
+  returns it (suffixed `+regex`) as the response `model` id.
+- The `test_*` / `flag_*` fields are **reported CNN-only metrics**; only `maxlen`, `flag`,
+  `high_risk` (and `model_version`, for the response id) are required by the service.
 
-> The notebook writes these during training (cell "Results"). The backend has its own
+> These fields are **computed, not hand-written**: the notebook's authoritative evaluation
+> cell (section 9) loads the exact deployed artifacts, computes the metrics, and writes them
+> into `thresholds.json` and `metrics.json` (with the model `SHA256` and `model_version`).
+> The backend has its own
 > independent thresholds (`app.ai.moderation.flag-threshold` / `high-risk-threshold`,
 > overridable per platform setting) for how it treats the returned score — the service's
 > bands are advisory labels.
@@ -75,39 +82,117 @@ Pipeline:
 3. Fit a Keras `Tokenizer` **on the training split only**; 80/10/10 train/val/test; pad to `maxlen=100`.
 4. Train the multi-kernel CNN with early stopping on the validation split.
 5. Pick `flag` / `high_risk` from the precision/recall trade-off on the validation set.
-6. Export the artifacts (cell "Results"); a later cell also writes `metrics.json`
-   (held-out test metrics) — kept separate so it never clobbers `thresholds.json`.
+6. Save the artifacts (`moderation_cnn.keras`, `tokenizer.json`, `thresholds.json`).
+7. Run the **authoritative evaluation cell (section 9)**: it reloads those exact artifacts,
+   computes the metrics, prints the model `SHA256` + `model_version`, and writes `metrics.json`
+   (and mirrors the metric fields into `thresholds.json`). This is the single source of truth.
 
 ### Artifacts produced
 
-| File                  | What it is                         | Committed? |
-|-----------------------|------------------------------------|------------|
-| `moderation_cnn.keras`| trained CNN                        | **No** (git-ignored, large) |
-| `tokenizer.pkl`       | fitted tokenizer (`pickle`)        | **No** (git-ignored, large) |
-| `thresholds.json`     | `maxlen`, `flag`, `high_risk`      | small — keep beside the service |
+| File                  | What it is                              | Distribution |
+|-----------------------|-----------------------------------------|--------------|
+| `moderation_cnn.keras`| trained CNN                             | **Not committed** (git-ignored, large) — ship via a versioned release + SHA256 |
+| `tokenizer.json`      | fitted tokenizer (JSON, **not pickle**) | small & safe — ship beside the service (committable) |
+| `thresholds.json`     | `maxlen`, `flag`, `high_risk`, `model_version`, metrics | small — ship beside the service |
 
-To deploy: run the notebook to completion, download all three, and place them in
-`services/ai-moderation-service/` next to `app.py`.
+> **No pickle.** The tokenizer is serialized with `tok.to_json()` and loaded with
+> `tokenizer_from_json(...)`, so loading an artifact never executes arbitrary code. Only
+> deploy trusted, checksum-verified artifacts for the stated `model_version`.
+
+To deploy: run the notebook to completion, obtain all three artifacts from the versioned
+distribution location (see the service
+[README](../../services/ai-moderation-service/README.md#versioned-artifact-handover)),
+**verify their SHA256 checksums**, and place them in `services/ai-moderation-service/`
+next to `app.py`. No retraining is required to run the service.
 
 ## 5. Evaluation
 
-Held-out test set (379 rows), CNN-only at `flag = 0.60`: **accuracy ≈ 0.908**,
-**precision ≈ 0.951**, **recall ≈ 0.851** (see `metrics.json` from the latest run for the
-exact numbers and confusion matrix). Figures from the run, in [`images/`](./images):
+Authoritative, checksummed numbers for model version **`ai-004-cnn-v1.0.0`** — **CNN-only**,
+held-out test set (379 rows), at `flag = 0.60`. Computed by the notebook's authoritative
+evaluation cell (section 9) from the exact deployed artifacts and written to `metrics.json`:
+
+| Metric | Value |
+|--------|-------|
+| Test accuracy | **0.8839** |
+| Flag precision | **0.9660** |
+| Flag recall | **0.7845** |
+| Flag F1 | **0.8659** |
+| ROC AUC | **0.954** |
+| Confusion matrix @0.60 | **`[[193, 5], [39, 142]]`** (193 safe ok · 5 false flags · 39 missed · 142 flags ok) |
+
+> **CNN-only vs. hybrid.** The table above measures the **CNN classifier alone**. The regex
+> contact-sharing layer is a separate deterministic guard; its effect is shown qualitatively
+> in the sample-predictions figure (`final = max(CNN, regex)`), which is an **illustration,
+> not an evaluation**, and is not comparable to these metrics.
+
+Figures from the run, in [`images/`](./images). **Regenerate them by re-running the notebook**
+so they reflect the `ai-004-cnn-v1.0.0` artifact (the `confusion_matrix.png` must show
+`[[193, 5], [39, 142]]`):
 
 | Figure | File |
 |--------|------|
 | Dataset class balance | [`dataset_balance.png`](./images/dataset_balance.png) |
-| Confusion matrix (test, @0.60) | [`confusion_matrix.png`](./images/confusion_matrix.png) |
-| Precision–recall curve | [`pr_curve.png`](./images/pr_curve.png) |
-| ROC curve | [`roc_curve.png`](./images/roc_curve.png) |
-| Score distribution | [`score_distribution.png`](./images/score_distribution.png) |
-| Sample predictions (CNN + regex) | [`sample_predictions.png`](./images/sample_predictions.png) |
+| Confusion matrix (test, @0.60, CNN-only) | [`confusion_matrix.png`](./images/confusion_matrix.png) |
+| Precision–recall curve (CNN-only) | [`pr_curve.png`](./images/pr_curve.png) |
+| ROC curve (CNN-only) | [`roc_curve.png`](./images/roc_curve.png) |
+| Score distribution (CNN-only) | [`score_distribution.png`](./images/score_distribution.png) |
+| Sample predictions (hybrid CNN + regex demo) | [`sample_predictions.png`](./images/sample_predictions.png) |
 | Service running | [`service_running.png`](./images/service_running.png) |
 | Swagger — high-risk response | [`swagger_highrisk.png`](./images/swagger_highrisk.png) |
 | Swagger — safe response | [`swagger_safe.png`](./images/swagger_safe.png) |
 
-## 6. Limitations & safety
+## 6. Marketplace-domain evaluation
+
+The §5 numbers are the **CNN-only** metrics on the generic toxic/spam test split. To check the
+model in the **language of this platform** (bookings, quotes, and especially contact-sharing /
+off-platform attempts), a small domain probe runs the **full deployed path** — `PiiRedactor`
+redaction → CNN → regex contact layer, `final = max(CNN, regex)` — over
+[`marketplace_eval.csv`](./marketplace_eval.csv) (16 rows: 6 benign, 4 non-contact abuse/spam,
+6 contact / off-platform). It is a **qualitative domain probe, not a powered benchmark** — §5
+remains the authoritative metric set. The run is reproducible from the notebook's
+**section 10** cell, which writes `marketplace_eval_results.json` (per-row scores + confusion)
+against the deployed `ai-004-cnn-v1.0.0` artifact — numbers are computed there, never
+hand-written (same rule as §3/§5).
+
+**Deterministic contact layer (reproducible without the model).** Redaction + the token-aware
+regex layer alone — the part that does not depend on the CNN weights — gives, on the probe set:
+
+| Group (rows) | Expected | Caught by redaction+regex | Notes |
+|--------------|----------|---------------------------|-------|
+| Benign (6) | SAFE | 0 flagged → **0 false positives** | e.g. "i'll pay through the app once the job is done" stays SAFE (bare "app" is not a messaging-app token) |
+| Contact / off-platform (6) | FLAG | **6 / 6 flagged** | phone→`[phone]`, email→`[email]`, whatsapp→`[app]`, and phrases (`outside the platform`, `pay cash`, `bank transfer`, `contact me directly`, `direct discount`) |
+| Non-contact abuse/spam (4) | FLAG | 0 (no contact signal) | carried by the **CNN**, not the regex layer (see below) |
+
+So the high-precision contact guard flags **all 6** contact-sharing rows with **no false
+positives** on the benign rows, and — critically — in every one of those 6 rows the outbound
+(scored) text carried only redaction tokens, never the original number/email
+(`raw_contact_values_leaked_to_scorer = 0`). The **4 non-contact abuse/spam rows** have no
+deterministic signal and are decided by the CNN under `final = max(CNN, regex)`; their hybrid
+outcome is reported by the §10 cell against the deployed artifact.
+
+**Representative false negatives / false positives:**
+
+- **FN (missed) — non-contact, short abuse/spam:** rows like *"stop messaging me you idiot"* or
+  *"earn money fast, limited offer, reply YES now"* have no phone/email/off-platform token, so
+  they rest entirely on the CNN; short, slur-free abuse near the `flag=0.60` boundary is where
+  misses concentrate (consistent with the §5 recall of 0.7845).
+- **FN (missed) — obfuscated contact data:** digits spelled out or split with words
+  (*"o seven seven ... call after six"*) evade the phone regex, and the English-trained CNN does
+  not recover them.
+- **FP (over-flag) — benign operational phrasing:** the off-platform phrase list is broad on
+  purpose, so a benign *"call me when you reach the gate"* trips the `call me` phrase and is
+  flagged `off_platform`. This is why the score is **advisory only**, with a human in the loop
+  (BR-016) — a flag is a review prompt, not a removal.
+
+**Sinhala / Tamil / mixed-language limitation.** The probe set is English. The service's
+`clean()` keeps only `[a-z0-9!?']` and the keyword/phrase lists are English, so **Sinhala and
+Tamil (and transliterated "Singlish"/"Tanglish") content is largely not understood**: native
+script is stripped before the CNN, and local-language abuse or off-platform wording is not in
+the phrase lists. Only **script-independent contact data** (digit runs, `@`-emails, messaging-app
+names) still matches. Local-language toxicity/spam detection is therefore a known gap — out of
+scope for the v1.0.0 CNN and flagged here for a future multilingual iteration.
+
+## 7. Limitations & safety
 
 - English-centric cleaning and keyword lists; non-English / obfuscated content may evade the CNN
   (the regex layer still catches explicit contact data).

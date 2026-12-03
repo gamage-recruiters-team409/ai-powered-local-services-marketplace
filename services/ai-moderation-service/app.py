@@ -1,14 +1,28 @@
-from fastapi import FastAPI
-from pydantic import BaseModel
-import tensorflow as tf, pickle, json, re
+import os
+import threading
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
+import tensorflow as tf, json, re
+from tensorflow.keras.preprocessing.text import tokenizer_from_json
 from tensorflow.keras.preprocessing.sequence import pad_sequences
 
 # Inference only: load the artifacts produced by the Kaggle training notebook.
 # Training lives ONLY in the notebook (docs/ai-004); this service never trains.
+#
+# Artifacts are SAFE to load without executing untrusted code: the model is a Keras
+# file and the tokenizer is JSON (tokenizer_from_json) — NOT a pickle, so loading it
+# cannot run arbitrary code. Only deploy trusted, checksum-verified artifacts for the
+# model_version recorded in thresholds.json (see README "Versioned artifact handover").
 model = tf.keras.models.load_model('moderation_cnn.keras')
-tok = pickle.load(open('tokenizer.pkl', 'rb'))
+with open('tokenizer.json') as f:
+    tok = tokenizer_from_json(f.read())
 cfg = json.load(open('thresholds.json'))
 MAXLEN = cfg['maxlen']
+
+# Versioned id of the actual distributed artifact (from thresholds.json), plus the
+# "+regex" suffix to flag that the deterministic contact-sharing layer is also applied.
+MODEL_VERSION = cfg.get('model_version', 'ai-004-cnn-unversioned')
+MODEL_ID = f'{MODEL_VERSION}+regex'
 
 def clean(t):
     t = str(t).lower()
@@ -41,22 +55,33 @@ def regex_score(text):
 
 app = FastAPI()
 
+MAX_TEXT_LENGTH = 4000
+MAX_CONCURRENT_INFERENCE = int(os.getenv('MAX_CONCURRENT_INFERENCE', '4'))
+_inference_semaphore = threading.BoundedSemaphore(MAX_CONCURRENT_INFERENCE)
+
+
 class In(BaseModel):
-    text: str
-    contentType: str = 'MESSAGE'
+    text: str = Field(..., min_length=1, max_length=MAX_TEXT_LENGTH)
+    contentType: str = Field(default='MESSAGE', max_length=64)
+
 
 @app.post('/score')
 def score(inp: In):
-    seq = pad_sequences(tok.texts_to_sequences([clean(inp.text)]), maxlen=MAXLEN,
-                        padding='post', truncating='post')
-    model_p = float(model.predict(seq, verbose=0).ravel()[0])
+    if not _inference_semaphore.acquire(blocking=False):
+        raise HTTPException(status_code=503, detail='Inference capacity exceeded; try again later.')
+    try:
+        seq = pad_sequences(tok.texts_to_sequences([clean(inp.text)]), maxlen=MAXLEN,
+                            padding='post', truncating='post')
+        model_p = float(model.predict(seq, verbose=0).ravel()[0])
+    finally:
+        _inference_semaphore.release()
     rscore, hits = regex_score(inp.text)
     final = max(model_p, rscore)
     level = 'HIGH_RISK' if final >= cfg['high_risk'] else ('FLAG' if final >= cfg['flag'] else 'SAFE')
     category = 'OFF_PLATFORM' if hits else ('FLAG' if final >= cfg['flag'] else 'SAFE')
     return {'score': round(final, 4), 'riskLevel': level, 'category': category,
             'signals': {'modelScore': round(model_p, 4), 'regexScore': rscore, 'regexHits': hits},
-            'model': 'cnn-v1+regex'}
+            'model': MODEL_ID}
 
 @app.get('/health')
 def health():
