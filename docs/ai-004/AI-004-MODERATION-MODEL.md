@@ -91,7 +91,7 @@ Evaluated on the held-out **test set (379 rows)**:
 
 | Metric | Value |
 |---|---|
-| Test accuracy | **~0.902** |
+| Test accuracy | **0.902** |
 | Flag precision (class 1) | **0.951** |
 | Flag recall (class 1) | **0.851** |
 | Decision threshold | 0.60 |
@@ -156,15 +156,15 @@ catches the phone number + "pay cash outside" and raises it to FLAG.
 
 ### From the FastAPI service
 
-**8. Service running** — terminal showing `uvicorn` started on port 8000.
+**7. Service running** — terminal showing `uvicorn` started on port 8000.
 `images/service_running.png`
 ![Service running](images/service_running.png)
 
-**9. Swagger `/docs` — safe message** — `POST /score` returning a low score → SAFE.
+**8. Swagger `/docs` — safe message** — `POST /score` returning a low score → SAFE.
 `images/swagger_safe.png`
 ![Swagger safe result](images/swagger_safe.png)
 
-**10. Swagger `/docs` — off-platform (hybrid)** — `POST /score` returning HIGH_RISK with `regexHits` (phone / off_platform).
+**9. Swagger `/docs` — off-platform (hybrid)** — `POST /score` returning HIGH_RISK with `regexHits` (phone / off_platform).
 `images/swagger_highrisk.png`
 ![Swagger high-risk result](images/swagger_highrisk.png)
 
@@ -223,7 +223,7 @@ Then open the interactive docs at **http://localhost:8000/docs** to test by hand
 | `call me on 0771234567 pay cash outside` | HIGH_RISK (regexHits phone/off_platform) |
 
 **B. Re-check model accuracy** — in the Kaggle notebook, run the evaluation cell (or *Run All* to
-retrain). Expected test accuracy ≈ 0.902, flag precision 0.951 / recall 0.851.
+retrain). Expected test accuracy 0.902, flag precision 0.951 / recall 0.851.
 
 **C. Backend integration test** — with `app.ai.moderation.model.enabled=true` and the service
 running, send text through the moderation endpoint and confirm the combined score is stored in
