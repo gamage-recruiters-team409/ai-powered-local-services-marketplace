@@ -9,11 +9,19 @@ vi.mock('../../../shared/services/apiClient', () => ({
 
 import apiClient from '../../../shared/services/apiClient';
 import {
+  getConversation,
+  listConversationMessages,
   listConversations,
   listMessages,
+  lookupConversation,
+  pollConversationMessages,
   pollMessages,
   reportMessage,
+  sendBookingAttachment,
+  sendConversationAttachment,
+  sendConversationMessage,
   sendMessage,
+  startConversation,
 } from './messagingApi';
 
 describe('messagingApi', () => {
@@ -75,5 +83,53 @@ describe('messagingApi', () => {
 
     await expect(reportMessage('message/a b')).resolves.toBeUndefined();
     expect(apiClient.post).toHaveBeenCalledWith('/messages/message%2Fa%20b/report');
+  });
+
+  it('supports pre-booking lookup, conversation start, and conversation-ID message endpoints', async () => {
+    const data = { exists: false, conversation: null };
+    apiClient.get.mockResolvedValue({ data });
+    apiClient.post.mockResolvedValue({ data: { conversation: { id: 'c1' }, message: { id: 'm1' } } });
+
+    await expect(lookupConversation({ listingId: 'l-1' })).resolves.toBe(data);
+    expect(apiClient.get).toHaveBeenCalledWith('/conversations/lookup', { params: { listingId: 'l-1' } });
+
+    await getConversation('conv/1');
+    expect(apiClient.get).toHaveBeenCalledWith('/conversations/conv%2F1');
+
+    await startConversation({ listingId: 'l-1', providerId: 'p-1', body: 'Hello' });
+    expect(apiClient.post).toHaveBeenCalledWith('/conversations', {
+      bookingId: null,
+      listingId: 'l-1',
+      providerId: 'p-1',
+      body: 'Hello',
+    });
+
+    await listConversationMessages('conv-1', { page: 0, size: 20 });
+    expect(apiClient.get).toHaveBeenCalledWith('/conversations/conv-1/messages', { params: { page: 0, size: 20 } });
+
+    await pollConversationMessages('conv-1', { since: '2026-01-01T00:00:00Z', afterId: 'm1' });
+    expect(apiClient.get).toHaveBeenCalledWith('/conversations/conv-1/messages', {
+      params: { since: '2026-01-01T00:00:00Z', afterId: 'm1' },
+    });
+
+    await sendConversationMessage('conv-1', 'Hi again');
+    expect(apiClient.post).toHaveBeenCalledWith('/conversations/conv-1/messages', { body: 'Hi again' });
+  });
+
+  it('uploads image attachments using FormData for bookings, conversations, and new threads', async () => {
+    const file = new File(['abc'], 'leak.jpg', { type: 'image/jpeg' });
+    apiClient.post.mockResolvedValue({ data: { id: 'm-img' } });
+
+    await sendBookingAttachment('booking-1', file, 'Pipe leak');
+    expect(apiClient.post).toHaveBeenCalledWith('/bookings/booking-1/messages/attachments', expect.any(FormData));
+    const bookingForm = apiClient.post.mock.calls[0][1];
+    expect(bookingForm.get('file')).toBe(file);
+    expect(bookingForm.get('body')).toBe('Pipe leak');
+
+    await sendConversationAttachment('conv-1', file, '');
+    expect(apiClient.post).toHaveBeenCalledWith('/conversations/conv-1/messages/attachments', expect.any(FormData));
+
+    await startConversation({ listingId: 'l-1', body: 'First photo', file });
+    expect(apiClient.post).toHaveBeenCalledWith('/conversations', expect.any(FormData));
   });
 });

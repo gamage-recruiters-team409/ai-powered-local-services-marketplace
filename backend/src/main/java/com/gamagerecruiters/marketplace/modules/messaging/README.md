@@ -47,4 +47,22 @@ Push delivery checks `SimpUserRegistry` first and skips users without an active 
 
 ## Polling Fallback
 
-Real-time WebSocket delivery is strictly additive; clients always fall back to cursor polling (`GET /api/v1/bookings/{bookingId}/messages?since=...&afterId=...`) and notification polling (`GET /api/v1/notifications?unread=true`) whenever the socket is disconnected and reconcile on reconnect.
+Real-time WebSocket delivery is strictly additive; clients always fall back to cursor polling (`GET /api/v1/bookings/{bookingId}/messages?since=...&afterId=...` or `GET /api/v1/conversations/{conversationId}/messages?since=...&afterId=...`) and notification polling (`GET /api/v1/notifications?unread=true`) whenever the socket is disconnected and reconcile on reconnect.
+
+## Proposed Endpoints & Integration Boundaries (PR C)
+
+### Proposed Endpoints (Outside SRS Catalogue)
+- `GET /api/v1/conversations/lookup?listingId=...&providerId=...` *(CUSTOMER only)* — Read-only lookup for an active pre-booking thread without creating a conversation prematurely.
+- `POST /api/v1/conversations` *(JSON & `multipart/form-data`)* — Starts or reuses a conversation ONLY when the first message/attachment is sent (`listingId` or `providerId` for CUSTOMER inquiries, or `bookingId` for CUSTOMER/PROVIDER). Enforces APPROVED provider verification via `ProviderVerificationFacade`.
+- `GET /api/v1/conversations/{conversationId}` — Participant-restricted metadata for an existing conversation.
+- `GET /api/v1/conversations/{conversationId}/messages` — Paginated history (`?page=&size=`) and incremental polling (`?since=&afterId=`) by conversation ID (for pre-booking and linked conversations).
+- `POST /api/v1/conversations/{conversationId}/messages` — Sends a text message inside an existing conversation.
+- `POST /api/v1/conversations/{conversationId}/messages/attachments` & `POST /api/v1/bookings/{bookingId}/messages/attachments` — Multipart image uploads (`JPEG`, `PNG`, `WEBP` up to 5 MB), verified by server magic bytes after participant authorization and rate limiting, uploaded via `verificationCloudinary` (`CloudinaryMessagingStorageAdapter`). Storage outages isolate cleanly to attachment uploads so text chat remains available.
+
+### WP05 & Retention Integration
+- **Booking Link Interface (`BookingConversationLinkService`)**:
+  - `linkBookingToConversation(bookingId, seriesId, listingId, customerId, providerId)` — Idempotently links an existing unbooked listing/provider conversation to the new booking/series and appends one `"Booking created"` `SYSTEM` marker.
+  - `recordBookingCompleted(bookingId, completedAt)` — Starts the 24-month post-completion retention countdown.
+- **Retention Cleanup (`ConversationRetentionService` & `ConversationCleanupJob`)**:
+  - Configurable via `app.messaging.retention.pre-booking-days` (default `7`) and `app.messaging.retention.booking-months` (default `24`), disabled under `test` profile.
+  - Preserves conversations containing `flagged == true` or `HIDDEN` messages (and open/disputed bookings) as moderation/dispute evidence.

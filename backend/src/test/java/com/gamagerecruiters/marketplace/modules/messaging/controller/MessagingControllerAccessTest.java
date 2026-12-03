@@ -5,6 +5,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.doThrow;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -20,6 +21,7 @@ import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -38,10 +40,15 @@ import com.gamagerecruiters.marketplace.modules.auth.security.JwtAuthenticationE
 import com.gamagerecruiters.marketplace.modules.auth.security.JwtAuthenticationFilter;
 import com.gamagerecruiters.marketplace.modules.auth.service.TokenService;
 import com.gamagerecruiters.marketplace.modules.auth.service.UserInternalService;
+import com.gamagerecruiters.marketplace.modules.messaging.domain.MessageStatus;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.ConversationLookupResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.ConversationPageResponse;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.ConversationResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.MessagePageResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.MessagePollingResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.MessageResponse;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.StartConversationRequest;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.StartConversationResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.service.MessageService;
 
 @WebMvcTest(MessagingController.class)
@@ -270,6 +277,131 @@ class MessagingControllerAccessTest {
         mockMvc.perform(post(REPORT).header("Authorization", bearer(Role.PROVIDER)))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.error").value("MESSAGE_NOT_FOUND"));
+    }
+
+    @Test
+    void lookupPreBookingAllowsCustomerAndBlocksProviderOrGuest() throws Exception {
+        when(messageService.lookupExistingConversation("listing-1", null))
+                .thenReturn(new ConversationLookupResponse(false, null));
+
+        mockMvc.perform(get(CONVERSATIONS + "/lookup")
+                        .param("listingId", "listing-1")
+                        .header("Authorization", bearer(Role.CUSTOMER)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.exists").value(false));
+
+        mockMvc.perform(get(CONVERSATIONS + "/lookup").param("listingId", "listing-1")
+                        .header("Authorization", bearer(Role.PROVIDER)))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get(CONVERSATIONS + "/lookup").param("listingId", "listing-1"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void startConversationAndConversationIdEndpointsAndAttachmentUploadHonorRolesAndAuth() throws Exception {
+        ConversationResponse conv = new ConversationResponse("conv-1", null, "cust-1", "prov-1", POLLING_CURSOR, POLLING_CURSOR);
+        MessageResponse msg = new MessageResponse("m-1", "conv-1", "cust-1", "Hi", MessageStatus.VISIBLE, POLLING_CURSOR);
+        when(messageService.startConversation(new StartConversationRequest(null, "listing-1", null, "Hi")))
+                .thenReturn(new StartConversationResponse(conv, msg));
+        when(messageService.startConversationWithAttachment(
+                org.mockito.ArgumentMatchers.isNull(),
+                org.mockito.ArgumentMatchers.eq("listing-1"),
+                org.mockito.ArgumentMatchers.isNull(),
+                org.mockito.ArgumentMatchers.eq("Hello photo"),
+                org.mockito.ArgumentMatchers.any()))
+                .thenReturn(new StartConversationResponse(conv, msg));
+        when(messageService.getConversation("conv-1")).thenReturn(conv);
+        when(messageService.listConversationMessages("conv-1", 0, 20))
+                .thenReturn(new MessagePageResponse(List.of(msg), 0, 20, 1, 1));
+        when(messageService.listConversationMessagesSince("conv-1", POLLING_CURSOR, "cursor-1"))
+                .thenReturn(pollingResponse());
+        when(messageService.sendConversationMessage("conv-1", "Reply")).thenReturn(msg);
+        when(messageService.sendConversationMessageWithAttachment(
+                org.mockito.ArgumentMatchers.eq("conv-1"),
+                org.mockito.ArgumentMatchers.eq("Cap"),
+                org.mockito.ArgumentMatchers.any()))
+                .thenReturn(msg);
+        when(messageService.sendMessageWithAttachment(
+                org.mockito.ArgumentMatchers.eq("booking-1"),
+                org.mockito.ArgumentMatchers.eq("Cap"),
+                org.mockito.ArgumentMatchers.any()))
+                .thenReturn(msg);
+
+        String customerAuth = bearer(Role.CUSTOMER);
+        String providerAuth = bearer(Role.PROVIDER);
+
+        mockMvc.perform(post(CONVERSATIONS)
+                        .header("Authorization", customerAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"listingId\":\"listing-1\",\"body\":\"Hi\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.conversation.id").value("conv-1"));
+
+        MockMultipartFile file = new MockMultipartFile(
+                "file", "photo.jpg", "image/jpeg", new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF});
+
+        mockMvc.perform(multipart(CONVERSATIONS)
+                        .file(file)
+                        .param("listingId", "listing-1")
+                        .param("body", "Hello photo")
+                        .header("Authorization", customerAuth))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.message.id").value("m-1"));
+
+        mockMvc.perform(get(CONVERSATIONS + "/conv-1").header("Authorization", providerAuth))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value("conv-1"));
+
+        mockMvc.perform(get(CONVERSATIONS + "/conv-1/messages").header("Authorization", customerAuth))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].id").value("m-1"));
+
+        mockMvc.perform(get(CONVERSATIONS + "/conv-1/messages")
+                        .param("since", POLLING_CURSOR.toString())
+                        .param("afterId", "cursor-1")
+                        .header("Authorization", providerAuth))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.nextMessageId").value("cursor-2"));
+
+        mockMvc.perform(post(CONVERSATIONS + "/conv-1/messages")
+                        .header("Authorization", customerAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"body\":\"Reply\"}"))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(multipart(CONVERSATIONS + "/conv-1/messages/attachments")
+                        .file(file)
+                        .param("body", "Cap")
+                        .header("Authorization", providerAuth))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(multipart(MESSAGES + "/attachments")
+                        .file(file)
+                        .param("body", "Cap")
+                        .header("Authorization", customerAuth))
+                .andExpect(status().isCreated());
+
+        // Guest is unauthorized (401) and admin role is forbidden (403)
+        mockMvc.perform(get(CONVERSATIONS + "/conv-1")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get(CONVERSATIONS + "/conv-1/messages")).andExpect(status().isUnauthorized());
+        mockMvc.perform(post(CONVERSATIONS + "/conv-1/messages")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"body\":\"Hi\"}"))
+                .andExpect(status().isUnauthorized());
+
+        String adminAuth = bearer(Role.MODERATOR);
+        mockMvc.perform(post(CONVERSATIONS)
+                        .header("Authorization", adminAuth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"listingId\":\"listing-1\",\"body\":\"Hi\"}"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get(CONVERSATIONS + "/conv-1").header("Authorization", adminAuth))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(multipart(MESSAGES + "/attachments")
+                        .file(file)
+                        .header("Authorization", adminAuth))
+                .andExpect(status().isForbidden());
     }
 
     private static MessagePollingResponse pollingResponse() {

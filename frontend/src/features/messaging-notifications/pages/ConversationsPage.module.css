@@ -1,5 +1,12 @@
 .loadingCard { min-height: 200px; display: flex; align-items: center; justify-content: center; }
 .list { margin: 0; padding: 0; list-style: none; }
-.row { display: flex; justify-content: space-between; gap: 16px; padding: 18px 0; border-bottom: 1px solid var(--cus-color-border, var(--prv-color-border, #e2e8f0)); color: var(--cus-color-heading, var(--prv-color-heading, #0f172a)); text-decoration: none; }
-.row:hover, .row:focus-visible { color: var(--cus-color-primary, var(--prv-color-primary, #0f766e)); }
+.row { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; padding: 16px 8px; border-bottom: 1px solid var(--cus-color-border, var(--prv-color-border, #e2e8f0)); color: var(--cus-color-heading, var(--prv-color-heading, #0f172a)); text-decoration: none; border-radius: 8px; }
+.row:hover, .row:focus-visible { background: var(--color-bg-subtle, #f8fafc); color: var(--cus-color-primary, var(--prv-color-primary, #0f766e)); }
+.rowMain { display: flex; flex-direction: column; gap: 5px; min-width: 0; flex: 1; }
+.rowHeader { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.participantName { font-weight: 700; font-size: 0.96rem; max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.contextTag { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; font-size: 0.76rem; font-weight: 600; background: var(--color-bg-subtle, #f1f5f9); border: 1px solid var(--cus-color-border, var(--prv-color-border, #cbd5e1)); color: var(--cus-color-heading, var(--prv-color-heading, #334155)); max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.preBookingTag { background: #ecfeff; border-color: #a5f3fc; color: #0e7490; }
+.previewRow { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.preview { margin: 0; font-size: 0.88rem; color: var(--cus-color-muted, var(--prv-color-muted, #64748b)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row time { flex-shrink: 0; color: var(--cus-color-muted, var(--prv-color-muted, #94a3b8)); font-size: 13px; }

@@ -31,9 +31,15 @@ vi.mock('../hooks/useUnreadCounts', () => ({
 }));
 
 vi.mock('../services/messagingApi', () => ({
+  getConversation: vi.fn(),
+  listConversationMessages: vi.fn(),
   listConversations: vi.fn(),
   listMessages: vi.fn(),
+  pollConversationMessages: vi.fn(),
   pollMessages: vi.fn(),
+  sendBookingAttachment: vi.fn(),
+  sendConversationAttachment: vi.fn(),
+  sendConversationMessage: vi.fn(),
   sendMessage: vi.fn(),
   reportMessage: vi.fn(),
 }));
@@ -61,8 +67,11 @@ import { ToastProvider } from '../../../shared/components/feedback';
 import { router as appRouter } from '../../../routes/router';
 import { getConversationBookingContext } from '../services/bookingContextApi';
 import {
+  getConversation,
+  listConversationMessages,
   listConversations,
   listMessages,
+  pollConversationMessages,
   pollMessages,
   reportMessage,
 } from '../services/messagingApi';
@@ -306,5 +315,30 @@ describe('providerMessagingRoutes & provider pages', () => {
 
     await waitFor(() => expect(markNotificationRead).toHaveBeenCalledWith('n-p1'));
     await waitFor(() => expect(router.state.location.pathname).toBe('/provider/messages/booking-55'));
+  });
+
+  it('allows a provider to open a pre-booking conversation route by conversationId', async () => {
+    auth.current = signedIn({ role: 'PROVIDER' });
+    getConversation.mockResolvedValue({
+      id: 'conv-pre-9',
+      bookingId: null,
+      otherParticipantName: 'Amaya Customer',
+      contextLabel: 'Home Cleaning',
+      contactVisible: false,
+    });
+    listConversationMessages.mockResolvedValue({
+      content: [{ id: 'm1', conversationId: 'conv-pre-9', senderId: 'cust-1', body: 'Is Saturday free?', status: 'VISIBLE', createdAt: '2026-12-02T10:00:00Z' }],
+      page: 0,
+      size: 50,
+      totalElements: 1,
+      totalPages: 1,
+    });
+    pollConversationMessages.mockResolvedValue({ content: [], hasMore: false, nextSince: null, nextMessageId: null });
+    listNotifications.mockResolvedValue({ content: [], page: 0, size: 50, totalPages: 1 });
+
+    renderProviderRoute('/provider/messages/conversations/conv-pre-9');
+
+    expect(await screen.findByText('Is Saturday free?')).toBeTruthy();
+    expect(await screen.findByText('Home Cleaning')).toBeTruthy();
   });
 });

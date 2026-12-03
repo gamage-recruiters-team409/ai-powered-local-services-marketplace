@@ -1,0 +1,293 @@
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+
+import { Spinner } from '../../../shared/components/feedback';
+import { formatFileSize, validateChatImageFile } from '../utils/chatAttachments';
+import styles from './ImageAttachmentModal.module.css';
+
+const MAX_CAPTION_LENGTH = 2000;
+const FOCUSABLE = 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
+
+function getFocusable(root) {
+  return [...root.querySelectorAll(FOCUSABLE)].filter(
+    (el) => !el.disabled && el.getAttribute('aria-hidden') !== 'true',
+  );
+}
+
+function isolateBackground(keep) {
+  const changed = [];
+  for (const el of [...document.body.children]) {
+    if (el === keep || el.tagName === 'SCRIPT') continue;
+    changed.push({
+      el,
+      hadInert: el.hasAttribute('inert'),
+      ariaHidden: el.getAttribute('aria-hidden'),
+    });
+    el.setAttribute('inert', '');
+    el.setAttribute('aria-hidden', 'true');
+  }
+  return () => {
+    for (const { el, hadInert, ariaHidden } of changed) {
+      if (!hadInert) el.removeAttribute('inert');
+      if (ariaHidden === null) el.removeAttribute('aria-hidden');
+      else el.setAttribute('aria-hidden', ariaHidden);
+    }
+  };
+}
+
+function ImageAttachmentDialogBody({ initialFile = null, onClose, onSend }) {
+  const [selectedFile, setSelectedFile] = useState(initialFile);
+  const [caption, setCaption] = useState('');
+  const [validationError, setValidationError] = useState(() =>
+    initialFile ? validateChatImageFile(initialFile) : null);
+  const [uploadError, setUploadError] = useState(null);
+  const [uploading, setUploading] = useState(false);
+
+  const overlayRef = useRef(null);
+  const dialogRef = useRef(null);
+  const fileInputRef = useRef(null);
+  const activeRef = useRef(true);
+  const titleId = useId();
+  const captionId = useId();
+
+  const previewUrl = useMemo(() => {
+    if (!selectedFile || validationError || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      return null;
+    }
+    return URL.createObjectURL(selectedFile);
+  }, [selectedFile, validationError]);
+
+  useEffect(() => {
+    activeRef.current = true;
+    return () => {
+      activeRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => () => {
+    if (previewUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(previewUrl);
+    }
+  }, [previewUrl]);
+
+  useEffect(() => {
+    const overlay = overlayRef.current;
+    const dialog = dialogRef.current;
+    if (!overlay || !dialog) return undefined;
+    const previous = document.activeElement;
+    const restoreBackground = isolateBackground(overlay);
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const target = dialog.querySelector('[data-autofocus]') ?? getFocusable(dialog)[0] ?? dialog;
+    target.focus();
+
+    const keepFocusInside = (event) => {
+      if (!overlay.contains(event.target)) {
+        (getFocusable(dialog)[0] ?? dialog).focus();
+      }
+    };
+    document.addEventListener('focusin', keepFocusInside);
+
+    return () => {
+      document.removeEventListener('focusin', keepFocusInside);
+      restoreBackground();
+      document.body.style.overflow = previousOverflow;
+      previous?.focus?.();
+    };
+  }, []);
+
+  const handleFileChange = (event) => {
+    const file = event.target.files?.[0] || null;
+    if (!file) return;
+    setSelectedFile(file);
+    setValidationError(validateChatImageFile(file));
+    setUploadError(null);
+  };
+
+  const handleSubmit = async (event) => {
+    event?.preventDefault?.();
+    if (uploading) return;
+    const clientError = validateChatImageFile(selectedFile);
+    if (clientError) {
+      setValidationError(clientError);
+      return;
+    }
+    setUploading(true);
+    setUploadError(null);
+    try {
+      await onSend({ file: selectedFile, body: caption.trim() });
+      if (activeRef.current) {
+        onClose();
+      }
+    } catch (error) {
+      if (activeRef.current) {
+        setUploadError(
+          error?.message || 'Image upload failed. You can retry or send a text message instead.',
+        );
+      }
+    } finally {
+      if (activeRef.current) {
+        setUploading(false);
+      }
+    }
+  };
+
+  const handleKeyDown = (event) => {
+    if (event.key === 'Escape' && !uploading) {
+      event.preventDefault();
+      onClose();
+      return;
+    }
+    if (event.key === 'Tab' && dialogRef.current) {
+      const focusable = getFocusable(dialogRef.current);
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+  };
+
+  const displayError = validationError || uploadError;
+  const canSend = Boolean(selectedFile) && !validationError && !uploading;
+
+  return createPortal(
+    <div
+      ref={overlayRef}
+      className={styles.backdrop}
+      onMouseDown={(event) => {
+        if (event.target === overlayRef.current && !uploading) {
+          onClose();
+        }
+      }}
+    >
+      <div
+        ref={dialogRef}
+        className={styles.dialog}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        onKeyDown={handleKeyDown}
+      >
+        <div className={styles.header}>
+          <h2 id={titleId} className={styles.title}>Send image attachment</h2>
+          <button
+            type="button"
+            className={styles.closeButton}
+            onClick={onClose}
+            disabled={uploading}
+            aria-label="Close attachment dialog"
+          >
+            ×
+          </button>
+        </div>
+
+        <p className={styles.hint}>JPEG, PNG, or WEBP up to 5 MB.</p>
+
+        <form onSubmit={handleSubmit}>
+          <div className={styles.pickerBox}>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+              className={styles.hiddenInput}
+              aria-label="Image file"
+              onChange={handleFileChange}
+              disabled={uploading}
+            />
+
+            {selectedFile && !validationError && previewUrl ? (
+              <div className={styles.previewWrap}>
+                <img
+                  src={previewUrl}
+                  alt={selectedFile.name || 'Selected attachment preview'}
+                  className={styles.previewImage}
+                />
+                <div className={styles.fileMeta}>
+                  <span className={styles.fileName} title={selectedFile.name}>{selectedFile.name}</span>
+                  <span className={styles.fileSize}>{formatFileSize(selectedFile.size)}</span>
+                </div>
+              </div>
+            ) : null}
+
+            <button
+              type="button"
+              className={styles.chooseButton}
+              data-autofocus
+              onClick={() => fileInputRef.current?.click()}
+              disabled={uploading}
+            >
+              {selectedFile ? 'Choose a different image' : 'Select image file'}
+            </button>
+          </div>
+
+          <div className={styles.captionField}>
+            <label htmlFor={captionId} className={styles.captionLabel}>
+              Caption (optional)
+            </label>
+            <textarea
+              id={captionId}
+              className={styles.captionInput}
+              rows={2}
+              maxLength={MAX_CAPTION_LENGTH}
+              value={caption}
+              onChange={(event) => setCaption(event.target.value.slice(0, MAX_CAPTION_LENGTH))}
+              placeholder="Add an optional note with your image..."
+              disabled={uploading}
+            />
+            <div className={styles.captionFooter}>
+              <span>{caption.length}/{MAX_CAPTION_LENGTH}</span>
+            </div>
+          </div>
+
+          {displayError ? (
+            <p className={styles.errorBox} role="alert">{displayError}</p>
+          ) : null}
+
+          <div className={styles.actions}>
+            <button
+              type="button"
+              className={styles.cancelButton}
+              onClick={onClose}
+              disabled={uploading}
+            >
+              Cancel
+            </button>
+            <button type="submit" className={styles.sendButton} disabled={!canSend}>
+              {uploading ? (
+                <>
+                  <Spinner size="sm" label="Uploading image" />
+                  <span>Uploading...</span>
+                </>
+              ) : uploadError ? 'Retry send' : 'Send image'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+export function ImageAttachmentModal({ open, initialFile = null, onClose, onSend }) {
+  if (!open) {
+    return null;
+  }
+  return (
+    <ImageAttachmentDialogBody
+      key={initialFile ? `${initialFile.name}-${initialFile.size}-${initialFile.lastModified}` : 'empty'}
+      initialFile={initialFile}
+      onClose={onClose}
+      onSend={onSend}
+    />
+  );
+}
+
+export default ImageAttachmentModal;

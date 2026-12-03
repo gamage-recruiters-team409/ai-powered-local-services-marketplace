@@ -1,24 +1,53 @@
 package com.gamagerecruiters.marketplace.modules.messaging.service;
 
 import java.time.Instant;
-import com.gamagerecruiters.marketplace.modules.messaging.dto.ConversationPageResponse;
+import org.springframework.web.multipart.MultipartFile;
 import com.gamagerecruiters.marketplace.modules.messaging.domain.FlagSource;
 import com.gamagerecruiters.marketplace.modules.messaging.domain.MessageStatus;
-import com.gamagerecruiters.marketplace.modules.messaging.dto.ModerationMessageResponse;
-import com.gamagerecruiters.marketplace.modules.messaging.dto.ModerationMessagePageResponse;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.ConversationLookupResponse;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.ConversationPageResponse;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.ConversationResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.MessagePageResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.MessagePollingResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.MessageResponse;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.ModerationMessagePageResponse;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.ModerationMessageResponse;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.StartConversationRequest;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.StartConversationResponse;
 
 public interface MessageService {
 
     ConversationPageResponse listConversations(int page, int size);
 
+    ConversationResponse getConversation(String conversationId);
+
+    ConversationLookupResponse lookupExistingConversation(String listingId, String providerId);
+
+    StartConversationResponse startConversation(StartConversationRequest request);
+
+    StartConversationResponse startConversationWithAttachment(
+            String bookingId,
+            String listingId,
+            String providerId,
+            String body,
+            MultipartFile file
+    );
+
     MessageResponse sendMessage(String bookingId, String body);
+
+    MessageResponse sendMessageWithAttachment(String bookingId, String body, MultipartFile file);
+
+    MessageResponse sendConversationMessage(String conversationId, String body);
+
+    MessageResponse sendConversationMessageWithAttachment(String conversationId, String body, MultipartFile file);
 
     MessagePageResponse listMessages(String bookingId, int page, int size);
 
     MessagePollingResponse listMessagesSince(String bookingId, Instant since, String afterId);
+
+    MessagePageResponse listConversationMessages(String conversationId, int page, int size);
+
+    MessagePollingResponse listConversationMessagesSince(String conversationId, Instant since, String afterId);
 
     MessagePageResponse getChatHistory(String bookingId, int page, int size);
 

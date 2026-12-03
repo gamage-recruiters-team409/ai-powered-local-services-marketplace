@@ -1,13 +1,17 @@
 package com.gamagerecruiters.marketplace.modules.messaging.service;
 
+import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.Executor;
 
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.DuplicateKeyException;
@@ -31,40 +35,58 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.web.multipart.MultipartFile;
 import org.bson.types.ObjectId;
 
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
 import com.gamagerecruiters.marketplace.common.exception.ResourceNotFoundException;
 import com.gamagerecruiters.marketplace.modules.admin.service.AdminAccessPolicyService;
+import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
+import com.gamagerecruiters.marketplace.modules.auth.domain.User;
+import com.gamagerecruiters.marketplace.modules.auth.domain.UserStatus;
 import com.gamagerecruiters.marketplace.modules.auth.security.CurrentUser;
+import com.gamagerecruiters.marketplace.modules.auth.service.UserInternalService;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingParticipants;
 import com.gamagerecruiters.marketplace.modules.booking.service.BookingFacade;
+import com.gamagerecruiters.marketplace.modules.listing.domain.ListingStatus;
+import com.gamagerecruiters.marketplace.modules.listing.dto.ListingResponse;
+import com.gamagerecruiters.marketplace.modules.listing.service.ListingService;
 import com.gamagerecruiters.marketplace.modules.messaging.domain.Conversation;
-import com.gamagerecruiters.marketplace.modules.messaging.domain.Message;
-import com.gamagerecruiters.marketplace.modules.messaging.domain.MessageStatus;
 import com.gamagerecruiters.marketplace.modules.messaging.domain.FlagSource;
+import com.gamagerecruiters.marketplace.modules.messaging.domain.Message;
+import com.gamagerecruiters.marketplace.modules.messaging.domain.MessageAttachment;
+import com.gamagerecruiters.marketplace.modules.messaging.domain.MessageStatus;
+import com.gamagerecruiters.marketplace.modules.messaging.domain.MessageType;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.ConversationLookupResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.ConversationPageResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.ConversationResponse;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.MessageAttachmentResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.ModerationMessagePageResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.ModerationMessageResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.MessagePageResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.MessagePollingResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.MessageResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.RealTimeMessagePayload;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.StartConversationRequest;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.StartConversationResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.repository.ConversationRepository;
 import com.gamagerecruiters.marketplace.modules.messaging.repository.MessageRepository;
 import com.gamagerecruiters.marketplace.modules.notification.domain.NotificationType;
 import com.gamagerecruiters.marketplace.modules.notification.service.NotificationEvent;
 import com.gamagerecruiters.marketplace.modules.notification.service.NotificationService;
+import com.gamagerecruiters.marketplace.modules.provider.service.ProviderProfileModerationFacade;
+import com.gamagerecruiters.marketplace.modules.verification.service.ProviderVerificationFacade;
 
 @Service
-public class MessageServiceImpl implements MessageService {
+public class MessageServiceImpl implements MessageService, BookingConversationLinkService {
 
     private static final int DEFAULT_PAGE_SIZE = 20;
     private static final int MAX_PAGE_SIZE = 50;
     private static final int POLLING_PAGE_SIZE = 100;
     private static final int MAX_BODY_LENGTH = 2000;
+    private static final String BOOKING_CREATED_MARKER = "Booking created";
+    private static final String SYSTEM_SENDER_ID = "SYSTEM";
     private static final Logger log = LoggerFactory.getLogger(MessageServiceImpl.class);
 
     private final BookingFacade bookingFacade;
@@ -77,6 +99,13 @@ public class MessageServiceImpl implements MessageService {
     private final ModerationService moderationService;
     private final Executor moderationExecutor;
     private final RealTimeDeliveryService realTimeDeliveryService;
+    private final ListingService listingService;
+    private final ProviderVerificationFacade providerVerificationFacade;
+    private final ProviderProfileModerationFacade profileModerationFacade;
+    private final UserInternalService userInternalService;
+    private final MessagingStoragePort storagePort;
+    private final ChatAttachmentValidator attachmentValidator;
+    private final ConversationRetentionService retentionService;
 
     public MessageServiceImpl(BookingFacade bookingFacade, ConversationRepository conversationRepository,
                               MessageRepository messageRepository,
@@ -101,7 +130,6 @@ public class MessageServiceImpl implements MessageService {
                 moderationExecutor, RealTimeDeliveryService.noOp());
     }
 
-    @Autowired
     public MessageServiceImpl(BookingFacade bookingFacade, ConversationRepository conversationRepository,
                               MessageRepository messageRepository,
                               AdminAccessPolicyService adminAccessPolicyService,
@@ -109,8 +137,80 @@ public class MessageServiceImpl implements MessageService {
                               NotificationService notificationService,
                               MessageSafetyService messageSafetyService,
                               ModerationService moderationService,
-                              @Qualifier("messageModerationExecutor") Executor moderationExecutor,
+                              Executor moderationExecutor,
                               RealTimeDeliveryService realTimeDeliveryService) {
+        this(bookingFacade, conversationRepository, messageRepository, adminAccessPolicyService,
+                mongoTemplate, notificationService, messageSafetyService, moderationService,
+                moderationExecutor, realTimeDeliveryService,
+                (ListingService) null,
+                (ProviderVerificationFacade) null,
+                (ProviderProfileModerationFacade) null,
+                (UserInternalService) null,
+                (MessagingStoragePort) null,
+                (ChatAttachmentValidator) null,
+                (ConversationRetentionService) null);
+    }
+
+    @Autowired
+    public MessageServiceImpl(
+            BookingFacade bookingFacade,
+            ConversationRepository conversationRepository,
+            MessageRepository messageRepository,
+            AdminAccessPolicyService adminAccessPolicyService,
+            MongoTemplate mongoTemplate,
+            NotificationService notificationService,
+            MessageSafetyService messageSafetyService,
+            ModerationService moderationService,
+            @Qualifier("messageModerationExecutor") Executor moderationExecutor,
+            RealTimeDeliveryService realTimeDeliveryService,
+            ObjectProvider<ListingService> listingServiceProvider,
+            ObjectProvider<ProviderVerificationFacade> providerVerificationProvider,
+            ObjectProvider<ProviderProfileModerationFacade> profileModerationProvider,
+            ObjectProvider<UserInternalService> userInternalServiceProvider,
+            ObjectProvider<MessagingStoragePort> storagePortProvider,
+            ObjectProvider<ChatAttachmentValidator> attachmentValidatorProvider,
+            ObjectProvider<ConversationRetentionService> retentionServiceProvider
+    ) {
+        this(
+                bookingFacade,
+                conversationRepository,
+                messageRepository,
+                adminAccessPolicyService,
+                mongoTemplate,
+                notificationService,
+                messageSafetyService,
+                moderationService,
+                moderationExecutor,
+                realTimeDeliveryService,
+                listingServiceProvider != null ? listingServiceProvider.getIfAvailable() : null,
+                providerVerificationProvider != null ? providerVerificationProvider.getIfAvailable() : null,
+                profileModerationProvider != null ? profileModerationProvider.getIfAvailable() : null,
+                userInternalServiceProvider != null ? userInternalServiceProvider.getIfAvailable() : null,
+                storagePortProvider != null ? storagePortProvider.getIfAvailable() : null,
+                attachmentValidatorProvider != null ? attachmentValidatorProvider.getIfAvailable() : null,
+                retentionServiceProvider != null ? retentionServiceProvider.getIfAvailable() : null
+        );
+    }
+
+    public MessageServiceImpl(
+            BookingFacade bookingFacade,
+            ConversationRepository conversationRepository,
+            MessageRepository messageRepository,
+            AdminAccessPolicyService adminAccessPolicyService,
+            MongoTemplate mongoTemplate,
+            NotificationService notificationService,
+            MessageSafetyService messageSafetyService,
+            ModerationService moderationService,
+            Executor moderationExecutor,
+            RealTimeDeliveryService realTimeDeliveryService,
+            ListingService listingService,
+            ProviderVerificationFacade providerVerificationFacade,
+            ProviderProfileModerationFacade profileModerationFacade,
+            UserInternalService userInternalService,
+            MessagingStoragePort storagePort,
+            ChatAttachmentValidator attachmentValidator,
+            ConversationRetentionService retentionService
+    ) {
         this.bookingFacade = bookingFacade;
         this.conversationRepository = conversationRepository;
         this.messageRepository = messageRepository;
@@ -123,50 +223,141 @@ public class MessageServiceImpl implements MessageService {
         this.realTimeDeliveryService = realTimeDeliveryService != null
                 ? realTimeDeliveryService
                 : RealTimeDeliveryService.noOp();
+        this.listingService = listingService;
+        this.providerVerificationFacade = providerVerificationFacade;
+        this.profileModerationFacade = profileModerationFacade;
+        this.userInternalService = userInternalService;
+        this.storagePort = storagePort;
+        this.attachmentValidator = attachmentValidator != null
+                ? attachmentValidator
+                : new ChatAttachmentValidator(ChatAttachmentValidator.DEFAULT_MAX_FILE_BYTES);
+        this.retentionService = retentionService != null
+                ? retentionService
+                : new ConversationRetentionService(
+                        conversationRepository,
+                        messageRepository,
+                        bookingFacade,
+                        storagePort,
+                        ConversationRetentionService.DEFAULT_PRE_BOOKING_DAYS,
+                        ConversationRetentionService.DEFAULT_BOOKING_RETENTION_MONTHS,
+                        Clock.systemUTC()
+                );
     }
 
     @Override
     public MessageResponse sendMessage(String bookingId, String body) {
+        return sendBookingMessageInternal(bookingId, body, null).message();
+    }
+
+    @Override
+    @PreAuthorize("hasAnyRole('CUSTOMER','PROVIDER')")
+    public MessageResponse sendMessageWithAttachment(String bookingId, String body, MultipartFile file) {
+        return sendBookingMessageInternal(bookingId, body, file).message();
+    }
+
+    @Override
+    @PreAuthorize("hasRole('CUSTOMER')")
+    public ConversationLookupResponse lookupExistingConversation(String listingId, String providerId) {
         String userId = requireUser();
-        BookingParticipants participants = bookingFacade.getBookingParticipants(bookingId);
-        assertParticipant(userId, participants);
-        String originalBody = validateBody(body);
-        messageSafetyService.checkRateLimit(userId);
-        MessageSafetyService.SpamCheckResult spamResult = messageSafetyService.checkAndRecordSpam(userId, originalBody);
-        if (spamResult.verdict() == MessageSafetyService.SpamVerdict.REJECT) {
-            throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, spamResult.errorCode(), spamResult.reason());
+        if (CurrentUser.getRole() != Role.CUSTOMER) {
+            throw new AccessDeniedException("Only customers can look up pre-booking conversations");
         }
-
-        Instant now = Instant.now();
-        Conversation conversation = findOrCreateConversation(bookingId, participants, now);
-
-        boolean borderlineSpam = spamResult.verdict() == MessageSafetyService.SpamVerdict.FLAG_BORDERLINE;
-        Message message = new Message();
-        message.setConversationId(conversation.getId());
-        message.setSenderId(userId);
-        message.setBody(originalBody);
-        message.setStatus(MessageStatus.VISIBLE);
-        message.setFlagged(borderlineSpam);
-        if (borderlineSpam) {
-            message.setFlagSource(FlagSource.SPAM_RULE);
-            message.setFlaggedAt(now);
+        String cleanListingId = trimToNull(listingId);
+        String cleanProviderId = trimToNull(providerId);
+        if (cleanListingId == null && cleanProviderId == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_CONVERSATION_TARGET",
+                    "listingId or providerId is required");
         }
-        message.setCreatedAt(now);
-        Message saved = messageRepository.save(message);
-        notifyOtherParticipant(saved, participants, bookingId, userId);
-        scheduleModerationScore(saved.getId());
-
-        conversation.setLastMessageAt(now);
-        conversation.setUpdatedAt(now);
-        try {
-            conversationRepository.save(conversation);
-        } catch (DataAccessException e) {
-            // The message is already stored; metadata failure must not make clients retry and duplicate it.
-            log.warn("Conversation metadata update failed after message save");
+        String chatKey;
+        if (cleanListingId != null) {
+            if (listingService == null) {
+                throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "LISTING_SERVICE_UNAVAILABLE",
+                        "Listing lookup service is unavailable");
+            }
+            ListingResponse listing = listingService.getListingById(cleanListingId);
+            String resolvedProviderId = trimToNull(listing.providerId());
+            if (cleanProviderId != null && !cleanProviderId.equals(resolvedProviderId)) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "LISTING_PROVIDER_MISMATCH",
+                        "Provider does not match the specified listing");
+            }
+            chatKey = listingChatKey(listing.id(), userId, resolvedProviderId);
+        } else {
+            chatKey = providerChatKey(cleanProviderId, userId);
         }
-        MessageResponse response = toResponse(saved, participants.status());
-        scheduleRealTimeMessagePush(response, participants, bookingId, userId);
-        return response;
+        Optional<Conversation> existing = conversationRepository.findByChatKey(chatKey);
+        if (existing == null || existing.isEmpty()) {
+            return new ConversationLookupResponse(false, null);
+        }
+        return new ConversationLookupResponse(true, enrichConversation(existing.get(), userId));
+    }
+
+    @Override
+    @PreAuthorize("hasAnyRole('CUSTOMER','PROVIDER')")
+    public StartConversationResponse startConversation(StartConversationRequest request) {
+        if (request == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Request body is required");
+        }
+        return startConversationInternal(request.bookingId(), request.listingId(), request.providerId(),
+                request.body(), null);
+    }
+
+    @Override
+    @PreAuthorize("hasAnyRole('CUSTOMER','PROVIDER')")
+    public StartConversationResponse startConversationWithAttachment(
+            String bookingId,
+            String listingId,
+            String providerId,
+            String body,
+            MultipartFile file
+    ) {
+        return startConversationInternal(bookingId, listingId, providerId, body, file);
+    }
+
+    @Override
+    @PreAuthorize("hasAnyRole('CUSTOMER','PROVIDER')")
+    public ConversationResponse getConversation(String conversationId) {
+        String userId = requireUser();
+        Conversation conversation = loadAuthorizedConversation(conversationId, userId);
+        return enrichConversation(conversation, userId);
+    }
+
+    @Override
+    @PreAuthorize("hasAnyRole('CUSTOMER','PROVIDER')")
+    public MessagePageResponse listConversationMessages(String conversationId, int page, int size) {
+        int validPage = validPage(page);
+        int pageSize = normalizedPageSize(size);
+        String userId = requireUser();
+        Conversation conversation = loadAuthorizedConversation(conversationId, userId);
+        BookingStatus bookingStatus = resolveBookingStatusSafely(conversation.getBookingId());
+        Page<Message> messages = messageRepository.findByConversationId(
+                conversation.getId(), historyPageRequest(validPage, pageSize));
+        return new MessagePageResponse(
+                messages.map(message -> toResponse(message, bookingStatus)).getContent(),
+                messages.getNumber(), messages.getSize(), messages.getTotalElements(), messages.getTotalPages());
+    }
+
+    @Override
+    @PreAuthorize("hasAnyRole('CUSTOMER','PROVIDER')")
+    public MessagePollingResponse listConversationMessagesSince(String conversationId, Instant since, String afterId) {
+        if (since == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "SINCE_REQUIRED", "The since parameter is required");
+        }
+        String userId = requireUser();
+        Conversation conversation = loadAuthorizedConversation(conversationId, userId);
+        BookingStatus bookingStatus = resolveBookingStatusSafely(conversation.getBookingId());
+        return pollConversationMessages(conversation.getId(), bookingStatus, since, afterId);
+    }
+
+    @Override
+    @PreAuthorize("hasAnyRole('CUSTOMER','PROVIDER')")
+    public MessageResponse sendConversationMessage(String conversationId, String body) {
+        return sendConversationMessageInternal(conversationId, body, null);
+    }
+
+    @Override
+    @PreAuthorize("hasAnyRole('CUSTOMER','PROVIDER')")
+    public MessageResponse sendConversationMessageWithAttachment(String conversationId, String body, MultipartFile file) {
+        return sendConversationMessageInternal(conversationId, body, file);
     }
 
     @Override
@@ -177,11 +368,14 @@ public class MessageServiceImpl implements MessageService {
         Page<Conversation> conversations = conversationRepository
                 .findByCustomerIdOrProviderId(userId, userId,
                         conversationPageRequest(validPage, pageSize));
-        List<ConversationResponse> content = conversations.getContent().stream()
-                .map(conversation -> new ConversationResponse(
-                        conversation.getId(), conversation.getBookingId(), conversation.getCustomerId(),
-                        conversation.getProviderId(), conversation.getLastMessageAt(), conversation.getUpdatedAt()))
-                .toList();
+        List<ConversationResponse> content = ConversationListEnricher.enrichAll(
+                conversations.getContent(),
+                userId,
+                bookingFacade,
+                messageRepository,
+                userInternalService,
+                listingService
+        );
         return new ConversationPageResponse(content, conversations.getNumber(), conversations.getSize(),
                 conversations.getTotalElements(), conversations.getTotalPages());
     }
@@ -218,23 +412,7 @@ public class MessageServiceImpl implements MessageService {
         if (conversation.isEmpty()) {
             return new MessagePollingResponse(List.of(), POLLING_PAGE_SIZE, 0, 0, false, null, null);
         }
-        PageRequest pageRequest = PageRequest.of(0, POLLING_PAGE_SIZE,
-                Sort.by(Sort.Order.asc("createdAt"), Sort.Order.asc("id")));
-        Object cursorId = afterId == null || afterId.isBlank()
-                ? null : ObjectId.isValid(afterId) ? new ObjectId(afterId) : afterId;
-        Page<Message> messages = cursorId == null
-                ? messageRepository.findByConversationIdAndCreatedAtAfter(
-                        conversation.get().getId(), since, pageRequest)
-                : messageRepository.findAfterCursor(conversation.get().getId(), since, cursorId, pageRequest);
-        List<MessageResponse> responses = messages.getContent().stream()
-                .map(message -> toResponse(message, participants.status()))
-                .toList();
-        Message lastMessage = messages.getContent().isEmpty()
-                ? null : messages.getContent().get(messages.getNumberOfElements() - 1);
-        return new MessagePollingResponse(responses, messages.getSize(), messages.getTotalElements(),
-                messages.getTotalPages(), messages.hasNext(),
-                lastMessage == null ? null : lastMessage.getCreatedAt(),
-                lastMessage == null ? null : lastMessage.getId());
+        return pollConversationMessages(conversation.get().getId(), participants.status(), since, afterId);
     }
 
     @Override
@@ -415,6 +593,573 @@ public class MessageServiceImpl implements MessageService {
         }
     }
 
+    @Override
+    public void linkBookingToConversation(
+            String bookingId,
+            String seriesId,
+            String listingId,
+            String customerId,
+            String providerId
+    ) {
+        String cleanBookingId = trimToNull(bookingId);
+        String cleanCustomerId = trimToNull(customerId);
+        String cleanProviderId = trimToNull(providerId);
+        String cleanSeriesId = trimToNull(seriesId);
+        String cleanListingId = trimToNull(listingId);
+        if (cleanBookingId == null || cleanCustomerId == null || cleanProviderId == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_BOOKING_LINK",
+                    "bookingId, customerId, and providerId are required to link a conversation");
+        }
+
+        String bookingKey = cleanSeriesId != null ? cleanSeriesId : cleanBookingId;
+        Instant now = Instant.now();
+        Optional<Conversation> alreadyLinked = conversationRepository.findByChatKey(bookingKey);
+        if (alreadyLinked != null && alreadyLinked.isPresent()) {
+            Conversation existing = alreadyLinked.get();
+            boolean changed = false;
+            if (trimToNull(existing.getBookingId()) == null) {
+                existing.setBookingId(cleanBookingId);
+                changed = true;
+            }
+            if (cleanSeriesId != null && trimToNull(existing.getSeriesId()) == null) {
+                existing.setSeriesId(cleanSeriesId);
+                changed = true;
+            }
+            if (cleanListingId != null && trimToNull(existing.getListingId()) == null) {
+                existing.setListingId(cleanListingId);
+                changed = true;
+            }
+            if (existing.getBookingCompletedAt() == null && existing.getExpiresAt() != null) {
+                existing.setExpiresAt(null);
+                changed = true;
+            }
+            if (changed) {
+                existing.setUpdatedAt(now);
+                conversationRepository.save(existing);
+            }
+            return;
+        }
+
+        Optional<Conversation> preBooking = Optional.empty();
+        if (cleanListingId != null) {
+            preBooking = conversationRepository.findByChatKey(
+                    listingChatKey(cleanListingId, cleanCustomerId, cleanProviderId));
+        }
+        if (preBooking == null || preBooking.isEmpty()) {
+            preBooking = conversationRepository.findByChatKey(
+                    providerChatKey(cleanProviderId, cleanCustomerId));
+        }
+        if (preBooking == null || preBooking.isEmpty()) {
+            return;
+        }
+
+        Conversation conversation = preBooking.get();
+        conversation.setChatKey(bookingKey);
+        conversation.setBookingId(cleanBookingId);
+        if (cleanSeriesId != null) {
+            conversation.setSeriesId(cleanSeriesId);
+        }
+        if (trimToNull(conversation.getListingId()) == null && cleanListingId != null) {
+            conversation.setListingId(cleanListingId);
+        }
+        conversation.setLinkedToBookingAt(now);
+        if (conversation.getBookingCompletedAt() == null) {
+            conversation.setExpiresAt(null);
+        }
+        conversation.setUpdatedAt(now);
+
+        Conversation savedConversation;
+        try {
+            savedConversation = conversationRepository.save(conversation);
+        } catch (DuplicateKeyException duplicate) {
+            return;
+        }
+
+        if (!messageRepository.existsByConversationIdAndTypeAndBody(
+                savedConversation.getId(), MessageType.SYSTEM, BOOKING_CREATED_MARKER)) {
+            Message marker = new Message();
+            marker.setConversationId(savedConversation.getId());
+            marker.setSenderId(SYSTEM_SENDER_ID);
+            marker.setType(MessageType.SYSTEM);
+            marker.setBody(BOOKING_CREATED_MARKER);
+            marker.setStatus(MessageStatus.VISIBLE);
+            marker.setCreatedAt(now);
+            Message savedMarker = messageRepository.save(marker);
+
+            savedConversation.setLastMessageAt(now);
+            savedConversation.setUpdatedAt(now);
+            try {
+                conversationRepository.save(savedConversation);
+            } catch (DataAccessException e) {
+                log.warn("Conversation metadata update failed after system marker save");
+            }
+            MessageResponse markerResponse = toResponse(savedMarker, null);
+            scheduleRealTimeSystemMarkerPush(markerResponse, savedConversation);
+        }
+    }
+
+    @Override
+    public void recordBookingCompleted(String bookingId, Instant completedAt) {
+        String cleanBookingId = trimToNull(bookingId);
+        if (cleanBookingId == null) {
+            return;
+        }
+        Instant effectiveCompletedAt = completedAt != null ? completedAt : Instant.now();
+
+        Optional<Conversation> found = conversationRepository.findByChatKey(cleanBookingId);
+        if (found == null || found.isEmpty()) {
+            found = conversationRepository.findByBookingId(cleanBookingId);
+        }
+        if ((found == null || found.isEmpty()) && bookingFacade != null) {
+            try {
+                BookingParticipants bp = bookingFacade.getBookingParticipants(cleanBookingId);
+                if (bp != null && trimToNull(bp.seriesId()) != null) {
+                    found = conversationRepository.findByChatKey(bp.seriesId().trim());
+                }
+            } catch (RuntimeException ignored) {
+                // Booking might not be readable outside context.
+            }
+        }
+        if (found == null || found.isEmpty()) {
+            return;
+        }
+
+        Conversation conversation = found.get();
+        if (conversation.getBookingCompletedAt() != null) {
+            return;
+        }
+        conversation.setBookingCompletedAt(effectiveCompletedAt);
+        if (!conversation.isEvidenceRetained() && !retentionService.hasModerationEvidence(conversation.getId())) {
+            conversation.setExpiresAt(retentionService.computeBookingCompletionExpiry(effectiveCompletedAt));
+        }
+        conversation.setUpdatedAt(Instant.now());
+        conversationRepository.save(conversation);
+    }
+
+    private SentMessageResult sendBookingMessageInternal(String bookingId, String body, MultipartFile file) {
+        String userId = requireUser();
+        BookingParticipants participants = bookingFacade.getBookingParticipants(bookingId);
+        assertParticipant(userId, participants);
+
+        boolean hasAttachment = hasUploadedFile(file);
+        String originalBody = hasAttachment ? validateOptionalBody(body) : validateBody(body);
+
+        messageSafetyService.checkRateLimit(userId);
+        MessageSafetyService.SpamCheckResult spamResult = messageSafetyService.checkAndRecordSpam(userId, originalBody);
+        if (spamResult.verdict() == MessageSafetyService.SpamVerdict.REJECT) {
+            throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, spamResult.errorCode(), spamResult.reason());
+        }
+
+        UploadedAttachmentResult uploaded = hasAttachment
+                ? validateAndUploadAttachment(chatKey(bookingId, participants), file)
+                : null;
+
+        Instant now = Instant.now();
+        Conversation conversation;
+        try {
+            conversation = findOrCreateConversation(bookingId, participants, now);
+        } catch (RuntimeException ex) {
+            deleteUploadedAttachmentBestEffort(uploaded);
+            throw ex;
+        }
+
+        return persistAndDispatchMessage(
+                conversation,
+                userId,
+                originalBody,
+                spamResult,
+                uploaded,
+                participants.status(),
+                participants,
+                bookingId,
+                false,
+                now
+        );
+    }
+
+    private StartConversationResponse startConversationInternal(
+            String bookingId,
+            String listingId,
+            String providerId,
+            String body,
+            MultipartFile file
+    ) {
+        String userId = requireUser();
+        String cleanBookingId = trimToNull(bookingId);
+        String cleanListingId = trimToNull(listingId);
+        String cleanProviderId = trimToNull(providerId);
+
+        if (cleanBookingId != null && (cleanListingId != null || cleanProviderId != null)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_CONVERSATION_TARGET",
+                    "Specify either bookingId or listingId/providerId, not both");
+        }
+        if (cleanBookingId != null) {
+            SentMessageResult result = sendBookingMessageInternal(cleanBookingId, body, file);
+            return new StartConversationResponse(enrichConversation(result.conversation(), userId), result.message());
+        }
+        if (cleanListingId == null && cleanProviderId == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_CONVERSATION_TARGET",
+                    "bookingId, listingId, or providerId is required");
+        }
+
+        if (CurrentUser.getRole() != Role.CUSTOMER) {
+            throw new AccessDeniedException(
+                    "Only customers can start a conversation from a listing or provider profile");
+        }
+
+        PreBookingTarget target = resolvePreBookingTarget(userId, cleanListingId, cleanProviderId);
+        boolean hasAttachment = hasUploadedFile(file);
+        String originalBody = hasAttachment ? validateOptionalBody(body) : validateBody(body);
+
+        messageSafetyService.checkRateLimit(userId);
+        MessageSafetyService.SpamCheckResult spamResult = messageSafetyService.checkAndRecordSpam(userId, originalBody);
+        if (spamResult.verdict() == MessageSafetyService.SpamVerdict.REJECT) {
+            throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, spamResult.errorCode(), spamResult.reason());
+        }
+
+        Optional<Conversation> existing = conversationRepository.findByChatKey(target.chatKey());
+        String uploadScopeId = (existing != null && existing.isPresent() && existing.get().getId() != null)
+                ? existing.get().getId()
+                : target.chatKey();
+        UploadedAttachmentResult uploaded = hasAttachment
+                ? validateAndUploadAttachment(uploadScopeId, file)
+                : null;
+
+        Instant now = Instant.now();
+        Conversation conversation;
+        try {
+            conversation = (existing != null && existing.isPresent())
+                    ? existing.get()
+                    : findOrCreatePreBookingConversation(target, now);
+        } catch (RuntimeException ex) {
+            deleteUploadedAttachmentBestEffort(uploaded);
+            throw ex;
+        }
+
+        BookingStatus bookingStatus = resolveBookingStatusSafely(conversation.getBookingId());
+        SentMessageResult result = persistAndDispatchMessage(
+                conversation,
+                userId,
+                originalBody,
+                spamResult,
+                uploaded,
+                bookingStatus,
+                null,
+                conversation.getBookingId(),
+                conversation.getBookingId() == null && conversation.getSeriesId() == null,
+                now
+        );
+        return new StartConversationResponse(enrichConversation(result.conversation(), userId), result.message());
+    }
+
+    private MessageResponse sendConversationMessageInternal(String conversationId, String body, MultipartFile file) {
+        String userId = requireUser();
+        Conversation conversation = loadAuthorizedConversation(conversationId, userId);
+
+        boolean hasAttachment = hasUploadedFile(file);
+        String originalBody = hasAttachment ? validateOptionalBody(body) : validateBody(body);
+
+        messageSafetyService.checkRateLimit(userId);
+        MessageSafetyService.SpamCheckResult spamResult = messageSafetyService.checkAndRecordSpam(userId, originalBody);
+        if (spamResult.verdict() == MessageSafetyService.SpamVerdict.REJECT) {
+            throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, spamResult.errorCode(), spamResult.reason());
+        }
+
+        UploadedAttachmentResult uploaded = hasAttachment
+                ? validateAndUploadAttachment(conversation.getId(), file)
+                : null;
+
+        Instant now = Instant.now();
+        BookingStatus bookingStatus = resolveBookingStatusSafely(conversation.getBookingId());
+        return persistAndDispatchMessage(
+                conversation,
+                userId,
+                originalBody,
+                spamResult,
+                uploaded,
+                bookingStatus,
+                null,
+                conversation.getBookingId(),
+                conversation.getBookingId() == null && conversation.getSeriesId() == null,
+                now
+        ).message();
+    }
+
+    private SentMessageResult persistAndDispatchMessage(
+            Conversation conversation,
+            String senderId,
+            String originalBody,
+            MessageSafetyService.SpamCheckResult spamResult,
+            UploadedAttachmentResult uploaded,
+            BookingStatus currentStatus,
+            BookingParticipants bookingParticipants,
+            String bookingId,
+            boolean refreshPreBookingExpiry,
+            Instant now
+    ) {
+        boolean borderlineSpam = spamResult.verdict() == MessageSafetyService.SpamVerdict.FLAG_BORDERLINE;
+        Message message = new Message();
+        message.setConversationId(conversation.getId());
+        message.setSenderId(senderId);
+        message.setType(MessageType.USER);
+        message.setBody(originalBody);
+        if (uploaded != null) {
+            message.setAttachments(List.of(uploaded.attachment()));
+        }
+        message.setStatus(MessageStatus.VISIBLE);
+        message.setFlagged(borderlineSpam);
+        if (borderlineSpam) {
+            message.setFlagSource(FlagSource.SPAM_RULE);
+            message.setFlaggedAt(now);
+        }
+        message.setCreatedAt(now);
+
+        Message saved;
+        try {
+            saved = messageRepository.save(message);
+        } catch (RuntimeException ex) {
+            deleteUploadedAttachmentBestEffort(uploaded);
+            throw ex;
+        }
+
+        String recipientId = resolveRecipientId(conversation, bookingParticipants, senderId);
+        notifyRecipient(saved, recipientId, bookingId);
+        if (originalBody != null && !originalBody.isBlank()) {
+            scheduleModerationScore(saved.getId());
+        }
+
+        conversation.setLastMessageAt(now);
+        conversation.setUpdatedAt(now);
+        if (refreshPreBookingExpiry) {
+            conversation.setExpiresAt(retentionService.computePreBookingExpiry(now));
+        }
+        try {
+            conversationRepository.save(conversation);
+        } catch (DataAccessException e) {
+            // The message is already stored; metadata failure must not make clients retry and duplicate it.
+            log.warn("Conversation metadata update failed after message save");
+        }
+
+        MessageResponse response = toResponse(saved, currentStatus);
+        scheduleRealTimeMessagePush(response, recipientId, bookingId, conversation.getListingId());
+        return new SentMessageResult(conversation, response);
+    }
+
+    private MessagePollingResponse pollConversationMessages(
+            String conversationId,
+            BookingStatus status,
+            Instant since,
+            String afterId
+    ) {
+        PageRequest pageRequest = PageRequest.of(0, POLLING_PAGE_SIZE,
+                Sort.by(Sort.Order.asc("createdAt"), Sort.Order.asc("id")));
+        Object cursorId = afterId == null || afterId.isBlank()
+                ? null : ObjectId.isValid(afterId) ? new ObjectId(afterId) : afterId;
+        Page<Message> messages = cursorId == null
+                ? messageRepository.findByConversationIdAndCreatedAtAfter(conversationId, since, pageRequest)
+                : messageRepository.findAfterCursor(conversationId, since, cursorId, pageRequest);
+        List<MessageResponse> responses = messages.getContent().stream()
+                .map(message -> toResponse(message, status))
+                .toList();
+        Message lastMessage = messages.getContent().isEmpty()
+                ? null : messages.getContent().get(messages.getNumberOfElements() - 1);
+        return new MessagePollingResponse(responses, messages.getSize(), messages.getTotalElements(),
+                messages.getTotalPages(), messages.hasNext(),
+                lastMessage == null ? null : lastMessage.getCreatedAt(),
+                lastMessage == null ? null : lastMessage.getId());
+    }
+
+    private PreBookingTarget resolvePreBookingTarget(String customerId, String listingId, String providerId) {
+        if (listingId != null) {
+            if (listingService == null) {
+                throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "LISTING_SERVICE_UNAVAILABLE",
+                        "Listing service is unavailable");
+            }
+            ListingResponse listing = listingService.getListingById(listingId);
+            String resolvedProviderId = trimToNull(listing.providerId());
+            if (resolvedProviderId == null) {
+                throw new ResourceNotFoundException("PROVIDER_NOT_FOUND", "Listing provider not found");
+            }
+            if (providerId != null && !providerId.equals(resolvedProviderId)) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "LISTING_PROVIDER_MISMATCH",
+                        "Selected listing does not belong to the requested provider");
+            }
+            if (listing.status() != ListingStatus.ACTIVE && listing.status() != ListingStatus.PAUSED) {
+                throw new ApiException(HttpStatus.CONFLICT, "LISTING_NOT_AVAILABLE",
+                        "Messages can only be started for active listings");
+            }
+            if (customerId.equals(resolvedProviderId)) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "SELF_CONVERSATION_NOT_ALLOWED",
+                        "You cannot message yourself");
+            }
+            assertProviderApproved(resolvedProviderId, false);
+            return new PreBookingTarget(
+                    listingChatKey(listing.id(), customerId, resolvedProviderId),
+                    listing.id(),
+                    customerId,
+                    resolvedProviderId,
+                    "LISTING"
+            );
+        }
+
+        if (customerId.equals(providerId)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "SELF_CONVERSATION_NOT_ALLOWED",
+                    "You cannot message yourself");
+        }
+        assertProviderApproved(providerId, true);
+        return new PreBookingTarget(
+                providerChatKey(providerId, customerId),
+                null,
+                customerId,
+                providerId,
+                "PROVIDER_PROFILE"
+        );
+    }
+
+    private void assertProviderApproved(String providerUserId, boolean requirePublicProfile) {
+        if (userInternalService != null) {
+            User providerUser = userInternalService.getById(providerUserId);
+            if (providerUser == null || providerUser.getRole() != Role.PROVIDER) {
+                throw new ResourceNotFoundException("PROVIDER_NOT_FOUND", "Provider not found");
+            }
+            if (providerUser.getStatus() != UserStatus.ACTIVE) {
+                throw new ApiException(HttpStatus.FORBIDDEN, "PROVIDER_NOT_APPROVED",
+                        "This provider account is not active");
+            }
+        }
+        if (providerVerificationFacade == null) {
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "PROVIDER_VERIFICATION_UNAVAILABLE",
+                    "Provider verification service is unavailable");
+        }
+        if (!providerVerificationFacade.isApprovedProvider(providerUserId)) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "PROVIDER_NOT_APPROVED",
+                    "Messages can only be started with verified approved providers");
+        }
+        if (requirePublicProfile && profileModerationFacade != null
+                && !profileModerationFacade.isProviderPubliclyVisible(providerUserId)) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "PROVIDER_NOT_APPROVED",
+                    "This provider profile is not available for messaging");
+        }
+    }
+
+    private Conversation findOrCreatePreBookingConversation(PreBookingTarget target, Instant now) {
+        Optional<Conversation> existing = conversationRepository.findByChatKey(target.chatKey());
+        if (existing != null && existing.isPresent()) {
+            return existing.get();
+        }
+        Conversation created = new Conversation();
+        created.setChatKey(target.chatKey());
+        created.setListingId(target.listingId());
+        created.setCustomerId(target.customerId());
+        created.setProviderId(target.providerId());
+        created.setInitiationSource(target.initiationSource());
+        created.setExpiresAt(retentionService.computePreBookingExpiry(now));
+        created.setCreatedAt(now);
+        created.setUpdatedAt(now);
+        try {
+            return conversationRepository.save(created);
+        } catch (DuplicateKeyException e) {
+            return conversationRepository.findByChatKey(target.chatKey())
+                    .orElseThrow(() -> new IllegalStateException("Conversation was duplicated but cannot be re-read", e));
+        }
+    }
+
+    private Conversation loadAuthorizedConversation(String conversationId, String actorId) {
+        String cleanId = trimToNull(conversationId);
+        if (cleanId == null) {
+            throw new ResourceNotFoundException("CONVERSATION_NOT_FOUND", "Conversation not found");
+        }
+        Conversation conversation = conversationRepository.findById(cleanId)
+                .orElseThrow(() -> new ResourceNotFoundException("CONVERSATION_NOT_FOUND", "Conversation not found"));
+        if (!actorId.equals(conversation.getCustomerId()) && !actorId.equals(conversation.getProviderId())) {
+            throw new AccessDeniedException("Access denied: user is not a participant in this conversation");
+        }
+        return conversation;
+    }
+
+    private ConversationResponse enrichConversation(Conversation conversation, String viewerId) {
+        return ConversationListEnricher.enrichOne(
+                conversation,
+                viewerId,
+                bookingFacade,
+                messageRepository,
+                userInternalService,
+                listingService
+        );
+    }
+
+    private BookingStatus resolveBookingStatusSafely(String bookingId) {
+        String cleanBookingId = trimToNull(bookingId);
+        if (cleanBookingId == null || bookingFacade == null) {
+            return null;
+        }
+        try {
+            BookingParticipants participants = bookingFacade.getBookingParticipants(cleanBookingId);
+            return participants != null ? participants.status() : null;
+        } catch (RuntimeException ex) {
+            return null;
+        }
+    }
+
+    private UploadedAttachmentResult validateAndUploadAttachment(String scopeId, MultipartFile file) {
+        ChatAttachmentValidator.ValidatedChatImage validated = attachmentValidator.validate(file);
+        if (storagePort == null || !storagePort.isAvailable()) {
+            throw new ApiException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "ATTACHMENT_STORAGE_UNAVAILABLE",
+                    "Image uploads are temporarily unavailable. You can still send text messages."
+            );
+        }
+        MessagingStoragePort.StoredChatImage stored = storagePort.store(scopeId, validated.content(), validated.type());
+        MessageAttachment attachment = new MessageAttachment(
+                UUID.randomUUID().toString(),
+                stored.url(),
+                stored.publicId(),
+                validated.fileName(),
+                validated.type().mimeType(),
+                validated.sizeBytes()
+        );
+        return new UploadedAttachmentResult(attachment, stored.publicId());
+    }
+
+    private void deleteUploadedAttachmentBestEffort(UploadedAttachmentResult uploaded) {
+        if (uploaded != null && storagePort != null) {
+            storagePort.deleteBestEffort(uploaded.publicId());
+        }
+    }
+
+    private static boolean hasUploadedFile(MultipartFile file) {
+        return file != null && !file.isEmpty();
+    }
+
+    private String validateOptionalBody(String body) {
+        String trimmed = body == null ? null : body.trim();
+        if (trimmed == null || trimmed.isEmpty()) {
+            return null;
+        }
+        if (trimmed.length() > MAX_BODY_LENGTH) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "MESSAGE_TOO_LONG",
+                    "Message body cannot exceed 2000 characters");
+        }
+        return trimmed;
+    }
+
+    private static String listingChatKey(String listingId, String customerId, String providerId) {
+        return "listing:" + listingId + ":" + customerId + ":" + providerId;
+    }
+
+    private static String providerChatKey(String providerId, String customerId) {
+        return "provider:" + providerId + ":" + customerId;
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
     private Conversation findOrCreateConversation(String bookingId, BookingParticipants participants, Instant now) {
         String chatKey = chatKey(bookingId, participants);
         Optional<Conversation> existing = conversationRepository.findByChatKey(chatKey);
@@ -532,40 +1277,78 @@ public class MessageServiceImpl implements MessageService {
     }
 
     private MessageResponse toResponse(Message message, BookingStatus currentStatus) {
-        String body = message.getStatus() == MessageStatus.HIDDEN ? null : message.getBody();
+        boolean hidden = message.getStatus() == MessageStatus.HIDDEN;
+        String body = hidden ? null : message.getBody();
         if (body != null && (currentStatus == null || !currentStatus.isContactVisible())) {
             body = ContactMasker.mask(body);
         }
-        return new MessageResponse(message.getId(), message.getConversationId(), message.getSenderId(),
-                body, message.getStatus(), message.getCreatedAt());
+        List<MessageAttachmentResponse> attachmentResponses = hidden
+                ? List.of()
+                : message.getAttachments().stream()
+                        .map(MessageAttachmentResponse::from)
+                        .toList();
+        return new MessageResponse(
+                message.getId(),
+                message.getConversationId(),
+                message.getSenderId(),
+                body,
+                message.getStatus(),
+                message.getCreatedAt(),
+                message.getType(),
+                attachmentResponses
+        );
     }
 
-    private String otherParticipant(BookingParticipants participants, String senderId) {
-        if (participants == null || senderId == null) {
+    private String resolveRecipientId(Conversation conversation, BookingParticipants participants, String senderId) {
+        if (senderId == null) {
             return null;
         }
-        String recipient = senderId.equals(participants.customerId()) ? participants.providerId() : participants.customerId();
+        if (participants != null) {
+            String recipient = senderId.equals(participants.customerId())
+                    ? participants.providerId()
+                    : participants.customerId();
+            if (recipient != null && !recipient.equals(senderId)) {
+                return recipient;
+            }
+            return null;
+        }
+        if (conversation == null) {
+            return null;
+        }
+        String recipient = senderId.equals(conversation.getCustomerId())
+                ? conversation.getProviderId()
+                : conversation.getCustomerId();
         if (recipient == null || recipient.equals(senderId)) {
             return null;
         }
         return recipient;
     }
 
-    private void notifyOtherParticipant(Message message, BookingParticipants participants, String bookingId, String senderId) {
-        if (message == null || message.getStatus() == MessageStatus.HIDDEN) return;
-        String recipient = otherParticipant(participants, senderId);
-        if (recipient == null) return;
-        try { notificationService.notify(new NotificationEvent(NotificationType.NEW_MESSAGE, recipient, bookingId, Map.of("conversationId", message.getConversationId()))); }
-        catch (Exception ignored) { }
+    private void notifyRecipient(Message message, String recipient, String bookingId) {
+        if (message == null || message.getStatus() == MessageStatus.HIDDEN || recipient == null) {
+            return;
+        }
+        try {
+            notificationService.notify(new NotificationEvent(
+                    NotificationType.NEW_MESSAGE,
+                    recipient,
+                    bookingId,
+                    Map.of("conversationId", message.getConversationId())
+            ));
+        } catch (Exception ignored) {
+        }
     }
 
-    private void scheduleRealTimeMessagePush(MessageResponse response, BookingParticipants participants,
-                                            String bookingId, String senderId) {
-        String recipient = otherParticipant(participants, senderId);
+    private void scheduleRealTimeMessagePush(
+            MessageResponse response,
+            String recipient,
+            String bookingId,
+            String listingId
+    ) {
         if (recipient == null || response == null) {
             return;
         }
-        RealTimeMessagePayload payload = RealTimeMessagePayload.from(response, bookingId);
+        RealTimeMessagePayload payload = RealTimeMessagePayload.from(response, bookingId, listingId);
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
@@ -575,6 +1358,31 @@ public class MessageServiceImpl implements MessageService {
             });
         } else {
             pushRealTimeMessageSafely(recipient, payload);
+        }
+    }
+
+    private void scheduleRealTimeSystemMarkerPush(MessageResponse response, Conversation conversation) {
+        if (response == null || conversation == null) {
+            return;
+        }
+        RealTimeMessagePayload payload = RealTimeMessagePayload.from(
+                response, conversation.getBookingId(), conversation.getListingId());
+        List<String> targets = new ArrayList<>(2);
+        if (conversation.getCustomerId() != null) {
+            targets.add(conversation.getCustomerId());
+        }
+        if (conversation.getProviderId() != null && !conversation.getProviderId().equals(conversation.getCustomerId())) {
+            targets.add(conversation.getProviderId());
+        }
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    targets.forEach(recipient -> pushRealTimeMessageSafely(recipient, payload));
+                }
+            });
+        } else {
+            targets.forEach(recipient -> pushRealTimeMessageSafely(recipient, payload));
         }
     }
 
@@ -622,12 +1430,30 @@ public class MessageServiceImpl implements MessageService {
     }
 
     private ModerationMessageResponse toModerationResponse(Message message, Conversation conversation) {
+        List<MessageAttachmentResponse> attachmentResponses = message.getAttachments().stream()
+                .map(MessageAttachmentResponse::from)
+                .toList();
         return new ModerationMessageResponse(
                 message.getId(), message.getConversationId(),
                 conversation == null ? null : conversation.getBookingId(),
                 conversation == null ? null : conversation.getListingId(),
                 message.getSenderId(), message.getBody(), message.getBody(), message.getStatus(), message.isFlagged(),
                 message.getFlagSource(), message.getHideReason(), message.getHiddenBy(),
-                message.getHiddenAt(), message.getCreatedAt());
+                message.getHiddenAt(), message.getCreatedAt(), message.getType(), attachmentResponses);
+    }
+
+    private record PreBookingTarget(
+            String chatKey,
+            String listingId,
+            String customerId,
+            String providerId,
+            String initiationSource
+    ) {
+    }
+
+    private record UploadedAttachmentResult(MessageAttachment attachment, String publicId) {
+    }
+
+    private record SentMessageResult(Conversation conversation, MessageResponse message) {
     }
 }

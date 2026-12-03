@@ -8,6 +8,41 @@ public record ConversationResponse(
         String customerId,
         String providerId,
         Instant lastMessageAt,
-        Instant updatedAt
+        Instant updatedAt,
+        String listingId,
+        String seriesId,
+        String otherParticipantId,
+        String otherParticipantName,
+        String lastMessagePreview,
+        boolean lastMessageHasAttachment,
+        String contextLabel,
+        boolean contactVisible,
+        Instant expiresAt
 ) {
+    public ConversationResponse(
+            String id,
+            String bookingId,
+            String customerId,
+            String providerId,
+            Instant lastMessageAt,
+            Instant updatedAt
+    ) {
+        this(
+                id,
+                bookingId,
+                customerId,
+                providerId,
+                lastMessageAt,
+                updatedAt,
+                null,
+                null,
+                null,
+                null,
+                null,
+                false,
+                null,
+                false,
+                null
+        );
+    }
 }

@@ -24,6 +24,12 @@ public class Conversation {
     @Version
     private Long version;
 
+    private String initiationSource;
+    private Instant linkedToBookingAt;
+    private Instant bookingCompletedAt;
+    private Instant expiresAt;
+    private boolean evidenceRetained;
+
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }
     public String getChatKey() { return chatKey; }
@@ -46,4 +52,14 @@ public class Conversation {
     public void setUpdatedAt(Instant updatedAt) { this.updatedAt = updatedAt; }
     public Long getVersion() { return version; }
     public void setVersion(Long version) { this.version = version; }
+    public String getInitiationSource() { return initiationSource; }
+    public void setInitiationSource(String initiationSource) { this.initiationSource = initiationSource; }
+    public Instant getLinkedToBookingAt() { return linkedToBookingAt; }
+    public void setLinkedToBookingAt(Instant linkedToBookingAt) { this.linkedToBookingAt = linkedToBookingAt; }
+    public Instant getBookingCompletedAt() { return bookingCompletedAt; }
+    public void setBookingCompletedAt(Instant bookingCompletedAt) { this.bookingCompletedAt = bookingCompletedAt; }
+    public Instant getExpiresAt() { return expiresAt; }
+    public void setExpiresAt(Instant expiresAt) { this.expiresAt = expiresAt; }
+    public boolean isEvidenceRetained() { return evidenceRetained; }
+    public void setEvidenceRetained(boolean evidenceRetained) { this.evidenceRetained = evidenceRetained; }
 }

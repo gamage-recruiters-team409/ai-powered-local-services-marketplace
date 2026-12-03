@@ -27,8 +27,15 @@ describe('getNotificationTarget', () => {
       .toBe('/provider/notifications');
   });
 
-  it('handles null notifications and messages without booking ids', () => {
+  it('handles null notifications and messages without booking ids or conversation ids', () => {
     expect(getNotificationTarget(null)).toBe('/customer/notifications');
     expect(getNotificationTarget({ type: 'NEW_MESSAGE' })).toBe('/customer/notifications');
+  });
+
+  it('routes pre-booking NEW_MESSAGE notifications using data.conversationId', () => {
+    expect(getNotificationTarget({ type: 'NEW_MESSAGE', data: { conversationId: 'conv-77' } }))
+      .toBe('/customer/messages/conversations/conv-77');
+    expect(getNotificationTarget({ type: 'NEW_MESSAGE', data: { conversationId: 'conv-77' } }, 'PROVIDER'))
+      .toBe('/provider/messages/conversations/conv-77');
   });
 });
