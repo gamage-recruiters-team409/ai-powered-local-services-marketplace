@@ -435,4 +435,37 @@ describe('ListingDescriptionPanel', () => {
     ).toBeTruthy();
     expect(screen.getByLabelText(/key points to mention \(optional\)/i).hasAttribute('required')).toBe(false);
   });
+
+  it('preserves multiline existingDescription with newlines and tabs verbatim', async () => {
+    const multiline = 'Para one.\n\nPara two.\nLine three.';
+    aiApi.generateListingDescription.mockResolvedValueOnce({
+      description: 'Improved multiline description.',
+      cached: false,
+      remainingToday: 4,
+      screeningIssues: [],
+    });
+
+    render(
+      <ListingDescriptionPanel
+        {...defaultProps}
+        initialDescription={multiline}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /generate description/i }));
+
+    await waitFor(() => {
+      expect(aiApi.generateListingDescription).toHaveBeenCalledWith(
+        expect.objectContaining({
+          existingDescription: multiline,
+        })
+      );
+    });
+
+    fireEvent.click(await screen.findByRole('button', { name: /^use this text$/i }));
+    expect(defaultProps.onUseDescription).toHaveBeenCalledWith(
+      'Improved multiline description.',
+      'Emergency Pipe Leak Repair'
+    );
+  });
 });

@@ -25,7 +25,7 @@ public record AiListingDescriptionRequest(
         String keyPoints,
 
         @Size(max = 3000, message = "Existing description must not exceed 3000 characters")
-        @Pattern(regexp = "^[^\\p{Cntrl}\\r\\n\\t]*$", message = "Existing description must not contain control characters")
+        @Pattern(regexp = "^[^\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]*$", message = "Existing description must not contain control characters")
         String existingDescription,
 
         AiTone tone,

@@ -139,6 +139,58 @@ class AiListingControllerTest {
         verifyNoInteractions(listingDescriptionService);
     }
 
+    @Test
+    @DisplayName("F4: Valid multiline existingDescription with paragraphs and tabs returns 200")
+    void multilineExistingDescriptionReturns200() throws Exception {
+        mockAuth("provider-1", Role.PROVIDER);
+        when(listingDescriptionService.generateDescription(any(), any()))
+                .thenReturn(new com.gamagerecruiters.marketplace.modules.ai.dto.AiListingDescriptionResponse(
+                        "Generated description", java.time.Instant.now(), false, 4, List.of()
+                ));
+
+        AiListingDescriptionRequest validRequest = new AiListingDescriptionRequest(
+                "Valid Title",
+                "Category",
+                "Key points",
+                "Paragraph one.\n\nParagraph two.\r\n\tIndented line.",
+                AiTone.PROFESSIONAL,
+                AiLength.MEDIUM,
+                false
+        );
+
+        mockMvc.perform(post(ENDPOINT)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer mock-token-PROVIDER")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(validRequest)))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("F4: Control characters other than CR/LF/TAB in existingDescription return 400")
+    void controlCharacterInExistingDescriptionReturns400() throws Exception {
+        mockAuth("provider-1", Role.PROVIDER);
+
+        for (String badDesc : List.of("Bad\u0000text", "Bad\u0007text")) {
+            AiListingDescriptionRequest invalidRequest = new AiListingDescriptionRequest(
+                    "Valid Title",
+                    "Category",
+                    "Key points",
+                    badDesc,
+                    AiTone.PROFESSIONAL,
+                    AiLength.MEDIUM,
+                    false
+            );
+
+            mockMvc.perform(post(ENDPOINT)
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer mock-token-PROVIDER")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(invalidRequest)))
+                    .andExpect(status().isBadRequest());
+        }
+
+        verifyNoInteractions(listingDescriptionService);
+    }
+
     @ParameterizedTest
     @EnumSource(value = Role.class, names = {"CUSTOMER", "ADMIN", "SUPER_ADMIN", "SUPPORT_ADMIN", "MODERATOR", "FINANCE_ADMIN"})
     @DisplayName("Non-PROVIDER roles return 403 ACCESS_DENIED")

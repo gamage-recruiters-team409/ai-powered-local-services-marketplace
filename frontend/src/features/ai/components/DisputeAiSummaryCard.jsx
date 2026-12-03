@@ -64,14 +64,18 @@ export default function DisputeAiSummaryCard({ disputeId, category }) {
     return () => clearInterval(timer);
   }, [retryCountdown]);
 
-  const handleGenerate = useCallback(async () => {
+  const handleGenerate = useCallback(async (isRegenerate = false) => {
     if (!disputeId || loading || retryCountdown > 0) return;
 
     setLoading(true);
     setError(null);
 
     try {
-      const result = await summarizeDispute(disputeId);
+      const regenerate = isRegenerate === true;
+      const result = await summarizeDispute(
+        disputeId,
+        regenerate ? { regenerate: true } : undefined
+      );
       setData(result);
       setIsExpanded(false);
     } catch (err) {
@@ -200,7 +204,7 @@ export default function DisputeAiSummaryCard({ disputeId, category }) {
               <button
                 type="button"
                 className={styles.retryBtn}
-                onClick={handleGenerate}
+                onClick={() => handleGenerate(false)}
                 disabled={retryCountdown > 0}
               >
                 <svg
@@ -225,7 +229,7 @@ export default function DisputeAiSummaryCard({ disputeId, category }) {
         )}
 
         {/* 3. Result State */}
-        {!loading && !error && data && (
+        {!loading && data && (
           <>
             <div className={styles.summaryContainer}>
               <div className={!isExpanded && isLongText ? styles.collapsed : undefined}>
@@ -295,7 +299,7 @@ export default function DisputeAiSummaryCard({ disputeId, category }) {
               <button
                 type="button"
                 className={styles.regenerateBtn}
-                onClick={handleGenerate}
+                onClick={() => handleGenerate(true)}
                 disabled={loading || retryCountdown > 0}
               >
                 <svg
@@ -331,7 +335,7 @@ export default function DisputeAiSummaryCard({ disputeId, category }) {
             <button
               type="button"
               className={styles.generateBtn}
-              onClick={handleGenerate}
+              onClick={() => handleGenerate(false)}
             >
               <svg
                 width="14"

@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 
 import java.time.Instant;
 
@@ -115,7 +116,7 @@ class AiDisputeControllerTest {
         AiDisputeSummaryResponse res = new AiDisputeSummaryResponse(
                 "disp-123", "Neutral dispute summary", Instant.now(), false, 25
         );
-        when(disputeSummaryService.summarizeDispute(eq("disp-123"), any(), eq(role)))
+        when(disputeSummaryService.summarizeDispute(eq("disp-123"), any(), eq(role), anyBoolean()))
                 .thenReturn(res);
 
         mockMvc.perform(post(ENDPOINT).header("Authorization", bearer(role)))
@@ -130,7 +131,7 @@ class AiDisputeControllerTest {
     @Test
     @DisplayName("DisputeService 404 DISPUTE_NOT_FOUND propagates unchanged")
     void disputeNotFoundPropagates() throws Exception {
-        when(disputeSummaryService.summarizeDispute(any(), any(), any()))
+        when(disputeSummaryService.summarizeDispute(any(), any(), any(), anyBoolean()))
                 .thenThrow(new ResourceNotFoundException("DISPUTE_NOT_FOUND", "Dispute not found"));
 
         mockMvc.perform(post(ENDPOINT).header("Authorization", bearer(Role.ADMIN)))
@@ -141,7 +142,7 @@ class AiDisputeControllerTest {
     @Test
     @DisplayName("DisputeService 403 NOT_DISPUTE_PARTY propagates unchanged")
     void notDisputePartyPropagates() throws Exception {
-        when(disputeSummaryService.summarizeDispute(any(), any(), any()))
+        when(disputeSummaryService.summarizeDispute(any(), any(), any(), anyBoolean()))
                 .thenThrow(new ApiException(HttpStatus.FORBIDDEN, "NOT_DISPUTE_PARTY", "Not authorized"));
 
         mockMvc.perform(post(ENDPOINT).header("Authorization", bearer(Role.ADMIN)))
@@ -152,7 +153,7 @@ class AiDisputeControllerTest {
     @Test
     @DisplayName("AiGatewayErrorCode.INVALID_REQUEST maps to 400 AI_INVALID_REQUEST")
     void gatewayInvalidRequestMapsTo400() throws Exception {
-        when(disputeSummaryService.summarizeDispute(any(), any(), any()))
+        when(disputeSummaryService.summarizeDispute(any(), any(), any(), anyBoolean()))
                 .thenThrow(new AiGatewayException(AiGatewayErrorCode.INVALID_REQUEST, "Invalid request"));
 
         mockMvc.perform(post(ENDPOINT).header("Authorization", bearer(Role.ADMIN)))
@@ -163,7 +164,7 @@ class AiDisputeControllerTest {
     @Test
     @DisplayName("AiGatewayErrorCode.RATE_LIMITED maps to 429 AI_LIMIT_REACHED with Retry-After header")
     void gatewayRateLimitedMapsTo429() throws Exception {
-        when(disputeSummaryService.summarizeDispute(any(), any(), any()))
+        when(disputeSummaryService.summarizeDispute(any(), any(), any(), anyBoolean()))
                 .thenThrow(new AiGatewayException(AiGatewayErrorCode.RATE_LIMITED, "Rate limited"));
 
         mockMvc.perform(post(ENDPOINT).header("Authorization", bearer(Role.ADMIN)))
@@ -175,7 +176,7 @@ class AiDisputeControllerTest {
     @Test
     @DisplayName("AiLimitReachedException maps to 429 AI_LIMIT_REACHED with Retry-After header")
     void dailyLimitReachedMapsTo429() throws Exception {
-        when(disputeSummaryService.summarizeDispute(any(), any(), any()))
+        when(disputeSummaryService.summarizeDispute(any(), any(), any(), anyBoolean()))
                 .thenThrow(new AiLimitReachedException("Daily limit reached", 1800));
 
         mockMvc.perform(post(ENDPOINT).header("Authorization", bearer(Role.ADMIN)))
@@ -190,11 +191,38 @@ class AiDisputeControllerTest {
     })
     @DisplayName("Gateway outage / configuration errors map to 503 AI_UNAVAILABLE")
     void gatewayErrorsMapTo503(AiGatewayErrorCode code) throws Exception {
-        when(disputeSummaryService.summarizeDispute(any(), any(), any()))
+        when(disputeSummaryService.summarizeDispute(any(), any(), any(), anyBoolean()))
                 .thenThrow(new AiGatewayException(code, "Provider error"));
 
         mockMvc.perform(post(ENDPOINT).header("Authorization", bearer(Role.ADMIN)))
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.error").value("AI_UNAVAILABLE"));
+    }
+
+    @Test
+    @DisplayName("Optional body: absent body, empty {}, and {regenerate:true} pass false, false, true")
+    void optionalBodyPassesRegenerateFlag() throws Exception {
+        AiDisputeSummaryResponse resp = new AiDisputeSummaryResponse("disp-123", "Summary", Instant.now(), false, 29);
+        when(disputeSummaryService.summarizeDispute(eq("disp-123"), any(), eq(Role.ADMIN), anyBoolean()))
+                .thenReturn(resp);
+
+        mockMvc.perform(post(ENDPOINT).header("Authorization", bearer(Role.ADMIN)))
+                .andExpect(status().isOk());
+        org.mockito.Mockito.verify(disputeSummaryService).summarizeDispute(eq("disp-123"), any(), eq(Role.ADMIN), eq(false));
+
+        mockMvc.perform(post(ENDPOINT)
+                        .header("Authorization", bearer(Role.ADMIN))
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isOk());
+        org.mockito.Mockito.verify(disputeSummaryService, org.mockito.Mockito.times(2))
+                .summarizeDispute(eq("disp-123"), any(), eq(Role.ADMIN), eq(false));
+
+        mockMvc.perform(post(ENDPOINT)
+                        .header("Authorization", bearer(Role.ADMIN))
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content("{\"regenerate\":true}"))
+                .andExpect(status().isOk());
+        org.mockito.Mockito.verify(disputeSummaryService).summarizeDispute(eq("disp-123"), any(), eq(Role.ADMIN), eq(true));
     }
 }

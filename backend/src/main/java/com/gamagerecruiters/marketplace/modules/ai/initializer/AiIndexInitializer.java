@@ -38,7 +38,8 @@ public class AiIndexInitializer {
 
     public static final List<String> EXPECTED_CACHE_INDEXES = List.of(
             "key_1",
-            "createdAt_1"
+            "createdAt_1",
+            "expiresAt_1"
     );
 
     private static final Logger log = LoggerFactory.getLogger(AiIndexInitializer.class);
@@ -93,6 +94,11 @@ public class AiIndexInitializer {
         collection.createIndex(
                 Indexes.ascending("createdAt"),
                 new IndexOptions().name("createdAt_1").expireAfter(30L, TimeUnit.DAYS)
+        );
+
+        collection.createIndex(
+                Indexes.ascending("expiresAt"),
+                new IndexOptions().name("expiresAt_1").expireAfter(0L, TimeUnit.SECONDS)
         );
 
         List<String> present = new ArrayList<>();

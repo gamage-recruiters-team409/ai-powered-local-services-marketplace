@@ -34,7 +34,7 @@ import com.gamagerecruiters.marketplace.modules.dispute.service.DisputeService;
 public class AiDisputeSummaryService {
 
     private static final Logger log = LoggerFactory.getLogger(AiDisputeSummaryService.class);
-    public static final String PROMPT_VERSION = "v2";
+    public static final String PROMPT_VERSION = "dispute-summary-v2";
     private static final int MAX_FREE_TEXT_FIELD_LENGTH = 1500;
     private static final int MAX_OUTPUT_LENGTH = 3000;
     private static final String TRUNCATED_MARKER = " [truncated]";
@@ -101,6 +101,10 @@ public class AiDisputeSummaryService {
     }
 
     public AiDisputeSummaryResponse summarizeDispute(String disputeId, String actorId, Role actorRole) {
+        return summarizeDispute(disputeId, actorId, actorRole, false);
+    }
+
+    public AiDisputeSummaryResponse summarizeDispute(String disputeId, String actorId, Role actorRole, boolean regenerate) {
         long startedAt = System.currentTimeMillis();
 
         // 1. Fetch redacted dispute data; exceptions (403/404) propagate untouched.
@@ -117,20 +121,29 @@ public class AiDisputeSummaryService {
         // 3. Compute deterministic hash for caching (including prompt version)
         String promptAndContextHash = AiResultCache.computeHash(PROMPT_VERSION + ":" + input, context);
 
-        // 4. Cache lookup (cache hit returns without consuming quota or invoking gateway)
-        Optional<String> cachedContent = aiResultCache.get(AiFeature.DISPUTE_SUMMARY, promptAndContextHash);
-        if (cachedContent.isPresent()) {
-            log.info("AI dispute summary outcome=CACHE_HIT featureId={} durationMs={}",
-                    AiFeature.DISPUTE_SUMMARY.getFeatureId(), System.currentTimeMillis() - startedAt);
-            Integer remaining = aiUsageLimiter.getRemainingToday(actorId, AiFeature.DISPUTE_SUMMARY);
-            return new AiDisputeSummaryResponse(disputeId, cachedContent.get(), Instant.now(), true, remaining);
+        // 4. Cache lookup (skip when regenerate=true)
+        if (!regenerate) {
+            Optional<AiResultCache.CachedResult> cachedEntry =
+                    aiResultCache.getEntry(AiFeature.DISPUTE_SUMMARY, promptAndContextHash);
+            if (cachedEntry.isPresent()) {
+                log.info("AI dispute summary outcome=CACHE_HIT featureId={} durationMs={}",
+                        AiFeature.DISPUTE_SUMMARY.getFeatureId(), System.currentTimeMillis() - startedAt);
+                Integer remaining = aiUsageLimiter.getRemainingToday(actorId, AiFeature.DISPUTE_SUMMARY);
+                return new AiDisputeSummaryResponse(
+                        disputeId,
+                        cachedEntry.get().content(),
+                        cachedEntry.get().createdAt(),
+                        true,
+                        remaining
+                );
+            }
         }
 
         // 5. Check in-memory global cool-down
         aiCooldown.checkCooldown();
 
         // 6. Reserve daily quota (fails fast if limit reached)
-        aiUsageLimiter.reserve(actorId, AiFeature.DISPUTE_SUMMARY);
+        AiUsageLimiter.AiUsageReservation reservation = aiUsageLimiter.reserve(actorId, AiFeature.DISPUTE_SUMMARY);
 
         // 7. Invoke AI Gateway
         try {
@@ -147,8 +160,10 @@ public class AiDisputeSummaryService {
                     () -> aiGateway.generate(request)
             );
             String content = result != null ? result.content() : null;
-            if (content == null || content.isBlank()) {
-                throw new AiGatewayException(AiGatewayErrorCode.PROVIDER_ERROR, "Empty AI response");
+            if (!AiDisputeSummaryValidator.isValid(content)) {
+                log.warn("AI dispute summary outcome=FAILED:INVALID_OUTPUT featureId={} durationMs={}",
+                        AiFeature.DISPUTE_SUMMARY.getFeatureId(), System.currentTimeMillis() - startedAt);
+                throw new AiGatewayException(AiGatewayErrorCode.PROVIDER_ERROR, "Invalid AI output");
             }
 
             String trimmed = content.trim();
@@ -158,16 +173,19 @@ public class AiDisputeSummaryService {
 
             // Store in cache
             aiResultCache.put(AiFeature.DISPUTE_SUMMARY, promptAndContextHash, trimmed);
+            Instant generatedAt = aiResultCache.getEntry(AiFeature.DISPUTE_SUMMARY, promptAndContextHash)
+                    .map(AiResultCache.CachedResult::createdAt)
+                    .orElse(Instant.now());
 
             log.info("AI dispute summary outcome=SUCCESS featureId={} durationMs={}",
                     AiFeature.DISPUTE_SUMMARY.getFeatureId(), System.currentTimeMillis() - startedAt);
 
             Integer remaining = aiUsageLimiter.getRemainingToday(actorId, AiFeature.DISPUTE_SUMMARY);
-            return new AiDisputeSummaryResponse(disputeId, trimmed, Instant.now(), false, remaining);
+            return new AiDisputeSummaryResponse(disputeId, trimmed, generatedAt, false, remaining);
 
         } catch (RuntimeException ex) {
             // Failed call must not consume quota
-            aiUsageLimiter.release(actorId, AiFeature.DISPUTE_SUMMARY);
+            aiUsageLimiter.release(reservation);
 
             if (ex instanceof AiGatewayException gatewayEx) {
                 if (gatewayEx.getErrorCode() == AiGatewayErrorCode.RATE_LIMITED) {

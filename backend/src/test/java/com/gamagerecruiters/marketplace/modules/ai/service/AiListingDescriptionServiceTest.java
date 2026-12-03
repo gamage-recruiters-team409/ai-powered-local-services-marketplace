@@ -198,7 +198,7 @@ class AiListingDescriptionServiceTest {
 
         assertEquals(AiGatewayErrorCode.UNAVAILABLE, ex.getErrorCode());
         verify(aiUsageLimiter).reserve(PROVIDER_ID, AiFeature.LISTING_DESCRIPTION_ASSISTANT);
-        verify(aiUsageLimiter).release(PROVIDER_ID, AiFeature.LISTING_DESCRIPTION_ASSISTANT);
+        verify(aiUsageLimiter).release(any());
         verify(aiResultCache, never()).put(any(), any(), any());
     }
 
@@ -216,7 +216,7 @@ class AiListingDescriptionServiceTest {
 
         assertEquals(AiGatewayErrorCode.TIMEOUT, ex.getErrorCode());
         verify(aiUsageLimiter).reserve(PROVIDER_ID, AiFeature.LISTING_DESCRIPTION_ASSISTANT);
-        verify(aiUsageLimiter).release(PROVIDER_ID, AiFeature.LISTING_DESCRIPTION_ASSISTANT);
+        verify(aiUsageLimiter).release(any());
         verify(aiResultCache, never()).put(any(), any(), any());
     }
 
@@ -231,7 +231,7 @@ class AiListingDescriptionServiceTest {
         assertThrows(AiGatewayException.class, () -> service.generateDescription(PROVIDER_ID, request));
 
         verify(aiCooldown).triggerCooldown();
-        verify(aiUsageLimiter).release(PROVIDER_ID, AiFeature.LISTING_DESCRIPTION_ASSISTANT);
+        verify(aiUsageLimiter).release(any());
     }
 
     @Test
@@ -348,7 +348,7 @@ class AiListingDescriptionServiceTest {
                 () -> service.generateDescription(PROVIDER_ID, request)
         );
         assertEquals(AiGatewayErrorCode.PROVIDER_ERROR, ex.getErrorCode());
-        verify(aiUsageLimiter).release(PROVIDER_ID, AiFeature.LISTING_DESCRIPTION_ASSISTANT);
+        verify(aiUsageLimiter).release(any());
         verify(aiResultCache, never()).put(any(), any(), any());
     }
 

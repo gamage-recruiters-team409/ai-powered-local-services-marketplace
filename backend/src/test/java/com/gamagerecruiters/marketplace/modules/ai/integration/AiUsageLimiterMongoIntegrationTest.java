@@ -150,8 +150,10 @@ class AiUsageLimiterMongoIntegrationTest {
         AiFeature feature = AiFeature.LISTING_DESCRIPTION_ASSISTANT;
 
         // Exhaust all 5 units
+        AiUsageLimiter.AiUsageReservation lastReservation = null;
         for (int i = 0; i < 5; i++) {
-            assertTrue(limiter.reserve(userId, feature));
+            lastReservation = limiter.reserve(userId, feature);
+            org.junit.jupiter.api.Assertions.assertNotNull(lastReservation);
         }
 
         // 6th call fails
@@ -159,11 +161,11 @@ class AiUsageLimiterMongoIntegrationTest {
         assertEquals(0, limiter.getRemainingToday(userId, feature));
 
         // Release 1 unit (simulating failed generation)
-        limiter.release(userId, feature);
+        limiter.release(lastReservation);
         assertEquals(1, limiter.getRemainingToday(userId, feature));
 
         // Now next call succeeds
-        assertTrue(limiter.reserve(userId, feature));
+        org.junit.jupiter.api.Assertions.assertNotNull(limiter.reserve(userId, feature));
         assertEquals(0, limiter.getRemainingToday(userId, feature));
     }
 
@@ -176,7 +178,7 @@ class AiUsageLimiterMongoIntegrationTest {
 
         // User A exhausts quota
         for (int i = 0; i < 5; i++) {
-            assertTrue(limiter.reserve(userA, feature));
+            org.junit.jupiter.api.Assertions.assertNotNull(limiter.reserve(userA, feature));
         }
         assertThrows(AiLimitReachedException.class, () -> limiter.reserve(userA, feature));
         assertEquals(0, limiter.getRemainingToday(userA, feature));
@@ -184,10 +186,35 @@ class AiUsageLimiterMongoIntegrationTest {
         // User B has their own independent 5 units
         assertEquals(5, limiter.getRemainingToday(userB, feature));
         for (int i = 0; i < 5; i++) {
-            assertTrue(limiter.reserve(userB, feature));
+            org.junit.jupiter.api.Assertions.assertNotNull(limiter.reserve(userB, feature));
         }
         assertThrows(AiLimitReachedException.class, () -> limiter.reserve(userB, feature));
         assertEquals(0, limiter.getRemainingToday(userB, feature));
+    }
+
+    @Test
+    @DisplayName("F1: release targets the original reservation day even after midnight")
+    void shouldReleaseOriginalDayAcrossMidnight() {
+        java.util.concurrent.atomic.AtomicReference<java.time.Instant> now =
+                new java.util.concurrent.atomic.AtomicReference<>(java.time.Instant.parse("2026-12-03T23:59:59Z"));
+        java.time.Clock mutableClock = new java.time.Clock() {
+            @Override public java.time.ZoneId getZone() { return java.time.ZoneOffset.UTC; }
+            @Override public java.time.Clock withZone(java.time.ZoneId zone) { return this; }
+            @Override public java.time.Instant instant() { return now.get(); }
+        };
+        AiUsageLimiter timedLimiter = new AiUsageLimiter(mongoTemplate, usageRepository, 30, 5, mutableClock);
+
+        AiUsageLimiter.AiUsageReservation dayD = timedLimiter.reserve("u-midnight", AiFeature.LISTING_DESCRIPTION_ASSISTANT);
+        now.set(java.time.Instant.parse("2026-12-04T00:00:05Z"));
+        AiUsageLimiter.AiUsageReservation dayDPlus1 = timedLimiter.reserve("u-midnight", AiFeature.LISTING_DESCRIPTION_ASSISTANT);
+
+        timedLimiter.release(dayD);
+
+        var recD = usageRepository.findByUserIdAndFeatureIdAndDay("u-midnight", AiFeature.LISTING_DESCRIPTION_ASSISTANT.getFeatureId(), "2026-12-03").orElseThrow();
+        var recD1 = usageRepository.findByUserIdAndFeatureIdAndDay("u-midnight", AiFeature.LISTING_DESCRIPTION_ASSISTANT.getFeatureId(), "2026-12-04").orElseThrow();
+        assertEquals(0, recD.getCount());
+        assertEquals(1, recD1.getCount());
+        org.junit.jupiter.api.Assertions.assertNotNull(dayDPlus1);
     }
 
     @Test

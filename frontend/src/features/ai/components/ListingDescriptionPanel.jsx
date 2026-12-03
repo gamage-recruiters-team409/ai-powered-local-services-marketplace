@@ -164,7 +164,7 @@ function PanelContent({
         title: title.trim(),
         categoryName: initialCategoryName ? initialCategoryName.trim() : undefined,
         keyPoints: keyPoints ? keyPoints.trim() : undefined,
-        existingDescription: useExisting && initialDescription ? initialDescription.trim() : undefined,
+        existingDescription: useExisting && initialDescription ? initialDescription : undefined,
         tone,
         length,
         regenerate: isRegenerate

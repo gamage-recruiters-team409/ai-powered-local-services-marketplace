@@ -21,14 +21,14 @@ export const AI_REQUEST_TIMEOUT_MS = 75000;
  *   remainingToday: number
  * }>}
  */
-export async function summarizeDispute(disputeId) {
+export async function summarizeDispute(disputeId, { regenerate = false } = {}) {
   if (!disputeId) {
     throw new Error('disputeId is required');
   }
 
   const response = await apiClient.post(
     `/ai/disputes/${encodeURIComponent(disputeId)}/summary`,
-    undefined,
+    regenerate ? { regenerate: true } : undefined,
     { timeout: AI_REQUEST_TIMEOUT_MS }
   );
   return response.data;

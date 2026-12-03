@@ -61,6 +61,16 @@ describe('aiApi', () => {
         retryAfterSeconds: 45
       });
     });
+
+    it('sends no body when regenerate is false and sends { regenerate: true } when regenerate is true', async () => {
+      apiClient.post.mockResolvedValue({ data: { summary: 'ok' } });
+
+      await summarizeDispute('disp-123', { regenerate: false });
+      expect(apiClient.post).toHaveBeenLastCalledWith('/ai/disputes/disp-123/summary', undefined, { timeout: 75000 });
+
+      await summarizeDispute('disp-123', { regenerate: true });
+      expect(apiClient.post).toHaveBeenLastCalledWith('/ai/disputes/disp-123/summary', { regenerate: true }, { timeout: 75000 });
+    });
   });
 
   describe('generateListingDescription', () => {

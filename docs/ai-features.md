@@ -265,3 +265,14 @@ Assists service providers in drafting clear, engaging, and professional service 
 - The compare modal includes an AI comparison summary for 2-3 live results, with a deterministic local summary when AI is unavailable, rate limited, or previewing fixtures.
 - `/categories`: category browsing page using public `GET /api/v1/categories`.
 - Classic live search now supports distance/radius and availability-date filtering. Semantic interpretation still does not infer distance or availability date and continues to disclose those as unsupported assumptions.
+
+
+## Cache Retention & TTL Backstop
+- `ai_cache` stores `expiresAt` per entry based on the feature-specific TTL (`app.ai.cache.dispute-summary-ttl-hours`, default 24h; `app.ai.cache.listing-description-ttl-hours`, default 720h), enforced by the `expiresAt_1` TTL index (`expireAfter(0)`).
+- The legacy 30-day `createdAt_1` TTL index remains in place as a non-destructive outer backstop; any configured feature TTL above 30 days is still capped by it.
+
+
+## Dispute Summary Regeneration & Output Validation (`dispute-summary-v2`)
+- `POST /api/v1/ai/disputes/{disputeId}/summary` accepts an optional JSON body `{"regenerate": boolean}` (defaults to `false`).
+- `regenerate=false`: returns the cached summary and its original `createdAt` timestamp without consuming quota.
+- `regenerate=true`: bypasses the cache lookup, reserves quota, invokes the gateway, validates the output against `AiDisputeSummaryValidator` (required 6 section headings, no verdict/refund recommendations, no meta/refusal or prompt-leak text), and updates the cache only on valid output.

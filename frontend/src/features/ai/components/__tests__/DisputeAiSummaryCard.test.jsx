@@ -10,6 +10,7 @@ vi.mock('../../services/aiApi');
 describe('DisputeAiSummaryCard', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    aiApi.summarizeDispute.mockReset();
   });
 
   it('renders default state without calling API on mount', () => {
@@ -206,5 +207,102 @@ describe('DisputeAiSummaryCard', () => {
     });
 
     expect(screen.queryByRole('button', { name: /Try again/i })).toBeNull();
+  });
+
+  it('regenerate sends { regenerate: true }, updates summary and timestamp, and prevents a second request while in flight', async () => {
+    let resolveRegenerate;
+    const pendingRegenerate = new Promise((resolve) => {
+      resolveRegenerate = resolve;
+    });
+
+    aiApi.summarizeDispute
+      .mockResolvedValueOnce({
+        disputeId: 'disp-101',
+        summary: 'Overview\nCached summary text',
+        generatedAt: '2026-12-01T10:00:00Z',
+        cached: true,
+        remainingToday: 29,
+      })
+      .mockReturnValueOnce(pendingRegenerate);
+
+    render(<DisputeAiSummaryCard disputeId="disp-101" category="POOR_QUALITY" />);
+
+    fireEvent.click(screen.getByRole('button', { name: /generate summary/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Cached summary text/)).toBeTruthy();
+    });
+    const initialArg = aiApi.summarizeDispute.mock.calls.at(-1)[1];
+    expect(initialArg?.regenerate).not.toBe(true);
+    expect(screen.getByText(/from cache/i)).toBeTruthy();
+
+    const regenBtn = screen.getByRole('button', { name: /regenerate/i });
+    fireEvent.click(regenBtn);
+    expect(screen.getByText(/generating summary/i)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /regenerate/i })).toBeNull();
+    expect(aiApi.summarizeDispute).toHaveBeenLastCalledWith('disp-101', { regenerate: true });
+    expect(aiApi.summarizeDispute).toHaveBeenCalledTimes(2);
+
+    resolveRegenerate({
+      disputeId: 'disp-101',
+      summary: 'Overview\nFresh regenerated summary',
+      generatedAt: '2026-12-03T12:00:00Z',
+      cached: false,
+      remainingToday: 28,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Fresh regenerated summary/)).toBeTruthy();
+    });
+  });
+
+  it('keeps previous summary and shows error when regenerate fails with 429 AI_LIMIT_REACHED', async () => {
+    aiApi.summarizeDispute
+      .mockResolvedValueOnce({
+        disputeId: 'disp-101',
+        summary: 'Overview\nOriginal cached summary',
+        generatedAt: '2026-12-01T10:00:00Z',
+        cached: true,
+        remainingToday: 29,
+      })
+      .mockRejectedValueOnce({ status: 429, code: 'AI_LIMIT_REACHED', retryAfterSeconds: 30 });
+
+    render(<DisputeAiSummaryCard disputeId="disp-101" category="POOR_QUALITY" />);
+
+    fireEvent.click(screen.getByRole('button', { name: /generate summary/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Original cached summary/)).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /regenerate/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Original cached summary/)).toBeTruthy();
+      expect(screen.getByText(/too many requests/i)).toBeTruthy();
+    });
+  });
+
+  it('keeps previous summary and shows error when regenerate fails with 503 AI_UNAVAILABLE', async () => {
+    aiApi.summarizeDispute
+      .mockResolvedValueOnce({
+        disputeId: 'disp-101',
+        summary: 'Overview\nOriginal cached summary',
+        generatedAt: '2026-12-01T10:00:00Z',
+        cached: true,
+        remainingToday: 29,
+      })
+      .mockRejectedValueOnce({ status: 503, code: 'AI_UNAVAILABLE' });
+
+    render(<DisputeAiSummaryCard disputeId="disp-101" category="POOR_QUALITY" />);
+
+    fireEvent.click(screen.getByRole('button', { name: /generate summary/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Original cached summary/)).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /regenerate/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Original cached summary/)).toBeTruthy();
+      expect(screen.getByText(/ai summary is not available right now\. please try again later\./i)).toBeTruthy();
+    });
   });
 });

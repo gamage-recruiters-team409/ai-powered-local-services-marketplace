@@ -121,7 +121,7 @@ public class AiListingDescriptionService {
         aiCooldown.checkCooldown();
 
         // 5. Reserve daily quota (fails fast if limit reached)
-        aiUsageLimiter.reserve(providerId, AiFeature.LISTING_DESCRIPTION_ASSISTANT);
+        AiUsageLimiter.AiUsageReservation reservation = aiUsageLimiter.reserve(providerId, AiFeature.LISTING_DESCRIPTION_ASSISTANT);
 
         // 6. Invoke AI Gateway
         try {
@@ -168,7 +168,7 @@ public class AiListingDescriptionService {
 
         } catch (RuntimeException ex) {
             // Failed call must not consume quota
-            aiUsageLimiter.release(providerId, AiFeature.LISTING_DESCRIPTION_ASSISTANT);
+            aiUsageLimiter.release(reservation);
 
             if (ex instanceof AiGatewayException gatewayEx) {
                 if (gatewayEx.getErrorCode() == AiGatewayErrorCode.RATE_LIMITED) {

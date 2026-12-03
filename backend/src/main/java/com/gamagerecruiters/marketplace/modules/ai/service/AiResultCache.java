@@ -68,7 +68,14 @@ public class AiResultCache {
         return feature.getFeatureId() + ":" + hash;
     }
 
+    public record CachedResult(String content, Instant createdAt) {
+    }
+
     public Optional<String> get(AiFeature feature, String promptAndContextHash) {
+        return getEntry(feature, promptAndContextHash).map(CachedResult::content);
+    }
+
+    public Optional<CachedResult> getEntry(AiFeature feature, String promptAndContextHash) {
         String key = buildCacheKey(feature, promptAndContextHash);
         Optional<AiCacheRecord> recordOpt = cacheRepository.findByKey(key);
         if (recordOpt.isEmpty()) {
@@ -76,22 +83,32 @@ public class AiResultCache {
         }
 
         AiCacheRecord record = recordOpt.get();
-        int ttlHours = getTtlHours(feature);
-        Instant expiresAt = record.getCreatedAt().plus(ttlHours, ChronoUnit.HOURS);
+        Instant expiresAt = record.getExpiresAt() != null
+                ? record.getExpiresAt()
+                : record.getCreatedAt().plus(getTtlHours(feature), ChronoUnit.HOURS);
         if (Instant.now().isAfter(expiresAt)) {
-            mongoTemplate.remove(Query.query(Criteria.where("key").is(key)), COLLECTION_NAME);
+            mongoTemplate.remove(
+                    Query.query(Criteria.where("key").is(key).and("createdAt").is(record.getCreatedAt())),
+                    COLLECTION_NAME
+            );
             return Optional.empty();
         }
 
-        return Optional.ofNullable(record.getContent());
+        if (record.getContent() == null) {
+            return Optional.empty();
+        }
+        return Optional.of(new CachedResult(record.getContent(), record.getCreatedAt()));
     }
 
     public void put(AiFeature feature, String promptAndContextHash, String content) {
         String key = buildCacheKey(feature, promptAndContextHash);
+        Instant now = Instant.now();
+        Instant expiresAt = now.plus(getTtlHours(feature), ChronoUnit.HOURS);
         Query query = Query.query(Criteria.where("key").is(key));
         Update update = new Update()
                 .set("content", content)
-                .set("createdAt", Instant.now());
+                .set("createdAt", now)
+                .set("expiresAt", expiresAt);
         mongoTemplate.upsert(query, update, AiCacheRecord.class, COLLECTION_NAME);
     }
 }
