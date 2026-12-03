@@ -38,11 +38,13 @@ const records = [
 ]
 
 describe('WP02 Admin verification queue utilities', () => {
-  it('counts all three required review queue statuses', () => {
+  it('counts all supported review queue statuses', () => {
     expect(countReviewStatuses(records)).toEqual({
       SUBMITTED: 1,
       UNDER_REVIEW: 1,
       RESUBMISSION_REQUESTED: 1,
+      APPROVED: 0,
+      REJECTED: 0,
     })
   })
 
