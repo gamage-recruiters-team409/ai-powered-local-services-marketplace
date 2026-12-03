@@ -1,4 +1,6 @@
 import ProviderItemizedEarningsPage from "../pages/ProviderItemizedEarningsPage";
+import ProviderPayoutHistoryPage from "../pages/ProviderPayoutHistoryPage";
+import ProviderPayoutStatementPage from "../pages/ProviderPayoutStatementPage";
 import RequireRole from "../../auth/guards/RequireRole";
 import ProviderEarningsShell from "../components/ProviderEarningsShell";
 
@@ -24,6 +26,26 @@ export const paymentsEarningsRoutes = [
       <RequireRole roles={["PROVIDER"]}>
         <ProviderEarningsShell>
           <ProviderItemizedEarningsPage />
+        </ProviderEarningsShell>
+      </RequireRole>
+    ),
+  },
+  {
+    path: "/provider/earnings/payout-history",
+    element: (
+      <RequireRole roles={["PROVIDER"]}>
+        <ProviderEarningsShell>
+          <ProviderPayoutHistoryPage />
+        </ProviderEarningsShell>
+      </RequireRole>
+    ),
+  },
+  {
+    path: "/provider/earnings/payout-history/:payoutId/statement",
+    element: (
+      <RequireRole roles={["PROVIDER"]}>
+        <ProviderEarningsShell>
+          <ProviderPayoutStatementPage />
         </ProviderEarningsShell>
       </RequireRole>
     ),
