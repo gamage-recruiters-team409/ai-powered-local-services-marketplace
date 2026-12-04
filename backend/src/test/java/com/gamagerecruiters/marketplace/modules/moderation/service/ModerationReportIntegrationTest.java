@@ -65,11 +65,13 @@ class ModerationReportIntegrationTest {
         when(repository.findByContentTypeAndContentRefAndReporterIdAndStatus(
                 ContentType.MESSAGE, messageId, customerId, CaseStatus.PENDING)).thenReturn(Optional.empty());
         when(messageService.isMessageParticipant(messageId, customerId)).thenReturn(true); // WP06 authorization
-        when(messageService.getMessageForModeration(messageId)).thenReturn(
-                new ModerationMessageResponse(messageId, "conv-1", "book-1", "list-1", "prov-1", "call me 0771234567",
-                        MessageStatus.VISIBLE, true,
-                        com.gamagerecruiters.marketplace.modules.messaging.domain.FlagSource.USER_REPORT,
-                        null, null, null, clock.instant()));
+        ModerationMessageResponse msgResponse = new ModerationMessageResponse(
+                messageId, "conv-1", "book-1", "list-1", "prov-1", "call me 0771234567",
+                MessageStatus.VISIBLE, true,
+                com.gamagerecruiters.marketplace.modules.messaging.domain.FlagSource.USER_REPORT,
+                null, null, null, clock.instant());
+        when(messageService.getMessageForReport(messageId)).thenReturn(msgResponse);
+        when(messageService.getMessageForModeration(messageId)).thenReturn(msgResponse);
         when(repository.insert(any(ModerationCase.class))).thenAnswer(inv -> {
             ModerationCase c = inv.getArgument(0);
             if (c.getId() == null) {
@@ -198,5 +200,69 @@ class ModerationReportIntegrationTest {
         org.mockito.Mockito.verify(reviewModerationService, org.mockito.Mockito.never())
                 .remove(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(),
                         any(com.gamagerecruiters.marketplace.modules.review.dto.RemoveReviewRequest.class));
+    }
+
+    @Test
+    void reportingContactSharingMessageAttachesHighRuleBasedScoreWithOffPlatformSignal() {
+        ContentModerationGateway gateway = new ContentModerationGateway(messageService, null, null);
+        AiModerationScorer scorer = new AiModerationScorer(
+                new RuleBasedAiModerationAdapter(), new PiiRedactor(), logRepository, settings,
+                true, 0.60, 0.85);
+        when(settings.getDouble("ai_flag_threshold", 0.60)).thenReturn(0.60);
+        when(settings.getDouble("ai_high_risk_threshold", 0.85)).thenReturn(0.85);
+        ModerationService service = new ModerationService(repository, mongoTemplate, gateway, scorer, clock);
+
+        String messageId = "msg-contact-1";
+        String customerId = "cust-1";
+        String body = "whatsapp me on 077 123 4567 for a cheaper direct deal";
+        ModerationMessageResponse msgResponse = new ModerationMessageResponse(
+                messageId, "conv-1", "book-1", "list-1", "prov-1", body,
+                MessageStatus.VISIBLE, false, null, null, null, null, clock.instant());
+
+        when(repository.findByContentTypeAndContentRefAndReporterIdAndStatus(
+                ContentType.MESSAGE, messageId, customerId, CaseStatus.PENDING)).thenReturn(Optional.empty());
+        when(messageService.isMessageParticipant(messageId, customerId)).thenReturn(true);
+        when(messageService.getMessageForReport(messageId)).thenReturn(msgResponse);
+        when(messageService.getMessageForModeration(messageId)).thenReturn(msgResponse);
+
+        org.mockito.ArgumentCaptor<ModerationCase> caseCaptor = org.mockito.ArgumentCaptor.forClass(ModerationCase.class);
+        when(repository.insert(caseCaptor.capture())).thenAnswer(inv -> {
+            ModerationCase c = inv.getArgument(0);
+            try {
+                var f = ModerationCase.class.getDeclaredField("id");
+                f.setAccessible(true);
+                f.set(c, "case-contact-1");
+            } catch (Exception ignored) { }
+            return c;
+        });
+
+        ReportAcknowledgementResponse ack = service.report(customerId,
+                new CreateReportRequest(ContentType.MESSAGE, messageId, "Contact sharing", null));
+
+        assertThat(ack.status()).isEqualTo(CaseStatus.PENDING);
+
+        ModerationCase savedCase = caseCaptor.getValue();
+        assertThat(savedCase.getStatus()).isEqualTo(CaseStatus.PENDING);
+        assertThat(savedCase.getAiScore()).isGreaterThanOrEqualTo(0.85);
+        assertThat(savedCase.getRiskLevel()).isEqualTo("HIGH_RISK");
+        assertThat(savedCase.getCategory()).isEqualTo("CONTACT_SHARING");
+        assertThat(savedCase.getAiPath()).isEqualTo("rule-based");
+        assertThat(savedCase.getAiSignals()).isNotNull();
+        assertThat(savedCase.getAiSignals().regexMatched()).isTrue();
+        assertThat(savedCase.getAiSignals().regexScore()).isGreaterThanOrEqualTo(0.85);
+        assertThat(savedCase.getAiSignals().regexHits()).contains("PHONE", "WHATSAPP", "CASH_DISCOUNT");
+
+        verify(logRepository).insert(any(com.gamagerecruiters.marketplace.modules.moderation.ai.AiInteractionLog.class));
+
+        when(repository.findById("case-contact-1")).thenReturn(Optional.of(savedCase));
+        when(repository.countByTargetIdAndStatus(any(), any())).thenReturn(0L);
+        ModerationCaseDetailResponse detail = service.getDetail("case-contact-1");
+        assertThat(detail.aiAssistance().available()).isTrue();
+        assertThat(detail.aiAssistance().score()).isEqualTo(savedCase.getAiScore());
+        assertThat(detail.aiAssistance().riskLevel()).isEqualTo("HIGH_RISK");
+        assertThat(detail.aiAssistance().category()).isEqualTo("CONTACT_SHARING");
+        assertThat(detail.aiAssistance().path()).isEqualTo("rule-based");
+        assertThat(detail.aiAssistance().regexMatched()).isTrue();
+        assertThat(detail.aiAssistance().regexHits()).contains("PHONE", "WHATSAPP", "CASH_DISCOUNT");
     }
 }

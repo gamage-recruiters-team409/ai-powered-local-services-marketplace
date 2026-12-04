@@ -30,6 +30,11 @@ public interface MessageService {
 
     ModerationMessageResponse getMessageForModeration(String messageId);
 
+    /**
+     * Participant-authorized message read for WP09 report-creation AI scoring.
+     */
+    ModerationMessageResponse getMessageForReport(String messageId);
+
     ModerationMessagePageResponse listFlaggedMessages(FlagSource flagSource, MessageStatus status,
                                                        int page, int size);
 

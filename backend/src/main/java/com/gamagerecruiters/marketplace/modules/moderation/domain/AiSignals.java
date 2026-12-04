@@ -16,9 +16,18 @@ public record AiSignals(
         String intentLabel,
         Double intentConfidence,
         boolean regexMatched,
-        List<String> matchedPatterns
+        List<String> matchedPatterns,
+        Double modelScore,
+        Double regexScore,
+        List<String> regexHits
 ) {
     public AiSignals {
         matchedPatterns = matchedPatterns == null ? List.of() : List.copyOf(matchedPatterns);
+        regexHits = regexHits == null ? matchedPatterns : List.copyOf(regexHits);
+    }
+
+    public AiSignals(String intentLabel, Double intentConfidence, boolean regexMatched, List<String> matchedPatterns) {
+        this(intentLabel, intentConfidence, regexMatched, matchedPatterns,
+                null, regexMatched ? intentConfidence : 0.0, matchedPatterns);
     }
 }

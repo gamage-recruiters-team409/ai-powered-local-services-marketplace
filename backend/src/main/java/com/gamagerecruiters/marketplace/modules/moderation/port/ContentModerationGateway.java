@@ -136,10 +136,27 @@ public class ContentModerationGateway {
 
     /** Read-only excerpt for display and scoring. Never throws; returns {@code unavailable} on any failure. */
     public ContentExcerpt fetchExcerpt(ContentType contentType, String contentRef) {
+        return fetchExcerptInternal(contentType, contentRef, false);
+    }
+
+    /**
+     * Read-only excerpt fetched during report creation (reporter context). For MESSAGE, uses the participant-authorized
+     * WP06 facade instead of the moderator-only view. Never throws; returns {@code unavailable} on any failure.
+     */
+    public ContentExcerpt fetchExcerptForReport(ContentType contentType, String contentRef) {
+        return fetchExcerptInternal(contentType, contentRef, true);
+    }
+
+    private ContentExcerpt fetchExcerptInternal(ContentType contentType, String contentRef, boolean forReport) {
         try {
             return switch (contentType) {
                 case MESSAGE -> {
-                    ModerationMessageResponse m = messageService.getMessageForModeration(contentRef);
+                    ModerationMessageResponse m = forReport
+                            ? messageService.getMessageForReport(contentRef)
+                            : messageService.getMessageForModeration(contentRef);
+                    if (m == null) {
+                        yield ContentExcerpt.unavailable(contentType.name());
+                    }
                     yield new ContentExcerpt(true, contentType.name(), m.body(), m.senderId(),
                             m.status() == null ? null : m.status().name());
                 }

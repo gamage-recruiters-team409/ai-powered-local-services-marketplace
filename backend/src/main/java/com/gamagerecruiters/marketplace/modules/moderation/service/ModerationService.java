@@ -120,16 +120,24 @@ public class ModerationService {
         }
 
         // Read-only excerpt for scoring + to resolve the author (target). Best-effort: unavailable -> no score.
-        ContentExcerpt excerpt = contentGateway.fetchExcerpt(contentType, contentRef);
-        String targetId = excerpt.available() ? excerpt.authorId() : null;
+        ContentExcerpt excerpt = contentGateway.fetchExcerptForReport(contentType, contentRef);
+        String targetId = excerpt != null && excerpt.available() ? excerpt.authorId() : null;
 
         ModerationCase moderationCase = ModerationCase.open(contentType, contentRef, targetId, reporterId,
                 FlagSource.USER_REPORT, request.reason().strip(), trimToNull(request.reporterNote()), clock.instant());
 
-        if (excerpt.available() && excerpt.excerpt() != null && !excerpt.excerpt().isBlank()) {
+        if (excerpt != null && excerpt.available() && excerpt.excerpt() != null && !excerpt.excerpt().isBlank()) {
             AiAssessment assessment = scorer.score(excerpt.excerpt(), contentType);
             if (assessment.scored()) {
-                moderationCase.attachAiAssessment(assessment.score(), assessment.signals());
+                ModerationThresholds thresholds = scorer.thresholds();
+                if (thresholds == null) {
+                    thresholds = new ModerationThresholds(0.60, 0.85);
+                }
+                String riskLevel = thresholds.isHighRisk(assessment.score()) ? "HIGH_RISK"
+                        : (thresholds.isFlagged(assessment.score()) ? "FLAG" : "SAFE");
+                String category = assessment.signals() == null ? null : assessment.signals().intentLabel();
+                moderationCase.attachAiAssessment(assessment.score(), riskLevel, category,
+                        assessment.signals(), assessment.path());
             }
         }
 
@@ -449,6 +457,12 @@ public class ModerationService {
         }
         ModerationThresholds thresholds = scorer.thresholds();
         AiSignals signals = c.getAiSignals();
+        boolean flagged = thresholds.isFlagged(c.getAiScore());
+        boolean highRisk = thresholds.isHighRisk(c.getAiScore());
+        String riskLevel = c.getRiskLevel() != null ? c.getRiskLevel()
+                : (highRisk ? "HIGH_RISK" : (flagged ? "FLAG" : "SAFE"));
+        String category = c.getCategory() != null ? c.getCategory()
+                : (signals == null ? null : signals.intentLabel());
         return new AiAssistanceView(
                 true,
                 c.getAiScore(),
@@ -456,9 +470,15 @@ public class ModerationService {
                 signals == null ? null : signals.intentConfidence(),
                 signals != null && signals.regexMatched(),
                 signals == null ? List.of() : signals.matchedPatterns(),
-                thresholds.isFlagged(c.getAiScore()),
-                thresholds.isHighRisk(c.getAiScore()),
-                ADVISORY_NOTE);
+                flagged,
+                highRisk,
+                ADVISORY_NOTE,
+                riskLevel,
+                category,
+                c.getAiPath(),
+                signals == null ? null : signals.modelScore(),
+                signals == null ? null : signals.regexScore(),
+                signals == null ? List.of() : signals.regexHits());
     }
 
     // ------------------------------------------------------------------ helpers

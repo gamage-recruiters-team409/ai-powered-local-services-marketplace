@@ -66,7 +66,7 @@ class ModerationServiceTest {
     void reportValidatesEligibilityThenAcknowledgesWithoutInternalFields() {
         when(repository.findByContentTypeAndContentRefAndReporterIdAndStatus(any(), any(), any(), any()))
                 .thenReturn(Optional.empty());
-        when(gateway.fetchExcerpt(ContentType.MESSAGE, "msg-1"))
+        when(gateway.fetchExcerptForReport(ContentType.MESSAGE, "msg-1"))
                 .thenReturn(new ContentExcerpt(true, "MESSAGE", "call me 0771234567", "author-1", "VISIBLE"));
         when(scorer.score(anyString(), eq(ContentType.MESSAGE)))
                 .thenReturn(AiAssessment.of(0.9, new AiSignals("CONTACT_SHARING", 0.9, true, List.of("PHONE"))));
@@ -103,7 +103,7 @@ class ModerationServiceTest {
     void reportRollsBackTheCaseWhenFlaggingTheOwningContentFails() {
         when(repository.findByContentTypeAndContentRefAndReporterIdAndStatus(any(), any(), any(), any()))
                 .thenReturn(Optional.empty());
-        when(gateway.fetchExcerpt(any(), any())).thenReturn(ContentExcerpt.unavailable("MESSAGE"));
+        when(gateway.fetchExcerptForReport(any(), any())).thenReturn(ContentExcerpt.unavailable("MESSAGE"));
         when(repository.insert((ModerationCase) any())).thenAnswer(inv -> inv.getArgument(0));
         doThrow(new IllegalStateException("flag write failed"))
                 .when(gateway).flagReportedContent(ContentType.MESSAGE, "msg-1");
@@ -429,7 +429,7 @@ class ModerationServiceTest {
     void f6r2_flagFailureUsesConditionalDeleteInsteadOfUnconditionalDeleteById() {
         when(repository.findByContentTypeAndContentRefAndReporterIdAndStatus(
                 ContentType.MESSAGE, "msg-1", "reporter-1", CaseStatus.PENDING)).thenReturn(Optional.empty());
-        when(gateway.fetchExcerpt(any(), any()))
+        when(gateway.fetchExcerptForReport(any(), any()))
                 .thenReturn(new ContentExcerpt(true, "MESSAGE", "hi", "author-1", "VISIBLE"));
         when(scorer.score(any(), any())).thenReturn(AiAssessment.notScored());
         when(repository.insert(any(ModerationCase.class))).thenAnswer(inv -> inv.getArgument(0));

@@ -307,6 +307,19 @@ public class MessageServiceImpl implements MessageService {
     }
 
     @Override
+    @PreAuthorize("hasAnyRole('CUSTOMER','PROVIDER')")
+    public ModerationMessageResponse getMessageForReport(String messageId) {
+        String userId = requireUser();
+        Message message = findMessage(messageId);
+        Conversation conversation = conversationRepository.findById(message.getConversationId()).orElse(null);
+        if (conversation == null
+                || (!userId.equals(conversation.getCustomerId()) && !userId.equals(conversation.getProviderId()))) {
+            throw new AccessDeniedException("Access denied: user is not a participant in this conversation");
+        }
+        return toModerationResponse(message, conversation);
+    }
+
+    @Override
     @PreAuthorize("@adminAccessPolicyService.canViewArea(authentication, 'MODERATOR')")
     public ModerationMessagePageResponse listFlaggedMessages(FlagSource flagSource, MessageStatus status,
                                                               int page, int size) {
