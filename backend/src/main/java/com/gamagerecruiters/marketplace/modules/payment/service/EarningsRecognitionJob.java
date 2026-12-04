@@ -47,7 +47,10 @@ public class EarningsRecognitionJob {
 
     private Object lastPaymentId;
 
+    private final PaymentCaptureEvidenceResolver captureEvidenceResolver;
+
     public EarningsRecognitionJob(
+            PaymentCaptureEvidenceResolver captureEvidenceResolver,
             PaymentRepository paymentRepository,
             PaymentPersistenceService paymentPersistenceService,
             BookingFacade bookingFacade,
@@ -57,6 +60,7 @@ public class EarningsRecognitionJob {
 
         this.paymentRepository = Objects.requireNonNull(paymentRepository);
 
+        this.captureEvidenceResolver = Objects.requireNonNull(captureEvidenceResolver);
         this.paymentPersistenceService = Objects.requireNonNull(paymentPersistenceService);
 
         this.bookingFacade = Objects.requireNonNull(bookingFacade);
@@ -182,11 +186,16 @@ public class EarningsRecognitionJob {
 
         if (payment.getPaidAt() == null
                 || payment.getPaidAt().isAfter(now)
-                || payment.getGatewayPaymentIntentId() == null
-                || payment.getGatewayPaymentIntentId().isBlank()) {
+                || (payment.getRecurringSeriesPaymentId() == null
+                    && (payment.getGatewayPaymentIntentId() == null
+                        || payment.getGatewayPaymentIntentId().isBlank()))) {
 
             throw new IllegalStateException(
                     "Verified payment capture evidence is required");
+        }
+
+        if (payment.getRecurringSeriesPaymentId() != null) {
+            captureEvidenceResolver.resolvePaymentIntent(payment);
         }
 
         String bookingId = payment.getBookingId();

@@ -491,3 +491,19 @@ export async function exportAdminReconciliation({ from, to }) {
 
   return response.data;
 }
+
+
+export async function getRecurringPaymentQuote(seriesId) {
+  const { data } = await apiClient.get('/payments/series/' + encodeURIComponent(seriesId) + '/quote');
+  return data;
+}
+
+export async function startRecurringCheckout(seriesId) {
+  const { data } = await apiClient.post('/payments/series/' + encodeURIComponent(seriesId) + '/checkout');
+  return data;
+}
+
+export async function getRecurringPaymentStatus(seriesId) {
+  const { data } = await apiClient.get('/payments/series/' + encodeURIComponent(seriesId) + '/status');
+  return data;
+}

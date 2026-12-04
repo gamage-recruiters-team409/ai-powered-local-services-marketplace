@@ -122,9 +122,9 @@ class PayoutProviderIdentityIntegrationTest {
                         calculator,
                         org.mockito.Mockito.mock(
                                 BookingCancellationEligibilityService.class)),
-                new PayoutProperties(new BigDecimal("5000.00")));
+                new PayoutProperties(new BigDecimal("5000.00")), org.mockito.Mockito.mock(com.gamagerecruiters.marketplace.modules.payment.service.ProviderPayoutEligibilityService.class));
 
-        PayoutService service = new PayoutService(payouts, profiles, transactions, org.mockito.Mockito.mock(ProviderPenaltyRecoveryService.class));
+        PayoutService service = new PayoutService(payouts, profiles, transactions, org.mockito.Mockito.mock(ProviderPenaltyRecoveryService.class), org.mockito.Mockito.mock(com.gamagerecruiters.marketplace.modules.payment.service.ProviderPayoutEligibilityService.class));
 
         Payout result = service.requestPayout(userId, "request-1", amount);
 

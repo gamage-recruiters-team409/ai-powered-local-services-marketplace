@@ -38,7 +38,7 @@ const DOSSIERS = [
   {
     type: 'search-and-ai',
     title: 'Search and AI',
-    desc: 'Customer query intent, zero-result terms, AI match recommendations.',
+    desc: 'Query intent, zero-result terms, AI recommendations, and client-reported match clicks.',
     source: 'WP04',
     icon: 'search',
   },
@@ -162,7 +162,7 @@ export default function AdminReportsPage() {
   const report = !isLoading ? result.data : null
   const isAvailable = Boolean(report?.available)
   const rows = report?.rows || []
-  const summary = report?.summary || {}
+  const summary = report?.totals || report?.summary || {}
   const totalElements = report?.totalElements ?? 0
   const totalPages = report?.totalPages ?? 1
 
@@ -371,6 +371,13 @@ export default function AdminReportsPage() {
                   </div>
                 ))}
               </div>
+
+              {type === 'search-and-ai' && (
+                <p style={{ margin: '-8px 0 16px', color: '#64748b', fontSize: '0.75rem' }}>
+                  AI match clicks are client-reported best-effort events. Conversion is clicks
+                  divided by AI recommendations shown, not a verified booking conversion.
+                </p>
+              )}
 
               {/* Data Table */}
               <div className={styles.tableContainer}>

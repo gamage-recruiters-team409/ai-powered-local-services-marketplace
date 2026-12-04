@@ -7,6 +7,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import com.gamagerecruiters.marketplace.modules.payment.domain.RecurringSeriesPayment;
 import com.gamagerecruiters.marketplace.modules.payment.domain.Payment;
 import com.gamagerecruiters.marketplace.modules.payment.domain.PaymentStatus;
 import com.gamagerecruiters.marketplace.modules.payment.domain.RefundOperation;
@@ -104,6 +105,9 @@ public class StripePaymentReconciliationService {
         }
 
         String validatedPaymentId = paymentId.trim();
+        if (validatedPaymentId.startsWith("wp07-series-")) {
+            return reconcileSeries(validatedPaymentId);
+        }
 
         Payment payment = persistenceService
                 .findPaymentById(validatedPaymentId)
@@ -179,6 +183,99 @@ public class StripePaymentReconciliationService {
     /**
      * Validates the persisted payment before contacting the gateway.
      */
+    private ReconciliationResult reconcileSeries(String paymentId) {
+        RecurringSeriesPayment series = transactionService.loadRecurringSeries(paymentId);
+        if (series == null || !paymentId.equals(series.id())
+                || (series.status() != RecurringSeriesPayment.Status.INITIATED
+                    && series.status() != RecurringSeriesPayment.Status.CAPTURED)
+                || series.gatewayRef() == null || !series.gatewayRef().startsWith("cs_")
+                || series.checkoutReservationToken() != null) {
+            throw new IllegalStateException("Recurring series is not eligible for reconciliation");
+        }
+        Optional<VerifiedCheckoutPayment> result = checkoutGateway.retrieveVerifiedPayment(
+                series.gatewayRef(), series.id(), series.totalAmount(), series.currency());
+        if (result.isEmpty()) {
+            return ReconciliationResult.PAYMENT_NOT_VERIFIED;
+        }
+        VerifiedCheckoutPayment verified = result.get();
+        if (!series.id().equals(verified.paymentId())
+                || !series.gatewayRef().equals(verified.sessionId())
+                || verified.amount() == null
+                || series.totalAmount().compareTo(verified.amount()) != 0
+                || !series.currency().equals(verified.currency())) {
+            throw new IllegalStateException("Recurring gateway verification mismatch");
+        }
+        if (series.status() == RecurringSeriesPayment.Status.CAPTURED) {
+            if (!Objects.equals(series.gatewayPaymentIntentId(), verified.paymentIntentId())) {
+                throw new IllegalStateException("Recurring PaymentIntent mismatch");
+            }
+            var existing = transactionService.loadRecurringExpiredRefunds(series);
+            if (!existing.isEmpty()) {
+                return executeRecurringExpiredRefunds(existing);
+            }
+        }
+        try {
+            boolean captured = transactionService.finalizeVerifiedPayment(verified);
+            var settled = transactionService.loadRecurringSeries(paymentId);
+            if (settled == null
+                    || settled.status() != RecurringSeriesPayment.Status.CAPTURED) {
+                throw new IllegalStateException("Recurring capture could not be verified");
+            }
+            var reserved = transactionService.loadRecurringExpiredRefunds(settled);
+            if (!reserved.isEmpty()) {
+                return executeRecurringExpiredRefunds(reserved);
+            }
+            return captured
+                    ? ReconciliationResult.CAPTURED
+                    : ReconciliationResult.ALREADY_CAPTURED;
+        } catch (StripePaymentReconciliationTransactionService.BookingConfirmationRejectedException ex) {
+            return executeRecurringExpiredRefunds(transactionService.reserveRecurringExpiredRefunds(
+                    verified, refundTransactionService));
+        }
+    }
+
+    void resumeCommittedRecurringRefunds(String paymentId) {
+        requireCheckoutExpiryOutsideTransaction();
+
+        var parent = transactionService.loadRecurringSeries(paymentId);
+
+        if (parent == null
+                || parent.status() != RecurringSeriesPayment.Status.CAPTURED) {
+            throw new IllegalStateException(
+                    "Missing committed recurring capture");
+        }
+
+        var operations =
+                transactionService.loadRecurringExpiredRefunds(parent);
+
+        if (!operations.isEmpty()) {
+            executeRecurringExpiredRefunds(operations);
+        }
+    }
+
+    private ReconciliationResult executeRecurringExpiredRefunds(java.util.List<RefundOperation> operations) {
+        requireCheckoutExpiryOutsideTransaction();
+        if (operations == null || operations.isEmpty()) {
+            throw new IllegalStateException("Missing recurring refund reservations");
+        }
+        ReconciliationResult outcome = ReconciliationResult.REFUND_SUCCEEDED;
+        for (var operation : operations) {
+            ReconciliationResult result = switch (operation.getStatus()) {
+                case PENDING -> executeExpiredRefund(operation.getPaymentId(), operation);
+                case PROCESSING -> ReconciliationResult.REFUND_IN_PROGRESS;
+                case SUCCEEDED -> ReconciliationResult.REFUND_SUCCEEDED;
+                case FAILED -> ReconciliationResult.REFUND_FAILED;
+                case REQUIRES_RECONCILIATION -> ReconciliationResult.REFUND_REQUIRES_RECONCILIATION;
+            };
+            if (result == ReconciliationResult.REFUND_REQUIRES_RECONCILIATION
+                    || (outcome != ReconciliationResult.REFUND_REQUIRES_RECONCILIATION
+                        && result != ReconciliationResult.REFUND_SUCCEEDED)) {
+                outcome = result;
+            }
+        }
+        return outcome;
+    }
+
     private static void validatePayment(
             Payment payment,
             String expectedPaymentId) {
@@ -337,6 +434,10 @@ public class StripePaymentReconciliationService {
 
         String validatedPaymentId = paymentId.trim();
 
+        if (validatedPaymentId.startsWith("wp07-series-")) {
+            return expireRecurringCheckout(validatedPaymentId);
+        }
+
         Payment existing = persistenceService
                 .findPaymentById(validatedPaymentId)
                 .orElseThrow(() -> new IllegalStateException(
@@ -418,4 +519,34 @@ public class StripePaymentReconciliationService {
                     "Checkout expiration must run outside a database transaction");
         }
     }
+
+    private ReconciliationResult expireRecurringCheckout(String id) {
+        var parent = transactionService.requireRecurringExpiryEligibility(id);
+        if (parent.status() == RecurringSeriesPayment.Status.FAILED) {
+            return ReconciliationResult.CHECKOUT_ALREADY_FINALIZED;
+        }
+        if (parent.status() == RecurringSeriesPayment.Status.CAPTURED) {
+            return reconcilePayment(id);
+        }
+        requireCheckoutExpiryOutsideTransaction();
+        var session = checkoutGateway.expireCheckoutSession(parent.gatewayRef(), id,
+                parent.totalAmount(), parent.currency());
+        requireCheckoutExpiryOutsideTransaction();
+        if (session == null || !parent.gatewayRef().equals(session.sessionId())
+                || session.checkoutUrl() != null) {
+            throw new IllegalStateException("Invalid recurring checkout expiration result");
+        }
+        if ("expired".equals(session.status()) && "unpaid".equals(session.paymentStatus())) {
+            transactionService.finalizeRecurringExpiredCheckout(parent, session);
+            return ReconciliationResult.CHECKOUT_EXPIRED;
+        }
+        if ("complete".equals(session.status()) && "paid".equals(session.paymentStatus())) {
+            return reconcilePayment(id);
+        }
+        if ("complete".equals(session.status()) && "unpaid".equals(session.paymentStatus())) {
+            return ReconciliationResult.CHECKOUT_PAYMENT_PENDING;
+        }
+        throw new IllegalStateException("Recurring checkout expiration requires reconciliation");
+    }
+
 }

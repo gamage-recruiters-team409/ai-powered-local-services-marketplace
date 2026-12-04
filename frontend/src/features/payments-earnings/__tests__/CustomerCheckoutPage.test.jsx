@@ -15,12 +15,16 @@ import CustomerCheckoutPage from "../pages/CustomerCheckoutPage";
 import {
   getCheckoutBookingDetails,
   startCustomerCheckout,
+  getRecurringPaymentQuote,
+  startRecurringCheckout,
   getCustomerPaymentDetails,
 } from "../services/paymentsEarningsApi";
 
 vi.mock("../services/paymentsEarningsApi", () => ({
   getCheckoutBookingDetails: vi.fn(),
   startCustomerCheckout: vi.fn(),
+  getRecurringPaymentQuote: vi.fn(),
+  startRecurringCheckout: vi.fn(),
   getCustomerPaymentDetails: vi.fn(),
 }));
 
@@ -146,18 +150,51 @@ describe("CustomerCheckoutPage", () => {
     expect(startCustomerCheckout).not.toHaveBeenCalled();
   });
 
-  it("blocks individual checkout for recurring bookings", async () => {
+  it("loads the recurring quote without initiating individual checkout", async () => {
     getCheckoutBookingDetails.mockResolvedValue(
       createBooking({ seriesId: "series-001" }),
     );
 
+    getRecurringPaymentQuote.mockResolvedValue({
+      seriesId: "series-001",
+      currency: "LKR",
+      totalAmount: 9000,
+      paymentDueAt: new Date(Date.now() + 3600000).toISOString(),
+      visits: [
+        { bookingId: "booking-001", amount: 4500 },
+        { bookingId: "booking-002", amount: 4500 },
+      ],
+    });
+
     renderPage();
 
-    await waitForBooking();
+    await screen.findByText("Total Series Amount");
 
-    expect(screen.getByText(/Individual checkout is unavailable/)).toBeTruthy();
+    expect(screen.getByText(/9,000\.00/)).toBeTruthy();
+    expect(getRecurringPaymentQuote).toHaveBeenCalledWith("series-001");
+    expect(startCustomerCheckout).not.toHaveBeenCalled();
+    expect(checkoutButton().disabled).toBe(false);
+  });
 
-    expect(checkoutButton().disabled).toBe(true);
+  it("rejects inconsistent recurring quote totals", async () => {
+    getCheckoutBookingDetails.mockResolvedValue(
+      createBooking({ seriesId: "series-001" }),
+    );
+
+    getRecurringPaymentQuote.mockResolvedValue({
+      seriesId: "series-001",
+      currency: "LKR",
+      totalAmount: 100,
+      paymentDueAt: new Date(Date.now() + 3600000).toISOString(),
+      visits: [{ bookingId: "booking-001", amount: 4500 }],
+    });
+
+    renderPage();
+
+    await screen.findByRole("alert");
+
+    expect(startRecurringCheckout).not.toHaveBeenCalled();
+    expect(startCustomerCheckout).not.toHaveBeenCalled();
   });
 
   it("disables checkout for bookings not awaiting payment", async () => {

@@ -49,6 +49,7 @@ public class StripeCheckoutSessionPersistenceService {
         Query query = Query.query(
                 Criteria.where("_id").is(paymentId.trim())
                         .and("status").is(PaymentStatus.INITIATED)
+                        .and("recurringSeriesPaymentId").is(null)
                         .and("gatewayRef").is(null)
                         .and("gatewayPaymentIntentId").is(null)
                         .and("checkoutReservedAt").ne(null)

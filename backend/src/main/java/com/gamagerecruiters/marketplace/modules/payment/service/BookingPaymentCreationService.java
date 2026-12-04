@@ -1,17 +1,16 @@
 package com.gamagerecruiters.marketplace.modules.payment.service;
 
 import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
-import java.util.UUID;
 
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import com.gamagerecruiters.marketplace.modules.payment.domain.BookingPaymentIdentity;
 import com.gamagerecruiters.marketplace.modules.payment.domain.Payment;
 import com.gamagerecruiters.marketplace.modules.payment.domain.PaymentStatus;
 import com.gamagerecruiters.marketplace.modules.payment.gateway.PaymentCheckoutGateway;
@@ -187,6 +186,11 @@ public class BookingPaymentCreationService {
                     "Customer is not authorized to access this payment");
         }
 
+        if (existing.getRecurringSeriesPaymentId() != null) {
+            throw new IllegalStateException(
+                    "Recurring visit payment requires series checkout");
+        }
+
         if (existing.getStatus() != PaymentStatus.INITIATED) {
             throw new IllegalStateException(
                     "Existing payment status requires reconciliation");
@@ -267,9 +271,7 @@ public class BookingPaymentCreationService {
      * Produces a stable identifier for the initial payment of a booking.
      */
     private String initialPaymentId(String bookingId) {
-        return "wp07-initial-" + UUID.nameUUIDFromBytes(
-                ("wp07:initial-payment:" + bookingId)
-                        .getBytes(StandardCharsets.UTF_8));
+        return BookingPaymentIdentity.initialPaymentId(bookingId);
     }
 
     private boolean sameAmount(BigDecimal first, BigDecimal second) {

@@ -48,6 +48,7 @@ public class RefundTransactionService {
     private final DisputePayoutHoldRepository holdRepository;
     private final DisputePayoutHoldTransactionService holdService;
     private final MongoTemplate mongoTemplate;
+    private final PaymentCaptureEvidenceResolver evidenceResolver;
     private final TransactionTemplate transactionTemplate;
 
     public RefundTransactionService(
@@ -75,6 +76,8 @@ public class RefundTransactionService {
         this.holdRepository = Objects.requireNonNull(holdRepository);
         this.holdService = Objects.requireNonNull(holdService);
         this.mongoTemplate = Objects.requireNonNull(mongoTemplate);
+        this.evidenceResolver =
+                new PaymentCaptureEvidenceResolver(mongoTemplate);
 
         this.transactionTemplate = new TransactionTemplate(
                 Objects.requireNonNull(transactionManager));
@@ -199,9 +202,12 @@ if (amount == null
         String customerId = requireText(
                 payment.getCustomerId(), "Payment customer ID");
 
-        String gatewayPaymentReference = requireText(
-                payment.getGatewayPaymentIntentId(),
-                "Verified gateway payment reference");
+        String gatewayPaymentReference =
+                payment.getRecurringSeriesPaymentId() == null
+                        ? requireText(
+                                payment.getGatewayPaymentIntentId(),
+                                "Verified gateway payment reference")
+                        : evidenceResolver.resolvePaymentIntent(payment);
 
         if (payment.getPaidAt() == null) {
             throw new IllegalStateException(

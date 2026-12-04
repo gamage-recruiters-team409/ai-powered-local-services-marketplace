@@ -298,4 +298,154 @@ class StripeWebhookProcessingServiceTest {
 
         verifyNoInteractions(registrationService, transactionService);
     }
+
+    private static final String VERSION_MISMATCH_PAYLOAD = """
+            {
+              "id": "evt_test_123",
+              "type": "checkout.session.completed",
+              "api_version": "2026-11-18.endive",
+              "data": {
+                "object": {
+                  "object": "checkout.session",
+                  "id": "cs_test_123",
+                  "status": "complete",
+                  "mode": "payment",
+                  "payment_status": "paid",
+                  "payment_intent": "pi_test123",
+                  "client_reference_id": "pay_123",
+                  "currency": "lkr",
+                  "amount_total": 1950000
+                }
+              }
+            }
+            """;
+
+    private Event incompatibleEvent() throws Exception {
+        Event event = mockEvent(
+                "checkout.session.completed", null);
+
+        when(event.getApiVersion())
+                .thenReturn("2026-11-18.endive");
+
+        EventDataObjectDeserializer deserializer =
+                mock(EventDataObjectDeserializer.class);
+
+        when(deserializer.getObject())
+                .thenReturn(Optional.empty());
+
+        when(event.getDataObjectDeserializer())
+                .thenReturn(deserializer);
+
+        return event;
+    }
+
+    @Test
+    void authenticatedVersionMismatchSupportsCapture()
+            throws Exception {
+
+        Event event = incompatibleEvent();
+
+        when(transactionService.captureVerifiedPayment(
+                "evt_test_123", "pay_123", "cs_test_123",
+                "pi_test123", new BigDecimal("19500.00"), "LKR"))
+                .thenReturn(true);
+
+        assertTrue(service.process(
+                VERSION_MISMATCH_PAYLOAD, "signature"));
+
+        verify(registrationService).register(event);
+
+        verify(transactionService).captureVerifiedPayment(
+                "evt_test_123", "pay_123", "cs_test_123",
+                "pi_test123", new BigDecimal("19500.00"), "LKR");
+    }
+
+    @Test
+    void incompatibleUnpaidSessionDoesNotCapture()
+            throws Exception {
+
+        incompatibleEvent();
+
+        assertFalse(service.process(
+                VERSION_MISMATCH_PAYLOAD.replace(
+                        "\"paid\"", "\"unpaid\""),
+                "signature"));
+
+        verifyNoInteractions(
+                registrationService, transactionService);
+    }
+
+    @Test
+    void incompatibleMalformedFinancialFieldsAreRejected()
+            throws Exception {
+
+        incompatibleEvent();
+
+        String[] invalidPayloads = {
+                VERSION_MISMATCH_PAYLOAD.replace(
+                        "1950000", "\"1950000\""),
+                VERSION_MISMATCH_PAYLOAD.replace(
+                        "1950000", "-1"),
+                VERSION_MISMATCH_PAYLOAD.replace(
+                        "1950000", "1950000.5"),
+                VERSION_MISMATCH_PAYLOAD.replace(
+                        "\"lkr\"", "\"jpy\""),
+                VERSION_MISMATCH_PAYLOAD.replace(
+                        "\"pi_test123\"", "\"ch_test123\""),
+                VERSION_MISMATCH_PAYLOAD.replace(
+                        "\"pay_123\"", "null"),
+                VERSION_MISMATCH_PAYLOAD.replace(
+                        "\"checkout.session\"", "\"charge\""),
+                VERSION_MISMATCH_PAYLOAD.replace(
+                        "\"complete\"", "\"open\""),
+                VERSION_MISMATCH_PAYLOAD.replace(
+                        "\"payment\"", "\"setup\""),
+                VERSION_MISMATCH_PAYLOAD.replace(
+                        "\"evt_test_123\"", "\"evt_other\""),
+                VERSION_MISMATCH_PAYLOAD.replace(
+                        "\"amount_total\": 1950000",
+                        "\"amount_total\": 1, \"amount_total\": 1950000")
+        };
+
+        for (String payload : invalidPayloads) {
+            assertThrows(IllegalStateException.class,
+                    () -> service.process(payload, "signature"));
+        }
+
+        verifyNoInteractions(
+                registrationService, transactionService);
+    }
+
+    @Test
+    void matchingVersionDeserializationFailureRemainsRejected()
+            throws Exception {
+
+        Event event = incompatibleEvent();
+
+        when(event.getApiVersion())
+                .thenReturn(com.stripe.Stripe.API_VERSION);
+
+        assertThrows(IllegalStateException.class,
+                () -> service.process(
+                        VERSION_MISMATCH_PAYLOAD, "signature"));
+
+        verifyNoInteractions(
+                registrationService, transactionService);
+    }
+
+    @Test
+    void invalidSignatureCannotUseCompatibilityFallback()
+            throws Exception {
+
+        when(verifier.verify(anyString(), anyString()))
+                .thenThrow(new SignatureVerificationException(
+                        "Invalid signature", "signature"));
+
+        assertThrows(SignatureVerificationException.class,
+                () -> service.process(
+                        VERSION_MISMATCH_PAYLOAD, "signature"));
+
+        verifyNoInteractions(
+                registrationService, transactionService);
+    }
 }

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
 vi.mock('../services/semanticSearchAdapter', async (importOriginal) => {
   const actual = await importOriginal();
@@ -9,6 +9,7 @@ vi.mock('../services/semanticSearchAdapter', async (importOriginal) => {
     ...actual,
     isFixtureModeEnabled: vi.fn(() => false),
     fetchSemanticSearchResults: vi.fn(),
+    recordAiMatchClick: vi.fn(),
   };
 });
 
@@ -18,9 +19,16 @@ vi.mock('../../../shared/services/aiKeyApi', () => ({
   removeAiKey: vi.fn(),
 }));
 
+vi.mock('../../customer-account/services/favouritesApi.js', () => ({
+  addFavourite: vi.fn(),
+  getFavourites: vi.fn(),
+  removeFavourite: vi.fn(),
+}));
+
 import AiSearchPage from './AiSearchPage.jsx';
-import { fetchSemanticSearchResults } from '../services/semanticSearchAdapter.js';
+import { fetchSemanticSearchResults, recordAiMatchClick } from '../services/semanticSearchAdapter.js';
 import { getAiKeyStatus } from '../../../shared/services/aiKeyApi';
+import { addFavourite, getFavourites } from '../../customer-account/services/favouritesApi.js';
 import { AuthContext } from '../../auth/context/authContextValue';
 
 const RESPONSE = {
@@ -86,6 +94,14 @@ describe('AiSearchPage', () => {
       hint: '****abcd',
       updatedAt: '2026-01-01T00:00:00.000Z',
     });
+    getFavourites.mockResolvedValue({
+      content: [],
+      page: 0,
+      size: 50,
+      totalElements: 0,
+      totalPages: 1,
+    });
+    addFavourite.mockResolvedValue({});
   });
 
   it('shows interpretation and ranking explanations without persisting the query', async () => {
@@ -116,6 +132,45 @@ describe('AiSearchPage', () => {
     expect(JSON.stringify(localStorage)).toBe(storageBefore);
   });
 
+  it('saves AI listing results as listing favourites', async () => {
+    renderPage();
+
+    fireEvent.change(await screen.findByLabelText('WHAT DO YOU NEED?'), {
+      target: { value: 'plumber' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Find matches' }));
+
+    const heart = await screen.findByRole('button', {
+      name: /save ada plumbing to favorites/i,
+    });
+    fireEvent.click(heart);
+
+    await waitFor(() => {
+      expect(addFavourite).toHaveBeenCalledWith('LISTING', 'listing-1');
+    });
+  });
+
+  it('records an AI match click when an AI result profile is opened', async () => {
+    renderPage();
+
+    fireEvent.change(await screen.findByLabelText('WHAT DO YOU NEED?'), {
+      target: { value: 'plumber' },
+    });
+    fireEvent.change(screen.getByLabelText('WHERE?'), {
+      target: { value: 'Colombo' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Find matches' }));
+
+    const profileLink = await screen.findByRole('link', { name: /view profile for ada plumbing/i });
+    fireEvent.click(profileLink);
+
+    expect(recordAiMatchClick).toHaveBeenCalledWith({
+      query: 'plumber',
+      location: 'Colombo',
+      providerId: 'user-1',
+    });
+  });
+
   it('does not call the semantic endpoint for an empty query', async () => {
     renderPage();
 
@@ -132,6 +187,24 @@ describe('AiSearchPage', () => {
     ).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Sign in' })).toBeTruthy();
     expect(screen.queryByLabelText('WHAT DO YOU NEED?')).toBeNull();
+  });
+
+  it('sends signed-out visitors from AI search to login', async () => {
+    render(
+      <MemoryRouter initialEntries={['/ai-search']}>
+        <AuthContext.Provider value={{ ...signedInAuth, isAuthenticated: false, user: null }}>
+          <Routes>
+            <Route path="/ai-search" element={<AiSearchPage />} />
+            <Route path="/login" element={<div>Login page</div>} />
+          </Routes>
+        </AuthContext.Provider>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole('link', { name: 'Sign in' }));
+
+    expect(await screen.findByText('Login page')).toBeTruthy();
+    expect(addFavourite).not.toHaveBeenCalled();
   });
 
   it('prompts for a Gemini key when the signed-in user has not saved one', async () => {

@@ -45,6 +45,26 @@
   margin-bottom: 14px;
 }
 
+.provider-profile-title-row,
+.provider-profile-service-title-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.provider-profile-title-row .provider-profile-name {
+  margin-bottom: 8px;
+}
+
+.provider-profile-favorite-btn {
+  flex: 0 0 auto;
+  margin-top: 4px;
+}
+
+.provider-profile-service-title-row {
+  align-items: center;
+}
+
 .provider-profile-name {
   margin: 0 0 8px;
   font-size: 30px;

@@ -20,6 +20,26 @@ import com.gamagerecruiters.marketplace.modules.payment.repository.RefundOperati
 import com.gamagerecruiters.marketplace.modules.payment.service.BookingCancellationRefundProcessor.RefundProcessingStatus;
 
 class BookingCancellationRefundProcessorTest {
+    private final PaymentCaptureEvidenceResolver recurringCaptureEvidence = mock(PaymentCaptureEvidenceResolver.class);
+    @Test
+    void executesRecurringRefundWithVerifiedParent() {
+        when(payment.getRecurringSeriesPaymentId()).thenReturn("series-test");
+        when(payment.getGatewayPaymentIntentId()).thenReturn(null);
+        when(recurringCaptureEvidence.resolvePaymentIntent(payment)).thenReturn("pi_test");
+        executesNewFullRefund();
+        verify(recurringCaptureEvidence, atLeastOnce()).resolvePaymentIntent(payment);
+    }
+
+    @Test
+    void rejectsRecurringRefundWithInvalidParent() {
+        when(payment.getRecurringSeriesPaymentId()).thenReturn("series-test");
+        when(payment.getGatewayPaymentIntentId()).thenReturn(null);
+        when(recurringCaptureEvidence.resolvePaymentIntent(payment)).thenThrow(new IllegalStateException("Invalid parent"));
+        assertThrows(IllegalStateException.class, () -> processor.processRefund(settlement(100)));
+        verify(recurringCaptureEvidence, atLeastOnce()).resolvePaymentIntent(payment);
+        verifyNoInteractions(refundExecutionService);
+    }
+
 
     private static final String KEY = "cancellation-refund:booking-001";
 
@@ -47,6 +67,7 @@ class BookingCancellationRefundProcessorTest {
         paymentPersistenceService = mock(PaymentPersistenceService.class);
 
         processor = new BookingCancellationRefundProcessor(
+                recurringCaptureEvidence,
                 refundRepository,
                 refundExecutionService,
                 paymentPersistenceService);

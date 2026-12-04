@@ -12,6 +12,7 @@ import SearchResultCard from '../components/SearchResultCard';
 import SearchComparisonBanner from '../components/SearchComparisonBanner';
 import FeaturePendingModal from '../components/FeaturePendingModal';
 import ProviderComparisonModal from '../components/ProviderComparisonModal';
+import { useCustomerFavourites } from '../hooks/useCustomerFavourites';
 import SearchQueryOverlay from '../components/SearchQueryOverlay';
 import FilterDrawer from '../components/FilterDrawer';
 import {
@@ -104,6 +105,14 @@ function parsePage(value) {
 export function SearchResultsPage() {
   const auth = useContext(AuthContext);
   const signedInUser = auth?.isAuthenticated && auth?.user ? auth.user : null;
+  const {
+    favouritesUnavailable,
+    isFavouriteTypeAvailable,
+    isFavourited,
+    retryFavourites,
+    showFavourite,
+    toggleFavourite,
+  } = useCustomerFavourites();
   const { items: accountMenuItems, showBecomeProvider } = useMemo(
     () => resolveAccountNavigation(signedInUser, Boolean(auth?.mustChangePassword)),
     [auth?.mustChangePassword, signedInUser],
@@ -464,6 +473,15 @@ export function SearchResultsPage() {
                 </p>
               )}
 
+              {favouritesUnavailable && (
+                <p className="search-unsupported-notice" role="status">
+                  Saved favorites are temporarily unavailable.{' '}
+                  <button type="button" className="reset-all-btn" onClick={retryFavourites}>
+                    Retry favorites
+                  </button>
+                </p>
+              )}
+
               {error && (
                 <SearchErrorState
                   error={error}
@@ -487,6 +505,10 @@ export function SearchResultsPage() {
                         item={item}
                         isSelected={selectedProviders.some((p) => p.id === item.id)}
                         onToggleComparison={handleToggleComparison}
+                        isFavouriteTypeAvailable={isFavouriteTypeAvailable}
+                        isFavourited={isFavourited}
+                        onToggleFavourite={toggleFavourite}
+                        showFavourite={showFavourite}
                       />
                     ))}
                   </div>
@@ -510,6 +532,10 @@ export function SearchResultsPage() {
                         item={item}
                         isSelected={selectedProviders.some((p) => p.id === item.id)}
                         onToggleComparison={handleToggleComparison}
+                        isFavouriteTypeAvailable={isFavouriteTypeAvailable}
+                        isFavourited={isFavourited}
+                        onToggleFavourite={toggleFavourite}
+                        showFavourite={showFavourite}
                       />
                     ))}
                   </div>

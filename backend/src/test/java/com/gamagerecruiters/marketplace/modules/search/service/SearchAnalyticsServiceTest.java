@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -23,6 +24,7 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.mongodb.core.MongoTemplate;
 
+import com.gamagerecruiters.marketplace.modules.search.dto.AiMatchClickRequest;
 import com.gamagerecruiters.marketplace.modules.search.dto.SearchRequest;
 import com.gamagerecruiters.marketplace.modules.search.dto.SearchResponse;
 import com.gamagerecruiters.marketplace.modules.search.dto.SemanticFilters;
@@ -107,6 +109,41 @@ class SearchAnalyticsServiceTest {
         assertThat(event.getString("query")).isEqualTo("urgent electrician");
         assertThat(event.getString("category")).isEqualTo("cat-electrical");
         assertThat(event.getString("rankingMode")).isEqualTo("AI");
+        assertThat(event.getBoolean("aiRecommendationShown")).isFalse();
+    }
+
+    @Test
+    @DisplayName("AI match click events are anonymised and retain the query and provider")
+    void recordsAiMatchClickEvent() {
+        service.recordAiMatchClick(new AiMatchClickRequest("urgent electrician", "Kandy", "provider-1"));
+
+        ArgumentCaptor<Document> captor = ArgumentCaptor.forClass(Document.class);
+        verify(mongoTemplate).insert(captor.capture(), eq(SearchAnalyticsService.COLLECTION));
+        Document event = captor.getValue();
+        assertThat(event.getString("type")).isEqualTo("AI_MATCH_CLICK");
+        assertThat(event.getString("query")).isEqualTo("urgent electrician");
+        assertThat(event.getString("location")).isEqualTo("Kandy");
+        assertThat(event.getString("providerId")).isEqualTo("provider-1");
+        assertThat(event.getBoolean("anonymised")).isTrue();
+        assertThat(event).doesNotContainKeys("userId", "customerId");
+    }
+
+    @Test
+    @DisplayName("AI match clicks require a provider identifier")
+    void ignoresAiMatchClickWithoutProviderId() {
+        service.recordAiMatchClick(new AiMatchClickRequest("urgent electrician", "Kandy", "  "));
+
+        verify(mongoTemplate, never()).insert(any(Document.class), eq(SearchAnalyticsService.COLLECTION));
+    }
+
+    @Test
+    @DisplayName("Invalid AI match click payloads are not persisted")
+    void ignoresInvalidAiMatchClickPayloads() {
+        service.recordAiMatchClick(null);
+        service.recordAiMatchClick(new AiMatchClickRequest("  ", "Kandy", "provider-1"));
+        service.recordAiMatchClick(new AiMatchClickRequest("q", "Kandy", "p".repeat(121)));
+
+        verify(mongoTemplate, never()).insert(any(Document.class), eq(SearchAnalyticsService.COLLECTION));
     }
 
     @Test
