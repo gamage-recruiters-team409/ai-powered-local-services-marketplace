@@ -9,6 +9,7 @@ vi.mock('../services/semanticSearchAdapter', async (importOriginal) => {
     ...actual,
     isFixtureModeEnabled: vi.fn(() => false),
     fetchSemanticSearchResults: vi.fn(),
+    recordAiMatchClick: vi.fn(),
   };
 });
 
@@ -25,7 +26,7 @@ vi.mock('../../customer-account/services/favouritesApi.js', () => ({
 }));
 
 import AiSearchPage from './AiSearchPage.jsx';
-import { fetchSemanticSearchResults } from '../services/semanticSearchAdapter.js';
+import { fetchSemanticSearchResults, recordAiMatchClick } from '../services/semanticSearchAdapter.js';
 import { getAiKeyStatus } from '../../../shared/services/aiKeyApi';
 import { addFavourite, getFavourites } from '../../customer-account/services/favouritesApi.js';
 import { AuthContext } from '../../auth/context/authContextValue';
@@ -146,6 +147,27 @@ describe('AiSearchPage', () => {
 
     await waitFor(() => {
       expect(addFavourite).toHaveBeenCalledWith('LISTING', 'listing-1');
+    });
+  });
+
+  it('records an AI match click when an AI result profile is opened', async () => {
+    renderPage();
+
+    fireEvent.change(await screen.findByLabelText('WHAT DO YOU NEED?'), {
+      target: { value: 'plumber' },
+    });
+    fireEvent.change(screen.getByLabelText('WHERE?'), {
+      target: { value: 'Colombo' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Find matches' }));
+
+    const profileLink = await screen.findByRole('link', { name: /view profile for ada plumbing/i });
+    fireEvent.click(profileLink);
+
+    expect(recordAiMatchClick).toHaveBeenCalledWith({
+      query: 'plumber',
+      location: 'Colombo',
+      providerId: 'user-1',
     });
   });
 

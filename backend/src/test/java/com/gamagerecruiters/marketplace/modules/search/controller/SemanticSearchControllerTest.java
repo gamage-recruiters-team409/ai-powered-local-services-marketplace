@@ -4,6 +4,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -31,12 +32,14 @@ import com.gamagerecruiters.marketplace.modules.auth.security.RateLimitExceededE
 import com.gamagerecruiters.marketplace.modules.ai.credentials.AiApiKeyService;
 import com.gamagerecruiters.marketplace.modules.auth.service.TokenService;
 import com.gamagerecruiters.marketplace.modules.auth.service.UserInternalService;
+import com.gamagerecruiters.marketplace.modules.search.dto.AiMatchClickRequest;
 import com.gamagerecruiters.marketplace.modules.search.dto.SemanticFilters;
 import com.gamagerecruiters.marketplace.modules.search.dto.SemanticInterpretation;
 import com.gamagerecruiters.marketplace.modules.search.dto.SemanticRanking;
 import com.gamagerecruiters.marketplace.modules.search.dto.SemanticSearchResponse;
 import com.gamagerecruiters.marketplace.modules.search.semantic.SemanticRateLimiter;
 import com.gamagerecruiters.marketplace.modules.search.semantic.SemanticSearchService;
+import com.gamagerecruiters.marketplace.modules.search.service.SearchAnalyticsService;
 
 @WebMvcTest(SemanticSearchController.class)
 @Import({
@@ -59,6 +62,8 @@ class SemanticSearchControllerTest {
     @MockitoBean
     private AiApiKeyService aiApiKeyService;
     @MockitoBean
+    private SearchAnalyticsService analyticsService;
+    @MockitoBean
     private TokenService tokenService;
     @MockitoBean
     private UserInternalService userInternalService;
@@ -72,6 +77,17 @@ class SemanticSearchControllerTest {
                         .content("{\"query\":\"plumber\",\"location\":\"Colombo\",\"page\":0,\"size\":12}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.interpretation.status").value("APPLIED"));
+    }
+
+    @Test
+    void aiMatchClickEndpointAllowsAnonymousAccessAndRecordsEvent() throws Exception {
+        mockMvc.perform(post("/api/v1/search/ai-match-click")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"query\":\"plumber\",\"location\":\"Colombo\",\"providerId\":\"provider-1\"}"))
+                .andExpect(status().isNoContent());
+
+        verify(analyticsService).recordAiMatchClick(
+                new AiMatchClickRequest("plumber", "Colombo", "provider-1"));
     }
 
     @Test

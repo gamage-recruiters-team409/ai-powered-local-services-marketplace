@@ -162,7 +162,7 @@ export default function AdminReportsPage() {
   const report = !isLoading ? result.data : null
   const isAvailable = Boolean(report?.available)
   const rows = report?.rows || []
-  const summary = report?.summary || {}
+  const summary = report?.totals || report?.summary || {}
   const totalElements = report?.totalElements ?? 0
   const totalPages = report?.totalPages ?? 1
 

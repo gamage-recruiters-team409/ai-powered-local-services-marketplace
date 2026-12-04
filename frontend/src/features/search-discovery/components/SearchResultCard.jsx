@@ -28,6 +28,7 @@ export function SearchResultCard({
   isFavourited,
   onToggleFavourite,
   showFavourite = true,
+  onProfileClick,
 }) {
   if (!item) return null;
 
@@ -216,6 +217,7 @@ export function SearchResultCard({
             to={`/providers/${encodeURIComponent(profileId)}`}
             className="view-profile-btn"
             aria-label={`View profile for ${name}`}
+            onClick={() => onProfileClick?.(item)}
           >
             View profile
           </Link>

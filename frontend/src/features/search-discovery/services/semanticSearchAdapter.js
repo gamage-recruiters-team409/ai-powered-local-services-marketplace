@@ -125,6 +125,23 @@ async function fetchFixtureSemanticResults({ query, location, page, size }) {
   };
 }
 
+export function recordAiMatchClick({ query = '', location = '', providerId = '' } = {}) {
+  const trimmedQuery = String(query ?? '').trim();
+  if (!trimmedQuery || isFixtureModeEnabled()) return;
+
+  apiClient
+    .post(
+      '/search/ai-match-click',
+      {
+        query: trimmedQuery,
+        location: String(location ?? '').trim() || null,
+        providerId: String(providerId ?? '').trim() || null,
+      },
+      { timeout: 5000 },
+    )
+    .catch(() => {});
+}
+
 export async function fetchSemanticSearchResults({
   query = '',
   location = '',

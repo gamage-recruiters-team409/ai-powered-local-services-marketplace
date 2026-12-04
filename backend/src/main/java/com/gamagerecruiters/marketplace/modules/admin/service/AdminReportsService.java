@@ -219,44 +219,61 @@ public class AdminReportsService {
                     "Failed to retrieve search analytics: " + e.getMessage());
         }
 
-        Map<String, SearchDayAggregator> byDate = new TreeMap<>(Comparator.reverseOrder());
-        Map<String, Long> topQueries = new LinkedHashMap<>();
+        Map<String, SearchQueryAggregator> byQuery = new LinkedHashMap<>();
+        long totalSearches = 0;
+        long zeroResultCount = 0;
+        long aiRecommendationShown = 0;
+        long aiMatchClicks = 0;
+
         for (Document doc : docs) {
-            Instant createdAt = extractInstant(doc.get("createdAt"));
-            if (createdAt == null) {
+            String type = String.valueOf(doc.get("type"));
+            String queryTerm = normalizeQueryTerm(doc.get("query"));
+
+            if ("AI_MATCH_CLICK".equals(type)) {
+                byQuery.computeIfAbsent(queryTerm, SearchQueryAggregator::new).aiMatchClicks++;
+                aiMatchClicks++;
                 continue;
             }
-            String dateStr = DateTimeFormatter.ISO_LOCAL_DATE.format(LocalDate.ofInstant(createdAt, ZoneOffset.UTC));
-            byDate.computeIfAbsent(dateStr, SearchDayAggregator::new).add(doc);
-            Object query = doc.get("query");
-            if (query != null && !query.toString().isBlank()) {
-                topQueries.merge(query.toString(), 1L, Long::sum);
+
+            if (!"CLASSIC".equals(type) && !"AI_SEMANTIC".equals(type)) {
+                continue;
+            }
+
+            SearchQueryAggregator agg = byQuery.computeIfAbsent(queryTerm, SearchQueryAggregator::new);
+            agg.searchCount++;
+            totalSearches++;
+
+            Object total = doc.get("totalCount");
+            if (total instanceof Number number && number.longValue() == 0) {
+                agg.zeroResultCount++;
+                zeroResultCount++;
+            }
+
+            Object category = doc.get("category");
+            if (category != null && !category.toString().isBlank()) {
+                agg.categoryCounts.merge(category.toString(), 1L, Long::sum);
+            }
+
+            if ("AI_SEMANTIC".equals(type) && isAiRecommendationShown(doc)) {
+                agg.aiRecommendationShown++;
+                aiRecommendationShown++;
             }
         }
 
-        List<Map<String, Object>> allRows = new ArrayList<>();
-        long searches = 0;
-        long aiSearches = 0;
-        long zeroResults = 0;
-        long durationTotal = 0;
-        long durationCount = 0;
-        for (SearchDayAggregator agg : byDate.values()) {
-            allRows.add(agg.toMap());
-            searches += agg.searches;
-            aiSearches += agg.aiSearches;
-            zeroResults += agg.zeroResults;
-            durationTotal += agg.durationTotal;
-            durationCount += agg.durationCount;
-        }
+        List<Map<String, Object>> allRows = byQuery.values().stream()
+                .map(SearchQueryAggregator::toMap)
+                .sorted(Comparator
+                        .comparingLong((Map<String, Object> row) -> (Long) row.get("searchCount"))
+                        .reversed()
+                        .thenComparing(row -> String.valueOf(row.get("queryTerm"))))
+                .toList();
+
         Map<String, Object> totals = new LinkedHashMap<>();
-        totals.put("totalSearches", searches);
-        totals.put("aiSearches", aiSearches);
-        totals.put("zeroResultSearches", zeroResults);
-        totals.put("averageDurationMs", durationCount == 0 ? null : durationTotal / durationCount);
-        totals.put("topQueries", topQueries.entrySet().stream()
-                .sorted(Map.Entry.<String, Long>comparingByValue().reversed())
-                .limit(10)
-                .collect(LinkedHashMap::new, (map, entry) -> map.put(entry.getKey(), entry.getValue()), Map::putAll));
+        totals.put("totalSearches", totalSearches);
+        totals.put("zeroResultCount", zeroResultCount);
+        totals.put("zeroResultRatePct", percentage(zeroResultCount, totalSearches));
+        totals.put("aiMatchClicks", aiMatchClicks);
+        totals.put("aiMatchConversionPct", percentage(aiMatchClicks, aiRecommendationShown));
 
         int validPage = Math.max(0, page);
         int validSize = size > 0 ? size : 20;
@@ -275,13 +292,14 @@ public class AdminReportsService {
         AdminReportResponse report = generateSearchAndAiReport(
                 effectiveFrom, effectiveTo, 0, Integer.MAX_VALUE);
         StringBuilder sb = new StringBuilder(BOM);
-        sb.append("Date,Searches,AI Searches,Zero Result Searches,Average Duration (ms)\r\n");
+        sb.append("Query Term,Searches,Zero Results,Top Matched Category,AI Recommendations Shown,AI Match Clicks\r\n");
         for (Map<String, Object> row : report.rows()) {
-            sb.append(cell(String.valueOf(row.get("date")))).append(',')
-              .append(cell(String.valueOf(row.get("searches")))).append(',')
-              .append(cell(String.valueOf(row.get("aiSearches")))).append(',')
-              .append(cell(String.valueOf(row.get("zeroResultSearches")))).append(',')
-              .append(cell(String.valueOf(row.get("averageDurationMs")))).append("\r\n");
+            sb.append(cell(text(row.get("queryTerm")))).append(',')
+              .append(cell(text(row.get("searchCount")))).append(',')
+              .append(cell(text(row.get("zeroResultCount")))).append(',')
+              .append(cell(text(row.get("topMatchedCategory")))).append(',')
+              .append(cell(text(row.get("aiRecommendationShown")))).append(',')
+              .append(cell(text(row.get("aiMatchClickCount")))).append("\r\n");
         }
         byte[] bytes = sb.toString().getBytes(StandardCharsets.UTF_8);
         String filename = String.format("search-and-ai-%s-to-%s.csv", effectiveFrom, effectiveTo);
@@ -289,41 +307,59 @@ public class AdminReportsService {
         return new CsvExport(bytes, filename, report.rows().size());
     }
 
-    private static final class SearchDayAggregator {
-        private final String date;
-        private long searches;
-        private long aiSearches;
-        private long zeroResults;
-        private long durationTotal;
-        private long durationCount;
+    private static String normalizeQueryTerm(Object query) {
+        return query == null || query.toString().isBlank() ? "(empty)" : query.toString();
+    }
 
-        private SearchDayAggregator(String date) {
-            this.date = date;
+    private static boolean isAiRecommendationShown(Document doc) {
+        Object shown = doc.get("aiRecommendationShown");
+        if (shown instanceof Boolean value) {
+            return value;
         }
+        Object resultCount = doc.get("resultCount");
+        return resultCount instanceof Number number && number.longValue() > 0;
+    }
 
-        private void add(Document doc) {
-            searches++;
-            if ("AI_SEMANTIC".equals(String.valueOf(doc.get("type")))) {
-                aiSearches++;
-            }
-            Object total = doc.get("totalCount");
-            if (total instanceof Number number && number.longValue() == 0) {
-                zeroResults++;
-            }
-            Object duration = doc.get("durationMs");
-            if (duration instanceof Number number) {
-                durationTotal += number.longValue();
-                durationCount++;
-            }
+    private static double percentage(long numerator, long denominator) {
+        if (denominator <= 0) {
+            return 0.0;
+        }
+        return BigDecimal.valueOf(numerator)
+                .multiply(BigDecimal.valueOf(100))
+                .divide(BigDecimal.valueOf(denominator), 2, RoundingMode.HALF_UP)
+                .doubleValue();
+    }
+
+    private static String text(Object value) {
+        return value == null ? "" : String.valueOf(value);
+    }
+
+    private static final class SearchQueryAggregator {
+        private final String queryTerm;
+        private final Map<String, Long> categoryCounts = new LinkedHashMap<>();
+        private long searchCount;
+        private long zeroResultCount;
+        private long aiRecommendationShown;
+        private long aiMatchClicks;
+
+        private SearchQueryAggregator(String queryTerm) {
+            this.queryTerm = queryTerm;
         }
 
         private Map<String, Object> toMap() {
+            String topMatchedCategory = categoryCounts.entrySet().stream()
+                    .sorted(Map.Entry.<String, Long>comparingByValue().reversed()
+                            .thenComparing(Map.Entry.comparingByKey()))
+                    .map(Map.Entry::getKey)
+                    .findFirst()
+                    .orElse(null);
             Map<String, Object> row = new LinkedHashMap<>();
-            row.put("date", date);
-            row.put("searches", searches);
-            row.put("aiSearches", aiSearches);
-            row.put("zeroResultSearches", zeroResults);
-            row.put("averageDurationMs", durationCount == 0 ? null : durationTotal / durationCount);
+            row.put("queryTerm", queryTerm);
+            row.put("searchCount", searchCount);
+            row.put("zeroResultCount", zeroResultCount);
+            row.put("topMatchedCategory", topMatchedCategory);
+            row.put("aiRecommendationShown", aiRecommendationShown);
+            row.put("aiMatchClickCount", aiMatchClicks);
             return row;
         }
     }

@@ -21,6 +21,7 @@ import {
   DEFAULT_SEMANTIC_SIZE,
   fetchSemanticSearchResults,
   isFixtureModeEnabled,
+  recordAiMatchClick,
 } from '../services/semanticSearchAdapter.js';
 import '../styles/search-discovery.css';
 import '../styles/ai-search.css';
@@ -392,6 +393,13 @@ export function AiSearchPage() {
                                   isFavourited={isFavourited}
                                   onToggleFavourite={toggleFavourite}
                                   showFavourite={showFavourite}
+                                  onProfileClick={(clicked) =>
+                                    recordAiMatchClick({
+                                      query: activeSearch.query,
+                                      location: activeSearch.location,
+                                      providerId: clicked.providerId || clicked.id,
+                                    })
+                                  }
                                 />
                               ))}
                             </div>

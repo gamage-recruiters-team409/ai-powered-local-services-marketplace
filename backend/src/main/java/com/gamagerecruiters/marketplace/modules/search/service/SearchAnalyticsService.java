@@ -7,6 +7,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.stereotype.Service;
 
+import com.gamagerecruiters.marketplace.modules.search.dto.AiMatchClickRequest;
 import com.gamagerecruiters.marketplace.modules.search.dto.SearchRequest;
 import com.gamagerecruiters.marketplace.modules.search.dto.SearchResponse;
 import com.gamagerecruiters.marketplace.modules.search.dto.SemanticSearchRequest;
@@ -59,6 +60,16 @@ public class SearchAnalyticsService {
                 ? null
                 : response.interpretation().filters().category());
         event.put("rankingMode", response.ranking() == null ? null : response.ranking().mode());
+        event.put("aiRecommendationShown", response.results() != null && !response.results().isEmpty());
+        insert(event);
+    }
+
+    public void recordAiMatchClick(AiMatchClickRequest request) {
+        if (mongoTemplate == null || request == null || normalize(request.query()) == null) {
+            return;
+        }
+        Document event = base("AI_MATCH_CLICK", request.query(), request.location(), 0L);
+        event.put("providerId", normalize(request.providerId()));
         insert(event);
     }
 

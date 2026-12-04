@@ -66,4 +66,13 @@ describe('SearchResultCard favourites', () => {
 
     expect(screen.queryByRole('button', { name: /favorites/i })).toBeNull();
   });
+
+  it('notifies the parent when the profile link is clicked', () => {
+    const onProfileClick = vi.fn();
+    renderCard({ onProfileClick });
+
+    fireEvent.click(screen.getByRole('link', { name: /view profile for maya home care/i }));
+
+    expect(onProfileClick).toHaveBeenCalledWith(baseItem);
+  });
 });

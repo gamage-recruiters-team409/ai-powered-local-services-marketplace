@@ -10,6 +10,7 @@ import {
   DEFAULT_SEMANTIC_SIZE,
   fetchSemanticSearchResults,
   getSemanticListingId,
+  recordAiMatchClick,
 } from './semanticSearchAdapter.js';
 
 afterEach(() => {
@@ -107,5 +108,36 @@ describe('fixture mode semantic search', () => {
     expect(result.interpretation.status).toBe('APPLIED');
     expect(result.unsupportedFilters).toContain('distance/radius');
     expect(Object.values(result.ranking.reasonsById)[0]).toContain('availability not provided');
+  });
+});
+
+describe('recordAiMatchClick', () => {
+  beforeEach(() => {
+    vi.stubEnv('VITE_SEARCH_FIXTURE_MODE', 'false');
+  });
+
+  it('posts a normalized, anonymised AI match click event', () => {
+    apiClient.post.mockResolvedValue({});
+
+    recordAiMatchClick({
+      query: '  electrician  ',
+      location: '  Colombo  ',
+      providerId: '  provider-1  ',
+    });
+
+    expect(apiClient.post).toHaveBeenCalledWith(
+      '/search/ai-match-click',
+      { query: 'electrician', location: 'Colombo', providerId: 'provider-1' },
+      { timeout: 5000 },
+    );
+  });
+
+  it('does not call the backend for blank queries or fixture mode', () => {
+    recordAiMatchClick({ query: '   ', providerId: 'provider-1' });
+    expect(apiClient.post).not.toHaveBeenCalled();
+
+    vi.stubEnv('VITE_SEARCH_FIXTURE_MODE', 'true');
+    recordAiMatchClick({ query: 'electrician', providerId: 'provider-1' });
+    expect(apiClient.post).not.toHaveBeenCalled();
   });
 });

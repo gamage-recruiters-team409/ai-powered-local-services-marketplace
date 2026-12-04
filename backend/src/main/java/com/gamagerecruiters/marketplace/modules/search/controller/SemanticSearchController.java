@@ -2,15 +2,18 @@ package com.gamagerecruiters.marketplace.modules.search.controller;
 
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.gamagerecruiters.marketplace.common.util.ApiPaths;
 import com.gamagerecruiters.marketplace.modules.ai.credentials.AiApiKeyService;
 import com.gamagerecruiters.marketplace.modules.auth.security.CurrentUser;
 import com.gamagerecruiters.marketplace.modules.auth.security.RateLimitExceededException;
+import com.gamagerecruiters.marketplace.modules.search.dto.AiMatchClickRequest;
 import com.gamagerecruiters.marketplace.modules.search.dto.SemanticSearchRequest;
 import com.gamagerecruiters.marketplace.modules.search.dto.SemanticSearchResponse;
 import com.gamagerecruiters.marketplace.modules.search.semantic.SemanticRateLimiter;
@@ -69,5 +72,13 @@ public class SemanticSearchController {
             analyticsService.recordSemantic(request, response, (System.nanoTime() - started) / 1_000_000);
         }
         return response;
+    }
+
+    @PostMapping("/ai-match-click")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void aiMatchClick(@RequestBody(required = false) AiMatchClickRequest request) {
+        if (analyticsService != null) {
+            analyticsService.recordAiMatchClick(request);
+        }
     }
 }
