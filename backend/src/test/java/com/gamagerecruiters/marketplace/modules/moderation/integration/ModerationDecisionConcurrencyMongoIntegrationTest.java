@@ -198,11 +198,12 @@ class ModerationDecisionConcurrencyMongoIntegrationTest {
         verify(gateway, times(1)).hide(any(), any(), any(), any(), any()); // take-down applied exactly once
     }
 
-    // ------------------------------------------------------------------ (b) a failed take-down leaves the case PENDING
+    // ------------------------------------------------------------ (b) a failed take-down preserves the HIDE claim (F3-R3)
 
     @Test
-    @DisplayName("(b) when the owning-module take-down fails, the case is released back to a clean PENDING (not HIDDEN)")
-    void failedTakeDownLeavesCasePending() {
+    @DisplayName("(b) when the owning-module take-down fails, the HIDE claim is preserved for reconciliation (F3-R3): "
+            + "the case stays PENDING with pendingAction=HIDE, never HIDDEN and never freely REJECTable")
+    void failedTakeDownPreservesHideClaim() {
         String caseId = insertPendingCase("msg-B", "reporter-1");
         doAnswer(invocation -> {
             throw new IllegalStateException("owning module down");
@@ -212,9 +213,11 @@ class ModerationDecisionConcurrencyMongoIntegrationTest {
                 "mod-1", caseId, new ModerationDecisionRequest(ModerationActionType.HIDE, "SPAM", "Taken down")))
                 .isInstanceOf(RuntimeException.class);
 
+        // F3-R3: an ambiguous take-down outcome must not be overwritten by a later REJECT; the stale HIDE claim is
+        // left in place and the recovery path (F3-R1) re-drives it. The take-down is not recorded as applied.
         ModerationCase persisted = reload(caseId);
         assertThat(persisted.getStatus()).isEqualTo(CaseStatus.PENDING);
-        assertThat(persisted.getPendingAction()).isNull();
+        assertThat(persisted.getPendingAction()).isEqualTo(ModerationActionType.HIDE);
         assertThat(persisted.isOwnerActionApplied()).isFalse();
     }
 

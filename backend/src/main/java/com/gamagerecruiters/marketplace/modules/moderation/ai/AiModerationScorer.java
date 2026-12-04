@@ -93,12 +93,12 @@ public class AiModerationScorer {
             log.warn("event=AI_MODERATION_REDACTION_FAILED feature={} contentType={} cause={}", FEATURE_ID, contentType,
                     ex.getClass().getSimpleName());
             record(FEATURE_ID, inputHash, elapsed(startedAt),
-                    enabled ? AiInteractionLog.Outcome.ERROR : AiInteractionLog.Outcome.DISABLED, true);
+                    enabled ? AiInteractionLog.Outcome.ERROR : AiInteractionLog.Outcome.DISABLED, true, null, null);
             return AiAssessment.notScored();
         }
 
         if (!enabled) {
-            record(FEATURE_ID, inputHash, elapsed(startedAt), AiInteractionLog.Outcome.DISABLED, true);
+            record(FEATURE_ID, inputHash, elapsed(startedAt), AiInteractionLog.Outcome.DISABLED, true, null, null);
             return AiAssessment.notScored();
         }
 
@@ -107,7 +107,8 @@ public class AiModerationScorer {
 
             if (score == null || !score.isValid()) {
                 log.warn("event=AI_MODERATION_INVALID_OUTPUT feature={} contentType={}", FEATURE_ID, contentType);
-                record(FEATURE_ID, inputHash, elapsed(startedAt), AiInteractionLog.Outcome.INVALID_OUTPUT, true);
+                record(FEATURE_ID, inputHash, elapsed(startedAt), AiInteractionLog.Outcome.INVALID_OUTPUT, true,
+                        null, null);
                 return AiAssessment.notScored();
             }
 
@@ -115,21 +116,25 @@ public class AiModerationScorer {
             // matches are the same spans, so the two agree. We surface the adapter's result as the authoritative signal.
             AiSignals signals = new AiSignals(score.category(), score.score(), score.regexMatched(),
                     score.matchedPatterns());
-            record(FEATURE_ID, inputHash, elapsed(startedAt), AiInteractionLog.Outcome.SUCCESS, false);
+            // Provenance comes from the adapter: the model path logs path=model + modelVersion; a rule-based result
+            // (default path, or the fallback that stood in for a failed model call) logs path=rule-based. A fallback is
+            // therefore never recorded as a model assessment (SEC/validation requirement).
+            record(FEATURE_ID, inputHash, elapsed(startedAt), AiInteractionLog.Outcome.SUCCESS, score.fallbackUsed(),
+                    score.path(), score.modelVersion());
             return AiAssessment.of(score.score(), signals);
         } catch (RuntimeException ex) {
             log.warn("event=AI_MODERATION_FAILED feature={} contentType={} cause={}", FEATURE_ID, contentType,
                     ex.getClass().getSimpleName());
-            record(FEATURE_ID, inputHash, elapsed(startedAt), AiInteractionLog.Outcome.ERROR, true);
+            record(FEATURE_ID, inputHash, elapsed(startedAt), AiInteractionLog.Outcome.ERROR, true, null, null);
             return AiAssessment.notScored();
         }
     }
 
     private void record(String feature, String inputHash, long latencyMs, AiInteractionLog.Outcome outcome,
-                        boolean fallbackUsed) {
+                        boolean fallbackUsed, String path, String modelVersion) {
         try {
             logRepository.insert(new AiInteractionLog(feature, inputHash, latencyMs, outcome, fallbackUsed,
-                    clock.instant()));
+                    path, modelVersion, clock.instant()));
         } catch (RuntimeException ex) {
             // Logging the AI call must never break moderation.
             log.warn("event=AI_INTERACTION_LOG_FAILED feature={} cause={}", feature, ex.getClass().getSimpleName());
