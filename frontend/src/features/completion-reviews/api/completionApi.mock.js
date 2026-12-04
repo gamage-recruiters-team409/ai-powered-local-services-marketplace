@@ -108,7 +108,11 @@ export async function confirmCompletion(bookingId) {
 /** The mock keeps the whole photo flow (dev previews and tests). */
 export const supportsCompletionPhotos = true
 
-export async function uploadCompletionPhoto(file) {
+export async function uploadCompletionPhoto(bookingId, file) {
+  return localPhotoUrl(file)
+}
+
+function localPhotoUrl(file) {
   let url = `mock://completion-photo/${encodeURIComponent(file.name)}`
   try {
     if (typeof URL.createObjectURL === 'function') {
@@ -159,5 +163,5 @@ export async function reportNoShow(bookingId, { note } = {}) {
 export const supportsEvidence = true
 
 export async function uploadEvidence(file) {
-  return uploadCompletionPhoto(file)
+  return localPhotoUrl(file)
 }

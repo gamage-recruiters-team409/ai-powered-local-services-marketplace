@@ -74,7 +74,8 @@ public class BookingFacadePaymentQuoteAdapter
                 snapshot.currency(),
                 snapshot.commissionRate(),
                 snapshot.acceptedAt(),
-                snapshot.paymentDueAt());
+                snapshot.paymentDueAt(),
+                snapshot.categoryId());
     }
 
     /**

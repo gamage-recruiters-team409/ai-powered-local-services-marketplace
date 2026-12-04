@@ -69,8 +69,8 @@ export const ADMIN_NAV_ENTRIES = Object.freeze([
 
   // ---------- Finance Admin ----------
   { id: 'finance.dashboard', area: FINANCE_ADMIN, section: null, label: 'Dashboard', path: '', icon: 'dashboard', description: 'Overview of platform finances', page: lazy(() => import('../../finance-admin/pages/FinancialDashboardPage')) },
-  { id: 'finance.transactions', area: FINANCE_ADMIN, section: 'Finance', label: 'Transactions', path: 'transactions', icon: 'creditCard', description: 'Payment transactions' },
+  { id: 'finance.transactions', area: FINANCE_ADMIN, section: 'Finance', label: 'Transactions', path: 'transactions', icon: 'creditCard', description: 'Payment transactions', page: lazy(() => import('../../payments-earnings/pages/AdminTransactionsPage')) },
   { id: 'finance.payout-queue', area: FINANCE_ADMIN, section: 'Finance', label: 'Payout queue', path: 'payout-queue', icon: 'clock', description: 'Monitor and manage provider payouts', page: lazy(() => import('../../payments-earnings/pages/AdminPayoutQueuePage')) },
-  { id: 'finance.refunds', area: FINANCE_ADMIN, section: 'Finance', label: 'Refunds', path: 'refunds', icon: 'refund', description: 'Refund requests and history' },
+  { id: 'finance.refunds', area: FINANCE_ADMIN, section: 'Finance', label: 'Refunds', path: 'refunds', icon: 'refund', description: 'Refund requests and history', page: lazy(() => import('../../payments-earnings/pages/AdminRefundsPage')) },
   { id: 'finance.reports', area: FINANCE_ADMIN, section: 'Insights', label: 'Reports', path: 'reports', icon: 'reports', description: 'Finance reports and reconciliation export', page: lazy(() => import('../../finance-admin/pages/FinanceReportsPage')) },
 ])

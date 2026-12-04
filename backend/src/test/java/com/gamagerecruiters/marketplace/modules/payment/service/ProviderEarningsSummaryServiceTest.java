@@ -26,15 +26,22 @@ import com.gamagerecruiters.marketplace.modules.payment.dto.EarningsSummaryRespo
 class ProviderEarningsSummaryServiceTest {
 
     private EarningsLedgerService ledgerService;
+    private ProviderItemizedEarningsService itemizedEarningsService;
     private ProviderEarningsSummaryService summaryService;
 
     @BeforeEach
     void setUp() {
         ledgerService = mock(EarningsLedgerService.class);
+        itemizedEarningsService = mock(ProviderItemizedEarningsService.class);
+
+        when(itemizedEarningsService.calculateTotalCommissionDeducted(
+                anyString(), anyList()))
+                .thenReturn(BigDecimal.ZERO);
 
         summaryService = new ProviderEarningsSummaryService(
                 ledgerService,
-                new EarningsBalanceCalculator());
+                new EarningsBalanceCalculator(),
+                itemizedEarningsService);
     }
 
     @Test
@@ -85,6 +92,29 @@ class ProviderEarningsSummaryServiceTest {
 
         assertAmount("2000", response.pending());
         assertAmount("0", response.available());
+    }
+
+    @Test
+    void includesRefundAdjustedCommissionTotal() {
+        List<EarningsLedgerEntry> entries = List.of(
+                event("e1", "LKR",
+                        EarningsLedgerEventType.EARNING_PENDING, "9000"));
+
+        when(ledgerService.getProviderHistory("provider-001"))
+                .thenReturn(entries);
+
+        when(itemizedEarningsService.calculateTotalCommissionDeducted(
+                "provider-001", entries))
+                .thenReturn(new BigDecimal("1000.00"));
+
+        EarningsSummaryResponse response =
+                summaryService.getSummary("provider-001", "LKR");
+
+        assertAmount("1000.00", response.totalCommissionDeducted());
+        assertAmount("9000", response.pending());
+
+        verify(itemizedEarningsService)
+                .calculateTotalCommissionDeducted("provider-001", entries);
     }
 
     @Test

@@ -9,6 +9,7 @@ import { isRequestCancelled, parseBookingError } from '../services/bookingApi'
 import { getCalendar, getCustomerNames } from '../services/providerBookingApi'
 import { addDays, formatClock, formatDay, minutesOf, todayKey, weekStart } from '../utils/format'
 import styles from '../booking.module.css'
+import { CalendarSyncCard } from './CalendarSyncCard'
 import { BookingIcon } from './BookingIcon'
 
 const S = BOOKING_STATUS
@@ -193,6 +194,7 @@ export function ProviderCalendarView() {
           </div>
         </div>
       )}
+      <CalendarSyncCard />
     </div>
   )
 }

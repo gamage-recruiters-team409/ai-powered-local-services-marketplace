@@ -3,6 +3,7 @@ export const REVIEW_STATUSES = Object.freeze([
   'UNDER_REVIEW',
   'RESUBMISSION_REQUESTED',
   'APPROVED',
+  'REJECTED',
 ])
 
 export const PAGE_SIZE = 8
@@ -32,6 +33,8 @@ export function countReviewStatuses(records) {
     SUBMITTED: 0,
     UNDER_REVIEW: 0,
     RESUBMISSION_REQUESTED: 0,
+    APPROVED: 0,
+    REJECTED: 0,
   }
 
   for (const record of Array.isArray(records) ? records : []) {

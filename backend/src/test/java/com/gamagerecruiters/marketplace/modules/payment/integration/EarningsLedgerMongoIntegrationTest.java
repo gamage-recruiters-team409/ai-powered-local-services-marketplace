@@ -22,8 +22,6 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfSystemProperty;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 import org.testcontainers.containers.MongoDBContainer;
 import org.testcontainers.utility.DockerImageName;
 import org.springframework.data.mongodb.MongoTransactionManager;
@@ -55,6 +53,10 @@ import com.gamagerecruiters.marketplace.modules.payment.service.ProviderEarnings
 import com.gamagerecruiters.marketplace.modules.payment.repository.ProviderEarningsStateRepository;
 import com.gamagerecruiters.marketplace.modules.payment.service.EarningsLedgerService;
 import com.gamagerecruiters.marketplace.modules.payment.service.EarningsLedgerTransactionService;
+import com.gamagerecruiters.marketplace.modules.payment.service.EarningsReleaseTransactionService;
+import com.gamagerecruiters.marketplace.modules.payment.service.EarningsBalanceCalculator;
+import com.gamagerecruiters.marketplace.modules.payment.service.BookingCancellationEligibilityService;
+import com.gamagerecruiters.marketplace.modules.payment.repository.DisputePayoutHoldRepository;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
 import com.mongodb.client.MongoDatabase;
@@ -77,22 +79,41 @@ import com.mongodb.client.model.Indexes;
  * </p>
  */
 @Tag("integration")
-@DisabledIfSystemProperty(named = "SKIP_DOCKER_TESTS", matches = "true")
-@DisabledIfEnvironmentVariable(named = "SKIP_DOCKER_TESTS", matches = "true")
+@org.junit.jupiter.api.condition.EnabledIf("integrationEnvironmentAvailable")
 class EarningsLedgerMongoIntegrationTest {
 
     // Managed replica set for real MongoDB transaction verification.
+    private static final boolean USE_LOCAL_REPLICA =
+            Boolean.getBoolean("WP07_LOCAL_REPLICA_TESTS");
+
+    static boolean integrationEnvironmentAvailable() {
+        return USE_LOCAL_REPLICA
+                || (!Boolean.getBoolean("SKIP_DOCKER_TESTS")
+                && !"true".equalsIgnoreCase(
+                        System.getenv("SKIP_DOCKER_TESTS")));
+    }
+
+    private static String mongoReplicaSetUrl() {
+        return USE_LOCAL_REPLICA
+                ? "mongodb://127.0.0.1:27018/?replicaSet=wp07test&serverSelectionTimeoutMS=5000"
+                : MONGO.getReplicaSetUrl();
+    }
+
     private static final MongoDBContainer MONGO =
             new MongoDBContainer(DockerImageName.parse("mongo:7.0"));
 
     @BeforeAll
     static void startMongo() {
-        MONGO.start();
+        if (!USE_LOCAL_REPLICA) {
+            MONGO.start();
+        }
     }
 
     @AfterAll
     static void stopMongo() {
-        MONGO.stop();
+        if (!USE_LOCAL_REPLICA) {
+            MONGO.stop();
+        }
     }
 
     @Test
@@ -471,6 +492,18 @@ class EarningsLedgerMongoIntegrationTest {
                     .compareTo(state.getAvailable()));
             assertEquals(1L, state.getLastSequenceNumber());
 
+            // Recognition must persist its payment marker with the ledger event.
+            Document recognizedPayment = template.getCollection("payments")
+                    .find(new Document("_id", "payment-001"))
+                    .first();
+
+            assertNotNull(recognizedPayment);
+            assertNotNull(
+                    recognizedPayment.getString("earningsRecognitionWriteToken"));
+            assertFalse(
+                    recognizedPayment.getString("earningsRecognitionWriteToken")
+                            .isBlank());
+
             // Reprocessing must reuse the committed event and balance.
             EarningsLedgerEntry retry =
                     lifecycleService.recordPendingEarnings("payment-001");
@@ -572,6 +605,291 @@ class EarningsLedgerMongoIntegrationTest {
         });
     }
 
+    @Test
+    void historicalRecognitionWithoutMarkerRemainsEligibleForRelease() {
+        withLedger((service, repository, template) -> {
+            Payment payment = createReleasePayment(template);
+
+            service.appendEvent(event(
+                    "earning-pending:payment-001",
+                    "provider-001", "850.00"));
+
+            assertNull(readPaymentMarker(
+                    template, "earningsRecognitionWriteToken"));
+
+            verifyReleaseCandidates(template);
+
+            var releaseService = createReleaseService(
+                    template, repository);
+
+            assertEquals(
+                    EarningsReleaseTransactionService.ReleaseResult.RELEASED,
+                    releaseService.releaseMaturedEarnings(payment.getId()));
+
+            assertEquals(
+                    EarningsReleaseTransactionService.ReleaseResult.ALREADY_RELEASED,
+                    releaseService.releaseMaturedEarnings(payment.getId()));
+
+            assertReleasedBalance(repository, template);
+        });
+    }
+
+    @Test
+    void newlyRecognizedPaymentIsReleasedExactlyOnce() {
+        withLedger((service, repository, template) -> {
+            Payment payment = createReleasePayment(template);
+
+            var recognitionService = createRecognitionService(
+                    template, service, repository);
+
+            var pending = event(
+                    "earning-pending:payment-001",
+                    "provider-001", "850.00");
+
+            var first = recognitionService.recognizeAtomically(
+                    payment, pending);
+
+            var retry = recognitionService.recognizeAtomically(
+                    payment, pending);
+
+            assertEquals(first.getId(), retry.getId());
+            assertEquals(1L, repository.count());
+
+            assertNotNull(readPaymentMarker(
+                    template, "earningsRecognitionWriteToken"));
+
+            verifyReleaseCandidates(template);
+
+            var releaseService = createReleaseService(
+                    template, repository);
+
+            assertEquals(
+                    EarningsReleaseTransactionService.ReleaseResult.RELEASED,
+                    releaseService.releaseMaturedEarnings(payment.getId()));
+
+            assertEquals(
+                    EarningsReleaseTransactionService.ReleaseResult.ALREADY_RELEASED,
+                    releaseService.releaseMaturedEarnings(payment.getId()));
+
+            assertReleasedBalance(repository, template);
+        });
+    }
+
+    @Test
+    void markerlessPaymentWithoutRecognitionCannotReleaseEarnings() {
+        withLedger((service, repository, template) -> {
+            Payment payment = createReleasePayment(template);
+
+            verifyReleaseCandidates(template);
+
+            var releaseService = createReleaseService(
+                    template, repository);
+
+            assertEquals(
+                    EarningsReleaseTransactionService.ReleaseResult.NOT_RECOGNIZED,
+                    releaseService.releaseMaturedEarnings(payment.getId()));
+
+            assertEquals(0L, repository.count());
+
+            assertEquals(0L, template.getCollection(
+                    "provider_earnings_state").countDocuments());
+
+            assertNull(readPaymentMarker(
+                    template, "earningsReleaseWriteToken"));
+        });
+    }
+
+    @Test
+    void recognitionRollbackRemovesMarkerLedgerAndBalanceBeforeRetry() {
+        withLedger((service, repository, template) -> {
+            Payment payment = createReleasePayment(template);
+
+            var recognitionService = createRecognitionService(
+                    template, service, repository);
+
+            var pending = event(
+                    "earning-pending:payment-001",
+                    "provider-001", "850.00");
+
+            var transactionManager = new MongoTransactionManager(
+                    template.getMongoDatabaseFactory());
+
+            var transaction = new org.springframework.transaction.support
+                    .TransactionTemplate(transactionManager);
+
+            assertThrows(IllegalStateException.class, () ->
+                    transaction.execute(status -> {
+                        recognitionService.recognizeAtomically(
+                                payment, pending);
+
+                        assertNotNull(readPaymentMarker(
+                                template, "earningsRecognitionWriteToken"));
+
+                        assertEquals(1L, repository.count());
+
+                        assertEquals(1L, template.getCollection(
+                                "provider_earnings_state").countDocuments());
+
+                        throw new IllegalStateException(
+                                "Simulated transaction failure");
+                    }));
+
+            assertNull(readPaymentMarker(
+                    template, "earningsRecognitionWriteToken"));
+
+            assertEquals(0L, repository.count());
+
+            assertEquals(0L, template.getCollection(
+                    "provider_earnings_state").countDocuments());
+
+            var recovered = recognitionService.recognizeAtomically(
+                    payment, pending);
+
+            assertNotNull(recovered.getId());
+            assertEquals(1L, repository.count());
+
+            assertNotNull(readPaymentMarker(
+                    template, "earningsRecognitionWriteToken"));
+
+            var state = template.findById(
+                    new ProviderEarningsState(
+                            "provider-001", "LKR").getId(),
+                    ProviderEarningsState.class);
+
+            assertNotNull(state);
+            assertEquals(0, new BigDecimal("850.00")
+                    .compareTo(state.getPending()));
+        });
+    }
+
+    private Payment createReleasePayment(MongoTemplate template) {
+        Payment payment = new Payment();
+
+        payment.setId("payment-001");
+        payment.setBookingId("booking-001");
+        payment.setCustomerId("customer-001");
+        payment.setAmount(new BigDecimal("1000.00"));
+        payment.setCommissionAmount(new BigDecimal("150.00"));
+        payment.setRefundedAmount(new BigDecimal("0.00"));
+        payment.setCurrency("LKR");
+        payment.setStatus(PaymentStatus.CAPTURED);
+        payment.setGatewayPaymentIntentId("pi_verified");
+        payment.setPaidAt(Instant.now().minusSeconds(120L * 3600));
+
+        return template.insert(payment);
+    }
+
+    private String readPaymentMarker(
+            MongoTemplate template, String field) {
+
+        Document stored = template.getCollection("payments")
+                .find(new Document("_id", "payment-001"))
+                .first();
+
+        assertNotNull(stored);
+        return stored.getString(field);
+    }
+
+    private void verifyReleaseCandidates(MongoTemplate template) {
+        PaymentRepository payments =
+                new MongoRepositoryFactory(template)
+                        .getRepository(PaymentRepository.class);
+
+        var page = org.springframework.data.domain.PageRequest.of(0, 10);
+
+        assertTrue(payments.findEarningsReleaseCandidates(page)
+                .stream().anyMatch(document ->
+                        "payment-001".equals(document.get("_id"))));
+
+        assertTrue(payments.findEarningsReleaseCandidatesAfter(
+                        "payment-000", page)
+                .stream().anyMatch(document ->
+                        "payment-001".equals(document.get("_id"))));
+    }
+
+    private EarningsReleaseTransactionService createReleaseService(
+            MongoTemplate template,
+            EarningsLedgerRepository repository) {
+
+        var factory = new MongoRepositoryFactory(template);
+
+        var payments = factory.getRepository(PaymentRepository.class);
+
+        var states = factory.getRepository(
+                ProviderEarningsStateRepository.class);
+
+        var paymentService = mock(PaymentPersistenceService.class);
+
+        when(paymentService.findPaymentById("payment-001"))
+                .thenAnswer(invocation ->
+                        payments.findById("payment-001"));
+
+        var bookingFacade = mock(BookingFacade.class);
+
+        when(bookingFacade.getBookingParticipants("booking-001"))
+                .thenReturn(new BookingParticipants(
+                        "booking-001", null, "listing-001",
+                        "customer-001", "provider-001",
+                        BookingStatus.COMPLETED, null, null));
+
+        var completionLookup = mock(CompletionLookup.class);
+
+        when(completionLookup.findConfirmedAt("booking-001"))
+                .thenReturn(Optional.of(
+                        Instant.now().minusSeconds(80L * 3600)));
+
+        var holds = mock(DisputePayoutHoldRepository.class);
+
+        when(holds.findByBookingId("booking-001"))
+                .thenReturn(List.of());
+
+        var manager = new MongoTransactionManager(
+                template.getMongoDatabaseFactory());
+
+        var ledgerTransaction = new EarningsLedgerTransactionService(
+                repository, states, template, manager);
+
+        return new EarningsReleaseTransactionService(
+                paymentService,
+                bookingFacade,
+                completionLookup,
+                holds,
+                repository,
+                new EarningsBalanceCalculator(),
+                ledgerTransaction,
+                template,
+                manager,
+                mock(BookingCancellationEligibilityService.class));
+    }
+
+    private void assertReleasedBalance(
+            EarningsLedgerRepository repository,
+            MongoTemplate template) {
+
+        assertEquals(2L, repository.count());
+
+        assertNotNull(readPaymentMarker(
+                template, "earningsReleaseWriteToken"));
+
+        var state = template.findById(
+                new ProviderEarningsState(
+                        "provider-001", "LKR").getId(),
+                ProviderEarningsState.class);
+
+        assertNotNull(state);
+        assertEquals(0, BigDecimal.ZERO.compareTo(state.getPending()));
+        assertEquals(0, new BigDecimal("850.00")
+                .compareTo(state.getAvailable()));
+        assertEquals(2L, state.getLastSequenceNumber());
+
+        var payments = new MongoRepositoryFactory(template)
+                .getRepository(PaymentRepository.class);
+
+        assertTrue(payments.findEarningsReleaseCandidates(
+                org.springframework.data.domain.PageRequest.of(0, 10))
+                .isEmpty());
+    }
+
     /**
      * Runs one test against an isolated temporary MongoDB database.
      */
@@ -580,7 +898,7 @@ class EarningsLedgerMongoIntegrationTest {
         String databaseName = "wp07_earnings_ledger_test_"
                 + UUID.randomUUID().toString().replace("-", "");
 
-        try (MongoClient client = MongoClients.create(MONGO.getReplicaSetUrl())) {
+        try (MongoClient client = MongoClients.create(mongoReplicaSetUrl())) {
 
             MongoDatabase database = client.getDatabase(databaseName);
 

@@ -12,8 +12,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
-import org.junit.jupiter.api.condition.DisabledIfSystemProperty;
+import org.junit.jupiter.api.Assumptions;
 import org.testcontainers.containers.MongoDBContainer;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.SimpleMongoClientDatabaseFactory;
@@ -27,32 +26,56 @@ import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.Indexes;
 
 /**
- * Verifies WP07 payout uniqueness constraints against isolated Testcontainers MongoDB.
+ * Verifies WP07 payout indexes against isolated local or containerized MongoDB.
  *
  * <p>
- * Every test uses an isolated temporary database in the test container.
+ * Every test uses an isolated temporary database.
  * Only that temporary database is dropped during cleanup.
  * </p>
  */
 @Tag("integration")
-@DisabledIfSystemProperty(named = "SKIP_DOCKER_TESTS", matches = "(?i)true")
-@DisabledIfEnvironmentVariable(named = "SKIP_DOCKER_TESTS", matches = "(?i)true")
+
 class PayoutIndexMongoIntegrationTest {
 
-    private static final MongoDBContainer MONGO =
-            new MongoDBContainer("mongo:7.0");
+    private static final String ALLOWED_LOCAL_URI =
+            "mongodb://127.0.0.1:27018/?replicaSet=wp07test";
+
+    private static MongoDBContainer mongo;
+    private static String mongoUri;
 
     @BeforeAll
     static void startContainer() {
-        if (!MONGO.isRunning()) {
-            MONGO.start();
+        String localUri = System.getProperty("wp07.test.mongo.uri");
+
+        if (localUri != null && !localUri.isBlank()) {
+            if (!ALLOWED_LOCAL_URI.equals(localUri)) {
+                throw new IllegalArgumentException(
+                        "Only the isolated WP07 local MongoDB URI is permitted");
+            }
+
+            mongoUri = localUri;
+            return;
         }
+
+        boolean skipDocker =
+                Boolean.parseBoolean(
+                        System.getProperty("SKIP_DOCKER_TESTS"))
+                || Boolean.parseBoolean(
+                        System.getenv("SKIP_DOCKER_TESTS"));
+
+        Assumptions.assumeFalse(
+                skipDocker,
+                "Docker tests disabled and no local MongoDB URI supplied");
+
+        mongo = new MongoDBContainer("mongo:7.0");
+        mongo.start();
+        mongoUri = mongo.getReplicaSetUrl();
     }
 
     @AfterAll
     static void stopContainer() {
-        if (MONGO.isRunning()) {
-            MONGO.stop();
+        if (mongo != null && mongo.isRunning()) {
+            mongo.stop();
         }
     }
 
@@ -64,7 +87,7 @@ class PayoutIndexMongoIntegrationTest {
     void createsAndEnforcesPayoutUniqueIndexes() {
         String databaseName = temporaryDatabaseName("wp07_payout_indexes_");
 
-        try (MongoClient client = MongoClients.create(MONGO.getReplicaSetUrl())) {
+        try (MongoClient client = MongoClients.create(mongoUri)) {
             MongoTemplate template = template(client, databaseName);
 
             MongoCollection<Document> payouts = collection(
@@ -151,8 +174,53 @@ class PayoutIndexMongoIntegrationTest {
                 assertEquals(1, holds.countDocuments());
                 assertEquals(3, allocations.countDocuments());
 
-                // Each collection has _id plus its required unique index.
-                assertEquals(2, indexCount(payouts));
+                Document historyIndex = findIndex(
+                        payouts,
+                        "idx_payout_provider_currency_created_id");
+
+                assertNotNull(historyIndex);
+
+                Document expectedHistoryKey =
+                        new Document("providerId", 1)
+                                .append("currency", 1)
+                                .append("createdAt", -1)
+                                .append("_id", -1);
+
+                Document actualHistoryKey =
+                        historyIndex.get("key", Document.class);
+
+                assertNotNull(actualHistoryKey);
+
+                assertEquals(
+                        new ArrayList<>(expectedHistoryKey.entrySet()),
+                        new ArrayList<>(actualHistoryKey.entrySet()));
+
+                assertNotEquals(
+                        Boolean.TRUE, historyIndex.get("unique"));
+
+                assertFalse(historyIndex.containsKey(
+                        "partialFilterExpression"));
+
+                assertFalse(historyIndex.containsKey("sparse"));
+                assertFalse(historyIndex.containsKey("expireAfterSeconds"));
+                assertNotEquals(Boolean.TRUE, historyIndex.get("hidden"));
+
+                Document reportingIndex = findIndex(
+                        payouts, "currency_1_createdAt_-1__id_-1");
+                assertNotNull(reportingIndex);
+                Document expectedReportingKey = new Document("currency", 1)
+                        .append("createdAt", -1).append("_id", -1);
+                Document actualReportingKey = reportingIndex.get("key", Document.class);
+                assertNotNull(actualReportingKey);
+                assertEquals(new ArrayList<>(expectedReportingKey.entrySet()),
+                        new ArrayList<>(actualReportingKey.entrySet()));
+                assertNotEquals(Boolean.TRUE, reportingIndex.get("unique"));
+                assertFalse(reportingIndex.containsKey("partialFilterExpression"));
+                assertFalse(reportingIndex.containsKey("sparse"));
+                assertFalse(reportingIndex.containsKey("expireAfterSeconds"));
+                assertNotEquals(Boolean.TRUE, reportingIndex.get("hidden"));
+                // Payouts include both non-unique query indexes.
+                assertEquals(4, indexCount(payouts));
                 assertEquals(2, indexCount(holds));
                 assertEquals(2, indexCount(allocations));
 
@@ -169,7 +237,7 @@ class PayoutIndexMongoIntegrationTest {
     void rejectsIncompatiblePayoutIndexWithoutDeletingIt() {
         String databaseName = temporaryDatabaseName("wp07_payout_conflict_");
 
-        try (MongoClient client = MongoClients.create(MONGO.getReplicaSetUrl())) {
+        try (MongoClient client = MongoClients.create(mongoUri)) {
             MongoTemplate template = template(client, databaseName);
             MongoCollection<Document> payouts = collection(
                     client, databaseName, "provider_payouts");
@@ -209,7 +277,7 @@ class PayoutIndexMongoIntegrationTest {
     void rejectsIncompatibleAllocationIndexWithoutDeletingIt() {
         String databaseName = temporaryDatabaseName("wp07_allocation_conflict_");
 
-        try (MongoClient client = MongoClients.create(MONGO.getReplicaSetUrl())) {
+        try (MongoClient client = MongoClients.create(mongoUri)) {
             MongoTemplate template = template(client, databaseName);
             MongoCollection<Document> allocations = collection(
                     client, databaseName, "payout_allocations");
@@ -237,6 +305,121 @@ class PayoutIndexMongoIntegrationTest {
                 assertNotNull(existing);
                 assertNotEquals(Boolean.TRUE, existing.get("unique"));
                 assertEquals(2, indexCount(allocations));
+
+            } finally {
+                client.getDatabase(databaseName).drop();
+            }
+        }
+    }
+
+    @Test
+    void rejectsIncompatibleHistoryIndexWithoutDeletingIt() {
+        String databaseName =
+                temporaryDatabaseName("wp07_history_index_conflict_");
+
+        try (MongoClient client = MongoClients.create(mongoUri)) {
+            MongoTemplate template = template(client, databaseName);
+
+            MongoCollection<Document> payouts = collection(
+                    client, databaseName, "provider_payouts");
+
+            try {
+                String indexName =
+                        "idx_payout_provider_currency_created_id";
+
+                Document incompatibleKey =
+                        new Document("currency", 1)
+                                .append("providerId", 1)
+                                .append("createdAt", -1)
+                                .append("_id", -1);
+
+                payouts.createIndex(
+                        incompatibleKey,
+                        new IndexOptions().name(indexName));
+
+                PayoutIndexInitializer initializer =
+                        new PayoutIndexInitializer(template);
+
+                IllegalStateException error = assertThrows(
+                        IllegalStateException.class,
+                        initializer::initializeIndexes);
+
+                assertTrue(error.getMessage().contains(
+                        "Incompatible WP07 financial index"));
+
+                Document existing = findIndex(payouts, indexName);
+
+                assertNotNull(existing);
+
+                assertEquals(
+                        new ArrayList<>(incompatibleKey.entrySet()),
+                        new ArrayList<>(
+                                existing.get("key", Document.class)
+                                        .entrySet()));
+
+                assertUniqueIndex(
+                        payouts,
+                        "requestKey_1",
+                        new Document("requestKey", 1));
+
+                assertEquals(3, indexCount(payouts));
+
+            } finally {
+                client.getDatabase(databaseName).drop();
+            }
+        }
+    }
+
+    @Test
+    void rejectsIncompatibleReportingIndexWithoutDeletingIt() {
+        String databaseName =
+                temporaryDatabaseName("wp07_reporting_index_conflict_");
+
+        try (MongoClient client = MongoClients.create(mongoUri)) {
+            MongoTemplate template = template(client, databaseName);
+
+            MongoCollection<Document> payouts = collection(
+                    client, databaseName, "provider_payouts");
+
+            try {
+                String indexName =
+                        "currency_1_createdAt_-1__id_-1";
+
+                Document incompatibleKey =
+                        new Document("currency", 1)
+                                .append("createdAt", 1)
+                                .append("_id", -1);
+
+                payouts.createIndex(
+                        incompatibleKey,
+                        new IndexOptions().name(indexName));
+
+                PayoutIndexInitializer initializer =
+                        new PayoutIndexInitializer(template);
+
+                IllegalStateException error = assertThrows(
+                        IllegalStateException.class,
+                        initializer::initializeIndexes);
+
+                assertTrue(error.getMessage().contains(
+                        "Incompatible WP07 financial index"));
+
+                Document existing = findIndex(payouts, indexName);
+
+                assertNotNull(existing);
+
+                assertEquals(
+                        new ArrayList<>(incompatibleKey.entrySet()),
+                        new ArrayList<>(
+                                existing.get("key", Document.class)
+                                        .entrySet()));
+
+                assertUniqueIndex(
+                        payouts,
+                        "requestKey_1",
+                        new Document("requestKey", 1));
+
+                assertEquals(4, indexCount(payouts));
 
             } finally {
                 client.getDatabase(databaseName).drop();

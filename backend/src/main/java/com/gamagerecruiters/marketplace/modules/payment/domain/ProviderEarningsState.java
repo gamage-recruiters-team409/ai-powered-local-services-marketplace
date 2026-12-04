@@ -50,6 +50,9 @@ public class ProviderEarningsState {
     @Field(targetType = FieldType.DECIMAL128)
     private BigDecimal refundReserved = BigDecimal.ZERO;
 
+    @Field(targetType = FieldType.DECIMAL128)
+    private BigDecimal outstandingPenalty = BigDecimal.ZERO;
+
     private long lastSequenceNumber = 0L;
 
     public ProviderEarningsState() {
@@ -166,6 +169,7 @@ public class ProviderEarningsState {
         BigDecimal nextPaidOut = paidOut;
         BigDecimal nextPayoutReserved = getPayoutReserved();
         BigDecimal nextRefundReserved = getRefundReserved();
+        BigDecimal nextOutstandingPenalty = getOutstandingPenalty();
 
         switch (entry.getEventType()) {
             case EARNING_PENDING ->
@@ -196,11 +200,19 @@ public class ProviderEarningsState {
             }
 
             case PAYOUT_DEBIT -> {
+                if (nextOutstandingPenalty.signum() > 0) {
+                    throw new IllegalStateException(
+                            "Outstanding provider penalties must be recovered before payout");
+                }
                 nextAvailable = nextAvailable.subtract(amount);
                 nextPaidOut = nextPaidOut.add(amount);
             }
 
             case PAYOUT_RESERVE -> {
+                if (nextOutstandingPenalty.signum() > 0) {
+                    throw new IllegalStateException(
+                            "Outstanding provider penalties must be recovered before payout");
+                }
                 nextAvailable = nextAvailable.subtract(amount);
                 nextPayoutReserved = nextPayoutReserved.add(amount);
             }
@@ -256,6 +268,14 @@ public class ProviderEarningsState {
 
             case REFUND_SETTLE ->
                 nextRefundReserved = nextRefundReserved.subtract(amount);
+
+            case PENALTY_ASSESSED ->
+                nextOutstandingPenalty = nextOutstandingPenalty.add(amount);
+
+            case PENALTY_RECOVERED -> {
+                nextAvailable = nextAvailable.subtract(amount);
+                nextOutstandingPenalty = nextOutstandingPenalty.subtract(amount);
+            }
         }
 
         // Reject invalid financial transitions before changing state.
@@ -263,7 +283,8 @@ public class ProviderEarningsState {
                 || nextAvailable.signum() < 0
                 || nextHeld.signum() < 0
                 || nextPayoutReserved.signum() < 0
-                || nextRefundReserved.signum() < 0) {
+                || nextRefundReserved.signum() < 0
+                || nextOutstandingPenalty.signum() < 0) {
             throw new IllegalStateException(
                     "Ledger event would create a negative earnings balance");
         }
@@ -274,6 +295,7 @@ public class ProviderEarningsState {
         paidOut = nextPaidOut;
         payoutReserved = nextPayoutReserved;
         refundReserved = nextRefundReserved;
+        outstandingPenalty = nextOutstandingPenalty;
     }
 
     /**
@@ -298,6 +320,19 @@ public class ProviderEarningsState {
 
     public void setRefundReserved(BigDecimal refundReserved) {
         this.refundReserved = refundReserved;
+    }
+
+    /**
+     * Returns zero for legacy documents without a penalty balance.
+     */
+    public BigDecimal getOutstandingPenalty() {
+        return outstandingPenalty == null
+                ? BigDecimal.ZERO
+                : outstandingPenalty;
+    }
+
+    public void setOutstandingPenalty(BigDecimal outstandingPenalty) {
+        this.outstandingPenalty = outstandingPenalty;
     }
 
     public long getLastSequenceNumber() {

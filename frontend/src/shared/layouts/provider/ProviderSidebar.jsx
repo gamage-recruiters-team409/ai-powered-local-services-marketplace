@@ -40,6 +40,14 @@ function ProviderIdentity({ user }) {
   )
 }
 
+function normalizeCount(value) {
+  const number = Number(value)
+  if (!Number.isFinite(number) || number <= 0) {
+    return 0
+  }
+  return Math.floor(number)
+}
+
 export function ProviderSidebar({
   id,
   mobile,
@@ -47,10 +55,12 @@ export function ProviderSidebar({
   collapsed,
   user,
   sections,
+  messageCount = 0,
   drawerRef,
   onNavigate,
   onLogout,
 }) {
+  const safeMessageCount = normalizeCount(messageCount)
   /*
    * Desktop sidebar becomes non-interactive
    * while collapsed.
@@ -176,6 +186,20 @@ export function ProviderSidebar({
                         <span>
                           {item.label}
                         </span>
+
+                        {item.id === 'messages' &&
+                          safeMessageCount > 0 && (
+                            <span
+                              className={
+                                styles.navBadge
+                              }
+                              aria-hidden="true"
+                            >
+                              {safeMessageCount > 99
+                                ? '99+'
+                                : safeMessageCount}
+                            </span>
+                          )}
                       </NavLink>
                     </li>
                   ),

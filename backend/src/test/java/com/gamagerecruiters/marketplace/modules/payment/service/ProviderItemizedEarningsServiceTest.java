@@ -61,6 +61,102 @@ class ProviderItemizedEarningsServiceTest {
 
     @ParameterizedTest
     @CsvSource({
+            "0.00,1000.00",
+            "2000.00,800.00",
+            "5000.00,500.00",
+            "10000.00,0.00",
+            "3333.33,666.67"
+    })
+    void calculatesTotalCommissionAfterRefunds(
+            String refunded, String expectedCommission) {
+
+        stubPayment(payment(refunded));
+
+        assertMoney(expectedCommission,
+                service.calculateTotalCommissionDeducted(
+                        PROVIDER_ID, List.of(recognition())));
+    }
+
+    @Test
+    void returnsZeroCommissionForEmptyHistory() {
+        assertMoney("0.00",
+                service.calculateTotalCommissionDeducted(
+                        PROVIDER_ID, List.of()));
+
+        verifyNoInteractions(paymentRepository);
+    }
+
+    @Test
+    void sumsCommissionAcrossMultipleRecognizedPayments() {
+        EarningsLedgerEntry first = recognition();
+        EarningsLedgerEntry second = recognition();
+
+        second.setId("recognition-456");
+        second.setPaymentId("payment-456");
+        second.setBookingId("booking-456");
+        second.setEventKey("earning-pending:payment-456");
+        second.setSequenceNumber(2L);
+
+        Payment firstPayment = payment("0.00");
+        Payment secondPayment = payment("5000.00");
+
+        secondPayment.setId("payment-456");
+        secondPayment.setBookingId("booking-456");
+
+        when(paymentRepository.findAllById(any()))
+                .thenReturn(List.of(firstPayment, secondPayment));
+
+        assertMoney("1500.00",
+                service.calculateTotalCommissionDeducted(
+                        PROVIDER_ID, List.of(first, second)));
+    }
+
+    @Test
+    void rejectsDuplicateRecognitionForCommissionTotal() {
+        assertThrows(ApiException.class,
+                () -> service.calculateTotalCommissionDeducted(
+                        PROVIDER_ID,
+                        List.of(recognition(), recognition())));
+
+        verifyNoInteractions(paymentRepository);
+    }
+
+    @Test
+    void rejectsMissingPaymentForCommissionTotal() {
+        when(paymentRepository.findAllById(any()))
+                .thenReturn(List.of());
+
+        assertThrows(ApiException.class,
+                () -> service.calculateTotalCommissionDeducted(
+                        PROVIDER_ID, List.of(recognition())));
+    }
+
+    @Test
+    void rejectsOtherProviderRecognitionForCommissionTotal() {
+        EarningsLedgerEntry entry = recognition();
+        entry.setProviderId("another-provider");
+
+        assertThrows(ApiException.class,
+                () -> service.calculateTotalCommissionDeducted(
+                        PROVIDER_ID, List.of(entry)));
+
+        verifyNoInteractions(paymentRepository);
+    }
+
+    @Test
+    void rejectsDuplicatePaymentForCommissionTotal() {
+        Payment payment = payment("0.00");
+
+        when(paymentRepository.findAllById(any()))
+                .thenReturn(List.of(payment, payment));
+
+        assertThrows(ApiException.class,
+                () -> service.calculateTotalCommissionDeducted(
+                        PROVIDER_ID, List.of(recognition())));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
             "0.00,9000.00,0.00",
             "2000.00,7200.00,1800.00",
             "5000.00,4500.00,4500.00",

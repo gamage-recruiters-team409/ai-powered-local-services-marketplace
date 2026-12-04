@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
+import { AuthContext } from '../../auth/context/authContextValue';
 import { listMessages, pollMessages, sendMessage } from '../services/messagingApi';
+import { getRealtimeSnapshot, subscribeMessages, subscribeStatus } from '../services/realtimeClient';
 
 const HISTORY_SIZE = 50;
 const POLL_INTERVAL_MS = 5000;
+const CONNECTED_POLL_INTERVAL_MS = 30000;
 const EPOCH = '1970-01-01T00:00:00Z';
 
 function uniqueMessages(messages) {
@@ -24,6 +27,14 @@ function unavailable(error) {
 }
 
 export function useConversationMessages(bookingId) {
+  const authContext = useContext(AuthContext);
+  const currentUserId = authContext?.user?.id ? String(authContext.user.id) : null;
+  const realtimeSnapshot = useSyncExternalStore(subscribeStatus, getRealtimeSnapshot, getRealtimeSnapshot);
+  const realtimeConnected = Boolean(
+    realtimeSnapshot.connected
+    && (!currentUserId || !realtimeSnapshot.sessionId || realtimeSnapshot.sessionId === currentUserId),
+  );
+
   const [result, setResult] = useState({ key: null, messages: [], data: null, error: null });
   const [retryVersion, setRetryVersion] = useState(0);
   const [olderPage, setOlderPage] = useState(0);
@@ -31,10 +42,11 @@ export function useConversationMessages(bookingId) {
   const [newMessagesWaitingState, setNewMessagesWaitingState] = useState({ key: null, value: false });
   const cursorRef = useRef({ since: EPOCH, afterId: null });
   const messagesRef = useRef([]);
+  const knownConversationIdRef = useRef(null);
   const pollRef = useRef(null);
   const activeRef = useRef(false);
   const generationRef = useRef(0);
-  const key = `${bookingId}:${retryVersion}`;
+  const key = `${bookingId}:${currentUserId || ''}:${retryVersion}`;
   const status = result.key !== key ? 'loading' : result.error ? (unavailable(result.error) ? 'unavailable' : 'error') : 'ready';
   const messages = result.key === key ? result.messages : [];
   const hasOlder = status === 'ready' && (result.data?.totalPages ?? 0) > olderPage + 1;
@@ -65,6 +77,7 @@ export function useConversationMessages(bookingId) {
     activeRef.current = true;
     cursorRef.current = { since: EPOCH, afterId: null };
     messagesRef.current = [];
+    knownConversationIdRef.current = null;
     const isCurrent = () => activeRef.current && generationRef.current === generation;
 
     listMessages(bookingId, { page: 0, size: HISTORY_SIZE })
@@ -72,6 +85,10 @@ export function useConversationMessages(bookingId) {
         if (!isCurrent()) return;
         const ordered = oldestFirst(uniqueMessages(data.content || []));
         ordered.forEach(updateCursor);
+        const firstConversationId = ordered.find((message) => message.conversationId)?.conversationId || null;
+        if (firstConversationId) {
+          knownConversationIdRef.current = firstConversationId;
+        }
         messagesRef.current = ordered;
         setOlderPage(0);
         setNewMessagesWaitingState((current) => (
@@ -105,6 +122,10 @@ export function useConversationMessages(bookingId) {
         const incoming = uniqueMessages(response.content || []);
         if (incoming.length > 0) {
           incoming.forEach(updateCursor);
+          const conversationId = incoming.find((message) => message.conversationId)?.conversationId || null;
+          if (conversationId && !knownConversationIdRef.current) {
+            knownConversationIdRef.current = conversationId;
+          }
           if (response.nextSince && response.nextMessageId) {
             cursorRef.current = { since: response.nextSince, afterId: response.nextMessageId };
           }
@@ -134,7 +155,8 @@ export function useConversationMessages(bookingId) {
   useEffect(() => {
     if (status !== 'ready') return undefined;
     void poll();
-    const timer = setInterval(() => void poll(), POLL_INTERVAL_MS);
+    const intervalMs = realtimeConnected ? CONNECTED_POLL_INTERVAL_MS : POLL_INTERVAL_MS;
+    const timer = setInterval(() => void poll(), intervalMs);
     const visible = () => {
       if (document.visibilityState === 'visible') void poll();
     };
@@ -143,7 +165,37 @@ export function useConversationMessages(bookingId) {
       clearInterval(timer);
       document.removeEventListener('visibilitychange', visible);
     };
-  }, [poll, status]);
+  }, [poll, realtimeConnected, status]);
+
+  useEffect(() => {
+    if (status !== 'ready') return undefined;
+    const generation = generationRef.current;
+    const isCurrent = () => activeRef.current && generationRef.current === generation;
+
+    return subscribeMessages((incoming) => {
+      if (!isCurrent() || !incoming?.id) return;
+      const matchesBooking = Boolean(incoming.bookingId && incoming.bookingId === bookingId);
+      const matchesConversation = Boolean(
+        knownConversationIdRef.current
+        && incoming.conversationId
+        && incoming.conversationId === knownConversationIdRef.current,
+      );
+      if (!matchesBooking && !matchesConversation) return;
+
+      if (incoming.conversationId && !knownConversationIdRef.current) {
+        knownConversationIdRef.current = incoming.conversationId;
+      }
+      if (messagesRef.current.some((message) => message.id === incoming.id)) {
+        return;
+      }
+
+      messagesRef.current = oldestFirst(uniqueMessages([...messagesRef.current, incoming]));
+      setResult((current) => current.key === key ? { ...current, messages: messagesRef.current } : current);
+      if (!currentUserId || incoming.senderId !== currentUserId) {
+        setNewMessagesWaitingState({ key, value: true });
+      }
+    });
+  }, [bookingId, currentUserId, key, status]);
 
   const loadOlder = useCallback(async () => {
     if (!hasOlder) return { ok: true };
@@ -170,6 +222,9 @@ export function useConversationMessages(bookingId) {
     try {
       const message = await sendMessage(bookingId, body);
       if (isCurrent()) {
+        if (message?.conversationId && !knownConversationIdRef.current) {
+          knownConversationIdRef.current = message.conversationId;
+        }
         messagesRef.current = oldestFirst(uniqueMessages([...messagesRef.current, message]));
         setResult((current) => current.key === key ? { ...current, messages: messagesRef.current } : current);
       }
@@ -190,5 +245,6 @@ export function useConversationMessages(bookingId) {
     retry,
     newMessagesWaiting,
     clearNewMessagesWaiting,
+    realtimeConnected,
   };
 }

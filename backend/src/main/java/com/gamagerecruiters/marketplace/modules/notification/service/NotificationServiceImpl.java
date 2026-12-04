@@ -22,9 +22,11 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 import com.gamagerecruiters.marketplace.modules.auth.domain.UserStatus;
 import com.gamagerecruiters.marketplace.modules.auth.service.UserInternalService;
+import com.gamagerecruiters.marketplace.modules.messaging.service.RealTimeDeliveryService;
 import com.gamagerecruiters.marketplace.modules.notification.domain.Notification;
 import com.gamagerecruiters.marketplace.modules.notification.domain.NotificationType;
 import com.gamagerecruiters.marketplace.modules.notification.dto.NotificationPreferencesResponse;
+import com.gamagerecruiters.marketplace.modules.notification.dto.NotificationResponse;
 import com.gamagerecruiters.marketplace.modules.notification.dto.UpdateNotificationPreferencesRequest;
 import com.gamagerecruiters.marketplace.modules.notification.repository.NotificationRepository;
 
@@ -40,6 +42,7 @@ public class NotificationServiceImpl implements NotificationService {
     private final NotificationTextBuilder textBuilder;
     private final MongoTemplate mongoTemplate;
     private final NotificationPreferenceService preferenceService;
+    private final RealTimeDeliveryService realTimeDeliveryService;
     private final AtomicLong rejectedNotifications = new AtomicLong();
     private final AtomicLong rejectedEmails = new AtomicLong();
 
@@ -48,7 +51,16 @@ public class NotificationServiceImpl implements NotificationService {
             @Qualifier("notificationEmailExecutor") Executor emailExecutor, EmailSender emailSender,
             NotificationTextBuilder textBuilder, MongoTemplate mongoTemplate) {
         this(userInternalService, notificationRepository, sanitizer, executor, emailExecutor,
-                emailSender, textBuilder, mongoTemplate, defaultPreferenceLookup());
+                emailSender, textBuilder, mongoTemplate, defaultPreferenceLookup(), RealTimeDeliveryService.noOp());
+    }
+
+    public NotificationServiceImpl(UserInternalService userInternalService, NotificationRepository notificationRepository,
+            NotificationDataSanitizer sanitizer, @Qualifier("notificationExecutor") Executor executor,
+            @Qualifier("notificationEmailExecutor") Executor emailExecutor, EmailSender emailSender,
+            NotificationTextBuilder textBuilder, MongoTemplate mongoTemplate,
+            NotificationPreferenceService preferenceService) {
+        this(userInternalService, notificationRepository, sanitizer, executor, emailExecutor,
+                emailSender, textBuilder, mongoTemplate, preferenceService, RealTimeDeliveryService.noOp());
     }
 
     @Autowired
@@ -56,7 +68,8 @@ public class NotificationServiceImpl implements NotificationService {
             NotificationDataSanitizer sanitizer, @Qualifier("notificationExecutor") Executor executor,
             @Qualifier("notificationEmailExecutor") Executor emailExecutor, EmailSender emailSender,
             NotificationTextBuilder textBuilder, MongoTemplate mongoTemplate,
-            NotificationPreferenceService preferenceService) {
+            NotificationPreferenceService preferenceService,
+            RealTimeDeliveryService realTimeDeliveryService) {
         this.userInternalService = userInternalService;
         this.notificationRepository = notificationRepository;
         this.sanitizer = sanitizer;
@@ -66,6 +79,9 @@ public class NotificationServiceImpl implements NotificationService {
         this.textBuilder = textBuilder;
         this.mongoTemplate = mongoTemplate;
         this.preferenceService = preferenceService != null ? preferenceService : defaultPreferenceLookup();
+        this.realTimeDeliveryService = realTimeDeliveryService != null
+                ? realTimeDeliveryService
+                : RealTimeDeliveryService.noOp();
     }
 
     @Override
@@ -139,7 +155,9 @@ public class NotificationServiceImpl implements NotificationService {
                 log.info("Notification already delivered for type {}", type);
                 return NotificationDelivery.ALREADY_DELIVERED;
             }
-            submitEmail(saved == null ? notification : saved);
+            Notification persisted = saved == null ? notification : saved;
+            pushRealTimeNotification(persisted);
+            submitEmail(persisted);
             return NotificationDelivery.DELIVERED;
         } catch (Exception ex) {
             log.warn("Notification delivery failed for type {}", type);
@@ -175,9 +193,24 @@ public class NotificationServiceImpl implements NotificationService {
                 return;
             }
             Notification saved = notificationRepository.save(notification);
-            submitEmail(saved == null ? notification : saved);
+            Notification persisted = saved == null ? notification : saved;
+            pushRealTimeNotification(persisted);
+            submitEmail(persisted);
         }
         catch (Exception ex) { log.warn("Notification save failed for type {}", notification.getType().name()); }
+    }
+
+    private void pushRealTimeNotification(Notification notification) {
+        if (notification == null || notification.getType() == null || notification.getUserId() == null) {
+            return;
+        }
+        try {
+            NotificationResponse payload = NotificationResponseMapper.toResponse(notification, textBuilder);
+            realTimeDeliveryService.pushNotification(notification.getUserId(), payload);
+        } catch (Exception ex) {
+            log.warn("Real-time notification push failed for type {} errorType={}",
+                    notification.getType().name(), ex.getClass().getSimpleName());
+        }
     }
 
     private void submitEmail(Notification notification) {

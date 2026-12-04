@@ -33,9 +33,14 @@ public class CompletionAtomicUpdates {
 
     /** Started and not yet marked completed → stores the note, photos and markedCompletedAt. */
     public Optional<ServiceCompletion> markCompleted(String bookingId, String note, List<String> photoUrls, Instant now) {
-        Query query = new Query(Criteria.where("bookingId").is(bookingId)
+        Criteria criteria = Criteria.where("bookingId").is(bookingId)
                 .and("startedAt").ne(null)
-                .and("markedCompletedAt").is(null));
+                .and("markedCompletedAt").is(null);
+        if (photoUrls != null && !photoUrls.isEmpty()) {
+            // Same document as the photo uploads: only photos that finished uploading for this booking can be attached
+            criteria = criteria.and("photoIds").all(photoUrls);
+        }
+        Query query = new Query(criteria);
         Update update = new Update()
                 .set("photoUrls", photoUrls)
                 .set("markedCompletedAt", now)

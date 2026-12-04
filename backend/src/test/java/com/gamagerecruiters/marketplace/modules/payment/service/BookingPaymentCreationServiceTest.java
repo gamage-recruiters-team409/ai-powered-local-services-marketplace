@@ -709,6 +709,228 @@ class BookingPaymentCreationServiceTest {
         }
     }
 
+    @Test
+    void persistsTrustedHistoricalCategoryForNewPayment() {
+        stubCategoryQuote("category-001");
+
+        when(paymentRepository.findByBookingId(BOOKING_ID))
+                .thenReturn(List.of());
+
+        when(paymentRepository.insert(any(Payment.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        Payment result = service.createOrGetPayment(
+                BOOKING_ID, CUSTOMER_ID);
+
+        assertEquals("category-001", result.getCategoryId());
+
+        verify(paymentRepository).insert(argThat((Payment payment) ->
+                "category-001".equals(payment.getCategoryId())));
+
+        verify(paymentRepository, never())
+                .save(any(Payment.class));
+    }
+
+    @Test
+    void preservesNullCategoryForLegacyQuote() {
+        stubValidQuote();
+
+        when(paymentRepository.findByBookingId(BOOKING_ID))
+                .thenReturn(List.of());
+
+        when(paymentRepository.insert(any(Payment.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        Payment result = service.createOrGetPayment(
+                BOOKING_ID, CUSTOMER_ID);
+
+        assertNull(result.getCategoryId());
+
+        verify(paymentRepository).insert(result);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", " ", "   ", "\t"})
+    void rejectsBlankTrustedCategoryBeforePersistence(
+            String categoryId) {
+
+        stubCategoryQuote(categoryId);
+
+        IllegalStateException exception = assertThrows(
+                IllegalStateException.class,
+                () -> service.createOrGetPayment(
+                        BOOKING_ID, CUSTOMER_ID));
+
+        assertEquals(
+                "Trusted booking category ID must not be blank",
+                exception.getMessage());
+
+        verifyNoInteractions(paymentRepository);
+    }
+
+    @Test
+    void reusesExistingPaymentWithMatchingCategory() {
+        stubCategoryQuote("category-001");
+
+        Payment existing = existingPayment();
+        existing.setCategoryId("category-001");
+
+        when(paymentRepository.findByBookingId(BOOKING_ID))
+                .thenReturn(List.of(existing));
+
+        Payment result = service.createOrGetPayment(
+                BOOKING_ID, CUSTOMER_ID);
+
+        assertSame(existing, result);
+        assertEquals("category-001", result.getCategoryId());
+
+        verifyNoPaymentWrites();
+    }
+
+    @Test
+    void rejectsExistingPaymentWithDifferentCategory() {
+        stubCategoryQuote("category-001");
+
+        Payment existing = existingPayment();
+        existing.setCategoryId("category-002");
+
+        when(paymentRepository.findByBookingId(BOOKING_ID))
+                .thenReturn(List.of(existing));
+
+        IllegalStateException exception = assertThrows(
+                IllegalStateException.class,
+                () -> service.createOrGetPayment(
+                        BOOKING_ID, CUSTOMER_ID));
+
+        assertEquals(
+                "Existing payment category does not match trusted booking data",
+                exception.getMessage());
+
+        assertEquals("category-002", existing.getCategoryId());
+
+        verifyNoPaymentWrites();
+    }
+
+    @Test
+    void rejectsPersistedCategoryWhenTrustedCategoryIsMissing() {
+        stubCategoryQuote(null);
+
+        Payment existing = existingPayment();
+        existing.setCategoryId("category-001");
+
+        when(paymentRepository.findByBookingId(BOOKING_ID))
+                .thenReturn(List.of(existing));
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> service.createOrGetPayment(
+                        BOOKING_ID, CUSTOMER_ID));
+
+        assertEquals("category-001", existing.getCategoryId());
+
+        verifyNoPaymentWrites();
+    }
+
+    @Test
+    void reusesLegacyPaymentWithoutOverwritingCategory() {
+        stubCategoryQuote("category-001");
+
+        Payment existing = existingPayment();
+
+        when(paymentRepository.findByBookingId(BOOKING_ID))
+                .thenReturn(List.of(existing));
+
+        Payment result = service.createOrGetPayment(
+                BOOKING_ID, CUSTOMER_ID);
+
+        assertSame(existing, result);
+        assertNull(result.getCategoryId());
+
+        verifyNoPaymentWrites();
+    }
+
+    @Test
+    void recoversDuplicateInsertWithMatchingCategory() {
+        stubCategoryQuote("category-001");
+
+        Payment existing = existingPayment();
+        existing.setCategoryId("category-001");
+
+        when(paymentRepository.findByBookingId(BOOKING_ID))
+                .thenReturn(List.of());
+
+        when(paymentRepository.insert(any(Payment.class)))
+                .thenAnswer(invocation -> {
+                    Payment candidate = invocation.getArgument(0);
+                    existing.setId(candidate.getId());
+
+                    throw new DuplicateKeyException(
+                            "Concurrent initial payment");
+                });
+
+        when(paymentRepository.findById(anyString()))
+                .thenReturn(Optional.of(existing));
+
+        Payment result = service.createOrGetPayment(
+                BOOKING_ID, CUSTOMER_ID);
+
+        assertSame(existing, result);
+        assertEquals("category-001", result.getCategoryId());
+
+        verify(paymentRepository, never())
+                .save(any(Payment.class));
+    }
+
+    @Test
+    void rejectsCategoryMismatchDuringDuplicateInsertRecovery() {
+        stubCategoryQuote("category-001");
+
+        Payment existing = existingPayment();
+        existing.setCategoryId("category-002");
+
+        when(paymentRepository.findByBookingId(BOOKING_ID))
+                .thenReturn(List.of());
+
+        when(paymentRepository.insert(any(Payment.class)))
+                .thenAnswer(invocation -> {
+                    Payment candidate = invocation.getArgument(0);
+                    existing.setId(candidate.getId());
+
+                    throw new DuplicateKeyException(
+                            "Concurrent initial payment");
+                });
+
+        when(paymentRepository.findById(anyString()))
+                .thenReturn(Optional.of(existing));
+
+        IllegalStateException exception = assertThrows(
+                IllegalStateException.class,
+                () -> service.createOrGetPayment(
+                        BOOKING_ID, CUSTOMER_ID));
+
+        assertEquals(
+                "Existing payment category does not match trusted booking data",
+                exception.getMessage());
+
+        assertEquals("category-002", existing.getCategoryId());
+
+        verify(paymentRepository, never())
+                .save(any(Payment.class));
+    }
+
+    private void stubCategoryQuote(String categoryId) {
+        Instant now = Instant.now();
+
+        when(quoteProvider.getPaymentQuote(BOOKING_ID))
+                .thenReturn(new BookingPaymentQuote(
+                        AMOUNT,
+                        "LKR",
+                        COMMISSION_RATE,
+                        now.minusSeconds(60),
+                        now.plusSeconds(840),
+                        categoryId));
+    }
+
     private void stubValidQuote() {
         Instant now = Instant.now();
 

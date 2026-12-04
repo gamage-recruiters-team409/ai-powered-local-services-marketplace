@@ -14,6 +14,7 @@ const DAY_MS = 24 * HOUR_MS
 const bookings = new Map() // bookingId -> booking summary
 const reviews = new Map() // reviewId -> review
 const providerReviews = new Map() // reviews of the signed-in provider (S11)
+const reportedReviewIds = new Set() // reviews the signed-in user has reported (S10)
 let nextId = 1
 
 const wait = (value, ms = DELAY_MS) => new Promise((resolve) => setTimeout(() => resolve(value), ms))
@@ -52,6 +53,7 @@ export function resetMockReviews() {
   bookings.clear()
   reviews.clear()
   providerReviews.clear()
+  reportedReviewIds.clear()
   nextId = 1
 }
 
@@ -200,4 +202,30 @@ export async function replyToReview(reviewId, { text }) {
   }
   review.providerReply = { text: text.trim(), repliedAt: new Date().toISOString() }
   return wait(copy(review))
+}
+
+// ---------------------------------------------------------------- report (S10)
+
+export async function reportReview(reviewId, { reason, details }) {
+  const review = providerReviews.get(reviewId) ?? reviews.get(reviewId)
+  if (!review) {
+    throw apiError(404, 'REVIEW_NOT_FOUND', 'Review not found')
+  }
+  if (review.status !== REVIEW_STATUS.PUBLISHED) {
+    throw apiError(409, 'REVIEW_NOT_PUBLISHED', 'Only published reviews can be reported')
+  }
+  if (reportedReviewIds.has(reviewId)) {
+    throw apiError(409, 'REVIEW_ALREADY_REPORTED', 'You have already reported this review')
+  }
+  reportedReviewIds.add(reviewId)
+  const trimmed = details?.trim()
+  return wait({
+    id: `rep-${nextId++}`,
+    reviewId,
+    reporterRole: 'PROVIDER',
+    reason,
+    details: trimmed || null,
+    status: 'OPEN',
+    createdAt: new Date().toISOString(),
+  })
 }

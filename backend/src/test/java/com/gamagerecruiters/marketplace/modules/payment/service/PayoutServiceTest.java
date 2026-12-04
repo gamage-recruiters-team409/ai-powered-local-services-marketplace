@@ -29,6 +29,7 @@ class PayoutServiceTest {
     private PayoutRepository payoutRepository;
     private ProviderProfileRepository providerProfileRepository;
     private PayoutTransactionService transactionService;
+    private ProviderPenaltyRecoveryService penaltyRecoveryService;
     private PayoutService service;
 
     @BeforeEach
@@ -36,10 +37,12 @@ class PayoutServiceTest {
         payoutRepository = mock(PayoutRepository.class);
         providerProfileRepository = mock(ProviderProfileRepository.class);
         transactionService = mock(PayoutTransactionService.class);
+        penaltyRecoveryService = mock(ProviderPenaltyRecoveryService.class);
         service = new PayoutService(
                 payoutRepository,
                 providerProfileRepository,
-                transactionService);
+                transactionService,
+                penaltyRecoveryService);
     }
 
     @Test
@@ -206,6 +209,98 @@ class PayoutServiceTest {
         assertEquals("PROVIDER_PROFILE_NOT_FOUND", error.getErrorCode());
         org.mockito.Mockito.verifyNoInteractions(
                 payoutRepository, transactionService);
+    }
+
+    @Test
+    void newPayoutRecoversPenaltyBeforeReservation() {
+        when(providerProfileRepository.findByUserId("user-1"))
+                .thenReturn(Optional.of(profile("provider-profile-1")));
+        when(payoutRepository.findByRequestKey("request-key-1"))
+                .thenReturn(Optional.empty());
+
+        service.requestPayout(
+                "user-1", "request-key-1", new BigDecimal("5000.00"));
+
+        var order = org.mockito.Mockito.inOrder(
+                penaltyRecoveryService, transactionService);
+
+        order.verify(penaltyRecoveryService)
+                .recoverOutstandingPenalty("user-1");
+        order.verify(transactionService).reserve(any(Payout.class));
+    }
+
+    @Test
+    void existingPayoutSkipsPenaltyRecovery() {
+        when(providerProfileRepository.findByUserId("user-1"))
+                .thenReturn(Optional.of(profile("provider-profile-1")));
+
+        Payout existing = new Payout(
+                "request-key-1", "user-1",
+                new BigDecimal("5000.00"), "LKR");
+
+        when(payoutRepository.findByRequestKey("request-key-1"))
+                .thenReturn(Optional.of(existing));
+        when(transactionService.reserve(any(Payout.class)))
+                .thenReturn(existing);
+
+        assertEquals(existing, service.requestPayout(
+                "user-1", "request-key-1", new BigDecimal("5000.00")));
+
+        org.mockito.Mockito.verifyNoInteractions(penaltyRecoveryService);
+        verify(transactionService).reserve(any(Payout.class));
+    }
+
+    @Test
+    void conflictingExistingRequestDoesNotTriggerRecovery() {
+        when(providerProfileRepository.findByUserId("user-1"))
+                .thenReturn(Optional.of(profile("provider-profile-1")));
+
+        Payout existing = new Payout(
+                "request-key-1", "user-1",
+                new BigDecimal("5000.00"), "LKR");
+
+        when(payoutRepository.findByRequestKey("request-key-1"))
+                .thenReturn(Optional.of(existing));
+        when(transactionService.reserve(any(Payout.class)))
+                .thenThrow(new IllegalStateException("Conflicting request"));
+
+        assertThrows(IllegalStateException.class,
+                () -> service.requestPayout(
+                        "user-1", "request-key-1",
+                        new BigDecimal("6000.00")));
+
+        org.mockito.Mockito.verifyNoInteractions(penaltyRecoveryService);
+    }
+
+    @Test
+    void recoveryFailurePreventsPayoutReservation() {
+        when(providerProfileRepository.findByUserId("user-1"))
+                .thenReturn(Optional.of(profile("provider-profile-1")));
+        when(payoutRepository.findByRequestKey("request-key-1"))
+                .thenReturn(Optional.empty());
+        when(penaltyRecoveryService.recoverOutstandingPenalty("user-1"))
+                .thenThrow(new IllegalStateException("Recovery failed"));
+
+        assertThrows(IllegalStateException.class,
+                () -> service.requestPayout(
+                        "user-1", "request-key-1",
+                        new BigDecimal("5000.00")));
+
+        org.mockito.Mockito.verifyNoInteractions(transactionService);
+    }
+
+    @Test
+    void missingProviderProfilePreventsPenaltyRecovery() {
+        when(providerProfileRepository.findByUserId("user-1"))
+                .thenReturn(Optional.empty());
+
+        assertThrows(ResourceNotFoundException.class,
+                () -> service.requestPayout(
+                        "user-1", "request-key-1",
+                        new BigDecimal("5000.00")));
+
+        org.mockito.Mockito.verifyNoInteractions(
+                penaltyRecoveryService, transactionService, payoutRepository);
     }
 
     private ProviderProfile profile(String id) {

@@ -36,6 +36,12 @@ vi.mock('../../completion-reviews', () => ({
   ),
 }))
 
+// Calendar sync has its own tests (scheduling.test.jsx); here it stays off.
+vi.mock('../services/schedulingApi', async (importOriginal) => ({
+  ...(await importOriginal()),
+  getCalendarSubscription: vi.fn(async () => ({ active: false })),
+}))
+
 import { ProviderAvailabilityPage } from '../pages/ProviderAvailabilityPage'
 import { ProviderBookingDetailsPage } from '../pages/ProviderBookingDetailsPage'
 import { ProviderBookingsPage } from '../pages/ProviderBookingsPage'

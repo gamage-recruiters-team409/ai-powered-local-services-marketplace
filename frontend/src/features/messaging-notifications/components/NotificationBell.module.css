@@ -8,10 +8,10 @@
   right: 0;
   z-index: 80;
   width: min(360px, calc(100vw - 24px));
-  border: 1px solid var(--cus-color-border);
-  border-radius: var(--cus-radius-lg);
-  background: var(--cus-color-surface);
-  box-shadow: var(--cus-shadow-menu);
+  border: 1px solid var(--cus-color-border, var(--prv-color-border, #e2e8f0));
+  border-radius: var(--cus-radius-lg, var(--prv-radius-lg, 12px));
+  background: var(--cus-color-surface, var(--prv-color-surface, #ffffff));
+  box-shadow: var(--cus-shadow-menu, var(--prv-shadow, 0 10px 24px rgba(15, 23, 42, 0.12)));
 }
 
 .panelHeader,
@@ -24,13 +24,13 @@
 }
 
 .panelHeader {
-  border-bottom: 1px solid var(--cus-color-border);
+  border-bottom: 1px solid var(--cus-color-border, var(--prv-color-border, #e2e8f0));
 }
 
 .panelHeader h2 {
   margin: 0;
-  color: var(--cus-color-heading);
-  font-family: var(--cus-font-heading);
+  color: var(--cus-color-heading, var(--prv-color-heading, #0f172a));
+  font-family: var(--cus-font-heading, var(--prv-font, inherit));
   font-size: 16px;
 }
 
@@ -58,16 +58,16 @@
   gap: 10px;
   padding: 12px 14px;
   border: 0;
-  border-bottom: 1px solid var(--cus-color-border);
+  border-bottom: 1px solid var(--cus-color-border, var(--prv-color-border, #e2e8f0));
   background: transparent;
-  color: var(--cus-color-text);
+  color: var(--cus-color-text, var(--prv-color-text, #475569));
   text-align: left;
   cursor: pointer;
 }
 
 .item:hover,
 .item:focus-visible {
-  background: var(--cus-color-primary-50);
+  background: var(--cus-color-primary-50, var(--prv-color-primary-50, #f0fdfa));
 }
 
 .itemText {
@@ -79,7 +79,7 @@
 }
 
 .itemText strong {
-  color: var(--cus-color-heading);
+  color: var(--cus-color-heading, var(--prv-color-heading, #0f172a));
   font-size: 14px;
 }
 
@@ -91,7 +91,7 @@
 }
 
 .itemText time {
-  color: var(--cus-color-muted);
+  color: var(--cus-color-muted, var(--prv-color-muted, #94a3b8));
   font-size: 12px;
 }
 
@@ -101,12 +101,12 @@
   flex-shrink: 0;
   margin-top: 6px;
   border-radius: 50%;
-  background: var(--cus-color-primary);
+  background: var(--cus-color-primary, var(--prv-color-primary, #0f766e));
 }
 
 .error {
   padding: 16px;
-  color: var(--cus-color-text);
+  color: var(--cus-color-text, var(--prv-color-text, #475569));
   font-size: 14px;
 }
 
@@ -115,7 +115,7 @@
 .footer a {
   border: 0;
   background: transparent;
-  color: var(--cus-color-primary);
+  color: var(--cus-color-primary, var(--prv-color-primary, #0f766e));
   font: inherit;
   font-weight: 600;
   text-decoration: none;
@@ -128,11 +128,11 @@
 }
 
 .footer {
-  border-top: 1px solid var(--cus-color-border);
+  border-top: 1px solid var(--cus-color-border, var(--prv-color-border, #e2e8f0));
   font-size: 13px;
 }
 
 .markAllButton:disabled {
-  color: var(--cus-color-muted);
+  color: var(--cus-color-muted, var(--prv-color-muted, #94a3b8));
   cursor: not-allowed;
 }

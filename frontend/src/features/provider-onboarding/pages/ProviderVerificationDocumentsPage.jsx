@@ -170,6 +170,7 @@ function EvidenceRow({
   document,
   pending = false,
   expired = false,
+  historical = false,
   canRemove = false,
   onView,
   onRemove,
@@ -190,6 +191,10 @@ function EvidenceRow({
 
       {pending && (
         <span className={styles.pendingBadge}>NEW UPLOAD</span>
+      )}
+
+      {historical && (
+        <span className={styles.historicalBadge}>PREVIOUS SUBMISSION</span>
       )}
 
       {!pending && expired && (
@@ -430,7 +435,7 @@ export default function ProviderVerificationDocumentsPage() {
   const canEdit = EDITABLE_VERIFICATION_STATUSES.includes(status)
   const requiresUpdates = ['REJECTED', 'RESUBMISSION_REQUESTED', 'EXPIRED'].includes(status)
   const categoryReverification = status === 'RESUBMISSION_REQUESTED' && /categor(y|ies)/i.test(verification?.decisionReason || '')
-  const showReverification = editingDocuments && (status === 'EXPIRED' || categoryReverification)
+  const showReverification = editingDocuments && requiresUpdates
   const neededTypes = requiredDocumentTypes(profile?.providerType)
 
   // F1: Restore mandatory-document upload controls only when the
@@ -708,48 +713,49 @@ export default function ProviderVerificationDocumentsPage() {
                 )}
               </section>
 
-              {status === 'EXPIRED' && <section className={`${styles.section} ${styles.boxedSection}`}>
-                <h2>Previously submitted expired documents</h2>
-                <p>
-                  These older documents have expired dates and cannot be
-                  removed. Upload valid replacement evidence below.
-                </p>
-                <div className={styles.docList}>
-                  {expiredDocuments.length ? expiredDocuments.map((document, index) => (
-                    <DocumentCard
-                      key={document.id || `expired-${index}`}
-                      title={documentDisplayTitle(document)}
-                      detail={`Recorded expiry: ${formatDocumentDate(document.expiryDate)}`}
-                      document={document}
-                      number={index + 1}
-                      expired
-                      disabled={!canEdit || uploading || submitting || removing}
-                      onUpload={() => openUploader(document.documentType, document.documentType === 'CERTIFICATE')}
-                      onView={() => viewDocument(document)}
-                      canRemove={canRemoveDocument(document)}
-                      onRemove={() => setRemoveCandidate(document)}
-                    />
-                  )) : <p className={styles.hint}>No expired document can be identified from the available metadata. You can upload updated evidence using the controls below.</p>}
-                </div>
-              </section>}
-              {status === 'EXPIRED' && nonExpiredDocuments.length > 0 && (
-                <section className={`${styles.section} ${styles.boxedSection}`}>
-                  <h2>Previously submitted documents</h2>
+              {expiredDocuments.length > 0 && (
+                <section className={`${styles.section} ${styles.boxedSection} ${styles.previousEvidenceSection}`}>
+                  <h2>Previously submitted expired documents — read-only</h2>
                   <p>
-                    These older documents are read-only.
-                    Their recorded dates appear below.
+                    These documents belong to an earlier verification submission.
+                    You can view them, but cannot change or remove them.
+                    Upload replacement evidence in the separate section below.
                   </p>
                   <div className={styles.docList}>
-                    {nonExpiredDocuments.map((document, index) => (
+                    {expiredDocuments.map((document, index) => (
                       <EvidenceRow
-                        key={document.id || `saved-${index}`}
+                        key={document.id || `expired-${index}`}
                         document={document}
+                        historical
+                        expired
                         onView={viewDocument}
                       />
                     ))}
                   </div>
                 </section>
               )}
+
+              {nonExpiredDocuments.length > 0 && (
+                <section className={`${styles.section} ${styles.boxedSection} ${styles.previousEvidenceSection}`}>
+                  <h2>Previously submitted documents — read-only ({nonExpiredDocuments.length})</h2>
+                  <p>
+                    Previously submitted evidence is preserved for the verification
+                    history. It can only be viewed here. New documents appear in the
+                    separate green section above.
+                  </p>
+                  <div className={styles.docList}>
+                    {nonExpiredDocuments.map((document, index) => (
+                      <EvidenceRow
+                        key={document.id || `saved-${index}`}
+                        document={document}
+                        historical
+                        onView={viewDocument}
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
+
               <section className={`${styles.section} ${styles.boxedSection}`}>
                 <h2>{categoryReverification ? 'Documents for your updated services' : 'Upload updated documents'}</h2>
                 <p>{categoryReverification
@@ -801,10 +807,10 @@ export default function ProviderVerificationDocumentsPage() {
                     + Add another certificate
                   </Button>
                 </div>
-                {categoryReverification && previousEvidence.length > 0 && (
+                {previousEvidence.length > 0 && (
                   <p className={styles.hint}>
-                    Earlier submitted documents remain available
-                    on your verification status page.
+                    Previously submitted evidence is shown above for viewing only.
+                    New uploads appear in the separate pending-submission section.
                   </p>
                 )}
               </section>

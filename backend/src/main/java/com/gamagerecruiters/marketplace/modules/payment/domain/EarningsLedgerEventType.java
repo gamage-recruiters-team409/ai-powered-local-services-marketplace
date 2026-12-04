@@ -74,5 +74,11 @@ public enum EarningsLedgerEventType {
     REFUND_RELEASE_TO_HELD,
 
     // Finalize reserved earnings after verified refund success.
-    REFUND_SETTLE
+    REFUND_SETTLE,
+
+    // Records an outstanding provider penalty liability.
+    PENALTY_ASSESSED,
+
+    // Recovers a penalty from available provider earnings.
+    PENALTY_RECOVERED
 }
