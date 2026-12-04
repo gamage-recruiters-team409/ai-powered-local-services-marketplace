@@ -7,6 +7,7 @@ import AiKeySetup from '../../../shared/components/ai/AiKeySetup';
 import { getAiKeyStatus } from '../../../shared/services/aiKeyApi';
 import { AuthContext } from '../../auth/context/authContextValue';
 import SearchResultCard from '../components/SearchResultCard.jsx';
+import { useCustomerFavourites } from '../hooks/useCustomerFavourites';
 import {
   SearchEmptyState,
   SearchErrorState,
@@ -20,6 +21,7 @@ import {
   DEFAULT_SEMANTIC_SIZE,
   fetchSemanticSearchResults,
   isFixtureModeEnabled,
+  recordAiMatchClick,
 } from '../services/semanticSearchAdapter.js';
 import '../styles/search-discovery.css';
 import '../styles/ai-search.css';
@@ -37,6 +39,14 @@ function getInitialValues() {
 export function AiSearchPage() {
   const auth = useContext(AuthContext);
   const signedInUser = auth?.isAuthenticated && auth?.user ? auth.user : null;
+  const {
+    favouritesUnavailable,
+    isFavouriteTypeAvailable,
+    isFavourited,
+    retryFavourites,
+    showFavourite,
+    toggleFavourite,
+  } = useCustomerFavourites();
   const { items: accountMenuItems, showBecomeProvider } = useMemo(
     () => resolveAccountNavigation(signedInUser, Boolean(auth?.mustChangePassword)),
     [auth?.mustChangePassword, signedInUser],
@@ -357,6 +367,15 @@ export function AiSearchPage() {
                           </span>
                         </div>
 
+                        {favouritesUnavailable && (
+                          <p className="ai-key-error" role="status">
+                            Saved favorites are temporarily unavailable.{' '}
+                            <button type="button" className="reset-all-btn" onClick={retryFavourites}>
+                              Retry favorites
+                            </button>
+                          </p>
+                        )}
+
                         {response?.isFixture && (
                           <p className="ai-fixture-notice">
                             Fixture mode is on. These are demo providers, not live marketplace
@@ -387,6 +406,17 @@ export function AiSearchPage() {
                                 <SearchResultCard
                                   key={item.id || item.providerId}
                                   item={item}
+                                  isFavouriteTypeAvailable={isFavouriteTypeAvailable}
+                                  isFavourited={isFavourited}
+                                  onToggleFavourite={toggleFavourite}
+                                  showFavourite={showFavourite}
+                                  onProfileClick={(clicked) =>
+                                    recordAiMatchClick({
+                                      query: activeSearch.query,
+                                      location: activeSearch.location,
+                                      providerId: clicked.providerId || clicked.id,
+                                    })
+                                  }
                                 />
                               ))}
                             </div>

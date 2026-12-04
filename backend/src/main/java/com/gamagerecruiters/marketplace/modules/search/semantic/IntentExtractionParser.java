@@ -4,10 +4,8 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Set;
 
 import org.springframework.stereotype.Component;
 
@@ -21,11 +19,6 @@ class IntentExtractionParser {
     static final int MAX_TEXT_CHARS = 120;
 
     private static final String INVALID_MESSAGE = "Invalid semantic intent payload";
-    private static final Set<String> ROOT_FIELDS = Set.of(
-            "normalizedQuery", "filters", "assumptions", "unsupported");
-    private static final Set<String> FILTER_FIELDS = Set.of(
-            "category", "location", "maxPrice", "verified", "minRating", "date");
-
     private final ObjectMapper objectMapper;
 
     IntentExtractionParser(ObjectMapper objectMapper) {
@@ -36,29 +29,20 @@ class IntentExtractionParser {
         if (content == null || content.isBlank()) {
             throw invalid();
         }
-        JsonNode root;
-        try {
-            root = objectMapper.readTree(content);
-        } catch (Exception failure) {
-            throw invalid();
-        }
+        JsonNode root = readJson(content);
         if (root == null || !root.isObject()) {
             throw invalid();
         }
-        rejectUnknownFields(root, ROOT_FIELDS);
 
-        String normalizedQuery = text(root.get("normalizedQuery"), false);
+        String normalizedQuery = text(root.get("normalizedQuery"), true);
         if (normalizedQuery == null || normalizedQuery.isBlank()) {
             throw invalid();
         }
         normalizedQuery = cap(normalizedQuery);
 
         JsonNode filtersNode = root.get("filters");
-        if (filtersNode != null && !filtersNode.isObject()) {
+        if (filtersNode != null && !filtersNode.isNull() && !filtersNode.isObject()) {
             throw invalid();
-        }
-        if (filtersNode != null) {
-            rejectUnknownFields(filtersNode, FILTER_FIELDS);
         }
 
         SemanticFilters filters = new SemanticFilters(
@@ -74,16 +58,28 @@ class IntentExtractionParser {
         return new ExtractedIntent(normalizedQuery, filters, assumptions, unsupported);
     }
 
-    private void rejectUnknownFields(JsonNode node, Set<String> allowed) {
-        Set<String> seen = new HashSet<>();
-        Iterator<String> names = node.fieldNames();
-        while (names.hasNext()) {
-            seen.add(names.next());
-        }
-        for (String name : seen) {
-            if (!allowed.contains(name)) {
-                throw invalid();
+    private JsonNode readJson(String content) {
+        String candidate = content.trim();
+        if (candidate.startsWith("```")) {
+            int firstBreak = candidate.indexOf('\n');
+            int lastFence = candidate.lastIndexOf("```");
+            if (firstBreak >= 0 && lastFence > firstBreak) {
+                candidate = candidate.substring(firstBreak + 1, lastFence).trim();
             }
+        }
+        try {
+            return objectMapper.readTree(candidate);
+        } catch (Exception failure) {
+            int start = candidate.indexOf('{');
+            int end = candidate.lastIndexOf('}');
+            if (start >= 0 && end > start) {
+                try {
+                    return objectMapper.readTree(candidate.substring(start, end + 1));
+                } catch (Exception ignored) {
+                    throw invalid();
+                }
+            }
+            throw invalid();
         }
     }
 
@@ -188,17 +184,19 @@ class IntentExtractionParser {
             }
             return List.copyOf(values);
         }
-        if (!node.isArray() || node.size() > 5) {
-            throw invalid();
+        if (!node.isArray()) {
+            return List.of();
         }
         List<String> values = new ArrayList<>();
         for (JsonNode element : node) {
-            if (!element.isTextual()) {
-                throw invalid();
+            if (values.size() >= 5) {
+                break;
             }
-            String value = element.asText().replaceAll("\\s+", " ").trim();
-            if (!value.isEmpty()) {
-                values.add(cap(value));
+            if (element.isTextual()) {
+                String value = element.asText().replaceAll("\\s+", " ").trim();
+                if (!value.isEmpty()) {
+                    values.add(cap(value));
+                }
             }
         }
         return List.copyOf(values);

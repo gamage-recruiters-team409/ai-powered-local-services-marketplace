@@ -49,25 +49,16 @@ class IntentExtractionParserTest {
     }
 
     @Test
-    void rejectsUnknownRootFieldWithoutEchoingRawOutput() {
-        assertThatThrownBy(() -> parser.parse("{\"normalizedQuery\":\"q\",\"surprise\":\"RAW-MARKER\"}"))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessage("Invalid semantic intent payload")
-                .hasMessageNotContaining("RAW-MARKER");
-    }
+    void ignoresUnknownFieldsAndAcceptsMarkdownFences() {
+        ExtractedIntent intent = parser.parse("""
+                ```json
+                {"normalizedQuery":"q","surprise":"RAW-MARKER","filters":{"secret":"RAW-MARKER","verified":true}}
+                ```
+                """);
 
-    @Test
-    void rejectsUnknownFilterAndMarkdownWithoutEchoingRawOutput() {
-        assertThatThrownBy(() -> parser.parse("""
-                {"normalizedQuery":"q","filters":{"secret":"RAW-MARKER"}}
-                """))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessage("Invalid semantic intent payload")
-                .hasMessageNotContaining("RAW-MARKER");
-
-        assertThatThrownBy(() -> parser.parse("```json\n{\"normalizedQuery\":\"q\"}\n```"))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessage("Invalid semantic intent payload");
+        assertThat(intent.normalizedQuery()).isEqualTo("q");
+        assertThat(intent.filters().verified()).isTrue();
+        assertThat(intent.filters().category()).isNull();
     }
 
     @Test
@@ -75,6 +66,14 @@ class IntentExtractionParserTest {
         assertThatThrownBy(() -> parser.parse("{\"normalizedQuery\":\"q\",\"filters\":{\"maxPrice\":-1}}"))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> parser.parse("{\"normalizedQuery\":\"q\",\"filters\":{\"minRating\":9}}"))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void rejectsMalformedFilterStructures() {
+        assertThatThrownBy(() -> parser.parse("{\"normalizedQuery\":\"q\",\"filters\":[]}"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> parser.parse("{\"normalizedQuery\":\"q\",\"filters\":\"verified\"}"))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 

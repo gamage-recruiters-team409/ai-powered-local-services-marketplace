@@ -36,6 +36,31 @@ const mockDisputeReport = {
   totalPages: 1,
 }
 
+const mockSearchReport = {
+  type: 'search-and-ai',
+  available: true,
+  source: 'WP04 Search and AI Module',
+  totals: {
+    totalSearches: 120,
+    zeroResultCount: 12,
+    zeroResultRatePct: 10.0,
+    aiMatchClicks: 6,
+    aiMatchConversionPct: 50.0,
+  },
+  rows: [
+    {
+      queryTerm: 'plumber',
+      searchCount: 20,
+      zeroResultCount: 2,
+      topMatchedCategory: 'cat-plumbing',
+      aiRecommendationShown: 10,
+      aiMatchClickCount: 3,
+    },
+  ],
+  totalElements: 1,
+  totalPages: 1,
+}
+
 const mockUnavailableReport = {
   type: 'category-performance',
   available: false,
@@ -78,6 +103,20 @@ describe('AdminReportsPage', () => {
     // F9: Unavailable reports do not present misleading export actions
     expect(screen.queryByRole('button', { name: /Export CSV/ })).toBeNull()
     expect(screen.queryByRole('button', { name: /Print \/ Save PDF/ })).toBeNull()
+  })
+
+  it('renders Search and AI totals and query-level rows from the backend contract', async () => {
+    getAdminReport.mockResolvedValue(mockSearchReport)
+    renderAdminConsolePage(AdminReportsPage, { path: '/?type=search-and-ai' })
+
+    expect(await screen.findByText('120')).toBeTruthy()
+    expect(screen.getByText('plumber')).toBeTruthy()
+    expect(screen.getByText('cat-plumbing')).toBeTruthy()
+    expect(getAdminReport).toHaveBeenCalledWith(
+      'search-and-ai',
+      expect.objectContaining({ page: 0, size: 20 }),
+      expect.any(AbortSignal),
+    )
   })
 
   it('triggers CSV export and handles 503 error for unavailable sources cleanly', async () => {
