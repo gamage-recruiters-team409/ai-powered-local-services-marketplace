@@ -155,6 +155,17 @@ public class BookingPaymentConfirmationService {
             Payment payment,
             String ineligibleBookingMessage) {
 
+        if (!isTerminalUnpaidBooking(payment)) {
+            throw new IllegalStateException(ineligibleBookingMessage);
+        }
+    }
+
+    /**
+     * Classifies a visit using authoritative booking and cancellation facts.
+     * Financial snapshot and trusted transaction checks remain mandatory.
+     */
+    boolean isTerminalUnpaidBooking(Payment payment) {
+
         if (!TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException(
                     "Terminal unpaid booking validation requires an active transaction");
@@ -180,7 +191,7 @@ public class BookingPaymentConfirmationService {
                         SecurityContextHolder.createEmptyContext());
             }
 
-            TrustedBookingSystemCall.run(
+            return TrustedBookingSystemCall.run(
                     TrustedBookingSystemCall.Purpose.PAYMENT_PROCESSING,
                     () -> {
                         BookingPaymentSnapshot snapshot =
@@ -189,14 +200,9 @@ public class BookingPaymentConfirmationService {
                         validateFinancialSnapshot(
                                 payment, snapshot, bookingId, customerId);
 
-                        if (snapshot.status() != BookingStatus.EXPIRED
-                                && !isEligibleUnpaidCancellation(
-                                        bookingId, snapshot.status())) {
-                            throw new IllegalStateException(
-                                    ineligibleBookingMessage);
-                        }
-
-                        return Boolean.TRUE;
+                        return snapshot.status() == BookingStatus.EXPIRED
+                                || isEligibleUnpaidCancellation(
+                                        bookingId, snapshot.status());
                     });
 
         } finally {

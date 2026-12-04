@@ -25,6 +25,26 @@ import com.gamagerecruiters.marketplace.modules.payment.service.BookingCancellat
 import com.gamagerecruiters.marketplace.modules.payment.service.BookingCancellationRefundProcessor.RefundProcessingStatus;
 
 class BookingCancellationEarningsServiceTest {
+    private final PaymentCaptureEvidenceResolver recurringCaptureEvidence = mock(PaymentCaptureEvidenceResolver.class);
+    @Test
+    void recognizesRecurringCancellationWithVerifiedParent() {
+        when(payment.getRecurringSeriesPaymentId()).thenReturn("series-test");
+        when(payment.getGatewayPaymentIntentId()).thenReturn(null);
+        when(recurringCaptureEvidence.resolvePaymentIntent(payment)).thenReturn("pi_test");
+        recognizesFullProviderEntitlementForZeroRefund();
+        verify(recurringCaptureEvidence).resolvePaymentIntent(payment);
+    }
+
+    @Test
+    void rejectsRecurringCancellationWithInvalidParent() {
+        when(payment.getRecurringSeriesPaymentId()).thenReturn("series-test");
+        when(payment.getGatewayPaymentIntentId()).thenReturn(null);
+        when(recurringCaptureEvidence.resolvePaymentIntent(payment)).thenThrow(new IllegalStateException("Invalid parent"));
+        assertThrows(IllegalStateException.class, () -> service.recognizeRetainedEarnings(BOOKING_ID));
+        verify(recurringCaptureEvidence).resolvePaymentIntent(payment);
+        verifyNoInteractions(recognitionService);
+    }
+
 
     private static final String BOOKING_ID = "booking-001";
     private static final String PAYMENT_ID = "payment-001";
@@ -61,6 +81,7 @@ class BookingCancellationEarningsServiceTest {
         recognitionService = mock(EarningsRecognitionTransactionService.class);
 
         service = new BookingCancellationEarningsService(
+                recurringCaptureEvidence,
                 repository,
                 paymentPersistenceService,
                 bookingFacade,

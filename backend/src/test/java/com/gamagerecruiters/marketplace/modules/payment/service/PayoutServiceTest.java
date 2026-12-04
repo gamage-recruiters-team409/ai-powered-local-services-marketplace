@@ -42,7 +42,7 @@ class PayoutServiceTest {
                 payoutRepository,
                 providerProfileRepository,
                 transactionService,
-                penaltyRecoveryService);
+                penaltyRecoveryService, org.mockito.Mockito.mock(com.gamagerecruiters.marketplace.modules.payment.service.ProviderPayoutEligibilityService.class));
     }
 
     @Test

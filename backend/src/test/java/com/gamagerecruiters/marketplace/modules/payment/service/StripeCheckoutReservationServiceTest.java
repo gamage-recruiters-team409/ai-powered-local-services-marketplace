@@ -63,6 +63,9 @@ class StripeCheckoutReservationServiceTest {
 
         assertEquals("payment-1", query.getString("_id"));
         assertEquals(PaymentStatus.INITIATED, query.get("status"));
+
+        assertTrue(query.containsKey("recurringSeriesPaymentId"));
+        assertNull(query.get("recurringSeriesPaymentId"));
         assertNull(query.get("gatewayRef"));
         assertNull(query.get("checkoutReservationToken"));
 
@@ -118,6 +121,9 @@ class StripeCheckoutReservationServiceTest {
         assertEquals("reservation-123",
                 query.getString("checkoutReservationToken"));
         assertEquals(PaymentStatus.INITIATED, query.get("status"));
+
+        assertTrue(query.containsKey("recurringSeriesPaymentId"));
+        assertNull(query.get("recurringSeriesPaymentId"));
         assertNull(query.get("gatewayRef"));
 
         assertTrue(query.containsKey("gatewayPaymentIntentId"));
@@ -169,6 +175,9 @@ class StripeCheckoutReservationServiceTest {
 
         assertEquals("payment-1", query.getString("_id"));
         assertEquals(PaymentStatus.INITIATED, query.get("status"));
+
+        assertTrue(query.containsKey("recurringSeriesPaymentId"));
+        assertNull(query.get("recurringSeriesPaymentId"));
         assertEquals("reservation-123",
                 query.getString("checkoutReservationToken"));
 
@@ -228,6 +237,9 @@ class StripeCheckoutReservationServiceTest {
 
         assertEquals("payment-1", query.getString("_id"));
         assertEquals(PaymentStatus.INITIATED, query.get("status"));
+
+        assertTrue(query.containsKey("recurringSeriesPaymentId"));
+        assertNull(query.get("recurringSeriesPaymentId"));
         assertEquals("reservation-123",
                 query.getString("checkoutReservationToken"));
 

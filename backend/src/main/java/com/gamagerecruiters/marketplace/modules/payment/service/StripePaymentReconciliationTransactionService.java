@@ -14,6 +14,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import com.gamagerecruiters.marketplace.common.exception.ResourceConflictException;
+import com.gamagerecruiters.marketplace.modules.payment.domain.RecurringSeriesPayment;
 import com.gamagerecruiters.marketplace.modules.payment.domain.Payment;
 import com.gamagerecruiters.marketplace.modules.payment.domain.PaymentStatus;
 import com.gamagerecruiters.marketplace.modules.payment.domain.RefundOperation;
@@ -29,6 +30,18 @@ import com.gamagerecruiters.marketplace.modules.payment.gateway.PaymentCheckoutG
  */
 @Service
 public class StripePaymentReconciliationTransactionService {
+    private FinancialNotificationService financialNotifications = FinancialNotificationService.none();
+    @org.springframework.beans.factory.annotation.Autowired
+    void setFinancialNotifications(FinancialNotificationService notifications) {
+        this.financialNotifications = java.util.Objects.requireNonNull(notifications);
+    }
+
+    private RefundTransactionService recurringRefundTransactions;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setRecurringRefundTransactions(RefundTransactionService refunds) {
+        this.recurringRefundTransactions = java.util.Objects.requireNonNull(refunds);
+    }
 
     private final MongoTemplate mongoTemplate;
     private final TransactionTemplate transactionTemplate;
@@ -82,6 +95,9 @@ public class StripePaymentReconciliationTransactionService {
                                 "Reconciliation requires a MongoDB transaction");
                     }
 
+                    if (verified.paymentId().startsWith("wp07-series-")) {
+                        boolean captured = new RecurringSeriesCaptureService(mongoTemplate, confirmationService, bookingConfirmationEnabled).captureWithinTransaction(verified, false, recurringRefundTransactions); if (captured) { financialNotifications.send("PAYMENT_SUCCESSFUL", loadRecurringSeries(verified.paymentId()).plan().customerId(), null); } return captured;
+                    }
                     Payment payment = mongoTemplate.findById(
                             verified.paymentId(), Payment.class);
 
@@ -114,7 +130,8 @@ public class StripePaymentReconciliationTransactionService {
                         throw exception;
                     }
 
-                    return !alreadyCaptured;
+                    if (!alreadyCaptured && bookingConfirmationEnabled) { financialNotifications.send("PAYMENT_SUCCESSFUL", payment.getCustomerId(), payment.getBookingId()); }
+            return !alreadyCaptured;
                 }));
     }
 
@@ -316,6 +333,54 @@ public class StripePaymentReconciliationTransactionService {
         }
     }
 
+    java.util.List<RefundOperation> reserveRecurringExpiredRefunds(
+            VerifiedCheckoutPayment verified, RefundTransactionService refunds) {
+        requireIndependentCheckoutExpiryTransaction();
+        validateVerifiedPayment(verified);
+        return transactionTemplate.execute(status -> {
+            requireCheckoutExpiryMongoTransaction();
+            if (!new RecurringSeriesCaptureService(mongoTemplate, confirmationService,
+                    bookingConfirmationEnabled).captureWithinTransaction(verified, true)) {
+                throw new IllegalStateException("Recurring late capture already finalized");
+            }
+            var parent = loadRecurringSeries(verified.paymentId());
+            var operations = new java.util.ArrayList<RefundOperation>();
+            for (var allocation : parent.plan().allocations()) {
+                String id = com.gamagerecruiters.marketplace.modules.payment.domain.BookingPaymentIdentity
+                        .recurringVisitPaymentId(allocation.bookingId(), parent.plan().seriesId(), parent.id());
+                var operation = refunds.reserveRefund(id, "expired-payment-refund:" + id, allocation.amount());
+                validateExpiredRefundReservation(mongoTemplate.findById(id, Payment.class), operation);
+                operations.add(operation);
+            }
+            return operations;
+        });
+    }
+
+    java.util.List<RefundOperation> loadRecurringExpiredRefunds(RecurringSeriesPayment parent) {
+        var operations = new java.util.ArrayList<RefundOperation>();
+        for (var allocation : parent.plan().allocations()) {
+            String id = com.gamagerecruiters.marketplace.modules.payment.domain.BookingPaymentIdentity
+                    .recurringVisitPaymentId(allocation.bookingId(), parent.plan().seriesId(), parent.id());
+            var operation = mongoTemplate.findOne(Query.query(Criteria.where("idempotencyKey")
+                    .is("expired-payment-refund:" + id)), RefundOperation.class);
+            if (operation != null) {
+                if (!id.equals(operation.getPaymentId()) || !allocation.bookingId().equals(operation.getBookingId())
+                        || operation.getAmount() == null || allocation.amount().compareTo(operation.getAmount()) != 0
+                        || !parent.currency().equals(operation.getCurrency())
+                        || !Objects.equals(parent.gatewayPaymentIntentId(), operation.getGatewayPaymentReference())) {
+                    throw new IllegalStateException("Recurring refund identity mismatch");
+                }
+                operations.add(operation);
+            }
+        }
+
+        return operations;
+    }
+
+    RecurringSeriesPayment loadRecurringSeries(String paymentId) {
+        return mongoTemplate.findById(paymentId, RecurringSeriesPayment.class);
+    }
+
     private static void validateVerifiedPayment(
             VerifiedCheckoutPayment verified) {
 
@@ -447,10 +512,11 @@ public class StripePaymentReconciliationTransactionService {
                 || operation.getDisputeId() != null
                 || operation.getGatewayRefundReference() != null
                 || payment.getPaidAt() == null
-                || payment.getGatewayPaymentIntentId() == null
-                || !payment.getGatewayPaymentIntentId()
-                        .matches("pi_[A-Za-z0-9]+")
-                || !Objects.equals(payment.getGatewayPaymentIntentId(),
+                || operation.getGatewayPaymentReference() == null
+                || !operation.getGatewayPaymentReference().matches("pi_[A-Za-z0-9]+")
+                || !Objects.equals(payment.getRecurringSeriesPaymentId() == null
+                        ? payment.getGatewayPaymentIntentId()
+                        : new PaymentCaptureEvidenceResolver(mongoTemplate).resolvePaymentIntent(payment),
                         operation.getGatewayPaymentReference())
                 || payment.getCurrency() == null
                 || !payment.getCurrency().equalsIgnoreCase(
@@ -804,6 +870,122 @@ public class StripePaymentReconciliationTransactionService {
                 throw new IllegalStateException(
                         "Concurrent payment change prevented checkout finalization");
             }
+            financialNotifications.send("PAYMENT_FAILED", current.getCustomerId(), current.getBookingId());
         });
     }
+
+    RecurringSeriesPayment requireRecurringExpiryEligibility(String id) {
+        requireIndependentCheckoutExpiryTransaction();
+        return transactionTemplate.execute(status -> {
+            requireCheckoutExpiryMongoTransaction();
+            var parent = loadRecurringSeries(id);
+            validateRecurringExpiry(parent, id);
+            if (parent.status() == RecurringSeriesPayment.Status.INITIATED) {
+                recurringExpiryVisits(parent);
+            }
+            return parent;
+        });
+    }
+
+    private void validateRecurringExpiry(RecurringSeriesPayment parent, String id) {
+        if (parent == null || !id.equals(parent.id())
+                || parent.gatewayRef() == null || !parent.gatewayRef().startsWith("cs_")
+                || parent.checkoutReservationToken() != null
+                || parent.checkoutReservedAt() != null
+                || parent.checkoutSubmissionStarted() != null) {
+            throw new IllegalStateException("Invalid recurring checkout expiry identity");
+        }
+        if (parent.status() == RecurringSeriesPayment.Status.INITIATED
+                && (parent.paidAt() != null || parent.gatewayPaymentIntentId() != null)) {
+            throw new IllegalStateException("Recurring checkout has capture evidence");
+        }
+    }
+
+    private java.util.List<Payment> recurringExpiryVisits(RecurringSeriesPayment parent) {
+        var visits = new java.util.ArrayList<Payment>();
+        boolean hasTerminalUnpaidVisit = false;
+        if (mongoTemplate.count(Query.query(Criteria.where("recurringSeriesPaymentId")
+                .is(parent.id())), Payment.class) != parent.plan().allocations().size()) {
+            throw new IllegalStateException("Recurring expiry allocation count mismatch");
+        }
+        for (var allocation : parent.plan().allocations()) {
+            var visit = mongoTemplate.findById(
+                    com.gamagerecruiters.marketplace.modules.payment.domain.BookingPaymentIdentity
+                            .recurringVisitPaymentId(allocation.bookingId(), parent.plan().seriesId(), parent.id()), Payment.class);
+            RecurringSeriesCaptureService.validateVisit(parent, allocation, visit);
+            if (confirmationService.isTerminalUnpaidBooking(visit)) {
+                hasTerminalUnpaidVisit = true;
+            }
+            visits.add(visit);
+        }
+
+        if (!hasTerminalUnpaidVisit) {
+            throw new IllegalStateException(
+                    "Recurring checkout has no terminal unpaid visits");
+        }
+
+        return visits;
+    }
+
+    void finalizeRecurringExpiredCheckout(RecurringSeriesPayment expected,
+            RecoveredCheckoutSession session) {
+        requireIndependentCheckoutExpiryTransaction();
+        Objects.requireNonNull(expected);
+        if (session == null || !Objects.equals(expected.gatewayRef(), session.sessionId())
+                || !"expired".equals(session.status()) || !"unpaid".equals(session.paymentStatus())
+                || session.checkoutUrl() != null) {
+            throw new IllegalStateException("Recurring expiry is not financially verified");
+        }
+        transactionTemplate.executeWithoutResult(status -> {
+            requireCheckoutExpiryMongoTransaction();
+            var current = loadRecurringSeries(expected.id());
+            validateRecurringExpiry(current, expected.id());
+            if (!expected.equals(current) || current.status() != RecurringSeriesPayment.Status.INITIATED) {
+                throw new IllegalStateException("Recurring payment changed during expiry");
+            }
+            var visits = recurringExpiryVisits(current);
+            Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+            if (now.isBefore(current.updatedAt())) {
+                throw new IllegalStateException("Invalid recurring expiry timestamp");
+            }
+            var parentQuery = Query.query(Criteria.where("_id").is(current.id())
+                    .and("status").is(RecurringSeriesPayment.Status.INITIATED)
+                    .and("gatewayRef").is(current.gatewayRef())
+                    .and("gatewayPaymentIntentId").is(null).and("paidAt").is(null)
+                    .and("checkoutReservationToken").is(null)
+                    .and("checkoutReservedAt").is(null).and("checkoutSubmissionStarted").is(null)
+                    .and("updatedAt").is(current.updatedAt()));
+            if (mongoTemplate.updateFirst(parentQuery, new Update()
+                    .set("status", RecurringSeriesPayment.Status.FAILED)
+                    .set("checkoutExpiryVerifiedAt", now)
+                    .set("updatedAt", now),
+                    RecurringSeriesPayment.class).getModifiedCount() != 1) {
+                throw new IllegalStateException("Concurrent recurring expiry detected");
+            }
+            for (Payment visit : visits) {
+                if (visit.getUpdatedAt() == null || now.isBefore(visit.getUpdatedAt())) {
+                    throw new IllegalStateException("Invalid recurring visit expiry timestamp");
+                }
+                var query = Query.query(Criteria.where("_id").is(visit.getId())
+                        .and("recurringSeriesPaymentId").is(current.id())
+                        .and("status").is(PaymentStatus.INITIATED)
+                        .and("bookingId").is(visit.getBookingId()).and("customerId").is(visit.getCustomerId())
+                        .and("categoryId").is(visit.getCategoryId()).and("currency").is(visit.getCurrency())
+                        .and("amount").is(visit.getAmount()).and("commissionRate").is(visit.getCommissionRate())
+                        .and("commissionAmount").is(visit.getCommissionAmount())
+                        .and("refundedAmount").is(visit.getRefundedAmount())
+                        .and("gatewayRef").is(null).and("gatewayPaymentIntentId").is(null)
+                        .and("paidAt").is(null).and("checkoutReservationToken").is(null)
+                        .and("checkoutReservedAt").is(null).and("checkoutSubmissionStarted").is(null)
+                        .and("refundReservationToken").is(null).and("refundReservedAt").is(null)
+                        .and("updatedAt").is(visit.getUpdatedAt()));
+                if (mongoTemplate.updateFirst(query, new Update().set("status", PaymentStatus.FAILED)
+                        .set("updatedAt", now), Payment.class).getModifiedCount() != 1) {
+                    throw new IllegalStateException("Concurrent recurring visit expiry detected");
+                }
+            }
+            financialNotifications.send("PAYMENT_FAILED", current.plan().customerId(), null);
+        });
+    }
+
 }

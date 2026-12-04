@@ -87,7 +87,7 @@ class PayoutTransactionServiceTest {
                         holdRepository,
                         allocationCalculator,
                         mock(BookingCancellationEligibilityService.class)),
-                new PayoutProperties(new BigDecimal("5000.00")));
+                new PayoutProperties(new BigDecimal("5000.00")), org.mockito.Mockito.mock(com.gamagerecruiters.marketplace.modules.payment.service.ProviderPayoutEligibilityService.class));
     }
 
     @Test
@@ -280,7 +280,7 @@ class PayoutTransactionServiceTest {
                         holdRepository,
                         allocationCalculator,
                         mock(BookingCancellationEligibilityService.class)),
-                new PayoutProperties(new BigDecimal(minimum)));
+                new PayoutProperties(new BigDecimal(minimum)), org.mockito.Mockito.mock(com.gamagerecruiters.marketplace.modules.payment.service.ProviderPayoutEligibilityService.class));
     }
 
     @Test

@@ -231,7 +231,7 @@ class PayoutTransactionMongoIntegrationTest {
                                 new com.gamagerecruiters.marketplace.modules.payment.service.BookingEarningsEligibilityService(
                                         snapshots, bookings, completion, holds, calculator,
                                         mock(com.gamagerecruiters.marketplace.modules.payment.service.BookingCancellationEligibilityService.class)),
-                                new PayoutProperties(requestedAmount));
+                                new PayoutProperties(requestedAmount), org.mockito.Mockito.mock(com.gamagerecruiters.marketplace.modules.payment.service.ProviderPayoutEligibilityService.class));
 
                 Payout original = originalService.reserve(
                         new Payout(requestKey, providerId,
@@ -291,7 +291,7 @@ class PayoutTransactionMongoIntegrationTest {
                                         snapshots, bookings, completion, holds, calculator,
                                         mock(com.gamagerecruiters.marketplace.modules.payment.service.BookingCancellationEligibilityService.class)),
                                 new PayoutProperties(
-                                        new BigDecimal("7500.00")));
+                                        new BigDecimal("7500.00")), org.mockito.Mockito.mock(com.gamagerecruiters.marketplace.modules.payment.service.ProviderPayoutEligibilityService.class));
 
                 Payout recovered = updatedService.reserve(
                         new Payout(requestKey, providerId,
@@ -463,7 +463,7 @@ class PayoutTransactionMongoIntegrationTest {
                                 new com.gamagerecruiters.marketplace.modules.payment.service.BookingEarningsEligibilityService(
                                         snapshots, bookings, completion, holds, calculator,
                                         mock(com.gamagerecruiters.marketplace.modules.payment.service.BookingCancellationEligibilityService.class)),
-                                new PayoutProperties(requestedAmount));
+                                new PayoutProperties(requestedAmount), org.mockito.Mockito.mock(com.gamagerecruiters.marketplace.modules.payment.service.ProviderPayoutEligibilityService.class));
 
                 Payout original = originalService.reserve(
                         new Payout(requestKey, providerId,
@@ -706,7 +706,7 @@ class PayoutTransactionMongoIntegrationTest {
                         mock(CompletionLookup.class),
                         transactionManager,
                         mock(com.gamagerecruiters.marketplace.modules.payment.service.BookingEarningsEligibilityService.class),
-                        new PayoutProperties(new BigDecimal(minimumAmount)));
+                        new PayoutProperties(new BigDecimal(minimumAmount)), org.mockito.Mockito.mock(com.gamagerecruiters.marketplace.modules.payment.service.ProviderPayoutEligibilityService.class));
 
                 Payout requested = new Payout(
                         "rollback-test-request",

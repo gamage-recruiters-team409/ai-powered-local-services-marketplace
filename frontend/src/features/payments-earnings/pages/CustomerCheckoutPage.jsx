@@ -6,6 +6,8 @@ import { CustomerPage } from "../../../shared/layouts/customer";
 import {
   getCheckoutBookingDetails,
   startCustomerCheckout,
+  getRecurringPaymentQuote,
+  startRecurringCheckout,
   getCustomerPaymentDetails,
 } from "../services/paymentsEarningsApi";
 
@@ -74,6 +76,7 @@ export default function CustomerCheckoutPage() {
 
 function CheckoutContent({ bookingId }) {
   const [booking, setBooking] = useState(null);
+  const [seriesQuote, setSeriesQuote] = useState(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [checkoutError, setCheckoutError] = useState("");
@@ -101,6 +104,7 @@ function CheckoutContent({ bookingId }) {
     async function loadBooking() {
       setLoading(true);
       setLoadError("");
+      setSeriesQuote(null);
 
       try {
         const response = await getCheckoutBookingDetails(bookingId);
@@ -115,6 +119,28 @@ function CheckoutContent({ bookingId }) {
 
         if (active) {
           setBooking(response);
+        }
+        if (response.seriesId && response.status === "AWAITING_PAYMENT") {
+          const quote = await getRecurringPaymentQuote(response.seriesId);
+          if (
+            !quote ||
+            quote.seriesId !== response.seriesId ||
+            quote.currency !== "LKR" ||
+            !Number.isFinite(Number(quote.totalAmount)) ||
+            Number(quote.totalAmount) <= 0 ||
+            !Number.isFinite(Date.parse(quote.paymentDueAt)) ||
+            !Array.isArray(quote.visits) ||
+            !quote.visits.length ||
+            new Set(quote.visits.map(v => v.bookingId)).size !== quote.visits.length ||
+            Math.round(Number(quote.totalAmount) * 100) !==
+              quote.visits.reduce((sum, v) => sum + Math.round(Number(v.amount) * 100), 0) ||
+            !quote.visits.some(visit => visit.bookingId === bookingId) ||
+            quote.visits.some(visit => !visit.bookingId ||
+              !Number.isFinite(Number(visit.amount)) || Number(visit.amount) <= 0)
+          ) {
+            throw new Error("Invalid recurring payment quote.");
+          }
+          if (active) setSeriesQuote(quote);
         }
       } catch (error) {
         if (active) {
@@ -209,9 +235,10 @@ function CheckoutContent({ bookingId }) {
     };
   }, [verificationPaymentId, bookingId]);
 
-  const deadline = booking?.paymentDueAt
-    ? Date.parse(booking.paymentDueAt)
-    : NaN;
+  const paymentDueAt = booking?.seriesId
+    ? seriesQuote?.paymentDueAt
+    : booking?.paymentDueAt;
+  const deadline = Date.parse(paymentDueAt);
 
   const validDeadline = Number.isFinite(deadline);
 
@@ -238,7 +265,7 @@ function CheckoutContent({ bookingId }) {
     validDeadline &&
     !expired &&
     validPrice &&
-    !recurringBooking &&
+    (!recurringBooking || Boolean(seriesQuote)) &&
     !submitting &&
     !processing &&
     !verifiedPayment;
@@ -253,7 +280,9 @@ function CheckoutContent({ bookingId }) {
     setCheckoutError("");
 
     try {
-      const result = await startCustomerCheckout(bookingId);
+      const result = recurringBooking
+        ? await startRecurringCheckout(booking.seriesId)
+        : await startCustomerCheckout(bookingId);
 
       if (!mounted.current) {
         return;
@@ -261,6 +290,16 @@ function CheckoutContent({ bookingId }) {
 
       if (!result?.paymentId) {
         throw new Error("Invalid Checkout response.");
+      }
+
+      if (recurringBooking && result.state === "PAYMENT_VERIFICATION_PENDING") {
+        window.sessionStorage.setItem("wp07.customer.checkout", JSON.stringify({
+          bookingId,
+          paymentId: result.paymentId,
+          seriesId: booking.seriesId,
+        }));
+        window.location.assign("/customer/account/payments/result");
+        return;
       }
 
       if (result.state === "PAYMENT_VERIFICATION_PENDING") {
@@ -288,6 +327,7 @@ function CheckoutContent({ bookingId }) {
         JSON.stringify({
           bookingId,
           paymentId: result.paymentId,
+          ...(recurringBooking ? { seriesId: booking.seriesId } : {}),
         }),
       );
 
@@ -402,8 +442,7 @@ function CheckoutContent({ bookingId }) {
 
           {recurringBooking && (
             <div className={styles.infoNotice}>
-              This booking belongs to a recurring series. Individual checkout is
-              unavailable for series bookings.
+              This booking belongs to a recurring series. All payable visits are included in one secure payment.
             </div>
           )}
 
@@ -474,13 +513,29 @@ function CheckoutContent({ bookingId }) {
                     {formatCountdown(remainingSeconds)}
                   </div>
 
-                  <p>Deadline: {formatDate(booking.paymentDueAt)}</p>
+                  <p>Deadline: {formatDate(paymentDueAt)}</p>
                 </section>
               )}
             </div>
 
             <section className={`${styles.card} ${styles.summaryCard}`}>
               <h2>Payment Summary</h2>
+              {recurringBooking ? (
+                <>
+                  {seriesQuote?.visits.map((visit, index) => (
+                    <div key={visit.bookingId} className={styles.summaryRow}>
+                      <span>Visit {index + 1} - {visit.bookingId}</span>
+                      <strong>{formatMoney(visit.amount, seriesQuote.currency)}</strong>
+                    </div>
+                  ))}
+                  <div className={styles.totalRow}>
+                    <span>Total Series Amount</span>
+                    <strong>{formatMoney(seriesQuote?.totalAmount, seriesQuote?.currency)}</strong>
+                  </div>
+                </>
+              ) : (
+                <>
+
 
               <div className={styles.summaryRow}>
                 <span>Service Price</span>
@@ -513,6 +568,10 @@ function CheckoutContent({ bookingId }) {
                   )}
                 </strong>
               </div>
+
+
+                </>
+              )}
 
               <div className={styles.secureNotice}>
                 Secure payment through Stripe. Your card details are entered on
