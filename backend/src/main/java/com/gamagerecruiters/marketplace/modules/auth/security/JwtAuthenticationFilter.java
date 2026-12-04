@@ -79,7 +79,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 String userId = tokenService.getUserIdFromToken(token);
                 Role tokenRole = tokenService.getRoleFromToken(token);
 
-                if (isPublicRequest(request)) {
+                if (isIdentityIndependentPublicRequest(request)) {
                     UserPrincipal principal = new UserPrincipal(userId, tokenService.getEmailFromToken(token), tokenRole);
                     UsernamePasswordAuthenticationToken authentication =
                             new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities());
@@ -162,7 +162,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         return ALLOWED_PASSWORD_CHANGE_PATHS.contains(path);
     }
 
-    private boolean isPublicRequest(HttpServletRequest request) {
+    private boolean isIdentityIndependentPublicRequest(HttpServletRequest request) {
         String uri = request.getRequestURI();
         String contextPath = request.getContextPath();
         String path = (StringUtils.hasText(contextPath) && uri.startsWith(contextPath))
@@ -178,30 +178,6 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                         || path.startsWith(ApiPaths.API_V1 + "/categories/"))) {
             return true;
         }
-        if ("GET".equalsIgnoreCase(method) && path.equals(ApiPaths.API_V1 + "/search")) {
-            return true;
-        }
-        if ("GET".equalsIgnoreCase(method)
-                && path.matches(ApiPaths.API_V1 + "/providers/[^/]+")
-                && !path.equals(ApiPaths.API_V1 + "/providers/me")) {
-            return true;
-        }
-        if ("GET".equalsIgnoreCase(method)
-                && path.equals(ApiPaths.API_V1 + "/listings/locations/districts")) {
-            return true;
-        }
-        if ("GET".equalsIgnoreCase(method)
-                && path.matches(ApiPaths.API_V1 + "/listings/[^/]+")
-                && !path.equals(ApiPaths.API_V1 + "/listings/me")) {
-            return true;
-        }
-        if ("GET".equalsIgnoreCase(method)
-                && path.matches(ApiPaths.API_V1 + "/calendar/feed/[^/]+")) {
-            return true;
-        }
-        return "POST".equalsIgnoreCase(method)
-                && (path.equals(ApiPaths.API_V1 + "/search/semantic")
-                        || path.equals(ApiPaths.API_V1 + "/search/comparison-summary")
-                        || path.equals(ApiPaths.API_V1 + "/search/ai-match-click"));
+        return "GET".equalsIgnoreCase(method) && path.equals(ApiPaths.API_V1 + "/search");
     }
 }

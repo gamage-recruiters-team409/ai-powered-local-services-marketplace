@@ -18,6 +18,7 @@ public class SearchAnalyticsService {
 
     static final String COLLECTION = "search_analytics";
     private static final int MAX_QUERY_LENGTH = 200;
+    private static final int MAX_PROVIDER_ID_LENGTH = 120;
 
     private final MongoTemplate mongoTemplate;
 
@@ -65,11 +66,16 @@ public class SearchAnalyticsService {
     }
 
     public void recordAiMatchClick(AiMatchClickRequest request) {
-        if (mongoTemplate == null || request == null || normalize(request.query()) == null) {
+        if (mongoTemplate == null || request == null) {
             return;
         }
-        Document event = base("AI_MATCH_CLICK", request.query(), request.location(), 0L);
-        event.put("providerId", normalize(request.providerId()));
+        String query = normalize(request.query());
+        String providerId = normalizeProviderId(request.providerId());
+        if (query == null || providerId == null) {
+            return;
+        }
+        Document event = base("AI_MATCH_CLICK", query, request.location(), 0L);
+        event.put("providerId", providerId);
         insert(event);
     }
 
@@ -92,6 +98,17 @@ public class SearchAnalyticsService {
             return null;
         }
         return trimmed.length() <= MAX_QUERY_LENGTH ? trimmed : trimmed.substring(0, MAX_QUERY_LENGTH);
+    }
+
+    private static String normalizeProviderId(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        if (trimmed.isEmpty() || trimmed.length() > MAX_PROVIDER_ID_LENGTH) {
+            return null;
+        }
+        return trimmed;
     }
 
     private void insert(Document event) {

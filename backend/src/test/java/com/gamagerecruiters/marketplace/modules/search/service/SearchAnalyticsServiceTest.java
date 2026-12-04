@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -125,6 +126,24 @@ class SearchAnalyticsServiceTest {
         assertThat(event.getString("providerId")).isEqualTo("provider-1");
         assertThat(event.getBoolean("anonymised")).isTrue();
         assertThat(event).doesNotContainKeys("userId", "customerId");
+    }
+
+    @Test
+    @DisplayName("AI match clicks require a provider identifier")
+    void ignoresAiMatchClickWithoutProviderId() {
+        service.recordAiMatchClick(new AiMatchClickRequest("urgent electrician", "Kandy", "  "));
+
+        verify(mongoTemplate, never()).insert(any(Document.class), eq(SearchAnalyticsService.COLLECTION));
+    }
+
+    @Test
+    @DisplayName("Invalid AI match click payloads are not persisted")
+    void ignoresInvalidAiMatchClickPayloads() {
+        service.recordAiMatchClick(null);
+        service.recordAiMatchClick(new AiMatchClickRequest("  ", "Kandy", "provider-1"));
+        service.recordAiMatchClick(new AiMatchClickRequest("q", "Kandy", "p".repeat(121)));
+
+        verify(mongoTemplate, never()).insert(any(Document.class), eq(SearchAnalyticsService.COLLECTION));
     }
 
     @Test

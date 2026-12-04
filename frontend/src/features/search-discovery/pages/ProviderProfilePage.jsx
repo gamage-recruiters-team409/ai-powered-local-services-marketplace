@@ -121,12 +121,14 @@ function RatingStars({ rating }) {
   );
 }
 
-function FavouriteButton({ name, isFavorited, onToggle, className = '' }) {
+function FavouriteButton({ name, isFavorited, onToggle, disabled = false, className = '' }) {
   return (
     <button
       type="button"
       className={`favorite-btn ${isFavorited ? 'favorite-btn-active' : ''} ${className}`.trim()}
       onClick={onToggle}
+      disabled={disabled}
+      title={disabled ? 'Favorites are temporarily unavailable' : undefined}
       aria-label={isFavorited ? `Remove ${name} from favorites` : `Save ${name} to favorites`}
       aria-pressed={isFavorited}
     >
@@ -149,6 +151,7 @@ function FavouriteButton({ name, isFavorited, onToggle, className = '' }) {
 function ProfileHeader({
   provider,
   showFavourite,
+  isFavouriteTypeAvailable,
   isFavorited,
   onToggleFavourite,
 }) {
@@ -176,6 +179,12 @@ function ProfileHeader({
         }`
       : 'Rating not provided';
   const providerTargetId = provider.providerId || provider.id;
+  const providerFavouriteReady = Boolean(
+    providerTargetId
+    && (typeof isFavouriteTypeAvailable === 'function'
+      ? isFavouriteTypeAvailable('PROVIDER')
+      : true),
+  );
   const providerFavorited = Boolean(
     providerTargetId && isFavorited?.('PROVIDER', providerTargetId),
   );
@@ -207,6 +216,7 @@ function ProfileHeader({
               <FavouriteButton
                 name={provider.name}
                 isFavorited={providerFavorited}
+                disabled={!providerFavouriteReady}
                 onToggle={() => onToggleFavourite?.('PROVIDER', providerTargetId)}
                 className="provider-profile-favorite-btn"
               />
@@ -480,6 +490,7 @@ function ServicesPanel({
   primaryListingId,
   onBook,
   showFavourite,
+  isFavouriteTypeAvailable,
   isFavorited,
   onToggleFavourite,
 }) {
@@ -537,6 +548,12 @@ function ServicesPanel({
           const favouriteListingId = typeof service.listingId === 'string'
             ? service.listingId.trim()
             : '';
+          const serviceFavouriteReady = Boolean(
+            favouriteListingId
+            && (typeof isFavouriteTypeAvailable === 'function'
+              ? isFavouriteTypeAvailable('LISTING')
+              : true),
+          );
           const serviceFavorited = Boolean(
             favouriteListingId && isFavorited?.('LISTING', favouriteListingId),
           );
@@ -553,6 +570,7 @@ function ServicesPanel({
                     <FavouriteButton
                       name={service.label}
                       isFavorited={serviceFavorited}
+                      disabled={!serviceFavouriteReady}
                       onToggle={() => onToggleFavourite?.('LISTING', favouriteListingId)}
                     />
                   )}
@@ -801,7 +819,14 @@ function AvailabilityPanel({ availability, onBook, canBook }) {
 export function ProviderProfilePage() {
   const auth = useContext(AuthContext);
   const signedInUser = auth?.isAuthenticated && auth?.user ? auth.user : null;
-  const { isFavourited, showFavourite, toggleFavourite } = useCustomerFavourites();
+  const {
+    favouritesUnavailable,
+    isFavouriteTypeAvailable,
+    isFavourited,
+    retryFavourites,
+    showFavourite,
+    toggleFavourite,
+  } = useCustomerFavourites();
   const { items: accountMenuItems, showBecomeProvider } = useMemo(
     () => resolveAccountNavigation(signedInUser, Boolean(auth?.mustChangePassword)),
     [auth?.mustChangePassword, signedInUser],
@@ -1048,6 +1073,15 @@ export function ProviderProfilePage() {
                 </p>
               )}
 
+              {favouritesUnavailable && (
+                <p className="search-unsupported-notice" role="status">
+                  Saved favorites are temporarily unavailable.{' '}
+                  <button type="button" className="reset-all-btn" onClick={retryFavourites}>
+                    Retry favorites
+                  </button>
+                </p>
+              )}
+
               <nav
                 className="search-breadcrumbs"
                 aria-label="Breadcrumb"
@@ -1076,6 +1110,7 @@ export function ProviderProfilePage() {
               <ProfileHeader
                 provider={provider}
                 showFavourite={showFavourite}
+                isFavouriteTypeAvailable={isFavouriteTypeAvailable}
                 isFavorited={isFavourited}
                 onToggleFavourite={toggleFavourite}
               />
@@ -1104,6 +1139,7 @@ export function ProviderProfilePage() {
                       primaryListingId={primaryListingId}
                       onBook={handleBookingClick}
                       showFavourite={showFavourite}
+                      isFavouriteTypeAvailable={isFavouriteTypeAvailable}
                       isFavorited={isFavourited}
                       onToggleFavourite={toggleFavourite}
                     />

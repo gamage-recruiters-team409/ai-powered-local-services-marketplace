@@ -201,6 +201,11 @@ public class AdminReportsService {
         }
     }
 
+    /**
+     * Builds the WP04 Search and AI dossier. aiMatchClicks and aiMatchConversionPct are
+     * client-reported best-effort click activity divided by recorded AI recommendation
+     * impressions; they are engagement proxies, not verified conversions.
+     */
     private AdminReportResponse generateSearchAndAiReport(LocalDate from, LocalDate to, int page, int size) {
         LocalDate effectiveTo = to != null ? to : LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC);
         LocalDate effectiveFrom = from != null ? from : effectiveTo.minusDays(30);

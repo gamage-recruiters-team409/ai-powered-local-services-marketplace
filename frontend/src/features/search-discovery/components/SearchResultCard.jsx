@@ -25,6 +25,7 @@ export function SearchResultCard({
   item,
   isSelected = false,
   onToggleComparison,
+  isFavouriteTypeAvailable,
   isFavourited,
   onToggleFavourite,
   showFavourite = true,
@@ -33,6 +34,11 @@ export function SearchResultCard({
   if (!item) return null;
 
   const favouriteTarget = resolveFavouriteTarget(item);
+  const favouriteTypeReady = favouriteTarget
+    ? (typeof isFavouriteTypeAvailable === 'function'
+      ? Boolean(isFavouriteTypeAvailable(favouriteTarget.type))
+      : true)
+    : false;
   const isFavorited = favouriteTarget
     ? Boolean(isFavourited?.(favouriteTarget.type, favouriteTarget.targetId))
     : false;
@@ -106,6 +112,8 @@ export function SearchResultCard({
               type="button"
               className={`favorite-btn ${isFavorited ? 'favorite-btn-active' : ''}`}
               onClick={handleFavouriteClick}
+              disabled={!favouriteTypeReady}
+              title={favouriteTypeReady ? undefined : 'Favorites are temporarily unavailable'}
               aria-label={isFavorited ? `Remove ${name} from favorites` : `Save ${name} to favorites`}
               aria-pressed={isFavorited}
             >

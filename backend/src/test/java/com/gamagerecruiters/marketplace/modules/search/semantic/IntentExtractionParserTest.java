@@ -70,6 +70,14 @@ class IntentExtractionParserTest {
     }
 
     @Test
+    void rejectsMalformedFilterStructures() {
+        assertThatThrownBy(() -> parser.parse("{\"normalizedQuery\":\"q\",\"filters\":[]}"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> parser.parse("{\"normalizedQuery\":\"q\",\"filters\":\"verified\"}"))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void ignoresUnsupportedDateAndAcceptsObjectAssumptions() {
         ExtractedIntent intent = parser.parse("""
                 {

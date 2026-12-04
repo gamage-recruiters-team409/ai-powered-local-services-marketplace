@@ -42,7 +42,7 @@ class IntentExtractionParser {
 
         JsonNode filtersNode = root.get("filters");
         if (filtersNode != null && !filtersNode.isNull() && !filtersNode.isObject()) {
-            filtersNode = null;
+            throw invalid();
         }
 
         SemanticFilters filters = new SemanticFilters(

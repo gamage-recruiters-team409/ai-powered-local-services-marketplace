@@ -46,6 +46,16 @@ function LocationProbe() {
   );
 }
 
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
 function createWrapper(auth, initialEntry = '/search?q=clean') {
   return function Wrapper({ children }) {
     return (
@@ -158,5 +168,192 @@ describe('useCustomerFavourites', () => {
     expect(result.current.showFavourite).toBe(false);
     expect(result.current.isCustomer).toBe(false);
     await expect(result.current.toggleFavourite('PROVIDER', 'provider-1')).resolves.toBe(false);
+  });
+
+  it('preserves successfully loaded favourites when the other type fails', async () => {
+    getFavourites.mockImplementation((type) => type === 'PROVIDER'
+      ? Promise.resolve({ ...emptyPage, content: [{ targetId: 'provider-1' }] })
+      : Promise.reject(new Error('Listings unavailable')));
+
+    const { result } = renderHook(() => useCustomerFavourites(), {
+      wrapper: createWrapper(customerAuth),
+    });
+
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    expect(result.current.isFavourited('PROVIDER', 'provider-1')).toBe(true);
+    expect(result.current.isFavouriteTypeAvailable('PROVIDER')).toBe(true);
+    expect(result.current.isFavouriteTypeAvailable('LISTING')).toBe(false);
+    expect(result.current.unavailableTypes).toEqual(['LISTING']);
+
+    await act(async () => {
+      await result.current.toggleFavourite('LISTING', 'listing-1');
+    });
+
+    expect(addFavourite).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith('Favorites are temporarily unavailable. Please retry.');
+  });
+
+  it('keeps a complete retrieval failure unavailable until retry succeeds', async () => {
+    getFavourites.mockRejectedValue(new Error('Favorites down'));
+
+    const { result } = renderHook(() => useCustomerFavourites(), {
+      wrapper: createWrapper(customerAuth),
+    });
+
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    expect(result.current.unavailableTypes).toEqual(['PROVIDER', 'LISTING']);
+    expect(result.current.favouritesUnavailable).toBe(true);
+    expect(result.current.isFavouriteTypeAvailable('PROVIDER')).toBe(false);
+
+    getFavourites.mockImplementation((type) => Promise.resolve({
+      ...emptyPage,
+      content: [{ targetId: type === 'PROVIDER' ? 'provider-recovered' : 'listing-recovered' }],
+    }));
+
+    await act(async () => {
+      result.current.retryFavourites();
+    });
+
+    await waitFor(() => expect(result.current.isFavouriteTypeAvailable('PROVIDER')).toBe(true));
+    expect(result.current.isFavourited('PROVIDER', 'provider-recovered')).toBe(true);
+    expect(result.current.isFavourited('LISTING', 'listing-recovered')).toBe(true);
+  });
+
+  it('recovers from a failed later favourites pagination request', async () => {
+    getFavourites.mockImplementation((type, page) => {
+      if (type === 'PROVIDER' && page === 0) {
+        return Promise.resolve({
+          ...emptyPage,
+          content: [{ targetId: 'provider-1' }],
+          totalPages: 2,
+        });
+      }
+      if (type === 'PROVIDER' && page === 1) {
+        return Promise.reject(new Error('Second page unavailable'));
+      }
+      return Promise.resolve(emptyPage);
+    });
+
+    const { result } = renderHook(() => useCustomerFavourites(), {
+      wrapper: createWrapper(customerAuth),
+    });
+
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.isFavouriteTypeAvailable('PROVIDER')).toBe(false);
+
+    getFavourites.mockImplementation((type, page) => {
+      if (type === 'PROVIDER' && page === 0) {
+        return Promise.resolve({
+          ...emptyPage,
+          content: [{ targetId: 'provider-1' }],
+          totalPages: 2,
+        });
+      }
+      if (type === 'PROVIDER' && page === 1) {
+        return Promise.resolve({
+          ...emptyPage,
+          content: [{ targetId: 'provider-2' }],
+          totalPages: 2,
+        });
+      }
+      return Promise.resolve(emptyPage);
+    });
+
+    await act(async () => {
+      result.current.retryFavourites();
+    });
+
+    await waitFor(() => expect(result.current.isFavouriteTypeAvailable('PROVIDER')).toBe(true));
+    expect(result.current.isFavourited('PROVIDER', 'provider-1')).toBe(true);
+    expect(result.current.isFavourited('PROVIDER', 'provider-2')).toBe(true);
+  });
+
+  it('ignores stale successful mutations after an account switch', async () => {
+    const auth = { ...customerAuth, user: { id: 'customer-1', role: 'CUSTOMER' } };
+    const firstMutation = deferred();
+    const secondMutation = deferred();
+    addFavourite
+      .mockImplementationOnce(() => firstMutation.promise)
+      .mockImplementationOnce(() => secondMutation.promise);
+    getFavourites.mockImplementation((type) => Promise.resolve({
+      ...emptyPage,
+      content: type === 'PROVIDER' ? [{ targetId: 'provider-a' }] : [],
+    }));
+
+    const { result, rerender } = renderHook(() => useCustomerFavourites(), {
+      wrapper: createWrapper(auth),
+    });
+
+    await waitFor(() => expect(result.current.isFavourited('PROVIDER', 'provider-a')).toBe(true));
+
+    let firstToggle;
+    await act(async () => {
+      firstToggle = result.current.toggleFavourite('PROVIDER', 'shared-provider');
+    });
+    expect(result.current.isFavourited('PROVIDER', 'shared-provider')).toBe(true);
+
+    getFavourites.mockResolvedValue(emptyPage);
+    await act(async () => {
+      auth.user = { id: 'customer-2', role: 'CUSTOMER' };
+      rerender();
+    });
+
+    await waitFor(() => expect(result.current.isFavourited('PROVIDER', 'shared-provider')).toBe(false));
+
+    let secondToggle;
+    await act(async () => {
+      secondToggle = result.current.toggleFavourite('PROVIDER', 'shared-provider');
+    });
+
+    await act(async () => {
+      firstMutation.resolve({});
+      secondMutation.resolve({});
+      await Promise.all([firstToggle, secondToggle]);
+    });
+
+    expect(addFavourite).toHaveBeenCalledTimes(2);
+    expect(result.current.isFavourited('PROVIDER', 'shared-provider')).toBe(true);
+    expect(toast.success).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not roll back a failed mutation after an account switch', async () => {
+    const auth = { ...customerAuth, user: { id: 'customer-1', role: 'CUSTOMER' } };
+    const staleMutation = deferred();
+    addFavourite.mockImplementation(() => staleMutation.promise);
+    getFavourites.mockImplementation((type) => Promise.resolve({
+      ...emptyPage,
+      content: type === 'PROVIDER' ? [{ targetId: 'provider-a' }] : [],
+    }));
+
+    const { result, rerender } = renderHook(() => useCustomerFavourites(), {
+      wrapper: createWrapper(auth),
+    });
+
+    await waitFor(() => expect(result.current.isFavourited('PROVIDER', 'provider-a')).toBe(true));
+
+    let togglePromise;
+    await act(async () => {
+      togglePromise = result.current.toggleFavourite('PROVIDER', 'stale-provider');
+    });
+
+    expect(result.current.isFavourited('PROVIDER', 'stale-provider')).toBe(true);
+
+    getFavourites.mockResolvedValue(emptyPage);
+    await act(async () => {
+      auth.user = { id: 'customer-2', role: 'CUSTOMER' };
+      rerender();
+    });
+
+    await waitFor(() => expect(result.current.isFavourited('PROVIDER', 'stale-provider')).toBe(false));
+
+    await act(async () => {
+      staleMutation.reject(new Error('Stale request failed'));
+      await togglePromise;
+    });
+
+    expect(result.current.isFavourited('PROVIDER', 'stale-provider')).toBe(false);
+    expect(toast.error).not.toHaveBeenCalledWith('Stale request failed');
   });
 });

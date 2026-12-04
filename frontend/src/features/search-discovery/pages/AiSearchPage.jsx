@@ -39,7 +39,14 @@ function getInitialValues() {
 export function AiSearchPage() {
   const auth = useContext(AuthContext);
   const signedInUser = auth?.isAuthenticated && auth?.user ? auth.user : null;
-  const { isFavourited, showFavourite, toggleFavourite } = useCustomerFavourites();
+  const {
+    favouritesUnavailable,
+    isFavouriteTypeAvailable,
+    isFavourited,
+    retryFavourites,
+    showFavourite,
+    toggleFavourite,
+  } = useCustomerFavourites();
   const { items: accountMenuItems, showBecomeProvider } = useMemo(
     () => resolveAccountNavigation(signedInUser, Boolean(auth?.mustChangePassword)),
     [auth?.mustChangePassword, signedInUser],
@@ -360,6 +367,15 @@ export function AiSearchPage() {
                           </span>
                         </div>
 
+                        {favouritesUnavailable && (
+                          <p className="ai-key-error" role="status">
+                            Saved favorites are temporarily unavailable.{' '}
+                            <button type="button" className="reset-all-btn" onClick={retryFavourites}>
+                              Retry favorites
+                            </button>
+                          </p>
+                        )}
+
                         {response?.isFixture && (
                           <p className="ai-fixture-notice">
                             Fixture mode is on. These are demo providers, not live marketplace
@@ -390,6 +406,7 @@ export function AiSearchPage() {
                                 <SearchResultCard
                                   key={item.id || item.providerId}
                                   item={item}
+                                  isFavouriteTypeAvailable={isFavouriteTypeAvailable}
                                   isFavourited={isFavourited}
                                   onToggleFavourite={toggleFavourite}
                                   showFavourite={showFavourite}
