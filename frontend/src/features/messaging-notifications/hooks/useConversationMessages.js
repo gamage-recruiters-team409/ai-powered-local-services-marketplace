@@ -240,13 +240,13 @@ export function useConversationMessages(targetId, { mode = 'booking' } = {}) {
     }
   }, [isConversationMode, key, targetId]);
 
-  const sendAttachment = useCallback(async (file, body = '') => {
+  const sendAttachment = useCallback(async (file, body = '', onUploadProgress) => {
     const generation = generationRef.current;
     const isCurrent = () => activeRef.current && generationRef.current === generation;
     const uploadFn = isConversationMode ? messagingApi.sendConversationAttachment : messagingApi.sendBookingAttachment;
     setSendingKey(key);
     try {
-      const message = await uploadFn(targetId, file, body);
+      const message = await uploadFn(targetId, file, body, onUploadProgress);
       if (isCurrent()) {
         if (message?.conversationId && !knownConversationIdRef.current) {
           knownConversationIdRef.current = message.conversationId;

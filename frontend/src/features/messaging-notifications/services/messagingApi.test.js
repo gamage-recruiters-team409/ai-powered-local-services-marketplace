@@ -118,18 +118,19 @@ describe('messagingApi', () => {
 
   it('uploads image attachments using FormData for bookings, conversations, and new threads', async () => {
     const file = new File(['abc'], 'leak.jpg', { type: 'image/jpeg' });
+    const onUploadProgress = vi.fn();
     apiClient.post.mockResolvedValue({ data: { id: 'm-img' } });
 
-    await sendBookingAttachment('booking-1', file, 'Pipe leak');
-    expect(apiClient.post).toHaveBeenCalledWith('/bookings/booking-1/messages/attachments', expect.any(FormData), { timeout: 60000 });
+    await sendBookingAttachment('booking-1', file, 'Pipe leak', onUploadProgress);
+    expect(apiClient.post).toHaveBeenCalledWith('/bookings/booking-1/messages/attachments', expect.any(FormData), { timeout: 60000, onUploadProgress });
     const bookingForm = apiClient.post.mock.calls[0][1];
     expect(bookingForm.get('file')).toBe(file);
     expect(bookingForm.get('body')).toBe('Pipe leak');
 
-    await sendConversationAttachment('conv-1', file, '');
-    expect(apiClient.post).toHaveBeenCalledWith('/conversations/conv-1/messages/attachments', expect.any(FormData), { timeout: 60000 });
+    await sendConversationAttachment('conv-1', file, '', onUploadProgress);
+    expect(apiClient.post).toHaveBeenCalledWith('/conversations/conv-1/messages/attachments', expect.any(FormData), { timeout: 60000, onUploadProgress });
 
-    await startConversation({ listingId: 'l-1', body: 'First photo', file });
-    expect(apiClient.post).toHaveBeenCalledWith('/conversations', expect.any(FormData), { timeout: 60000 });
+    await startConversation({ listingId: 'l-1', body: 'First photo', file, onUploadProgress });
+    expect(apiClient.post).toHaveBeenCalledWith('/conversations', expect.any(FormData), { timeout: 60000, onUploadProgress });
   });
 });

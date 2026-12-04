@@ -316,11 +316,11 @@ function ConversationPageContent({ bookingId, conversationIdParam = null, mode =
     }
   };
 
-  const handleSendAttachment = async ({ file, body: caption }) => {
+  const handleSendAttachment = async ({ file, body: caption, onUploadProgress }) => {
     if (typeof sendAttachment !== 'function') {
       throw new Error('Image attachments are unavailable.');
     }
-    await sendAttachment(file, caption);
+    await sendAttachment(file, caption, onUploadProgress);
     if (mountedRef.current) {
       inputRef.current?.focus();
     }

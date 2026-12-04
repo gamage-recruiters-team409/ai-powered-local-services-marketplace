@@ -55,7 +55,12 @@ describe('ImageAttachmentModal', () => {
     fireEvent.click(sendBtn);
 
     expect(onSend).toHaveBeenCalledTimes(1);
-    expect(onSend).toHaveBeenCalledWith({ file: validFile, body: 'Under kitchen sink' });
+    expect(onSend).toHaveBeenCalledWith(expect.objectContaining({ file: validFile, body: 'Under kitchen sink' }));
+    const { onUploadProgress } = onSend.mock.calls[0][0];
+    expect(onUploadProgress).toEqual(expect.any(Function));
+    await act(async () => { onUploadProgress({ loaded: 45, total: 100 }); });
+    expect(screen.getByRole('progressbar').value).toBe(45);
+    expect(screen.getByText('Uploading image… 45%')).toBeTruthy();
 
     await act(async () => { resolveUpload(); });
     expect(onClose).toHaveBeenCalledTimes(1);

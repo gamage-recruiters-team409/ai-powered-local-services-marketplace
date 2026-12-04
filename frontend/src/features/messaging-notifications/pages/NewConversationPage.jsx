@@ -180,12 +180,13 @@ export function NewConversationPage() {
     }
   };
 
-  const handleSendAttachment = async ({ file, body }) => {
+  const handleSendAttachment = async ({ file, body, onUploadProgress }) => {
     const created = await startConversation({
       listingId,
       providerId: resolvedProviderId,
       body,
       file,
+      onUploadProgress,
     });
     if (activeRef.current) {
       navigateToCreated(created);

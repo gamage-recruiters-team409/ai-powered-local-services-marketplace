@@ -49,6 +49,7 @@ function ImageAttachmentDialogBody({ initialFile = null, onClose, onSend }) {
   const [uploadError, setUploadError] = useState(null);
   const [deliveryUncertain, setDeliveryUncertain] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
 
   const overlayRef = useRef(null);
   const dialogRef = useRef(null);
@@ -111,6 +112,7 @@ function ImageAttachmentDialogBody({ initialFile = null, onClose, onSend }) {
     setValidationError(validateChatImageFile(file));
     setUploadError(null);
     setDeliveryUncertain(false);
+    setUploadProgress(0);
   };
 
   const handleSubmit = async (event) => {
@@ -124,8 +126,19 @@ function ImageAttachmentDialogBody({ initialFile = null, onClose, onSend }) {
     setUploading(true);
     setUploadError(null);
     setDeliveryUncertain(false);
+    setUploadProgress(0);
     try {
-      await onSend({ file: selectedFile, body: caption.trim() });
+      await onSend({
+        file: selectedFile,
+        body: caption.trim(),
+        onUploadProgress: (event) => {
+          const total = Number(event?.total);
+          const loaded = Number(event?.loaded);
+          if (Number.isFinite(total) && total > 0 && Number.isFinite(loaded)) {
+            setUploadProgress(Math.min(100, Math.max(0, Math.round((loaded / total) * 100))));
+          }
+        },
+      });
       if (activeRef.current) {
         onClose();
       }
@@ -260,6 +273,18 @@ function ImageAttachmentDialogBody({ initialFile = null, onClose, onSend }) {
 
           {displayError ? (
             <p className={styles.errorBox} role="alert">{displayError}</p>
+          ) : null}
+
+          {uploading ? (
+            <div className={styles.uploadProgress} aria-live="polite">
+              <div className={styles.uploadProgressLabel}>
+                <span>{uploadProgress >= 100 ? 'Finalizing image…' : `Uploading image… ${uploadProgress}%`}</span>
+                <span>{uploadProgress}%</span>
+              </div>
+              <progress value={uploadProgress} max="100" aria-label={`Image upload progress: ${uploadProgress}%`}>
+                {uploadProgress}%
+              </progress>
+            </div>
           ) : null}
 
           <div className={styles.actions}>

@@ -42,10 +42,10 @@ export async function getConversation(conversationId) {
 /**
  * Creates or reuses a conversation by sending its first message (text and/or validated image).
  *
- * @param {{bookingId?: string, listingId?: string, providerId?: string, body?: string, file?: File}} payload start payload
+ * @param {{bookingId?: string, listingId?: string, providerId?: string, body?: string, file?: File, onUploadProgress?: Function}} payload start payload
  * @returns {Promise<{conversation: Object, message: Object}>}
  */
-export async function startConversation({ bookingId, listingId, providerId, body = '', file = null } = {}) {
+export async function startConversation({ bookingId, listingId, providerId, body = '', file = null, onUploadProgress } = {}) {
   if (file) {
     const formData = new FormData();
     if (bookingId) formData.append('bookingId', bookingId);
@@ -53,7 +53,10 @@ export async function startConversation({ bookingId, listingId, providerId, body
     if (providerId) formData.append('providerId', providerId);
     if (body) formData.append('body', body);
     formData.append('file', file);
-    const response = await apiClient.post('/conversations', formData, { timeout: CHAT_IMAGE_UPLOAD_TIMEOUT_MS });
+    const response = await apiClient.post('/conversations', formData, {
+      timeout: CHAT_IMAGE_UPLOAD_TIMEOUT_MS,
+      onUploadProgress,
+    });
     return response.data;
   }
   const response = await apiClient.post('/conversations', {
@@ -157,14 +160,14 @@ export async function sendConversationMessage(conversationId, body) {
  * @param {string} body optional caption
  * @returns {Promise<Object>}
  */
-export async function sendBookingAttachment(bookingId, file, body = '') {
+export async function sendBookingAttachment(bookingId, file, body = '', onUploadProgress) {
   const formData = new FormData();
   formData.append('file', file);
   if (body) formData.append('body', body);
   const response = await apiClient.post(
     `/bookings/${encodeURIComponent(bookingId)}/messages/attachments`,
     formData,
-    { timeout: CHAT_IMAGE_UPLOAD_TIMEOUT_MS },
+    { timeout: CHAT_IMAGE_UPLOAD_TIMEOUT_MS, onUploadProgress },
   );
   return response.data;
 }
@@ -177,14 +180,14 @@ export async function sendBookingAttachment(bookingId, file, body = '') {
  * @param {string} body optional caption
  * @returns {Promise<Object>}
  */
-export async function sendConversationAttachment(conversationId, file, body = '') {
+export async function sendConversationAttachment(conversationId, file, body = '', onUploadProgress) {
   const formData = new FormData();
   formData.append('file', file);
   if (body) formData.append('body', body);
   const response = await apiClient.post(
     `/conversations/${encodeURIComponent(conversationId)}/messages/attachments`,
     formData,
-    { timeout: CHAT_IMAGE_UPLOAD_TIMEOUT_MS },
+    { timeout: CHAT_IMAGE_UPLOAD_TIMEOUT_MS, onUploadProgress },
   );
   return response.data;
 }
