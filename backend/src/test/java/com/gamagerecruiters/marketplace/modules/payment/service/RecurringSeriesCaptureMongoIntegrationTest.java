@@ -590,7 +590,155 @@ class RecurringSeriesCaptureMongoIntegrationTest {
                 .is(series.id()).and("status").is(PaymentStatus.FAILED)), Payment.class));
     }
 
+    @Test
+    void expiresMixedRecurringCheckoutAtomically() {
+        var service = recurringExpiryService();
+
+        when(confirmation.isTerminalUnpaidBooking(any(Payment.class)))
+                .thenAnswer(invocation -> {
+                    Payment visit = invocation.getArgument(0);
+                    return "booking-3".equals(visit.getBookingId());
+                });
+
+        var expected =
+                service.requireRecurringExpiryEligibility(series.id());
+
+        service.finalizeRecurringExpiredCheckout(
+                expected, recurringExpiredSession());
+
+        var finalized = mongoTemplate.findById(
+                series.id(), RecurringSeriesPayment.class);
+
+        assertEquals(RecurringSeriesPayment.Status.FAILED,
+                finalized.status());
+
+        assertTrue(finalized.checkoutExpiryVerifiedAt() != null);
+        assertEquals(series.plan(), finalized.plan());
+
+        assertEquals(3L, mongoTemplate.count(
+                Query.query(Criteria.where("recurringSeriesPaymentId")
+                        .is(series.id())
+                        .and("status").is(PaymentStatus.FAILED)),
+                Payment.class));
+
+        assertEquals(RecurringSeriesPayment.Status.FAILED,
+                service.requireRecurringExpiryEligibility(
+                        series.id()).status());
+    }
+
+    @Test
+    void replacementCheckoutRequiresVerifiedExpiryAndPreservesAllocations() {
+
+        var plans = mock(RecurringPaymentPlanService.class);
+
+        var remainingPlan = new RecurringPaymentPlan(
+                series.plan().seriesId(),
+                series.plan().customerId(),
+                series.plan().currency(),
+                series.plan().paymentDueAt(),
+                series.plan().allocations().subList(0, 2));
+
+        when(plans.buildPlan("series-1", "customer-1"))
+                .thenReturn(remainingPlan);
+
+        var persistence = new RecurringSeriesPaymentPersistenceService(
+                mongoTemplate,
+                new MongoTransactionManager(
+                        mongoTemplate.getMongoDatabaseFactory()),
+                plans);
+
+        assertThrows(IllegalStateException.class,
+                () -> persistence.createReplacementPayment(
+                        series.id(), "series-1", "customer-1"));
+
+        var expiry = recurringExpiryService();
+
+        when(confirmation.isTerminalUnpaidBooking(any(Payment.class)))
+                .thenAnswer(invocation -> {
+                    Payment visit = invocation.getArgument(0);
+                    return "booking-3".equals(visit.getBookingId());
+                });
+
+        var expected =
+                expiry.requireRecurringExpiryEligibility(series.id());
+
+        expiry.finalizeRecurringExpiredCheckout(
+                expected, recurringExpiredSession());
+
+        var replacement = persistence.createReplacementPayment(
+                series.id(), "series-1", "customer-1");
+
+        assertEquals(series.id(), replacement.previousPaymentId());
+        assertEquals(remainingPlan, replacement.plan());
+
+        assertEquals(RecurringSeriesPayment.Status.INITIATED,
+                replacement.status());
+
+        assertNull(replacement.gatewayRef());
+        assertNull(replacement.gatewayPaymentIntentId());
+
+        assertEquals(new BigDecimal("10000.00"),
+                replacement.totalAmount());
+
+        var repeated = persistence.createReplacementPayment(
+                series.id(), "series-1", "customer-1");
+
+        assertEquals(replacement.id(), repeated.id());
+
+        assertEquals(2L, mongoTemplate.count(
+                new Query(), RecurringSeriesPayment.class));
+
+        assertEquals(5L, mongoTemplate.count(
+                new Query(), Payment.class));
+
+        var original = mongoTemplate.findById(
+                series.id(), RecurringSeriesPayment.class);
+
+        assertEquals(series.plan(), original.plan());
+
+        assertEquals(RecurringSeriesPayment.Status.FAILED,
+                original.status());
+
+        assertNotNull(original.checkoutExpiryVerifiedAt());
+
+        for (var allocation : remainingPlan.allocations()) {
+
+            var visit = mongoTemplate.findById(
+                    BookingPaymentIdentity.recurringVisitPaymentId(
+                            allocation.bookingId(),
+                            remainingPlan.seriesId(),
+                            replacement.id()),
+                    Payment.class);
+
+            assertNotNull(visit);
+            assertEquals(PaymentStatus.INITIATED, visit.getStatus());
+            assertEquals(replacement.id(),
+                    visit.getRecurringSeriesPaymentId());
+            assertEquals(allocation.amount(), visit.getAmount());
+            assertEquals(allocation.commissionAmount(),
+                    visit.getCommissionAmount());
+        }
+
+        var reservations =
+                new RecurringSeriesCheckoutReservationService(
+                        mongoTemplate);
+
+        String token = reservations.tryReserve(replacement.id());
+
+        assertNotNull(token);
+        assertTrue(reservations.markSubmissionStarted(
+                replacement.id(), token));
+
+        assertTrue(reservations.attachSession(
+                replacement.id(), token, "cs_test_replacement"));
+
+        assertEquals("cs_test_replacement",
+                reservations.findById(replacement.id()).gatewayRef());
+    }
+
     private StripePaymentReconciliationTransactionService recurringExpiryService() {
+        when(confirmation.isTerminalUnpaidBooking(any(Payment.class)))
+                .thenReturn(true);
         return new StripePaymentReconciliationTransactionService(mongoTemplate,
                 new MongoTransactionManager(mongoTemplate.getMongoDatabaseFactory()), confirmation, true);
     }
@@ -605,6 +753,105 @@ class RecurringSeriesCaptureMongoIntegrationTest {
                 mongoTemplate.findById(series.id(), RecurringSeriesPayment.class).status());
         assertEquals(3L, mongoTemplate.count(Query.query(Criteria.where("recurringSeriesPaymentId")
                 .is(series.id()).and("status").is(PaymentStatus.INITIATED)), Payment.class));
+    }
+
+    @Test
+    void mixedCaptureConfirmsPayableVisitsAndReservesOnlyTerminalRefund() {
+        var refunds = mock(RefundTransactionService.class);
+
+        String terminalId =
+                BookingPaymentIdentity.initialPaymentId("booking-3");
+
+        when(confirmation.isTerminalUnpaidBooking(any(Payment.class)))
+                .thenAnswer(invocation -> {
+                    Payment visit = invocation.getArgument(0);
+                    return "booking-3".equals(visit.getBookingId());
+                });
+
+        when(refunds.reserveRefund(
+                eq(terminalId),
+                eq("expired-payment-refund:" + terminalId),
+                eq(new BigDecimal("5000.00"))))
+                .thenAnswer(invocation -> {
+                    assertTrue(org.springframework.transaction.support
+                            .TransactionSynchronizationManager
+                            .isActualTransactionActive());
+
+                    assertEquals(
+                            RecurringSeriesPayment.Status.CAPTURED,
+                            storedSeries().status());
+
+                    Payment visit = mongoTemplate.findById(
+                            terminalId, Payment.class);
+
+                    assertNotNull(visit);
+                    assertEquals(PaymentStatus.CAPTURED, visit.getStatus());
+                    return null;
+                });
+
+        assertTrue(Boolean.TRUE.equals(transactions.execute(status ->
+                captureService.captureWithinTransaction(
+                        verified(), false, refunds))));
+
+        var captured = storedSeries();
+
+        assertEquals(RecurringSeriesPayment.Status.CAPTURED,
+                captured.status());
+        assertEquals(series.plan(), captured.plan());
+        assertEquals(new BigDecimal("15000.00"), captured.totalAmount());
+
+        assertFalse(Boolean.TRUE.equals(transactions.execute(status ->
+                captureService.captureWithinTransaction(
+                        verified(), false, refunds))));
+
+        assertEquals(captured, storedSeries());
+
+        verify(confirmation, times(2))
+                .confirmVerifiedPayment(any(Payment.class));
+
+        verify(confirmation, never()).confirmVerifiedPayment(
+                argThat(payment -> payment != null
+                        && terminalId.equals(payment.getId())));
+
+        verify(refunds, times(1)).reserveRefund(
+                terminalId,
+                "expired-payment-refund:" + terminalId,
+                new BigDecimal("5000.00"));
+
+        verifyNoMoreInteractions(refunds);
+    }
+
+    @Test
+    void mixedCaptureRollsBackWhenRefundReservationFails() {
+        var refunds = mock(RefundTransactionService.class);
+
+        when(confirmation.isTerminalUnpaidBooking(any(Payment.class)))
+                .thenAnswer(invocation -> {
+                    Payment visit = invocation.getArgument(0);
+                    return "booking-3".equals(visit.getBookingId());
+                });
+
+        String terminalId =
+                BookingPaymentIdentity.initialPaymentId("booking-3");
+
+        when(refunds.reserveRefund(
+                eq(terminalId),
+                eq("expired-payment-refund:" + terminalId),
+                eq(new BigDecimal("5000.00"))))
+                .thenThrow(new IllegalStateException(
+                        "Simulated refund reservation failure"));
+
+        assertThrows(IllegalStateException.class,
+                () -> transactions.execute(status ->
+                        captureService.captureWithinTransaction(
+                                verified(), false, refunds)));
+
+        assertUncaptured(3);
+
+        verify(refunds, times(1)).reserveRefund(
+                terminalId,
+                "expired-payment-refund:" + terminalId,
+                new BigDecimal("5000.00"));
     }
 
     private boolean capture(VerifiedCheckoutPayment verified) {

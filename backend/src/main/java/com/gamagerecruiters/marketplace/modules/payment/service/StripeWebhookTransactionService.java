@@ -37,6 +37,13 @@ public class StripeWebhookTransactionService {
         this.financialNotifications = java.util.Objects.requireNonNull(notifications);
     }
 
+    private RefundTransactionService recurringRefundTransactions;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setRecurringRefundTransactions(RefundTransactionService refunds) {
+        this.recurringRefundTransactions = java.util.Objects.requireNonNull(refunds);
+    }
+
     private final MongoTemplate mongoTemplate;
     private final TransactionTemplate transactionTemplate;
     private final BookingPaymentConfirmationService bookingConfirmationService;
@@ -348,7 +355,7 @@ public class StripeWebhookTransactionService {
                 || !claimReceivedEvent(eventId)) {
             throw new IllegalStateException("Recurring webhook event is not eligible for processing");
         }
-        boolean captured = captureService.captureWithinTransaction(verified);
+        boolean captured = captureService.captureWithinTransaction(verified, false, recurringRefundTransactions);
         Query query = Query.query(Criteria.where("_id").is(eventId)
                 .and("status").is(StripeWebhookEvent.ProcessingStatus.PROCESSING));
         Update update = new Update()

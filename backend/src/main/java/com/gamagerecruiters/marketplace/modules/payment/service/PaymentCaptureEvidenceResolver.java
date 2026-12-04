@@ -61,8 +61,7 @@ public class PaymentCaptureEvidenceResolver {
                 .orElseThrow(() -> new IllegalStateException(
                         "Recurring visit allocation not found"));
 
-        if (!BookingPaymentIdentity.initialPaymentId(
-                    allocation.bookingId()).equals(payment.getId())
+        if (!BookingPaymentIdentity.recurringVisitPaymentId(allocation.bookingId(), parent.plan().seriesId(), parent.id()).equals(payment.getId())
                 || !Objects.equals(
                         allocation.customerId(), payment.getCustomerId())
                 || !Objects.equals(

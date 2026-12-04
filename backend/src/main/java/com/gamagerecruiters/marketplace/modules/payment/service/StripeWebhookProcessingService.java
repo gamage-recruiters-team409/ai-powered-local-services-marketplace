@@ -34,6 +34,15 @@ public class StripeWebhookProcessingService {
     private final StripeWebhookEventRegistrationService registrationService;
     private final StripeWebhookTransactionService transactionService;
 
+    private StripePaymentReconciliationService recurringReconciliation;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setRecurringReconciliation(
+            StripePaymentReconciliationService reconciliation) {
+        this.recurringReconciliation =
+                java.util.Objects.requireNonNull(reconciliation);
+    }
+
     public StripeWebhookProcessingService(
             StripeWebhookVerifier verifier,
             StripeWebhookEventRegistrationService registrationService,
@@ -115,13 +124,21 @@ public class StripeWebhookProcessingService {
 
         // The transaction service must additionally validate the
         // persisted Payment ID against the verified payment reference.
-        return transactionService.captureVerifiedPayment(
+        boolean captured = transactionService.captureVerifiedPayment(
                 eventId,
                 paymentId,
                 sessionId,
                 paymentIntentId,
                 amount,
                 currency);
+
+        if (paymentId.startsWith("wp07-series-")
+                && recurringReconciliation != null) {
+            recurringReconciliation
+                    .resumeCommittedRecurringRefunds(paymentId);
+        }
+
+        return captured;
     }
 
     /**

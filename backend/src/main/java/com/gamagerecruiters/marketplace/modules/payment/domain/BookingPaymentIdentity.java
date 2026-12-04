@@ -30,4 +30,40 @@ public final class BookingPaymentIdentity {
                 ("wp07:initial-payment:" + bookingId)
                         .getBytes(StandardCharsets.UTF_8));
     }
+
+    public static String recurringReplacementPaymentId(
+            String bookingId,
+            String seriesPaymentId) {
+
+        String initialId = initialPaymentId(bookingId);
+
+        if (seriesPaymentId == null
+                || !seriesPaymentId.matches(
+                        "wp07-series-[0-9a-f]{8}-[0-9a-f]{4}-"
+                        + "[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")) {
+
+            throw new IllegalArgumentException(
+                    "Invalid recurring replacement payment ID");
+        }
+
+        return "wp07-recurring-" + UUID.nameUUIDFromBytes(
+                ("wp07:replacement-visit-payment:"
+                        + initialId + ":" + seriesPaymentId)
+                        .getBytes(StandardCharsets.UTF_8));
+    }
+
+
+    public static String recurringVisitPaymentId(
+            String bookingId,
+            String seriesId,
+            String seriesPaymentId) {
+
+        if (RecurringSeriesPayment.initialPaymentId(seriesId)
+                .equals(seriesPaymentId)) {
+            return initialPaymentId(bookingId);
+        }
+
+        return recurringReplacementPaymentId(
+                bookingId, seriesPaymentId);
+    }
 }

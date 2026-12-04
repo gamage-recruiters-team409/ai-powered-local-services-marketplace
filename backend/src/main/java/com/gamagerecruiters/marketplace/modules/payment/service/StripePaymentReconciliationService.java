@@ -215,11 +215,41 @@ public class StripePaymentReconciliationService {
             }
         }
         try {
-            return transactionService.finalizeVerifiedPayment(verified)
-                    ? ReconciliationResult.CAPTURED : ReconciliationResult.ALREADY_CAPTURED;
+            boolean captured = transactionService.finalizeVerifiedPayment(verified);
+            var settled = transactionService.loadRecurringSeries(paymentId);
+            if (settled == null
+                    || settled.status() != RecurringSeriesPayment.Status.CAPTURED) {
+                throw new IllegalStateException("Recurring capture could not be verified");
+            }
+            var reserved = transactionService.loadRecurringExpiredRefunds(settled);
+            if (!reserved.isEmpty()) {
+                return executeRecurringExpiredRefunds(reserved);
+            }
+            return captured
+                    ? ReconciliationResult.CAPTURED
+                    : ReconciliationResult.ALREADY_CAPTURED;
         } catch (StripePaymentReconciliationTransactionService.BookingConfirmationRejectedException ex) {
             return executeRecurringExpiredRefunds(transactionService.reserveRecurringExpiredRefunds(
                     verified, refundTransactionService));
+        }
+    }
+
+    void resumeCommittedRecurringRefunds(String paymentId) {
+        requireCheckoutExpiryOutsideTransaction();
+
+        var parent = transactionService.loadRecurringSeries(paymentId);
+
+        if (parent == null
+                || parent.status() != RecurringSeriesPayment.Status.CAPTURED) {
+            throw new IllegalStateException(
+                    "Missing committed recurring capture");
+        }
+
+        var operations =
+                transactionService.loadRecurringExpiredRefunds(parent);
+
+        if (!operations.isEmpty()) {
+            executeRecurringExpiredRefunds(operations);
         }
     }
 

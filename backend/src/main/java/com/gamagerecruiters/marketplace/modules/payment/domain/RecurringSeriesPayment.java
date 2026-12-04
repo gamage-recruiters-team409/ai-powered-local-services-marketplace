@@ -30,7 +30,27 @@ public record RecurringSeriesPayment(
         Boolean checkoutSubmissionStarted,
         Instant createdAt,
         Instant updatedAt,
-        Instant paidAt) {
+        Instant paidAt,
+        String previousPaymentId,
+        Instant checkoutExpiryVerifiedAt) {
+
+    public RecurringSeriesPayment(
+            String id,
+            RecurringPaymentPlan plan,
+            Status status,
+            String gatewayRef,
+            String gatewayPaymentIntentId,
+            String checkoutReservationToken,
+            Instant checkoutReservedAt,
+            Boolean checkoutSubmissionStarted,
+            Instant createdAt,
+            Instant updatedAt,
+            Instant paidAt) {
+        this(id, plan, status, gatewayRef, gatewayPaymentIntentId,
+                checkoutReservationToken, checkoutReservedAt,
+                checkoutSubmissionStarted, createdAt, updatedAt,
+                paidAt, null, null);
+    }
 
     public RecurringSeriesPayment {
 
@@ -39,7 +59,9 @@ public record RecurringSeriesPayment(
         Objects.requireNonNull(createdAt, "Creation timestamp is required");
         Objects.requireNonNull(updatedAt, "Update timestamp is required");
 
-        if (!initialPaymentId(plan.seriesId()).equals(id)) {
+        if (!(previousPaymentId == null
+                ? initialPaymentId(plan.seriesId())
+                : replacementPaymentId(plan.seriesId(), previousPaymentId)).equals(id)) {
             throw new IllegalArgumentException(
                     "Recurring payment identity does not match series");
         }
@@ -47,6 +69,17 @@ public record RecurringSeriesPayment(
         if (updatedAt.isBefore(createdAt)) {
             throw new IllegalArgumentException(
                     "Payment update cannot precede creation");
+        }
+
+        if (checkoutExpiryVerifiedAt != null
+                && (status != Status.FAILED
+                    || gatewayRef == null
+                    || gatewayPaymentIntentId != null
+                    || paidAt != null
+                    || checkoutExpiryVerifiedAt.isBefore(createdAt)
+                    || checkoutExpiryVerifiedAt.isAfter(updatedAt))) {
+            throw new IllegalArgumentException(
+                    "Invalid verified checkout expiry");
         }
 
         requireOptionalReference(gatewayRef);
@@ -154,6 +187,29 @@ public record RecurringSeriesPayment(
 
         return "wp07-series-" + UUID.nameUUIDFromBytes(
                 ("wp07:initial-series-payment:" + seriesId)
+                        .getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Stable identity for the next attempt following a verified
+     * expired and unpaid recurring checkout.
+     */
+    public static String replacementPaymentId(
+            String seriesId,
+            String previousPaymentId) {
+
+        String initialId = initialPaymentId(seriesId);
+
+        if (previousPaymentId == null
+                || !previousPaymentId.matches(
+                        "wp07-series-[0-9a-f-]{36}")) {
+            throw new IllegalArgumentException(
+                    "Previous recurring payment identity is invalid");
+        }
+
+        return "wp07-series-" + UUID.nameUUIDFromBytes(
+                ("wp07:replacement-series-payment:"
+                        + initialId + ":" + previousPaymentId)
                         .getBytes(StandardCharsets.UTF_8));
     }
 

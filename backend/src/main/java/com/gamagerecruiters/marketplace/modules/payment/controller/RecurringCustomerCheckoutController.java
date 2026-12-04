@@ -45,7 +45,9 @@ public class RecurringCustomerCheckoutController {
         requireEnabled();
         String id = series(seriesId);
         var existing = ownedPayment(id, customer);
-        RecurringPaymentPlan plan = existing == null ? plans.buildPlan(id, customer) : existing.plan();
+        RecurringPaymentPlan plan = existing == null || (existing.status() == RecurringSeriesPayment.Status.FAILED
+                && existing.checkoutExpiryVerifiedAt() != null)
+                ? plans.buildPlan(id, customer) : existing.plan();
         return response(new Quote(id, plan.currency(), plan.totalAmount(), plan.paymentDueAt(),
                 plan.allocations().stream().map(a -> new VisitQuote(a.bookingId(), a.amount())).toList()));
     }
@@ -66,7 +68,7 @@ public class RecurringCustomerCheckoutController {
             throw new ApiException(HttpStatus.NOT_FOUND, "SERIES_PAYMENT_NOT_FOUND", "Recurring payment is unavailable");
         }
         var visits = parent.plan().allocations().stream().map(a -> {
-            var payment = payments.findById(com.gamagerecruiters.marketplace.modules.payment.domain.BookingPaymentIdentity.initialPaymentId(a.bookingId())).orElseThrow(RecurringCustomerCheckoutController::inconsistent);
+            var payment = payments.findById(com.gamagerecruiters.marketplace.modules.payment.domain.BookingPaymentIdentity.recurringVisitPaymentId(a.bookingId(), parent.plan().seriesId(), parent.id())).orElseThrow(RecurringCustomerCheckoutController::inconsistent);
             if (!parent.id().equals(payment.getRecurringSeriesPaymentId())
                     || !customer.equals(payment.getCustomerId())
                     || !a.bookingId().equals(payment.getBookingId())
@@ -83,13 +85,38 @@ public class RecurringCustomerCheckoutController {
     }
 
     private RecurringSeriesPayment ownedPayment(String id, String customer) {
-        var payment = reservations.findById(RecurringSeriesPayment.initialPaymentId(id));
-        if (payment != null && (!customer.equals(payment.plan().customerId())
-                || !id.equals(payment.plan().seriesId())
-                || !RecurringSeriesPayment.initialPaymentId(id).equals(payment.id()))) {
-            throw new ApiException(HttpStatus.NOT_FOUND, "SERIES_PAYMENT_NOT_FOUND", "Recurring payment is unavailable");
+        var payment = reservations.findById(
+                RecurringSeriesPayment.initialPaymentId(id));
+
+        while (payment != null) {
+            if (!customer.equals(payment.plan().customerId())
+                    || !id.equals(payment.plan().seriesId())) {
+                throw new ApiException(HttpStatus.NOT_FOUND,
+                        "SERIES_PAYMENT_NOT_FOUND",
+                        "Recurring payment is unavailable");
+            }
+
+            if (payment.status() != RecurringSeriesPayment.Status.FAILED
+                    || payment.checkoutExpiryVerifiedAt() == null) {
+                return payment;
+            }
+
+            var next = reservations.findById(
+                    RecurringSeriesPayment.replacementPaymentId(
+                            id, payment.id()));
+
+            if (next == null) {
+                return payment;
+            }
+
+            if (!payment.id().equals(next.previousPaymentId())) {
+                throw inconsistent();
+            }
+
+            payment = next;
         }
-        return payment;
+
+        return null;
     }
 
     private static ApiException inconsistent() {

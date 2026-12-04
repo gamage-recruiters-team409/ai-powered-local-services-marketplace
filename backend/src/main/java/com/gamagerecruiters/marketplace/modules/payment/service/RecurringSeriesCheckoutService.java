@@ -103,6 +103,22 @@ public class RecurringSeriesCheckoutService {
             return pendingVerification(payment);
         }
 
+        while (payment.status() == RecurringSeriesPayment.Status.FAILED
+                && payment.checkoutExpiryVerifiedAt() != null) {
+
+            payment = persistenceService.createReplacementPayment(
+                    payment.id(),
+                    normalizedSeriesId,
+                    normalizedCustomerId);
+
+            validateOwnership(payment,
+                    normalizedSeriesId, normalizedCustomerId);
+        }
+
+        if (payment.status() == RecurringSeriesPayment.Status.CAPTURED) {
+            return pendingVerification(payment);
+        }
+
         requireInitiated(payment);
 
         if (payment.gatewayRef() != null) {
@@ -486,7 +502,10 @@ public class RecurringSeriesCheckoutService {
             String customerId) {
 
         if (payment == null
-                || !RecurringSeriesPayment.initialPaymentId(seriesId)
+                || !(payment.previousPaymentId() == null
+                        ? RecurringSeriesPayment.initialPaymentId(seriesId)
+                        : RecurringSeriesPayment.replacementPaymentId(
+                                seriesId, payment.previousPaymentId()))
                         .equals(payment.id())
                 || !seriesId.equals(payment.plan().seriesId())) {
 

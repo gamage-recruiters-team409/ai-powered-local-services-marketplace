@@ -36,6 +36,13 @@ public class StripePaymentReconciliationTransactionService {
         this.financialNotifications = java.util.Objects.requireNonNull(notifications);
     }
 
+    private RefundTransactionService recurringRefundTransactions;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setRecurringRefundTransactions(RefundTransactionService refunds) {
+        this.recurringRefundTransactions = java.util.Objects.requireNonNull(refunds);
+    }
+
     private final MongoTemplate mongoTemplate;
     private final TransactionTemplate transactionTemplate;
     private final BookingPaymentConfirmationService confirmationService;
@@ -89,7 +96,7 @@ public class StripePaymentReconciliationTransactionService {
                     }
 
                     if (verified.paymentId().startsWith("wp07-series-")) {
-                        boolean captured = new RecurringSeriesCaptureService(mongoTemplate, confirmationService, bookingConfirmationEnabled).captureWithinTransaction(verified); if (captured) { financialNotifications.send("PAYMENT_SUCCESSFUL", loadRecurringSeries(verified.paymentId()).plan().customerId(), null); } return captured;
+                        boolean captured = new RecurringSeriesCaptureService(mongoTemplate, confirmationService, bookingConfirmationEnabled).captureWithinTransaction(verified, false, recurringRefundTransactions); if (captured) { financialNotifications.send("PAYMENT_SUCCESSFUL", loadRecurringSeries(verified.paymentId()).plan().customerId(), null); } return captured;
                     }
                     Payment payment = mongoTemplate.findById(
                             verified.paymentId(), Payment.class);
@@ -340,7 +347,7 @@ public class StripePaymentReconciliationTransactionService {
             var operations = new java.util.ArrayList<RefundOperation>();
             for (var allocation : parent.plan().allocations()) {
                 String id = com.gamagerecruiters.marketplace.modules.payment.domain.BookingPaymentIdentity
-                        .initialPaymentId(allocation.bookingId());
+                        .recurringVisitPaymentId(allocation.bookingId(), parent.plan().seriesId(), parent.id());
                 var operation = refunds.reserveRefund(id, "expired-payment-refund:" + id, allocation.amount());
                 validateExpiredRefundReservation(mongoTemplate.findById(id, Payment.class), operation);
                 operations.add(operation);
@@ -353,7 +360,7 @@ public class StripePaymentReconciliationTransactionService {
         var operations = new java.util.ArrayList<RefundOperation>();
         for (var allocation : parent.plan().allocations()) {
             String id = com.gamagerecruiters.marketplace.modules.payment.domain.BookingPaymentIdentity
-                    .initialPaymentId(allocation.bookingId());
+                    .recurringVisitPaymentId(allocation.bookingId(), parent.plan().seriesId(), parent.id());
             var operation = mongoTemplate.findOne(Query.query(Criteria.where("idempotencyKey")
                     .is("expired-payment-refund:" + id)), RefundOperation.class);
             if (operation != null) {
@@ -366,9 +373,7 @@ public class StripePaymentReconciliationTransactionService {
                 operations.add(operation);
             }
         }
-        if (!operations.isEmpty() && operations.size() != parent.plan().allocations().size()) {
-            throw new IllegalStateException("Incomplete recurring late refund reservations");
-        }
+
         return operations;
     }
 
@@ -898,6 +903,7 @@ public class StripePaymentReconciliationTransactionService {
 
     private java.util.List<Payment> recurringExpiryVisits(RecurringSeriesPayment parent) {
         var visits = new java.util.ArrayList<Payment>();
+        boolean hasTerminalUnpaidVisit = false;
         if (mongoTemplate.count(Query.query(Criteria.where("recurringSeriesPaymentId")
                 .is(parent.id())), Payment.class) != parent.plan().allocations().size()) {
             throw new IllegalStateException("Recurring expiry allocation count mismatch");
@@ -905,11 +911,19 @@ public class StripePaymentReconciliationTransactionService {
         for (var allocation : parent.plan().allocations()) {
             var visit = mongoTemplate.findById(
                     com.gamagerecruiters.marketplace.modules.payment.domain.BookingPaymentIdentity
-                            .initialPaymentId(allocation.bookingId()), Payment.class);
+                            .recurringVisitPaymentId(allocation.bookingId(), parent.plan().seriesId(), parent.id()), Payment.class);
             RecurringSeriesCaptureService.validateVisit(parent, allocation, visit);
-            confirmationService.requireTerminalUnpaidBookingForCheckout(visit);
+            if (confirmationService.isTerminalUnpaidBooking(visit)) {
+                hasTerminalUnpaidVisit = true;
+            }
             visits.add(visit);
         }
+
+        if (!hasTerminalUnpaidVisit) {
+            throw new IllegalStateException(
+                    "Recurring checkout has no terminal unpaid visits");
+        }
+
         return visits;
     }
 
@@ -942,7 +956,9 @@ public class StripePaymentReconciliationTransactionService {
                     .and("checkoutReservedAt").is(null).and("checkoutSubmissionStarted").is(null)
                     .and("updatedAt").is(current.updatedAt()));
             if (mongoTemplate.updateFirst(parentQuery, new Update()
-                    .set("status", RecurringSeriesPayment.Status.FAILED).set("updatedAt", now),
+                    .set("status", RecurringSeriesPayment.Status.FAILED)
+                    .set("checkoutExpiryVerifiedAt", now)
+                    .set("updatedAt", now),
                     RecurringSeriesPayment.class).getModifiedCount() != 1) {
                 throw new IllegalStateException("Concurrent recurring expiry detected");
             }

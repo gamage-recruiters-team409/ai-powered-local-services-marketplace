@@ -56,6 +56,13 @@ public class RecurringSeriesCaptureService {
     }
 
     boolean captureWithinTransaction(VerifiedCheckoutPayment verified, boolean terminalRefund) {
+        return captureWithinTransaction(verified, terminalRefund, null);
+    }
+
+    boolean captureWithinTransaction(
+            VerifiedCheckoutPayment verified,
+            boolean terminalRefund,
+            RefundTransactionService refunds) {
         requireTransaction();
         validateVerifiedPayment(verified);
 
@@ -84,6 +91,7 @@ public class RecurringSeriesCaptureService {
         }
 
         List<Payment> visits = new ArrayList<>();
+        java.util.Set<String> refundVisitIds = new java.util.HashSet<>();
 
         long persistedVisitCount = mongoTemplate.count(
                 Query.query(Criteria.where("recurringSeriesPaymentId")
@@ -99,13 +107,15 @@ public class RecurringSeriesCaptureService {
                 : series.plan().allocations()) {
 
             Payment visit = mongoTemplate.findById(
-                    BookingPaymentIdentity.initialPaymentId(
-                            allocation.bookingId()),
+                    BookingPaymentIdentity.recurringVisitPaymentId(allocation.bookingId(), series.plan().seriesId(), series.id()),
                     Payment.class);
 
             validateVisit(series, allocation, visit);
             if (terminalRefund) {
                 confirmationService.requireTerminalUnpaidBookingForRefund(visit);
+            } else if (refunds != null
+                    && confirmationService.isTerminalUnpaidBooking(visit)) {
+                refundVisitIds.add(visit.getId());
             }
             visits.add(visit);
         }
@@ -158,7 +168,12 @@ public class RecurringSeriesCaptureService {
                         "Captured visit could not be restored");
             }
 
-            if (!terminalRefund) {
+            if (refundVisitIds.contains(visit.getId())) {
+                refunds.reserveRefund(
+                        captured.getId(),
+                        "expired-payment-refund:" + captured.getId(),
+                        captured.getAmount());
+            } else if (!terminalRefund) {
                 try {
                     confirmationService.confirmVerifiedPayment(captured);
                 } catch (com.gamagerecruiters.marketplace.common.exception.ResourceConflictException ex) {
