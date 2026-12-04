@@ -90,6 +90,149 @@ class ProviderEarningsStateTest {
         assertAmount("0", state.getPaidOut());
     }
 
+    @Test
+    void legacyStateWithoutPenaltyBalanceSupportsAssessment() {
+        ProviderEarningsState state = availableState("5000");
+        state.setOutstandingPenalty(null);
+
+        assertAmount("0", state.getOutstandingPenalty());
+
+        state.applyEvent(event(
+                EarningsLedgerEventType.PENALTY_ASSESSED, "3000"));
+
+        assertAmount("3000", state.getOutstandingPenalty());
+        assertAmount("5000", state.getAvailable());
+    }
+
+    @Test
+    void penaltyRecoveryReducesAvailableAndOutstandingBalances() {
+        ProviderEarningsState state = availableState("5000");
+
+        state.applyEvent(event(
+                EarningsLedgerEventType.PENALTY_ASSESSED, "3000"));
+
+        state.applyEvent(event(
+                EarningsLedgerEventType.PENALTY_RECOVERED, "3000"));
+
+        assertAmount("2000", state.getAvailable());
+        assertAmount("0", state.getOutstandingPenalty());
+        assertAmount("0", state.getPaidOut());
+    }
+
+    @Test
+    void partialPenaltyRecoveryPreservesUnpaidLiability() {
+        ProviderEarningsState state = availableState("1000");
+
+        state.applyEvent(event(
+                EarningsLedgerEventType.PENALTY_ASSESSED, "3000"));
+
+        state.applyEvent(event(
+                EarningsLedgerEventType.PENALTY_RECOVERED, "1000"));
+
+        assertAmount("0", state.getAvailable());
+        assertAmount("2000", state.getOutstandingPenalty());
+    }
+
+    @Test
+    void rejectsPenaltyRecoveryExceedingAvailableWithoutMutation() {
+        ProviderEarningsState state = availableState("1000");
+
+        state.applyEvent(event(
+                EarningsLedgerEventType.PENALTY_ASSESSED, "3000"));
+
+        assertThrows(IllegalStateException.class,
+                () -> state.applyEvent(event(
+                        EarningsLedgerEventType.PENALTY_RECOVERED, "2000")));
+
+        assertAmount("1000", state.getAvailable());
+        assertAmount("3000", state.getOutstandingPenalty());
+    }
+
+    @Test
+    void rejectsPenaltyRecoveryExceedingDebtWithoutMutation() {
+        ProviderEarningsState state = availableState("5000");
+
+        state.applyEvent(event(
+                EarningsLedgerEventType.PENALTY_ASSESSED, "1000"));
+
+        assertThrows(IllegalStateException.class,
+                () -> state.applyEvent(event(
+                        EarningsLedgerEventType.PENALTY_RECOVERED, "2000")));
+
+        assertAmount("5000", state.getAvailable());
+        assertAmount("1000", state.getOutstandingPenalty());
+    }
+
+
+    @Test
+    void outstandingPenaltyBlocksNewPayoutReservation() {
+        ProviderEarningsState state = availableState("5000");
+
+        state.applyEvent(event(
+                EarningsLedgerEventType.PENALTY_ASSESSED, "1000"));
+
+        assertThrows(IllegalStateException.class,
+                () -> state.applyEvent(event(
+                        EarningsLedgerEventType.PAYOUT_RESERVE, "500")));
+
+        assertAmount("5000", state.getAvailable());
+        assertAmount("1000", state.getOutstandingPenalty());
+        assertAmount("0", state.getPayoutReserved());
+    }
+
+    @Test
+    void outstandingPenaltyBlocksDirectPayoutDebit() {
+        ProviderEarningsState state = availableState("5000");
+
+        state.applyEvent(event(
+                EarningsLedgerEventType.PENALTY_ASSESSED, "1000"));
+
+        assertThrows(IllegalStateException.class,
+                () -> state.applyEvent(event(
+                        EarningsLedgerEventType.PAYOUT_DEBIT, "500")));
+
+        assertAmount("5000", state.getAvailable());
+        assertAmount("1000", state.getOutstandingPenalty());
+        assertAmount("0", state.getPaidOut());
+    }
+
+    @Test
+    void fullPenaltyRecoveryAllowsNewPayoutReservation() {
+        ProviderEarningsState state = availableState("5000");
+
+        state.applyEvent(event(
+                EarningsLedgerEventType.PENALTY_ASSESSED, "1000"));
+
+        state.applyEvent(event(
+                EarningsLedgerEventType.PENALTY_RECOVERED, "1000"));
+
+        state.applyEvent(event(
+                EarningsLedgerEventType.PAYOUT_RESERVE, "2000"));
+
+        assertAmount("2000", state.getAvailable());
+        assertAmount("2000", state.getPayoutReserved());
+        assertAmount("0", state.getOutstandingPenalty());
+    }
+
+    @Test
+    void outstandingPenaltyDoesNotPreventExistingPayoutRelease() {
+        ProviderEarningsState state = availableState("5000");
+
+        state.applyEvent(event(
+                EarningsLedgerEventType.PAYOUT_RESERVE, "2000"));
+
+        state.applyEvent(event(
+                EarningsLedgerEventType.PENALTY_ASSESSED, "1000"));
+
+        state.applyEvent(event(
+                EarningsLedgerEventType.PAYOUT_RELEASE, "2000"));
+
+        assertAmount("5000", state.getAvailable());
+        assertAmount("0", state.getPayoutReserved());
+        assertAmount("1000", state.getOutstandingPenalty());
+    }
+
+
     private ProviderEarningsState availableState(String amount) {
         ProviderEarningsState state =
                 new ProviderEarningsState("provider-001", "LKR");

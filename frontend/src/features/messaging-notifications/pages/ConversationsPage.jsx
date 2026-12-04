@@ -5,15 +5,22 @@ import { EmptyState } from '../../customer-account/components/EmptyState';
 import { Pagination } from '../../customer-account/components/Pagination';
 import accountStyles from '../../customer-account/customerAccount.module.css';
 import { Spinner } from '../../../shared/components/feedback';
-import { CustomerPage } from '../../../shared/layouts/customer/CustomerPage';
+import { MessagingPageShell } from '../components/MessagingPageShell';
+import { RealtimeConnectionBanner } from '../components/RealtimeConnectionBanner';
+import { useRealtimeStatus } from '../hooks/useRealtimeStatus';
 import { listConversations } from '../services/messagingApi';
+import { subscribeMessages, subscribeNotifications } from '../services/realtimeClient';
+import { createDebouncedTask } from '../utils/createDebouncedTask';
 import { formatRelativeTime } from '../utils/formatRelativeTime';
 import { formatBookingReference } from '../utils/formatBookingReference';
 import styles from './ConversationsPage.module.css';
 
 const PAGE_SIZE = 10;
 
-export function ConversationsPage({ basePath = '/customer/messages' }) {
+export function ConversationsPage({ role = 'CUSTOMER', basePath }) {
+  const isProvider = role === 'PROVIDER';
+  const resolvedBasePath = basePath || (isProvider ? '/provider/messages' : '/customer/messages');
+  const { globalBannerMounted } = useRealtimeStatus();
   const [page, setPage] = useState(0);
   const [version, setVersion] = useState(0);
   const [result, setResult] = useState({ key: null, data: null, error: null });
@@ -28,12 +35,43 @@ export function ConversationsPage({ basePath = '/customer/messages' }) {
     listConversations({ page, size: PAGE_SIZE })
       .then((data) => !cancelled && setResult({ key, data, error: null }))
       .catch((error) => !cancelled && setResult({ key, data: null, error }));
-    return () => { cancelled = true; };
+
+    let refreshRequestId = 0;
+    const debouncedRefresh = createDebouncedTask(() => {
+      if (cancelled) return;
+      const requestId = ++refreshRequestId;
+      void listConversations({ page, size: PAGE_SIZE })
+        .then((data) => {
+          if (!cancelled && requestId === refreshRequestId) {
+            setResult({ key, data, error: null });
+          }
+        })
+        .catch(() => {
+          // Keep existing list state on background refresh failure; polling/manual Retry remain intact.
+        });
+    }, 250);
+
+    const unsubMessages = subscribeMessages(() => {
+      debouncedRefresh();
+    });
+    const unsubNotifications = subscribeNotifications((notification) => {
+      if (notification?.type === 'NEW_MESSAGE') {
+        debouncedRefresh();
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      debouncedRefresh.cancel();
+      unsubMessages();
+      unsubNotifications();
+    };
   }, [key, page]);
 
   return (
-    <CustomerPage title="Messages">
+    <MessagingPageShell role={role} title="Messages">
       <div className={accountStyles.accountContainer}>
+        {!globalBannerMounted && <RealtimeConnectionBanner />}
         {loading ? (
           <div className={`${accountStyles.card} ${styles.loadingCard}`}><Spinner label="Loading conversations" /></div>
         ) : result.error ? (
@@ -43,7 +81,16 @@ export function ConversationsPage({ basePath = '/customer/messages' }) {
           </div>
         ) : conversations.length === 0 ? (
           <div className={accountStyles.card}>
-            <EmptyState title="No conversations yet" description="Your messages will appear here once you have a booking" actionLabel="Browse services" actionTo="/search" />
+            <EmptyState
+              title="No conversations yet"
+              description={
+                isProvider
+                  ? 'Customer messages for your bookings will appear here.'
+                  : 'Your messages will appear here once you have a booking'
+              }
+              actionLabel={isProvider ? 'View bookings' : 'Browse services'}
+              actionTo={isProvider ? '/provider/bookings' : '/search'}
+            />
           </div>
         ) : (
           <div className={accountStyles.card}>
@@ -52,7 +99,7 @@ export function ConversationsPage({ basePath = '/customer/messages' }) {
                 const activity = conversation.lastMessageAt || conversation.updatedAt;
                 return (
                   <li key={conversation.id}>
-                    <Link className={styles.row} to={`${basePath}/${encodeURIComponent(conversation.bookingId)}`}>
+                    <Link className={styles.row} to={`${resolvedBasePath}/${encodeURIComponent(conversation.bookingId)}`}>
                       <strong>Booking {formatBookingReference(conversation.bookingId)}</strong>
                       <time dateTime={activity} title={activity ? new Date(activity).toLocaleString() : ''}>{formatRelativeTime(activity)}</time>
                     </Link>
@@ -64,7 +111,7 @@ export function ConversationsPage({ basePath = '/customer/messages' }) {
           </div>
         )}
       </div>
-    </CustomerPage>
+    </MessagingPageShell>
   );
 }
 

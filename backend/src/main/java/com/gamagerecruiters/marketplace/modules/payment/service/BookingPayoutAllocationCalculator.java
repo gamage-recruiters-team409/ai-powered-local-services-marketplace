@@ -70,7 +70,7 @@ public class BookingPayoutAllocationCalculator {
         // Existing calculator validates and replays financial events
         // using their sequence numbers.
         EarningsBalanceCalculator.EarningsBalance balance =
-                balanceCalculator.calculate(entries);
+                balanceCalculator.calculateForPayment(entries);
 
         return balance.available();
     }

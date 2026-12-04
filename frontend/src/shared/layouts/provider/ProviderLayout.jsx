@@ -70,6 +70,8 @@ export function ProviderLayout({
   notificationCount = 0,
   messageCount = 0,
   onNotificationsClick,
+  messagesAction = null,
+  notificationsAction = null,
   onLogout,
   brand = PROVIDER_BRAND,
   children,
@@ -332,6 +334,12 @@ export function ProviderLayout({
         onNotificationsClick={
           onNotificationsClick
         }
+        messagesAction={
+          messagesAction
+        }
+        notificationsAction={
+          notificationsAction
+        }
         onLogout={onLogout}
         inert={drawerModalActive}
       />
@@ -366,6 +374,7 @@ export function ProviderLayout({
           }
           user={user}
           sections={navSections}
+          messageCount={messageCount}
           drawerRef={drawerRef}
           onNavigate={handleNavigate}
           onLogout={onLogout}

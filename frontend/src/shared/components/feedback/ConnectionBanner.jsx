@@ -5,9 +5,9 @@ import './feedback.css'
 
 /**
  * Connection banner for chat and notifications.
- * status: 'online' (renders nothing) | 'reconnecting' | 'offline'
+ * status: 'online' (renders nothing) | 'reconnecting' | 'offline' | 'degraded'
  */
-export default function ConnectionBanner({ status = 'online', message }) {
+export default function ConnectionBanner({ status = 'online', message, onRetry }) {
   if (status === 'online') return null
 
   if (status === 'reconnecting') {
@@ -15,6 +15,20 @@ export default function ConnectionBanner({ status = 'online', message }) {
       <div className="fb-banner" role="status">
         <Spinner size={16} label="" />
         <span>{message ?? 'Connection lost. Trying to reconnect...'}</span>
+      </div>
+    )
+  }
+
+  if (status === 'degraded') {
+    return (
+      <div className="fb-banner fb-banner-offline" role="status">
+        <WifiOffIcon />
+        <span>{message ?? 'Real-time updates are paused. REST polling is still active.'}</span>
+        {typeof onRetry === 'function' && (
+          <button type="button" className="fb-banner-retry" onClick={onRetry}>
+            Retry connection
+          </button>
+        )}
       </div>
     )
   }

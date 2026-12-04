@@ -68,12 +68,25 @@ export async function uploadEvidence() {
 }
 
 /**
- * Completion photos (S02): the upload endpoint is the next WP08 backend milestone, so the real API
- * does not offer photos yet. The Mark Completed form hides the photo picker when this is false and
- * completes with the note only. The mock API keeps the full photo flow for the dev previews.
+ * Completion photos (S02): POST /bookings/{bookingId}/completion/photos (multipart field "file").
+ * Photos are stored privately; the response's photoRef is what mark-completed accepts in photoUrls,
+ * and completions return short-lived links to show them.
  */
-export const supportsCompletionPhotos = false
+export const supportsCompletionPhotos = true
 
-export async function uploadCompletionPhoto() {
-  throw new Error('Photo upload is not available yet')
+/**
+ * Uploads one photo for the booking and returns its reference for mark-completed.
+ * `uploadKey` identifies the selected file: sending the same file again with the same key returns the
+ * same photo instead of a new upload (PR #89 F3/F4).
+ */
+export async function uploadCompletionPhoto(bookingId, file, uploadKey) {
+  const form = new FormData()
+  form.append('file', file)
+  if (uploadKey) {
+    form.append('uploadKey', uploadKey)
+  }
+  const { data } = await http.post(`${base(bookingId)}/photos`, form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  })
+  return data.photoRef
 }

@@ -31,12 +31,33 @@ public interface TrustedBookingPaymentQuoteProvider {
      * @param commissionRate     captured booking commission rate
      * @param providerAcceptedAt provider acceptance timestamp
      * @param paymentDueAt       authoritative booking payment deadline
+     * @param categoryId         historical booking category, or null when unavailable
      */
     record BookingPaymentQuote(
             BigDecimal amount,
             String currency,
             BigDecimal commissionRate,
             Instant providerAcceptedAt,
-            Instant paymentDueAt) {
+            Instant paymentDueAt,
+            String categoryId) {
+
+        /**
+         * Preserves compatibility with callers without a category snapshot.
+         */
+        public BookingPaymentQuote(
+                BigDecimal amount,
+                String currency,
+                BigDecimal commissionRate,
+                Instant providerAcceptedAt,
+                Instant paymentDueAt) {
+
+            this(
+                    amount,
+                    currency,
+                    commissionRate,
+                    providerAcceptedAt,
+                    paymentDueAt,
+                    null);
+        }
     }
 }

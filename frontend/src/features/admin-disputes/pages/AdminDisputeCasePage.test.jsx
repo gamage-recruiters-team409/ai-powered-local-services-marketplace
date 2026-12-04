@@ -47,7 +47,8 @@ describe('Admin dispute case', () => {
     expect(screen.getByText('door.jpg')).toBeTruthy()
     expect(screen.getByRole('region', { name: 'Status history' })).toBeTruthy()
     expect(screen.getByText('Chat history will appear when messaging is connected.')).toBeTruthy()
-    expect(screen.getByText('AI summary will appear when AI-005 is connected.')).toBeTruthy()
+    expect(screen.getByTestId('dispute-ai-summary-card')).toBeTruthy()
+    expect(screen.getByText('AI summary')).toBeTruthy()
   })
 
   it('decision form rules: penalty only with a refund, partial needs 1-99%, note required', async () => {

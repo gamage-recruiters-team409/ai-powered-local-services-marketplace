@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom'
 
 import { useToast } from '../../../shared/components/feedback'
 import { AuthContext } from '../../auth'
+import ListingDescriptionPanel from '../../ai/components/ListingDescriptionPanel'
 import { CoverageLeafletMap } from '../components/CoverageLeafletMap'
 import { ListingCoverMedia } from '../components/ListingCoverMedia'
 import { WizardLoadingSkeleton } from '../components/ListingSkeletons'
@@ -345,6 +346,7 @@ export function CreateEditListingWizardPage() {
   const { listingId } = useParams()
   const isEditMode = Boolean(listingId)
   const navigate = useNavigate()
+  const [aiPanelOpen, setAiPanelOpen] = useState(false)
   const toast = useToast()
   const auth = useContext(AuthContext)
   const draftOwnerId = auth?.user?.id || auth?.user?.email || ''
@@ -2126,28 +2128,32 @@ export function CreateEditListingWizardPage() {
                     <span className={styles.sectionNumBadge}>03</span>
                     <h2 className={styles.sectionHeading}>Scope &amp; Deliverables</h2>
                   </div>
-                  {/*
-                   * WP01 AI-003 (Kalana) Integration Slot — AI Listing Suggestion Assistant.
-                   * Intentionally disabled until WP01 merges modules/ai/ and wires the click handler post-merge.
-                   * Available inputs in scope:
-                   *   form.title, selectedPrimaryCategory?.name, selectedSubcategory?.name,
-                   *   form.pricingModel, form.executionModel, form.district, form.baseCity, form.description
-                   * Apply generated suggestions via:
-                   *   updateField('title', generatedTitle) / updateField('description', generatedDescription)
-                   */}
+                  {/* AI-003 Listing Description Assistant connected */}
                   <button
                     id="listing-ai-suggest-btn"
                     type="button"
                     data-testid="listing-ai-suggest-btn"
                     className={styles.aiSuggestBtn}
-                    disabled
-                    aria-disabled="true"
-                    title="AI Suggest — coming soon"
+                    onClick={() => setAiPanelOpen(true)}
                   >
                     <IconSparkles size={14} aria-hidden="true" />
                     <span>AI Suggest</span>
                   </button>
                 </div>
+
+                <ListingDescriptionPanel
+                  open={aiPanelOpen}
+                  onClose={() => setAiPanelOpen(false)}
+                  initialTitle={form.title}
+                  initialCategoryName={selectedSubcategory?.name || selectedPrimaryCategory?.name || ''}
+                  initialDescription={form.description}
+                  onUseDescription={(text, panelTitle) => {
+                    updateField('description', text)
+                    if (!form.title?.trim() && panelTitle?.trim()) {
+                      updateField('title', panelTitle.trim())
+                    }
+                  }}
+                />
 
                 {screeningResult.flagged && (
                   <div className={styles.policyWarningBanner} role="alert">

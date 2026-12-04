@@ -51,6 +51,7 @@ import com.gamagerecruiters.marketplace.modules.messaging.dto.ModerationMessageR
 import com.gamagerecruiters.marketplace.modules.messaging.dto.MessagePageResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.MessagePollingResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.MessageResponse;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.RealTimeMessagePayload;
 import com.gamagerecruiters.marketplace.modules.messaging.repository.ConversationRepository;
 import com.gamagerecruiters.marketplace.modules.messaging.repository.MessageRepository;
 import com.gamagerecruiters.marketplace.modules.notification.domain.NotificationType;
@@ -75,6 +76,7 @@ public class MessageServiceImpl implements MessageService {
     private final MessageSafetyService messageSafetyService;
     private final ModerationService moderationService;
     private final Executor moderationExecutor;
+    private final RealTimeDeliveryService realTimeDeliveryService;
 
     public MessageServiceImpl(BookingFacade bookingFacade, ConversationRepository conversationRepository,
                               MessageRepository messageRepository,
@@ -83,7 +85,20 @@ public class MessageServiceImpl implements MessageService {
                               NotificationService notificationService) {
         this(bookingFacade, conversationRepository, messageRepository, adminAccessPolicyService,
                 mongoTemplate, notificationService, MessageSafetyService.createDefault(),
-                new NoOpModerationService(), Runnable::run);
+                new NoOpModerationService(), Runnable::run, RealTimeDeliveryService.noOp());
+    }
+
+    public MessageServiceImpl(BookingFacade bookingFacade, ConversationRepository conversationRepository,
+                              MessageRepository messageRepository,
+                              AdminAccessPolicyService adminAccessPolicyService,
+                              MongoTemplate mongoTemplate,
+                              NotificationService notificationService,
+                              MessageSafetyService messageSafetyService,
+                              ModerationService moderationService,
+                              Executor moderationExecutor) {
+        this(bookingFacade, conversationRepository, messageRepository, adminAccessPolicyService,
+                mongoTemplate, notificationService, messageSafetyService, moderationService,
+                moderationExecutor, RealTimeDeliveryService.noOp());
     }
 
     @Autowired
@@ -94,7 +109,8 @@ public class MessageServiceImpl implements MessageService {
                               NotificationService notificationService,
                               MessageSafetyService messageSafetyService,
                               ModerationService moderationService,
-                              @Qualifier("messageModerationExecutor") Executor moderationExecutor) {
+                              @Qualifier("messageModerationExecutor") Executor moderationExecutor,
+                              RealTimeDeliveryService realTimeDeliveryService) {
         this.bookingFacade = bookingFacade;
         this.conversationRepository = conversationRepository;
         this.messageRepository = messageRepository;
@@ -104,6 +120,9 @@ public class MessageServiceImpl implements MessageService {
         this.messageSafetyService = messageSafetyService;
         this.moderationService = moderationService;
         this.moderationExecutor = moderationExecutor;
+        this.realTimeDeliveryService = realTimeDeliveryService != null
+                ? realTimeDeliveryService
+                : RealTimeDeliveryService.noOp();
     }
 
     @Override
@@ -145,7 +164,9 @@ public class MessageServiceImpl implements MessageService {
             // The message is already stored; metadata failure must not make clients retry and duplicate it.
             log.warn("Conversation metadata update failed after message save");
         }
-        return toResponse(saved, participants.status());
+        MessageResponse response = toResponse(saved, participants.status());
+        scheduleRealTimeMessagePush(response, participants, bookingId, userId);
+        return response;
     }
 
     @Override
@@ -519,12 +540,51 @@ public class MessageServiceImpl implements MessageService {
                 body, message.getStatus(), message.getCreatedAt());
     }
 
+    private String otherParticipant(BookingParticipants participants, String senderId) {
+        if (participants == null || senderId == null) {
+            return null;
+        }
+        String recipient = senderId.equals(participants.customerId()) ? participants.providerId() : participants.customerId();
+        if (recipient == null || recipient.equals(senderId)) {
+            return null;
+        }
+        return recipient;
+    }
+
     private void notifyOtherParticipant(Message message, BookingParticipants participants, String bookingId, String senderId) {
         if (message == null || message.getStatus() == MessageStatus.HIDDEN) return;
-        String recipient = senderId.equals(participants.customerId()) ? participants.providerId() : participants.customerId();
-        if (recipient == null || recipient.equals(senderId)) return;
+        String recipient = otherParticipant(participants, senderId);
+        if (recipient == null) return;
         try { notificationService.notify(new NotificationEvent(NotificationType.NEW_MESSAGE, recipient, bookingId, Map.of("conversationId", message.getConversationId()))); }
         catch (Exception ignored) { }
+    }
+
+    private void scheduleRealTimeMessagePush(MessageResponse response, BookingParticipants participants,
+                                            String bookingId, String senderId) {
+        String recipient = otherParticipant(participants, senderId);
+        if (recipient == null || response == null) {
+            return;
+        }
+        RealTimeMessagePayload payload = RealTimeMessagePayload.from(response, bookingId);
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    pushRealTimeMessageSafely(recipient, payload);
+                }
+            });
+        } else {
+            pushRealTimeMessageSafely(recipient, payload);
+        }
+    }
+
+    private void pushRealTimeMessageSafely(String recipient, RealTimeMessagePayload payload) {
+        try {
+            realTimeDeliveryService.pushMessage(recipient, payload);
+        } catch (Exception ex) {
+            log.warn("Real-time message delivery failed for messageId={} errorType={}",
+                    payload.id(), ex.getClass().getSimpleName());
+        }
     }
 
     private void scheduleModerationScore(String messageId) {

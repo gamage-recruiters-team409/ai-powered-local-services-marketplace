@@ -740,6 +740,310 @@ class PaymentIndexInitializerTest {
                                 .createIndex(any(Bson.class), any(IndexOptions.class));
         }
 
+        @Test
+        void shouldAcceptExistingFinancialReportingIndexes() {
+                mockIndexes(
+                                captureReportingIndex(),
+                                transactionReportingIndex(),
+                                categoryReportingIndex());
+
+                initializer.ensureFinancialReportingIndexes();
+
+                verify(collection, never())
+                                .createIndex(any(Bson.class), any(IndexOptions.class));
+        }
+
+        @Test
+        void shouldCreateMissingCaptureReportingIndex() {
+
+                mockReportingIndexCreation(
+                                List.of(
+                                                transactionReportingIndex(),
+                                                categoryReportingIndex()));
+
+                initializer.ensureFinancialReportingIndexes();
+
+                assertReportingIndexCreated(
+                                PaymentIndexInitializer.CAPTURE_REPORTING_INDEX,
+                                captureReportingKey());
+        }
+
+        @Test
+        void shouldCreateMissingTransactionReportingIndex() {
+                mockReportingIndexCreation(
+                                List.of(
+                                                captureReportingIndex(),
+                                                categoryReportingIndex()));
+
+                initializer.ensureFinancialReportingIndexes();
+
+                assertReportingIndexCreated(
+                                PaymentIndexInitializer.TRANSACTION_REPORTING_INDEX,
+                                transactionReportingKey());
+        }
+
+        @Test
+        void shouldRejectReportingIndexWithWrongFieldOrder() {
+                assertIncompatibleReportingIndex(
+                                captureReportingIndex().append(
+                                                "key",
+                                                new Document("status", 1)
+                                                                .append("currency", 1)
+                                                                .append("paidAt", 1)));
+        }
+
+        @Test
+        void shouldRejectReportingIndexWithWrongDirection() {
+                assertIncompatibleReportingIndex(
+                                captureReportingIndex().append(
+                                                "key",
+                                                new Document("currency", 1)
+                                                                .append("status", 1)
+                                                                .append("paidAt", -1)));
+        }
+
+        @Test
+        void shouldRejectUniqueReportingIndex() {
+                assertIncompatibleReportingIndex(
+                                captureReportingIndex().append("unique", true));
+        }
+
+        @Test
+        void shouldRejectPartialReportingIndex() {
+                assertIncompatibleReportingIndex(
+                                captureReportingIndex().append(
+                                                "partialFilterExpression",
+                                                new Document("currency", "LKR")));
+        }
+
+        @Test
+        void shouldRejectSparseReportingIndex() {
+                assertIncompatibleReportingIndex(
+                                captureReportingIndex().append("sparse", true));
+        }
+
+        @Test
+        void shouldRejectReportingIndexWithTtl() {
+                assertIncompatibleReportingIndex(
+                                captureReportingIndex().append(
+                                                "expireAfterSeconds", 3600));
+        }
+
+        @Test
+        void shouldRejectHiddenReportingIndex() {
+                assertIncompatibleReportingIndex(
+                                captureReportingIndex().append("hidden", true));
+        }
+
+        @Test
+        void shouldRejectConflictingReportingIndexName() {
+                assertIncompatibleReportingIndex(
+                                captureReportingIndex().append(
+                                                "name", "conflicting_reporting_index"));
+        }
+
+        @Test
+        void shouldRejectIncompatibleTransactionReportingIndex() {
+                mockIndexes(
+                                captureReportingIndex(),
+                                transactionReportingIndex().append("unique", true));
+
+                assertThrows(
+                                IllegalStateException.class,
+                                initializer::ensureFinancialReportingIndexes);
+
+                verify(collection, never()).dropIndex(anyString());
+
+                verify(collection, never())
+                                .createIndex(any(Bson.class), any(IndexOptions.class));
+        }
+
+        @Test
+        void shouldCreateMissingCategoryReportingIndex() {
+                mockReportingIndexCreation(
+                                List.of(
+                                                captureReportingIndex(),
+                                                transactionReportingIndex()));
+
+                initializer.ensureFinancialReportingIndexes();
+
+                assertReportingIndexCreated(
+                                PaymentIndexInitializer.CATEGORY_TRANSACTION_REPORTING_INDEX,
+                                categoryReportingKey());
+        }
+
+        @Test
+        void shouldRejectCategoryReportingIndexWithWrongFieldOrder() {
+                assertIncompatibleCategoryReportingIndex(
+                                categoryReportingIndex().append(
+                                                "key",
+                                                new Document("categoryId", 1)
+                                                                .append("currency", 1)
+                                                                .append("createdAt", -1)
+                                                                .append("_id", -1)));
+        }
+
+        @Test
+        void shouldRejectCategoryReportingIndexWithWrongDirection() {
+                assertIncompatibleCategoryReportingIndex(
+                                categoryReportingIndex().append(
+                                                "key",
+                                                new Document("currency", 1)
+                                                                .append("categoryId", 1)
+                                                                .append("createdAt", 1)
+                                                                .append("_id", -1)));
+        }
+
+        @Test
+        void shouldRejectConflictingCategoryReportingIndexName() {
+                assertIncompatibleCategoryReportingIndex(
+                                categoryReportingIndex().append(
+                                                "name",
+                                                "conflicting_category_reporting_index"));
+        }
+
+        private void assertIncompatibleCategoryReportingIndex(Document index) {
+                mockIndexes(
+                                captureReportingIndex(),
+                                transactionReportingIndex(),
+                                index);
+
+                IllegalStateException error = assertThrows(
+                                IllegalStateException.class,
+                                initializer::ensureFinancialReportingIndexes);
+
+                assertTrue(error.getMessage().contains(
+                                PaymentIndexInitializer.CATEGORY_TRANSACTION_REPORTING_INDEX));
+
+                verify(collection, never()).dropIndex(anyString());
+
+                verify(collection, never())
+                                .createIndex(any(Bson.class), any(IndexOptions.class));
+        }
+
+        private Document categoryReportingKey() {
+                return new Document("currency", 1)
+                                .append("categoryId", 1)
+                                .append("createdAt", -1)
+                                .append("_id", -1);
+        }
+
+        private Document categoryReportingIndex() {
+                return new Document(
+                                "name",
+                                PaymentIndexInitializer.CATEGORY_TRANSACTION_REPORTING_INDEX)
+                                .append("key", categoryReportingKey());
+        }
+
+        private void assertIncompatibleReportingIndex(Document index) {
+                mockIndexes(index, transactionReportingIndex());
+
+                assertThrows(
+                                IllegalStateException.class,
+                                initializer::ensureFinancialReportingIndexes);
+
+                verify(collection, never()).dropIndex(anyString());
+
+                verify(collection, never())
+                                .createIndex(any(Bson.class), any(IndexOptions.class));
+        }
+
+        private void assertReportingIndexCreated(
+                        String expectedName,
+                        Document expectedKey) {
+
+                ArgumentCaptor<Bson> keyCaptor =
+                                ArgumentCaptor.forClass(Bson.class);
+
+                ArgumentCaptor<IndexOptions> optionsCaptor =
+                                ArgumentCaptor.forClass(IndexOptions.class);
+
+                verify(collection, times(1))
+                                .createIndex(
+                                                keyCaptor.capture(),
+                                                optionsCaptor.capture());
+
+                var registry = com.mongodb.MongoClientSettings
+                                .getDefaultCodecRegistry();
+
+                var actualKey = keyCaptor.getValue()
+                                .toBsonDocument(Document.class, registry);
+
+                assertEquals(
+                                expectedKey.toBsonDocument(Document.class, registry),
+                                actualKey);
+
+                assertEquals(
+                                new java.util.ArrayList<>(expectedKey.keySet()),
+                                new java.util.ArrayList<>(actualKey.keySet()));
+
+                assertEquals(
+                                expectedName,
+                                optionsCaptor.getValue().getName());
+
+                assertFalse(Boolean.TRUE.equals(
+                                optionsCaptor.getValue().isUnique()));
+        }
+
+        @SuppressWarnings("unchecked")
+        private void mockReportingIndexCreation(List<Document> existingIndexes) {
+                ListIndexesIterable<Document> iterable =
+                                mock(ListIndexesIterable.class);
+
+                List<Document> indexes =
+                                new java.util.ArrayList<>(existingIndexes);
+
+                when(collection.listIndexes()).thenReturn(iterable);
+
+                when(iterable.into(anyCollection()))
+                                .thenAnswer(invocation -> {
+                                        Collection<Document> destination =
+                                                        invocation.getArgument(0);
+
+                                        destination.addAll(indexes);
+                                        return destination;
+                                });
+
+                when(collection.createIndex(
+                                any(Bson.class), any(IndexOptions.class)))
+                                .thenAnswer(invocation -> {
+                                        Bson key = invocation.getArgument(0);
+                                        IndexOptions options = invocation.getArgument(1);
+
+                                        indexes.add(
+                                                        new Document("name", options.getName())
+                                                                        .append("key", key));
+
+                                        return options.getName();
+                                });
+        }
+
+        private Document captureReportingKey() {
+                return new Document("currency", 1)
+                                .append("status", 1)
+                                .append("paidAt", 1);
+        }
+
+        private Document transactionReportingKey() {
+                return new Document("currency", 1)
+                                .append("createdAt", -1)
+                                .append("_id", -1);
+        }
+
+        private Document captureReportingIndex() {
+                return new Document(
+                                "name",
+                                PaymentIndexInitializer.CAPTURE_REPORTING_INDEX)
+                                .append("key", captureReportingKey());
+        }
+
+        private Document transactionReportingIndex() {
+                return new Document(
+                                "name",
+                                PaymentIndexInitializer.TRANSACTION_REPORTING_INDEX)
+                                .append("key", transactionReportingKey());
+        }
+
         private Document checkoutExpiryKey() {
                 return new Document("status", 1)
                                 .append("_id", 1);

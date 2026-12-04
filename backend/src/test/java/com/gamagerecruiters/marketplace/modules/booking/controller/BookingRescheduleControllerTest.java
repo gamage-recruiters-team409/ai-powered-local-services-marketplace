@@ -126,10 +126,24 @@ class BookingRescheduleControllerTest {
     @DisplayName("PROVIDER approves → 200")
     void approve() throws Exception {
         mockUser("prov-token", "prov-1", Role.PROVIDER);
-        when(rescheduleService.approve("b-1")).thenReturn(pendingResponse());
+        when(rescheduleService.approve("b-1", "r-1")).thenReturn(pendingResponse());
 
-        mockMvc.perform(post("/api/v1/bookings/b-1/reschedule/approve").header("Authorization", "Bearer prov-token"))
+        mockMvc.perform(post("/api/v1/bookings/b-1/reschedule/approve").header("Authorization", "Bearer prov-token")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"requestId\":\"r-1\"}"))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("Approve / reject / withdraw without the requestId of the request seen → 400, service not called")
+    void decisionNeedsRequestId() throws Exception {
+        mockUser("prov-token", "prov-1", Role.PROVIDER);
+
+        for (String action : new String[] {"approve", "reject", "withdraw"}) {
+            mockMvc.perform(post("/api/v1/bookings/b-1/reschedule/" + action).header("Authorization", "Bearer prov-token")
+                            .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                    .andExpect(status().isBadRequest());
+        }
+        verifyNoInteractions(rescheduleService);
     }
 
     @Test
@@ -137,9 +151,11 @@ class BookingRescheduleControllerTest {
     void accessRules() throws Exception {
         mockUser("admin-token", "admin-1", Role.ADMIN);
 
-        mockMvc.perform(post("/api/v1/bookings/b-1/reschedule/reject").header("Authorization", "Bearer admin-token"))
+        mockMvc.perform(post("/api/v1/bookings/b-1/reschedule/reject").header("Authorization", "Bearer admin-token")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"requestId\":\"r-1\"}"))
                 .andExpect(status().isForbidden());
-        mockMvc.perform(post("/api/v1/bookings/b-1/reschedule/withdraw"))
+        mockMvc.perform(post("/api/v1/bookings/b-1/reschedule/withdraw")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"requestId\":\"r-1\"}"))
                 .andExpect(status().isUnauthorized());
 
         verifyNoInteractions(rescheduleService);

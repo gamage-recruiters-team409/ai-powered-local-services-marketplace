@@ -3,6 +3,7 @@ package com.gamagerecruiters.marketplace.modules.review.service;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -20,6 +21,7 @@ import com.gamagerecruiters.marketplace.modules.review.domain.Review;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReviewRatingStats;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReviewRatingStats.SubjectType;
 import com.gamagerecruiters.marketplace.modules.review.dto.RatingAggregate;
+import com.gamagerecruiters.marketplace.modules.review.dto.ReviewFlagCounts;
 import com.gamagerecruiters.marketplace.modules.review.moderation.ModerationQueueFilter;
 import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewModerationService;
 
@@ -103,6 +105,29 @@ public class ReviewRatingStatsService implements ReviewRatingFacade {
     @Override
     public long countReportedReviews() {
         return mongoTemplate.count(new Query(ReviewModerationService.queueCriteria(ModerationQueueFilter.ALL)), Review.class);
+    }
+
+    @Override
+    public Map<String, RatingAggregate> getProviderRatingsBetween(Collection<String> providerIds, Instant from, Instant to) {
+        requirePeriod(from, to);
+        Map<String, RatingAggregate> ratings = new LinkedHashMap<>();
+        ratingQuery.countPublishedByRatingBetween(providerIds, from, to).forEach((providerId, counts) -> {
+            ReviewRatingStats stats = build(SubjectType.PROVIDER, providerId, counts, from);
+            ratings.put(providerId, new RatingAggregate(providerId, stats.getRatingAvg(), stats.getRatingCount()));
+        });
+        return ratings;
+    }
+
+    @Override
+    public ReviewFlagCounts countReviewFlagsBetween(Instant from, Instant to) {
+        requirePeriod(from, to);
+        return ratingQuery.countFlagsBetween(from, to);
+    }
+
+    private static void requirePeriod(Instant from, Instant to) {
+        if (from == null || to == null || !from.isBefore(to)) {
+            throw new IllegalArgumentException("A period needs from < to");
+        }
     }
 
     private RatingAggregate read(SubjectType type, String subjectId) {

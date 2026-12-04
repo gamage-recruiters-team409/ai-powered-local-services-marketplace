@@ -153,7 +153,7 @@ public class BookingRescheduleServiceImpl implements BookingRescheduleService {
     }
 
     @Override
-    public RescheduleResponse approve(String bookingId) {
+    public RescheduleResponse approve(String bookingId, String requestId) {
         String userId = currentUserId();
         if (transactions == null) {
             // Fail closed, like booking creation: without a transaction the guard cannot prevent double booking.
@@ -165,7 +165,7 @@ public class BookingRescheduleServiceImpl implements BookingRescheduleService {
 
         for (int attempt = 1; attempt <= MAX_TRANSACTION_ATTEMPTS; attempt++) {
             try {
-                Booking saved = transactions.execute(status -> approveOnce(bookingId, userId));
+                Booking saved = transactions.execute(status -> approveOnce(bookingId, requestId, userId));
                 RescheduleRequest approved = lastDecided(saved);
                 log.info("event=RESCHEDULE_APPROVED ref={} newStart={}", saved.getRef(), saved.getSlotStart());
                 notifier.rescheduleApproved(saved, approved);
@@ -182,11 +182,11 @@ public class BookingRescheduleServiceImpl implements BookingRescheduleService {
     }
 
     /** Runs inside the transaction: claim the provider guard, then re-read and re-check everything. */
-    private Booking approveOnce(String bookingId, String userId) {
+    private Booking approveOnce(String bookingId, String requestId, String userId) {
         Instant now = Instant.now(clock);
         Booking booking = loadForParticipant(bookingId, userId);
         providerBookingGuard.claim(booking.getProviderId(), now);
-        RescheduleRequest request = pendingForResponder(booking, userId, now);
+        RescheduleRequest request = pendingForResponder(booking, requestId, userId, now);
         assertConfirmed(booking);
         if (!slotService.isSlotAvailable(booking.getProviderId(), request.getProposedSlotStart(),
                 booking.getDurationMinutes(), booking.getId())) {
@@ -201,11 +201,11 @@ public class BookingRescheduleServiceImpl implements BookingRescheduleService {
     }
 
     @Override
-    public RescheduleResponse reject(String bookingId) {
+    public RescheduleResponse reject(String bookingId, String requestId) {
         String userId = currentUserId();
         Booking booking = loadForParticipant(bookingId, userId);
         Instant now = Instant.now(clock);
-        RescheduleRequest request = pendingForResponder(booking, userId, now);
+        RescheduleRequest request = pendingForResponder(booking, requestId, userId, now);
         decide(request, RescheduleStatus.REJECTED, userId, now);
         booking.setUpdatedAt(now);
         Booking saved = save(booking);
@@ -215,11 +215,11 @@ public class BookingRescheduleServiceImpl implements BookingRescheduleService {
     }
 
     @Override
-    public RescheduleResponse withdraw(String bookingId) {
+    public RescheduleResponse withdraw(String bookingId, String requestId) {
         String userId = currentUserId();
         Booking booking = loadForParticipant(bookingId, userId);
         Instant now = Instant.now(clock);
-        RescheduleRequest request = booking.pendingReschedule().orElseThrow(this::noPending);
+        RescheduleRequest request = pendingMatching(booking, requestId);
         if (!userId.equals(request.getRequestedBy())) {
             throw new ResourceConflictException("RESCHEDULE_NOT_REQUESTER",
                     "Only the person who asked for the new time can withdraw it");
@@ -233,8 +233,22 @@ public class BookingRescheduleServiceImpl implements BookingRescheduleService {
 
     // ---------- helpers ----------
 
-    private RescheduleRequest pendingForResponder(Booking booking, String userId, Instant now) {
+    /**
+     * The pending request, only if it is the one the user saw ({@code requestId}). A request that was withdrawn and
+     * replaced in the meantime is a different id → 409, so a stale decision never touches the replacement.
+     */
+    private RescheduleRequest pendingMatching(Booking booking, String requestId) {
         RescheduleRequest request = booking.pendingReschedule().orElseThrow(this::noPending);
+        if (requestId == null || !requestId.equals(request.getId())) {
+            log.info("event=RESCHEDULE_REQUEST_CHANGED ref={}", booking.getRef());
+            throw new ResourceConflictException("RESCHEDULE_REQUEST_CHANGED",
+                    "This request for a new time has changed. Please check the current request.");
+        }
+        return request;
+    }
+
+    private RescheduleRequest pendingForResponder(Booking booking, String requestId, String userId, Instant now) {
+        RescheduleRequest request = pendingMatching(booking, requestId);
         if (userId.equals(request.getRequestedBy())) {
             throw new ResourceConflictException("RESCHEDULE_OWN_REQUEST",
                     "You cannot answer your own reschedule request");

@@ -8,6 +8,9 @@ import { CustomerPage } from '../../../shared/layouts/customer'
 import { BookingSummaryCard } from '../components/BookingSummaryCard'
 import { BookingStepper, CancellationPolicyList, EmptyBox } from '../components/BookingParts'
 import { BookingIcon } from '../components/BookingIcon'
+import { SeriesVisitsCard } from '../components/SeriesVisitsCard'
+import { useSeriesPreview } from '../hooks/useSeriesPreview'
+import { chosenVisits, repeatFromParams } from '../utils/scheduling'
 import { BOOKING_LIMITS } from '../config/bookingStatus'
 import { useBookableListing } from '../hooks/useBookableListing'
 import {
@@ -18,7 +21,8 @@ import {
   isRequestCancelled,
   parseBookingError,
 } from '../services/bookingApi'
-import { bookingRequestSentPath, bookServicePath, CUSTOMER_BOOKINGS_PATH } from '../routes/bookingPaths'
+import { bookingRequestSentPath, bookServicePath, CUSTOMER_BOOKINGS_PATH, seriesDetailsPath } from '../routes/bookingPaths'
+import { createSeries } from '../services/schedulingApi'
 import { clearDraft, clearOtherCustomersDrafts, installDraftCleanup, readDraft, writeDraft } from '../utils/bookingDraft'
 import { dateKeyOf, formatDay, formatTimeRange } from '../utils/format'
 import styles from '../booking.module.css'
@@ -200,6 +204,25 @@ function BookingForm({ customerId, listingId }) {
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState(null)
   const [prefilled, setPrefilled] = useState(false)
+  // Recurring booking (C-10): the visits are checked by the server; the customer's changes belong to one check.
+  const repeat = useMemo(() => repeatFromParams(params), [params])
+  const [previewAttempt, setPreviewAttempt] = useState(0)
+  const preview = useSeriesPreview({
+    listing: status === 'ready' ? listing : null,
+    firstSlotStart: chosen.slot?.start ?? null,
+    repeat,
+    attempt: previewAttempt,
+  })
+  const [visitChoices, setVisitChoices] = useState({ key: null, map: {} })
+  const choices = visitChoices.key === preview.key ? visitChoices.map : {}
+  const chooseVisit = (index, choice) =>
+    setVisitChoices((current) => {
+      const map = { ...(current.key === preview.key ? current.map : {}) }
+      if (choice) map[index] = choice
+      else delete map[index]
+      return { key: preview.key, map }
+    })
+  const visits = repeat && preview.data ? chosenVisits(preview.data, choices) : []
 
   // Fill the default saved address once, only when the customer has not typed or restored an address.
   if (!prefilled && savedAddresses.length > 0) {
@@ -235,7 +258,14 @@ function BookingForm({ customerId, listingId }) {
 
   const backToSlots = () => {
     const date = slotStart ? dateKeyOf(slotStart) : null
-    navigate(`${bookServicePath(listingId)}${date ? `?date=${date}` : ''}`)
+    const back = new URLSearchParams()
+    if (date) back.set('date', date)
+    if (repeat) {
+      back.set('repeat', repeat.frequency)
+      back.set('visits', String(repeat.visits))
+    }
+    const query = back.toString()
+    navigate(`${bookServicePath(listingId)}${query ? `?${query}` : ''}`)
   }
 
   const submit = async (event) => {
@@ -246,8 +276,34 @@ function BookingForm({ customerId, listingId }) {
     if (Object.keys(found).length > 0 || !agreed || !chosen.slot) {
       return
     }
+    if (repeat && (!preview.data || visits.length < 2)) {
+      return
+    }
     setSubmitting(true)
     setSubmitError(null)
+    if (repeat) {
+      try {
+        const series = await createSeries({
+          providerId: listing.providerId,
+          listingId: listing.id,
+          frequency: repeat.frequency,
+          visitStarts: visits.map((v) => v.slotStart).sort(),
+          address: form,
+          notes: form.notes,
+        })
+        clearDraft(customerId, listingId)
+        navigate(seriesDetailsPath(series.seriesId), { replace: true, state: { justCreated: true } })
+      } catch (error) {
+        setSubmitting(false)
+        const parsed = parseBookingError(error)
+        setSubmitError(parsed)
+        if (parsed.code === 'SERIES_SLOT_UNAVAILABLE') {
+          // A visit was taken meanwhile: check the dates again (earlier changes are cleared with the old check).
+          setPreviewAttempt((n) => n + 1)
+        }
+      }
+      return
+    }
     try {
       const booking = await createBooking({
         providerId: listing.providerId,
@@ -297,6 +353,7 @@ function BookingForm({ customerId, listingId }) {
   const slotLoadFailed = !slot && Boolean(chosen.error)
   const slotTaken = (!slot && !chosen.error) || code === 'SLOT_UNAVAILABLE'
   const limited = code === 'BOOKING_LIMIT_REACHED'
+  const seriesBlocked = Boolean(repeat) && (!preview.data || visits.length < 2)
 
   return (
     <CustomerPage title="Booking details" breadcrumbs={breadcrumbs} onBack={backToSlots}>
@@ -338,6 +395,17 @@ function BookingForm({ customerId, listingId }) {
                   Change
                 </button>
               </div>
+            )}
+
+            {repeat && slot && !slotTaken && (
+              <SeriesVisitsCard
+                listing={listing}
+                repeat={repeat}
+                preview={preview}
+                choices={choices}
+                onChoose={chooseVisit}
+                onRetry={() => setPreviewAttempt((n) => n + 1)}
+              />
             )}
 
             <section className={styles.card} aria-labelledby="bk-address-title">
@@ -482,15 +550,28 @@ function BookingForm({ customerId, listingId }) {
                   </div>
                 </div>
               )}
-              {submitError && !limited && code !== 'SLOT_UNAVAILABLE' && (
+              {code === 'SERIES_SLOT_UNAVAILABLE' && (
+                <div style={{ marginBottom: 14 }}>
+                  <Alert variant="warning" title="A visit was just booked by someone else">
+                    We checked your visits again. Please review them and send the request again.
+                  </Alert>
+                </div>
+              )}
+              {submitError && !limited && code !== 'SLOT_UNAVAILABLE' && code !== 'SERIES_SLOT_UNAVAILABLE' && (
                 <div style={{ marginBottom: 14 }}>
                   <Alert variant="error" title="The request was not sent">
                     {submitError.message ?? 'Please check your connection and try again.'}
                   </Alert>
                 </div>
               )}
-              <Button type="submit" className={styles.fullWidth} size="large" loading={submitting} disabled={!slot || slotTaken || limited}>
-                Send booking request
+              <Button
+                type="submit"
+                className={styles.fullWidth}
+                size="large"
+                loading={submitting}
+                disabled={!slot || slotTaken || limited || seriesBlocked}
+              >
+                {repeat ? `Send recurring request (${visits.length} visits)` : 'Send booking request'}
               </Button>
             </BookingSummaryCard>
             <p className={styles.hint} style={{ marginTop: 0 }}>

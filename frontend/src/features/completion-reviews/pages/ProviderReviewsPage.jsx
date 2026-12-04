@@ -6,6 +6,7 @@ import { ProviderPage } from '../../../shared/layouts/provider'
 
 import CompletionIcon from '../components/CompletionIcons'
 import ReplyForm from '../components/ReplyForm'
+import ReportReviewDialog from '../components/ReportReviewDialog'
 import { StarRatingDisplay } from '../components/StarRating'
 import { reviewApi, reviewErrorMessage } from '../api'
 import { formatShortDate } from '../utils/completionUtils'
@@ -13,6 +14,7 @@ import {
   RATING_FILTERS,
   REVIEW_STATUS,
   SORT_OPTIONS,
+  canReportReview,
   filterProviderReviews,
   initials,
   needsReply,
@@ -28,7 +30,8 @@ const EMPTY_SUMMARY = { averageRating: 0, reviewCount: 0, ratingCounts: {} }
 /**
  * S11 – Reviews_Provider_MyReviews (/provider/reviews), inside the Provider Common Layout.
  * Stat cards, rating distribution (published reviews only), filters and review cards
- * with the inline S12 reply form. Providers cannot delete reviews (BR-012).
+ * with the inline S12 reply form. Providers cannot delete reviews (BR-012); they can report a published
+ * review to a moderator instead (S10).
  */
 export default function ProviderReviewsPage({ api = reviewApi }) {
   const [state, setState] = useState({ loading: true, error: null, reviews: [], summary: EMPTY_SUMMARY, partial: null })
@@ -36,6 +39,8 @@ export default function ProviderReviewsPage({ api = reviewApi }) {
   const [replyingTo, setReplyingTo] = useState(null)
   const [replyError, setReplyError] = useState(null)
   const [flash, setFlash] = useState(null)
+  const [reporting, setReporting] = useState(null) // review being reported (S10)
+  const [reportedIds, setReportedIds] = useState(() => new Set())
 
   const load = useCallback(async () => {
     setState((prev) => ({ ...prev, loading: true, error: null }))
@@ -180,6 +185,11 @@ export default function ProviderReviewsPage({ api = reviewApi }) {
                     }}
                     onCancelReply={() => setReplyingTo(null)}
                     onSubmitReply={(text) => submitReply(review, text)}
+                    reported={reportedIds.has(review.id)}
+                    onReport={() => {
+                      setFlash(null)
+                      setReporting(review)
+                    }}
                   />
                 ))}
               </ul>
@@ -187,6 +197,14 @@ export default function ProviderReviewsPage({ api = reviewApi }) {
           </>
         )}
       </div>
+
+      <ReportReviewDialog
+        isOpen={reporting !== null}
+        review={reporting}
+        api={api}
+        onClose={() => setReporting(null)}
+        onReported={(reviewId) => setReportedIds((prev) => new Set(prev).add(reviewId))}
+      />
     </ProviderPage>
   )
 }
@@ -235,7 +253,7 @@ function RatingSummary({ summary }) {
   )
 }
 
-function ProviderReviewCard({ review, replying, replyError, onReply, onCancelReply, onSubmitReply }) {
+function ProviderReviewCard({ review, replying, replyError, onReply, onCancelReply, onSubmitReply, reported, onReport }) {
   const removed = review.status === REVIEW_STATUS.REMOVED
   const name = review.customerName ?? 'Customer'
   const meta = [formatShortDate(review.createdAt), review.serviceTitle].filter(Boolean).join(' · ')
@@ -285,17 +303,38 @@ function ProviderReviewCard({ review, replying, replyError, onReply, onCancelRep
         {replying ? (
           <ReplyForm reviewId={review.id} onCancel={onCancelReply} onSubmit={onSubmitReply} serverError={replyError} />
         ) : (
-          needsReply(review) && (
-            <Button
-              variant="outline"
-              size="small"
-              className="rv-reply-btn"
-              icon={<CompletionIcon name="message" size={14} />}
-              onClick={onReply}
-              aria-label={`Reply to ${name}`}
-            >
-              Reply
-            </Button>
+          (needsReply(review) || canReportReview(review)) && (
+            <div className="rv-card-actions">
+              {needsReply(review) && (
+                <Button
+                  variant="outline"
+                  size="small"
+                  className="rv-reply-btn"
+                  icon={<CompletionIcon name="message" size={14} />}
+                  onClick={onReply}
+                  aria-label={`Reply to ${name}`}
+                >
+                  Reply
+                </Button>
+              )}
+              {canReportReview(review) &&
+                (reported ? (
+                  <span className="rv-reported" role="status">
+                    <CompletionIcon name="flag" size={14} /> Reported
+                  </span>
+                ) : (
+                  <Button
+                    variant="outline"
+                    size="small"
+                    className="rv-report-btn"
+                    icon={<CompletionIcon name="flag" size={14} />}
+                    onClick={onReport}
+                    aria-label={`Report review by ${name}`}
+                  >
+                    Report
+                  </Button>
+                ))}
+            </div>
           )
         )}
       </div>

@@ -99,6 +99,16 @@ public class BookingPaymentCreationService {
                 quote.currency(),
                 quote.commissionRate());
 
+        // Preserve the historical category from the trusted booking quote.
+        String categoryId = quote.categoryId();
+
+        if (categoryId != null && categoryId.isBlank()) {
+            throw new IllegalStateException(
+                    "Trusted booking category ID must not be blank");
+        }
+
+        candidate.setCategoryId(categoryId);
+
         // Never create another payment when an existing attempt is present.
         List<Payment> existingPayments =
                 paymentRepository.findByBookingId(normalizedBookingId);
@@ -180,6 +190,17 @@ public class BookingPaymentCreationService {
         if (existing.getStatus() != PaymentStatus.INITIATED) {
             throw new IllegalStateException(
                     "Existing payment status requires reconciliation");
+        }
+
+        // Legacy payments may not have a category snapshot.
+        // A persisted category must agree with the trusted booking data.
+        if (existing.getCategoryId() != null
+                && !Objects.equals(
+                        existing.getCategoryId(),
+                        candidate.getCategoryId())) {
+
+            throw new IllegalStateException(
+                    "Existing payment category does not match trusted booking data");
         }
 
         if (!sameAmount(existing.getAmount(), candidate.getAmount())
