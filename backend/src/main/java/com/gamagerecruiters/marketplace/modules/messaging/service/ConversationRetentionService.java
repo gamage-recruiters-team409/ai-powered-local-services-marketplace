@@ -12,6 +12,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -170,7 +171,8 @@ public class ConversationRetentionService {
         int safeBatch = Math.max(1, batchSize);
         Instant now = clock.instant();
         List<Conversation> candidates = conversationRepository
-                .findByExpiresAtLessThanEqualOrderByExpiresAtAsc(now, PageRequest.of(0, safeBatch));
+                .findByExpiresAtLessThanEqualOrderByExpiresAtAsc(now,
+                        PageRequest.of(0, safeBatch, Sort.by(Sort.Direction.ASC, "expiresAt")));
         if (candidates == null || candidates.isEmpty()) {
             return 0;
         }
@@ -185,7 +187,7 @@ public class ConversationRetentionService {
                 continue;
             }
             try {
-                if (processClaimedConversation(claimed, now)) {
+                if (processClaimedConversationAtomically(claimed, now)) {
                     removedCount++;
                 }
             } finally {
@@ -204,7 +206,7 @@ public class ConversationRetentionService {
             return 0;
         }
         List<AttachmentCleanupRecord> pending = attachmentCleanupRecordRepository
-                .findTop100ByOrderByLastAttemptAtAsc();
+                .findTop100ByStatusOrderByLastAttemptAtAsc(AttachmentCleanupStatus.PENDING);
         if (pending == null || pending.isEmpty()) {
             return 0;
         }
@@ -224,6 +226,11 @@ public class ConversationRetentionService {
                 continue;
             }
             try {
+                if (record.getConversationId() == null
+                        || conversationRepository.existsById(record.getConversationId())) {
+                    continue;
+                }
+
                 storagePort.delete(record.getPublicId());
                 record.setStatus(AttachmentCleanupStatus.COMPLETED);
                 record.setLastAttemptAt(now);
@@ -299,6 +306,26 @@ public class ConversationRetentionService {
      * and refreshed expiry is respected. If the claim was released or expiry
      * was extended, the conversation is deferred instead of deleted.
      */
+    private MessagingTransactions messagingTransactions;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void configureMessagingTransactions(MessagingTransactions transactions) {
+        this.messagingTransactions = transactions;
+    }
+
+    private boolean processClaimedConversationAtomically(
+            Conversation conversation, Instant now) {
+        if (messagingTransactions == null) {
+            if (mongoTemplate != null
+                    && !(mongoTemplate instanceof org.springframework.data.mongodb.core.MongoTemplate)) {
+                throw new IllegalStateException("Messaging transaction support unavailable");
+            }
+            return processClaimedConversation(conversation, now);
+        }
+        return messagingTransactions.inTransaction(
+                () -> processClaimedConversation(conversation, now));
+    }
+
     private boolean processClaimedConversation(Conversation conversation, Instant now) {
         String conversationId = conversation.getId();
 
@@ -336,9 +363,14 @@ public class ConversationRetentionService {
         }
 
         persistAttachmentCleanupRecords(conversationId);
-        deleteAttachmentsWithRetry(conversationId);
         messageRepository.deleteByConversationId(conversationId);
-        return deleteConversationIfClaimHeld(conversation);
+
+        if (!deleteConversationIfClaimHeld(conversation)) {
+            throw new IllegalStateException(
+                    "Cleanup claim lost before conversation deletion");
+        }
+
+        return true;
     }
 
     /**
@@ -467,9 +499,7 @@ public class ConversationRetentionService {
         if (attachmentCleanupRecordRepository == null) {
             return;
         }
-        attachmentCleanupRecordRepository.findAll().stream()
-                .filter(r -> publicId.equals(r.getPublicId()))
-                .findFirst()
+        attachmentCleanupRecordRepository.findFirstByPublicIdOrderByLastAttemptAtDesc(publicId)
                 .ifPresent(attachmentCleanupRecordRepository::delete);
     }
 
@@ -477,9 +507,7 @@ public class ConversationRetentionService {
         if (attachmentCleanupRecordRepository == null) {
             return;
         }
-        attachmentCleanupRecordRepository.findAll().stream()
-                .filter(r -> publicId.equals(r.getPublicId()))
-                .findFirst()
+        attachmentCleanupRecordRepository.findFirstByPublicIdOrderByLastAttemptAtDesc(publicId)
                 .ifPresent(record -> {
                     record.setAttempts(record.getAttempts() + 1);
                     record.setLastAttemptAt(now);

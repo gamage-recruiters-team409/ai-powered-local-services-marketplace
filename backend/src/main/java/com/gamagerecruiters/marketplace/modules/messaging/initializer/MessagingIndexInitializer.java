@@ -22,8 +22,11 @@ public class MessagingIndexInitializer {
 
     static final String CONVERSATIONS = "conversations";
     static final String MESSAGES = "messages";
+    static final String ATTACHMENT_CLEANUP = "messaging_attachment_cleanup";
     static final String CHAT_KEY_INDEX = "chatKey_1";
     static final String CONVERSATION_CREATED_INDEX = "conversationId_1_createdAt_1";
+    static final String ATTACHMENT_CLEANUP_PUBLIC_ID_INDEX = "publicId_1";
+    static final String BOOKING_MARKER_INDEX = "bookingCreatedMarker_1";
     private static final Logger log = LoggerFactory.getLogger(MessagingIndexInitializer.class);
     private final MongoTemplate mongoTemplate;
 
@@ -35,8 +38,48 @@ public class MessagingIndexInitializer {
     public void initializeIndexes() {
         ensureCollectionExists(CONVERSATIONS);
         ensureCollectionExists(MESSAGES);
+        ensureCollectionExists(ATTACHMENT_CLEANUP);
         ensureIndex(CONVERSATIONS, List.of("chatKey"), CHAT_KEY_INDEX, true);
         ensureIndex(MESSAGES, List.of("conversationId", "createdAt"), CONVERSATION_CREATED_INDEX, false);
+        ensureIndex(ATTACHMENT_CLEANUP, List.of("publicId"), ATTACHMENT_CLEANUP_PUBLIC_ID_INDEX, false);
+        ensureBookingMarkerIndex();
+    }
+
+    /**
+     * Ensures at most one SYSTEM "Booking created" marker exists per conversation. The partial
+     * unique index only covers marker documents, so ordinary messages are unaffected.
+     */
+    void ensureBookingMarkerIndex() {
+        try {
+            MongoCollection<Document> collection = mongoTemplate.getCollection(MESSAGES);
+            List<Document> indexes = collection.listIndexes().into(new ArrayList<>());
+            Document existing = findByName(indexes, BOOKING_MARKER_INDEX);
+            if (existing == null) {
+                Document partialFilter = new Document("type", "SYSTEM").append("body", "Booking created");
+                collection.createIndex(
+                        Indexes.compoundIndex(
+                                Indexes.ascending("conversationId"),
+                                Indexes.ascending("type"),
+                                Indexes.ascending("body")),
+                        new IndexOptions().unique(true).name(BOOKING_MARKER_INDEX)
+                                .partialFilterExpression(partialFilter));
+                indexes = collection.listIndexes().into(new ArrayList<>());
+                existing = findByName(indexes, BOOKING_MARKER_INDEX);
+                if (existing == null) {
+                    throw new IllegalStateException("Startup failed: index '" + BOOKING_MARKER_INDEX
+                            + "' on " + MESSAGES + " was not found after creation.");
+                }
+            }
+            if (!isUniqueTrue(existing)) {
+                throw incompatible(MESSAGES, List.of("conversationId", "type", "body"), true, existing);
+            }
+            log.info("Index verified: {} -> {}", MESSAGES, existing.toJson());
+        } catch (IllegalStateException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("Startup failed: Unable to create or verify required index '"
+                    + BOOKING_MARKER_INDEX + "' on " + MESSAGES + " collection.", e);
+        }
     }
 
     void ensureIndex(String collectionName, List<String> fields, String indexName, boolean unique) {

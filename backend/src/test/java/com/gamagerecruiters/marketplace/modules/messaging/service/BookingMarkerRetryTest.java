@@ -21,6 +21,7 @@ import static org.mockito.Mockito.when;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -109,6 +110,20 @@ class BookingMarkerRetryTest {
         });
         when(storagePort.isAvailable()).thenReturn(true);
 
+
+        // Simulate a successful conditional lifecycle update.
+        // Individual cleanup-conflict tests override this result.
+        when(mongoTemplate.findAndModify(
+                any(org.springframework.data.mongodb.core.query.Query.class),
+                any(org.springframework.data.mongodb.core.query.Update.class),
+                any(org.springframework.data.mongodb.core.FindAndModifyOptions.class),
+                org.mockito.ArgumentMatchers.eq(Conversation.class)))
+                .thenAnswer(invocation -> {
+                    Conversation guarded = new Conversation();
+                    guarded.setCleanupState(
+                            com.gamagerecruiters.marketplace.modules.messaging.domain.ConversationCleanupState.ACTIVE);
+                    return guarded;
+                });
         loginAs(CUSTOMER_ID, Role.CUSTOMER);
     }
 
@@ -198,6 +213,30 @@ class BookingMarkerRetryTest {
         // No marker should be inserted for ordinary booking conversation
         verify(messageRepository, never()).save(any(Message.class));
         verify(messageRepository, never()).existsByConversationIdAndTypeAndBody(anyString(), any(), anyString());
+    }
+
+    @Test
+    void duplicateBookingCreatedMarkerInsertIsTreatedAsSuccess() {
+        Conversation listingConv = new Conversation();
+        listingConv.setId("conv-pre-dup");
+        listingConv.setChatKey("listing:listing-1:cust-1:prov-1");
+        listingConv.setListingId(LISTING_ID);
+        listingConv.setCustomerId(CUSTOMER_ID);
+        listingConv.setProviderId(PROVIDER_ID);
+        listingConv.setExpiresAt(FIXED_NOW.plusSeconds(86400));
+
+        when(conversationRepository.findByChatKey(BOOKING_ID)).thenReturn(Optional.empty(), Optional.of(listingConv));
+        when(conversationRepository.findByChatKey("listing:listing-1:cust-1:prov-1")).thenReturn(Optional.of(listingConv));
+        when(messageRepository.existsByConversationIdAndTypeAndBody("conv-pre-dup", MessageType.SYSTEM, "Booking created"))
+                .thenReturn(false);
+        when(messageRepository.save(any(Message.class))).thenThrow(new DuplicateKeyException("duplicate key"));
+
+        service.linkBookingToConversation(BOOKING_ID, null, LISTING_ID, CUSTOMER_ID, PROVIDER_ID);
+
+        assertThat(listingConv.getBookingId()).isEqualTo(BOOKING_ID);
+        assertThat(listingConv.getChatKey()).isEqualTo(BOOKING_ID);
+        verify(messageRepository).save(any(Message.class));
+        verify(realTimeDeliveryService, never()).pushMessage(anyString(), any());
     }
 
     private static ListingResponse activeListing(String id, String providerId, String title) {

@@ -136,7 +136,7 @@ class AttachmentDeliveryAccessTest {
         assertThat(response.url()).isEqualTo("https://res.cloudinary.com/demo/signed.jpg");
         assertThat(response.expiresAt()).isNotNull();
         assertThat(response.contentType()).isEqualTo("image/jpeg");
-        assertThat(response.fileName()).isEqualTo("photo.jpg");
+        assertThat(response.fileName()).isEqualTo("Image attachment.jpg");
     }
 
     @Test

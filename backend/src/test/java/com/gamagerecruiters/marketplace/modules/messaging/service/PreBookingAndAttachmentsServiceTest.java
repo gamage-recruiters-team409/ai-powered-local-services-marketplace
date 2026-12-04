@@ -172,6 +172,20 @@ class PreBookingAndAttachmentsServiceTest {
         when(storagePort.store(anyString(), any(byte[].class), any(ChatImageType.class)))
                 .thenReturn(new MessagingStoragePort.StoredChatImage("localserve/messaging/x", "https://res.cloudinary.com/demo/image/upload/x.jpg", "jpg"));
 
+
+        // Simulate a successful conditional lifecycle update.
+        // Individual cleanup-conflict tests override this result.
+        when(mongoTemplate.findAndModify(
+                any(org.springframework.data.mongodb.core.query.Query.class),
+                any(org.springframework.data.mongodb.core.query.Update.class),
+                any(org.springframework.data.mongodb.core.FindAndModifyOptions.class),
+                org.mockito.ArgumentMatchers.eq(Conversation.class)))
+                .thenAnswer(invocation -> {
+                    Conversation guarded = new Conversation();
+                    guarded.setCleanupState(
+                            com.gamagerecruiters.marketplace.modules.messaging.domain.ConversationCleanupState.ACTIVE);
+                    return guarded;
+                });
         loginAs(CUSTOMER_ID, Role.CUSTOMER);
     }
 
@@ -427,7 +441,7 @@ class PreBookingAndAttachmentsServiceTest {
 
         ModerationMessagePageResponse mediatorPage = service.getChatHistoryForMediator(BOOKING_ID, 0, 20);
         assertThat(mediatorPage.content().get(0).attachments()).hasSize(1);
-        assertThat(mediatorPage.content().get(0).attachments().get(0).fileName()).isEqualTo("a.png");
+        assertThat(mediatorPage.content().get(0).attachments().get(0).fileName()).isEqualTo("Image attachment.png");
     }
 
     @Test
@@ -471,7 +485,7 @@ class PreBookingAndAttachmentsServiceTest {
     }
 
     @Test
-    void sendMessageReleasesCleanupClaimAtomicallyWhenClaimed() {
+    void sendMessageRejectsActiveCleanupClaim() {
         BookingParticipants bp = new BookingParticipants(
                 BOOKING_ID, null, LISTING_ID, CUSTOMER_ID, PROVIDER_ID, BookingStatus.CONFIRMED, null, null);
         when(bookingFacade.getBookingParticipants(BOOKING_ID)).thenReturn(bp);
@@ -496,23 +510,16 @@ class PreBookingAndAttachmentsServiceTest {
         released.setUpdatedAt(FIXED_NOW);
         when(mongoTemplate.findAndModify(any(Query.class), any(Update.class),
                 any(FindAndModifyOptions.class), eq(Conversation.class)))
-                .thenReturn(released);
+                .thenReturn(null);
 
-        MessageResponse response = service.sendMessage(BOOKING_ID, "hello after claim");
+        assertThatThrownBy(() -> service.sendMessage(BOOKING_ID, "hello after claim"))
+                .isInstanceOf(com.gamagerecruiters.marketplace.common.exception.ResourceConflictException.class);
 
-        assertThat(response.body()).isEqualTo("hello after claim");
-        assertThat(conv.getCleanupState()).isEqualTo(ConversationCleanupState.ACTIVE);
-        assertThat(conv.getCleanupClaimedAt()).isNull();
-        assertThat(conv.getExpiresAt()).isEqualTo(FIXED_NOW.plusSeconds(86400));
+        assertThat(conv.getCleanupState())
+                .isEqualTo(ConversationCleanupState.CLAIMED);
+        assertThat(conv.getCleanupClaimedAt()).isNotNull();
 
-        ArgumentCaptor<Query> queryCaptor = ArgumentCaptor.forClass(Query.class);
-        ArgumentCaptor<Update> updateCaptor = ArgumentCaptor.forClass(Update.class);
-        verify(mongoTemplate).findAndModify(queryCaptor.capture(), updateCaptor.capture(),
-                any(FindAndModifyOptions.class), eq(Conversation.class));
-        assertThat(queryCaptor.getValue().getQueryObject().toString())
-                .contains("cleanupState").contains("CLAIMED");
-        assertThat(updateCaptor.getValue().getUpdateObject().toString())
-                .contains("cleanupState").contains("ACTIVE");
+        verify(messageRepository, never()).save(any(Message.class));
     }
 
     @Test
@@ -532,15 +539,140 @@ class PreBookingAndAttachmentsServiceTest {
         when(conversationRepository.findByChatKey(BOOKING_ID)).thenReturn(Optional.of(conv));
         when(mongoTemplate.findAndModify(any(Query.class), any(Update.class),
                 any(FindAndModifyOptions.class), eq(Conversation.class)))
-                .thenReturn(null);
+                .thenReturn(conv);
 
         MessageResponse response = service.sendMessage(BOOKING_ID, "hello active");
 
         assertThat(response.body()).isEqualTo("hello active");
         assertThat(conv.getCleanupState()).isEqualTo(ConversationCleanupState.ACTIVE);
         assertThat(conv.getExpiresAt()).isEqualTo(FIXED_NOW.plusSeconds(3600));
-        verify(mongoTemplate).findAndModify(any(Query.class), any(Update.class),
+        verify(mongoTemplate, org.mockito.Mockito.atLeastOnce()).findAndModify(any(Query.class), any(Update.class),
                 any(FindAndModifyOptions.class), eq(Conversation.class));
+    }
+
+    @Test
+    void hideMessageRejectsActiveCleanupClaim() {
+        loginAs("mod-1", Role.MODERATOR);
+
+        Conversation conv = new Conversation();
+        conv.setId("conv-hide-claimed");
+        conv.setBookingId(BOOKING_ID);
+        conv.setChatKey(BOOKING_ID);
+        conv.setCustomerId(CUSTOMER_ID);
+        conv.setProviderId(PROVIDER_ID);
+        conv.setCleanupState(ConversationCleanupState.CLAIMED);
+        conv.setCleanupClaimedAt(FIXED_NOW.minusSeconds(120));
+        conv.setExpiresAt(FIXED_NOW.minusSeconds(60));
+
+        Message message = new Message();
+        message.setId("msg-hide");
+        message.setConversationId("conv-hide-claimed");
+        message.setSenderId(CUSTOMER_ID);
+        message.setBody("hide me");
+        message.setStatus(MessageStatus.VISIBLE);
+        message.setVersion(0L);
+        message.setCreatedAt(FIXED_NOW);
+
+        Conversation released = new Conversation();
+        released.setId("conv-hide-claimed");
+        released.setCleanupState(ConversationCleanupState.ACTIVE);
+        released.setCleanupClaimedAt(null);
+        released.setNextCleanupCheckAt(null);
+        released.setExpiresAt(FIXED_NOW.plusSeconds(86400));
+        released.setUpdatedAt(FIXED_NOW);
+
+        when(messageRepository.findById("msg-hide")).thenReturn(Optional.of(message));
+        when(conversationRepository.findById("conv-hide-claimed")).thenReturn(Optional.of(conv));
+        when(mongoTemplate.findAndModify(any(Query.class), any(Update.class),
+                any(FindAndModifyOptions.class), eq(Conversation.class)))
+                .thenReturn(null);
+        when(messageRepository.save(any(Message.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        assertThatThrownBy(() -> service.hideMessage("msg-hide", "mod-1", "policy violation"))
+                .isInstanceOf(com.gamagerecruiters.marketplace.common.exception.ResourceConflictException.class);
+
+        assertThat(conv.getCleanupState())
+                .isEqualTo(ConversationCleanupState.CLAIMED);
+        assertThat(conv.getCleanupClaimedAt()).isNotNull();
+
+        verify(messageRepository, never()).save(any(Message.class));
+    }
+
+    @Test
+    void linkBookingRejectsActiveCleanupClaim() {
+        Conversation listingConv = new Conversation();
+        listingConv.setId("conv-pre-claimed");
+        listingConv.setChatKey("listing:listing-1:cust-1:prov-1");
+        listingConv.setListingId(LISTING_ID);
+        listingConv.setCustomerId(CUSTOMER_ID);
+        listingConv.setProviderId(PROVIDER_ID);
+        listingConv.setCleanupState(ConversationCleanupState.CLAIMED);
+        listingConv.setCleanupClaimedAt(FIXED_NOW.minusSeconds(120));
+        listingConv.setExpiresAt(FIXED_NOW.minusSeconds(60));
+
+        Conversation released = new Conversation();
+        released.setId("conv-pre-claimed");
+        released.setCleanupState(ConversationCleanupState.ACTIVE);
+        released.setCleanupClaimedAt(null);
+        released.setNextCleanupCheckAt(null);
+        released.setExpiresAt(FIXED_NOW.plusSeconds(86400));
+        released.setUpdatedAt(FIXED_NOW);
+
+        when(conversationRepository.findByChatKey(BOOKING_ID)).thenReturn(Optional.empty());
+        when(conversationRepository.findByChatKey("listing:listing-1:cust-1:prov-1"))
+                .thenReturn(Optional.of(listingConv));
+        when(mongoTemplate.findAndModify(any(Query.class), any(Update.class),
+                any(FindAndModifyOptions.class), eq(Conversation.class)))
+                .thenReturn(null);
+        when(messageRepository.existsByConversationIdAndTypeAndBody(
+                "conv-pre-claimed", MessageType.SYSTEM, "Booking created")).thenReturn(true);
+
+        assertThatThrownBy(() -> service.linkBookingToConversation(BOOKING_ID, null, LISTING_ID, CUSTOMER_ID, PROVIDER_ID))
+                .isInstanceOf(com.gamagerecruiters.marketplace.common.exception.ResourceConflictException.class);
+
+        assertThat(listingConv.getCleanupState())
+                .isEqualTo(ConversationCleanupState.CLAIMED);
+        assertThat(listingConv.getCleanupClaimedAt()).isNotNull();
+
+        verify(conversationRepository, never()).save(any(Conversation.class));
+    }
+
+    @Test
+    void recordBookingCompletedRejectsActiveCleanupClaim() {
+        Conversation conv = new Conversation();
+        conv.setId("conv-completed-claimed");
+        conv.setBookingId(BOOKING_ID);
+        conv.setChatKey(BOOKING_ID);
+        conv.setCustomerId(CUSTOMER_ID);
+        conv.setProviderId(PROVIDER_ID);
+        conv.setCleanupState(ConversationCleanupState.CLAIMED);
+        conv.setCleanupClaimedAt(FIXED_NOW.minusSeconds(120));
+        conv.setExpiresAt(FIXED_NOW.minusSeconds(60));
+
+        Conversation released = new Conversation();
+        released.setId("conv-completed-claimed");
+        released.setCleanupState(ConversationCleanupState.ACTIVE);
+        released.setCleanupClaimedAt(null);
+        released.setNextCleanupCheckAt(null);
+        released.setExpiresAt(FIXED_NOW.plusSeconds(86400));
+        released.setUpdatedAt(FIXED_NOW);
+
+        when(conversationRepository.findByChatKey(BOOKING_ID)).thenReturn(Optional.of(conv));
+        when(messageRepository.existsByConversationIdAndFlaggedTrue("conv-completed-claimed")).thenReturn(false);
+        when(messageRepository.existsByConversationIdAndStatus("conv-completed-claimed", MessageStatus.HIDDEN))
+                .thenReturn(false);
+        when(mongoTemplate.findAndModify(any(Query.class), any(Update.class),
+                any(FindAndModifyOptions.class), eq(Conversation.class)))
+                .thenReturn(null);
+
+        assertThatThrownBy(() -> service.recordBookingCompleted(BOOKING_ID, FIXED_NOW))
+                .isInstanceOf(com.gamagerecruiters.marketplace.common.exception.ResourceConflictException.class);
+
+        assertThat(conv.getCleanupState())
+                .isEqualTo(ConversationCleanupState.CLAIMED);
+        assertThat(conv.getCleanupClaimedAt()).isNotNull();
+
+        verify(conversationRepository, never()).save(any(Conversation.class));
     }
 
     private static ListingResponse activeListing(String id, String providerId, String title) {

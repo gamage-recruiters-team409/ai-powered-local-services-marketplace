@@ -41,6 +41,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.web.multipart.MultipartFile;
 
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
+import com.gamagerecruiters.marketplace.common.exception.ResourceConflictException;
 import com.gamagerecruiters.marketplace.common.exception.ResourceNotFoundException;
 import com.gamagerecruiters.marketplace.modules.admin.service.AdminAccessPolicyService;
 import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
@@ -110,6 +111,7 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
     private final MessagingStoragePort storagePort;
     private final ChatAttachmentValidator attachmentValidator;
     private final ConversationRetentionService retentionService;
+
 
     public MessageServiceImpl(BookingFacade bookingFacade, ConversationRepository conversationRepository,
                               MessageRepository messageRepository,
@@ -249,12 +251,14 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
     }
 
     @Override
+    @org.springframework.transaction.annotation.Transactional
     public MessageResponse sendMessage(String bookingId, String body) {
         return sendBookingMessageInternal(bookingId, body, null).message();
     }
 
     @Override
     @PreAuthorize("hasAnyRole('CUSTOMER','PROVIDER')")
+    @org.springframework.transaction.annotation.Transactional
     public MessageResponse sendMessageWithAttachment(String bookingId, String body, MultipartFile file) {
         return sendBookingMessageInternal(bookingId, body, file).message();
     }
@@ -297,6 +301,7 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
 
     @Override
     @PreAuthorize("hasAnyRole('CUSTOMER','PROVIDER')")
+    @org.springframework.transaction.annotation.Transactional
     public StartConversationResponse startConversation(StartConversationRequest request) {
         if (request == null) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Request body is required");
@@ -307,6 +312,7 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
 
     @Override
     @PreAuthorize("hasAnyRole('CUSTOMER','PROVIDER')")
+    @org.springframework.transaction.annotation.Transactional
     public StartConversationResponse startConversationWithAttachment(
             String bookingId,
             String listingId,
@@ -354,12 +360,14 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
 
     @Override
     @PreAuthorize("hasAnyRole('CUSTOMER','PROVIDER')")
+    @org.springframework.transaction.annotation.Transactional
     public MessageResponse sendConversationMessage(String conversationId, String body) {
         return sendConversationMessageInternal(conversationId, body, null);
     }
 
     @Override
     @PreAuthorize("hasAnyRole('CUSTOMER','PROVIDER')")
+    @org.springframework.transaction.annotation.Transactional
     public MessageResponse sendConversationMessageWithAttachment(String conversationId, String body, MultipartFile file) {
         return sendConversationMessageInternal(conversationId, body, file);
     }
@@ -556,7 +564,7 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
         Instant expiresAt = Instant.now().plus(Duration.ofMinutes(5));
         String signedUrl = storagePort.signedUrl(attachment.getPublicId(), format, expiresAt);
         return new MessageAttachmentDeliveryResponse(
-                signedUrl, expiresAt, attachment.getContentType(), attachment.getFileName());
+                signedUrl, expiresAt, attachment.getContentType(), "Image attachment." + format);
     }
 
     private static String deriveImageFormat(String contentType) {
@@ -575,6 +583,7 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
      */
     @Override
     @PreAuthorize("hasAnyRole('CUSTOMER','PROVIDER')")
+    @org.springframework.transaction.annotation.Transactional
     public void reportMessage(String messageId) {
         String userId = requireUser();
         Message message = findMessage(messageId);
@@ -587,6 +596,7 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
     }
 
     @Override
+    @org.springframework.transaction.annotation.Transactional
     public void flagMessage(String messageId, FlagSource source) {
         Message message = findMessageForUpdate(messageId);
         if (message.isFlagged()) {
@@ -606,6 +616,7 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
 
     @Override
     @PreAuthorize("@adminAccessPolicyService.canEditArea(authentication, 'MODERATOR')")
+    @org.springframework.transaction.annotation.Transactional
     public ModerationMessageResponse hideMessage(String messageId, String moderatorId, String reason) {
         String authenticatedUserId = requireUser();
         if (!authenticatedUserId.equals(moderatorId)) {
@@ -617,14 +628,14 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
             return toModerationResponse(message, conversation);
         }
         String validatedReason = validateHideReason(reason);
+        Conversation conversation = conversationRepository.findById(message.getConversationId()).orElse(null);
+        ensureConversationNotClaimed(conversation);
         message.setStatus(MessageStatus.HIDDEN);
         message.setHideReason(validatedReason);
         message.setHiddenBy(moderatorId);
         message.setHiddenAt(Instant.now());
         try {
             Message saved = messageRepository.save(message);
-            Conversation conversation = conversationRepository.findById(saved.getConversationId()).orElse(null);
-            ensureConversationNotClaimed(conversation);
             return toModerationResponse(saved, conversation);
         } catch (OptimisticLockingFailureException e) {
             throw messageUpdateConflict();
@@ -633,8 +644,14 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
 
     @Override
     @PreAuthorize("@adminAccessPolicyService.canEditArea(authentication, 'MODERATOR')")
+    @org.springframework.transaction.annotation.Transactional
     public ModerationMessageResponse clearFlag(String messageId) {
         Message message = findMessageForUpdate(messageId);
+        ensureConversationNotClaimed(
+                conversationRepository.findById(message.getConversationId())
+                        .orElseThrow(() -> new ResourceConflictException(
+                                "CONVERSATION_UPDATE_CONFLICT",
+                                "Conversation no longer exists.")));
         message.setFlagged(false);
         message.setFlagSource(null);
         message.setFlaggedAt(null);
@@ -648,6 +665,7 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
     }
 
     @Override
+    @org.springframework.transaction.annotation.Transactional
     public void linkBookingToConversation(
             String bookingId,
             String seriesId,
@@ -715,6 +733,7 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
         }
 
         Conversation conversation = preBooking.get();
+        ensureConversationNotClaimed(conversation);
         conversation.setChatKey(bookingKey);
         conversation.setBookingId(cleanBookingId);
         if (cleanSeriesId != null) {
@@ -733,6 +752,13 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
         try {
             savedConversation = conversationRepository.save(conversation);
         } catch (DuplicateKeyException duplicate) {
+            // An active MongoDB transaction cannot recover from a duplicate-key write.
+            if (TransactionSynchronizationManager.isActualTransactionActive()) {
+                throw new ResourceConflictException(
+                        "CONVERSATION_UPDATE_CONFLICT",
+                        "A concurrent conversation update occurred. Please retry.");
+            }
+
             return;
         }
 
@@ -749,7 +775,20 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
             marker.setBody(BOOKING_CREATED_MARKER);
             marker.setStatus(MessageStatus.VISIBLE);
             marker.setCreatedAt(now);
-            Message savedMarker = messageRepository.save(marker);
+            Message savedMarker;
+            try {
+                savedMarker = messageRepository.save(marker);
+            } catch (DuplicateKeyException duplicate) {
+            // An active MongoDB transaction cannot recover from a duplicate-key write.
+            if (TransactionSynchronizationManager.isActualTransactionActive()) {
+                throw new ResourceConflictException(
+                        "CONVERSATION_UPDATE_CONFLICT",
+                        "A concurrent conversation update occurred. Please retry.");
+            }
+
+                log.debug("event=BOOKING_CREATED_MARKER_DUPLICATE conversationId={}", conversation.getId());
+                return;
+            }
 
             conversation.setLastMessageAt(now);
             conversation.setUpdatedAt(now);
@@ -764,6 +803,7 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
     }
 
     @Override
+    @org.springframework.transaction.annotation.Transactional
     public void recordBookingCompleted(String bookingId, Instant completedAt) {
         String cleanBookingId = trimToNull(bookingId);
         if (cleanBookingId == null) {
@@ -793,6 +833,7 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
         if (conversation.getBookingCompletedAt() != null) {
             return;
         }
+        ensureConversationNotClaimed(conversation);
         conversation.setBookingCompletedAt(effectiveCompletedAt);
         if (!conversation.isEvidenceRetained() && !retentionService.hasModerationEvidence(conversation.getId())) {
             conversation.setExpiresAt(retentionService.computeBookingCompletionExpiry(effectiveCompletedAt));
@@ -963,6 +1004,15 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
             boolean refreshPreBookingExpiry,
             Instant now
     ) {
+        try {
+            ensureConversationNotClaimed(conversation);
+        } catch (RuntimeException ex) {
+            if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+                deleteUploadedAttachmentBestEffort(uploaded);
+            }
+            throw ex;
+        }
+
         boolean borderlineSpam = spamResult.verdict() == MessageSafetyService.SpamVerdict.FLAG_BORDERLINE;
         Message message = new Message();
         message.setConversationId(conversation.getId());
@@ -1125,6 +1175,13 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
         try {
             return conversationRepository.save(created);
         } catch (DuplicateKeyException e) {
+            // An active MongoDB transaction cannot recover from a duplicate-key write.
+            if (TransactionSynchronizationManager.isActualTransactionActive()) {
+                throw new ResourceConflictException(
+                        "CONVERSATION_UPDATE_CONFLICT",
+                        "A concurrent conversation update occurred. Please retry.");
+            }
+
             return conversationRepository.findByChatKey(target.chatKey())
                     .orElseThrow(() -> new IllegalStateException("Conversation was duplicated but cannot be re-read", e));
         }
@@ -1190,7 +1247,23 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
                 validated.type().mimeType(),
                 validated.sizeBytes()
         );
-        return new UploadedAttachmentResult(attachment, stored.publicId());
+        UploadedAttachmentResult uploaded =
+                new UploadedAttachmentResult(attachment, stored.publicId());
+
+        if (TransactionSynchronizationManager.isSynchronizationActive()
+                && TransactionSynchronizationManager.isActualTransactionActive()) {
+            TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                        @Override
+                        public void afterCompletion(int status) {
+                            if (status == TransactionSynchronization.STATUS_ROLLED_BACK) {
+                                deleteUploadedAttachmentBestEffort(uploaded);
+                            }
+                        }
+                    });
+        }
+
+        return uploaded;
     }
 
     private void deleteUploadedAttachmentBestEffort(UploadedAttachmentResult uploaded) {
@@ -1251,6 +1324,13 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
         try {
             return conversationRepository.save(created);
         } catch (DuplicateKeyException e) {
+            // An active MongoDB transaction cannot recover from a duplicate-key write.
+            if (TransactionSynchronizationManager.isActualTransactionActive()) {
+                throw new ResourceConflictException(
+                        "CONVERSATION_UPDATE_CONFLICT",
+                        "A concurrent conversation update occurred. Please retry.");
+            }
+
             Conversation conversation = conversationRepository.findByChatKey(chatKey)
                     .orElseThrow(() -> new IllegalStateException("Conversation was duplicated but cannot be re-read", e));
             ensureConversationNotClaimed(conversation);
@@ -1259,54 +1339,44 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
     }
 
     /**
-     * Releases a cleanup claim and refreshes expiry so retention cleanup cannot delete
-     * a conversation that is actively being used. Called before any write that proves
-     * the conversation is still alive (message send, booking link, moderation flag/hide).
-     * <p>
-     * The release is a single atomic conditional update ({@code findAndModify} on
-     * {@code _id} + {@code cleanupState=CLAIMED}), so a cleanup claim cannot slip in
-     * between a read and a save. When the conversation is not claimed the update
-     * matches nothing and is a no-op.
+     * Prevents mutations from revoking an active retention cleanup claim.
+     * Database-backed mutations must coordinate through the same
+     * conversation document within their transaction boundary.
      */
     private void ensureConversationNotClaimed(Conversation conversation) {
         if (conversation == null || conversation.getId() == null) {
             return;
         }
-        Instant now = Instant.now();
-        Instant refreshedExpiry = (conversation.getBookingId() == null && conversation.getSeriesId() == null)
-                ? retentionService.computePreBookingExpiry(now)
-                : retentionService.computeBookingCompletionExpiry(now);
 
         if (mongoTemplate != null) {
-            Query query = Query.query(Criteria.where("_id").is(conversation.getId())
-                    .and("cleanupState").is(ConversationCleanupState.CLAIMED));
+            Query query = Query.query(
+                    Criteria.where("_id").is(conversation.getId())
+                            .and("cleanupState")
+                            .ne(ConversationCleanupState.CLAIMED));
+
             Update update = new Update()
-                    .set("cleanupState", ConversationCleanupState.ACTIVE)
-                    .set("cleanupClaimedAt", null)
-                    .set("nextCleanupCheckAt", null)
-                    .set("expiresAt", refreshedExpiry)
-                    .set("updatedAt", now);
-            Conversation released = mongoTemplate.findAndModify(
-                    query, update, FindAndModifyOptions.options().returnNew(true), Conversation.class);
-            if (released != null && conversation.getCleanupState() == ConversationCleanupState.CLAIMED) {
-                conversation.setCleanupState(released.getCleanupState());
-                conversation.setCleanupClaimedAt(released.getCleanupClaimedAt());
-                conversation.setNextCleanupCheckAt(released.getNextCleanupCheckAt());
-                conversation.setExpiresAt(released.getExpiresAt());
-                conversation.setUpdatedAt(released.getUpdatedAt());
+                    .set("updatedAt", Instant.now());
+
+            Conversation guarded = mongoTemplate.findAndModify(
+                    query,
+                    update,
+                    FindAndModifyOptions.options().returnNew(true),
+                    Conversation.class);
+
+            if (guarded == null) {
+                throw new ResourceConflictException(
+                        "CONVERSATION_UPDATE_CONFLICT",
+                        "Conversation cleanup is in progress or the conversation no longer exists.");
             }
+
             return;
         }
 
-        if (conversation.getCleanupState() != ConversationCleanupState.CLAIMED) {
-            return;
+        if (conversation.getCleanupState() == ConversationCleanupState.CLAIMED) {
+            throw new ResourceConflictException(
+                    "CONVERSATION_UPDATE_CONFLICT",
+                    "Conversation cleanup is in progress.");
         }
-        conversation.setCleanupState(ConversationCleanupState.ACTIVE);
-        conversation.setCleanupClaimedAt(null);
-        conversation.setNextCleanupCheckAt(null);
-        conversation.setExpiresAt(refreshedExpiry);
-        conversation.setUpdatedAt(now);
-        conversationRepository.save(conversation);
     }
 
     private String requireUser() {

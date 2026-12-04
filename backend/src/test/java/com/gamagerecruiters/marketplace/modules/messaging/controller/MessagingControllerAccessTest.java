@@ -1,21 +1,15 @@
 package com.gamagerecruiters.marketplace.modules.messaging.controller;
 
-import static org.mockito.Mockito.verifyNoInteractions;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
-import static org.mockito.Mockito.doThrow;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
-
 import java.time.Instant;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.context.annotation.Import;
@@ -26,6 +20,11 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
 import com.gamagerecruiters.marketplace.common.exception.GlobalExceptionHandler;
@@ -44,6 +43,7 @@ import com.gamagerecruiters.marketplace.modules.messaging.domain.MessageStatus;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.ConversationLookupResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.ConversationPageResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.ConversationResponse;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.MessageAttachmentDeliveryResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.MessagePageResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.MessagePollingResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.MessageResponse;
@@ -402,6 +402,33 @@ class MessagingControllerAccessTest {
                         .file(file)
                         .header("Authorization", adminAuth))
                 .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void attachmentDeliveryRequiresAuthReturns403ForNonParticipantAnd200ForParticipant() throws Exception {
+        String path = "/api/v1/messages/message-1/attachments/att-1";
+
+        mockMvc.perform(get(path)).andExpect(status().isUnauthorized());
+
+        when(messageService.getAttachmentDeliveryUrl("message-1", "att-1"))
+                .thenThrow(new AccessDeniedException("Access denied: user is not a participant in this conversation"));
+        mockMvc.perform(get(path).header("Authorization", bearer(Role.CUSTOMER)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value("ACCESS_DENIED"));
+
+        org.mockito.Mockito.doReturn(new MessageAttachmentDeliveryResponse(
+                        "https://res.cloudinary.com/demo/image/authenticated/upload/signed",
+                        POLLING_CURSOR.plusSeconds(300),
+                        "image/jpeg",
+                        "Image attachment.jpg")).when(messageService).getAttachmentDeliveryUrl("message-1", "att-1");
+        mockMvc.perform(get(path).header("Authorization", bearer(Role.PROVIDER)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.url").value("https://res.cloudinary.com/demo/image/authenticated/upload/signed"))
+                .andExpect(jsonPath("$.contentType").value("image/jpeg"))
+                .andExpect(jsonPath("$.fileName").value("Image attachment.jpg"));
+
+        verify(messageService, org.mockito.Mockito.times(2))
+                .getAttachmentDeliveryUrl("message-1", "att-1");
     }
 
     private static MessagePollingResponse pollingResponse() {

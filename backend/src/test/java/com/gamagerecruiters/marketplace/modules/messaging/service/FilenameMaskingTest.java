@@ -121,6 +121,20 @@ class FilenameMaskingTest {
         when(storagePort.store(anyString(), any(byte[].class), any(ChatImageType.class)))
                 .thenReturn(new MessagingStoragePort.StoredChatImage("localserve/messaging/x", "https://res.cloudinary.com/demo/image/upload/x.jpg", "jpg"));
 
+
+        // Simulate a successful conditional lifecycle update.
+        // Individual cleanup-conflict tests override this result.
+        when(mongoTemplate.findAndModify(
+                any(org.springframework.data.mongodb.core.query.Query.class),
+                any(org.springframework.data.mongodb.core.query.Update.class),
+                any(org.springframework.data.mongodb.core.FindAndModifyOptions.class),
+                org.mockito.ArgumentMatchers.eq(Conversation.class)))
+                .thenAnswer(invocation -> {
+                    Conversation guarded = new Conversation();
+                    guarded.setCleanupState(
+                            com.gamagerecruiters.marketplace.modules.messaging.domain.ConversationCleanupState.ACTIVE);
+                    return guarded;
+                });
         loginAs(CUSTOMER_ID, Role.CUSTOMER);
     }
 

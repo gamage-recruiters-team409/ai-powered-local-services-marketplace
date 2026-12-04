@@ -98,7 +98,7 @@ class AttachmentCleanupRetryTest {
         record.setAttempts(1);
         record.setStatus(AttachmentCleanupStatus.PENDING);
 
-        when(attachmentCleanupRecordRepository.findTop100ByOrderByLastAttemptAtAsc())
+        when(attachmentCleanupRecordRepository.findTop100ByStatusOrderByLastAttemptAtAsc(AttachmentCleanupStatus.PENDING))
                 .thenReturn(List.of(record));
 
         int retried = retentionService.retryPendingAttachmentCleanups();
@@ -118,7 +118,7 @@ class AttachmentCleanupRetryTest {
         record.setAttempts(3);
         record.setStatus(AttachmentCleanupStatus.PENDING);
 
-        when(attachmentCleanupRecordRepository.findTop100ByOrderByLastAttemptAtAsc())
+        when(attachmentCleanupRecordRepository.findTop100ByStatusOrderByLastAttemptAtAsc(AttachmentCleanupStatus.PENDING))
                 .thenReturn(List.of(record));
         doThrow(new RuntimeException("still failing")).when(storagePort).delete(PUBLIC_ID);
 
@@ -139,7 +139,7 @@ class AttachmentCleanupRetryTest {
         record.setAttempts(10);
         record.setStatus(AttachmentCleanupStatus.PENDING);
 
-        when(attachmentCleanupRecordRepository.findTop100ByOrderByLastAttemptAtAsc())
+        when(attachmentCleanupRecordRepository.findTop100ByStatusOrderByLastAttemptAtAsc(AttachmentCleanupStatus.PENDING))
                 .thenReturn(List.of(record));
 
         int retried = retentionService.retryPendingAttachmentCleanups();
@@ -147,5 +147,134 @@ class AttachmentCleanupRetryTest {
         assertThat(retried).isZero();
         assertThat(record.getStatus()).isEqualTo(AttachmentCleanupStatus.FAILED);
         assertThat(record.getPublicId()).isEqualTo(PUBLIC_ID);
+    }
+
+    @Test
+    void retryQueriesOnlyPendingRecords() {
+        when(attachmentCleanupRecordRepository.findTop100ByStatusOrderByLastAttemptAtAsc(AttachmentCleanupStatus.PENDING))
+                .thenReturn(List.of());
+
+        int retried = retentionService.retryPendingAttachmentCleanups();
+
+        assertThat(retried).isZero();
+        verify(attachmentCleanupRecordRepository)
+                .findTop100ByStatusOrderByLastAttemptAtAsc(AttachmentCleanupStatus.PENDING);
+        verify(storagePort, org.mockito.Mockito.never()).delete(any());
+    }
+
+    @Test
+    void failedDeferredCleanupRetainsRecordForRetry() {
+        Conversation conv = expiredConversation("conv-f4-lookup-fail");
+        Message msg = messageWithAttachment("msg-f4-lookup-fail", conv.getId());
+        AttachmentCleanupRecord existing = cleanupRecord("rec-lookup-fail", 0);
+        existing.setConversationId(conv.getId());
+
+        stubExpiredConversation(conv, msg);
+
+        retentionService.cleanupExpiredConversations(50);
+
+        verify(attachmentCleanupRecordRepository).save(
+                org.mockito.ArgumentMatchers.argThat(record ->
+                        PUBLIC_ID.equals(record.getPublicId())
+                                && conv.getId().equals(record.getConversationId())));
+        org.mockito.Mockito.verifyNoInteractions(storagePort);
+
+        when(attachmentCleanupRecordRepository
+                .findTop100ByStatusOrderByLastAttemptAtAsc(
+                        com.gamagerecruiters.marketplace.modules.messaging.domain.AttachmentCleanupStatus.PENDING))
+                .thenReturn(List.of(existing));
+
+        when(conversationRepository.existsById(conv.getId())).thenReturn(false);
+        doThrow(new RuntimeException("Cloudinary timeout"))
+                .when(storagePort).delete(PUBLIC_ID);
+
+        assertThat(retentionService.retryPendingAttachmentCleanups()).isZero();
+        assertThat(existing.getAttempts()).isEqualTo(1);
+        assertThat(existing.getPublicId()).isEqualTo(PUBLIC_ID);
+        assertThat(existing.getStatus().name()).isEqualTo("PENDING");
+
+        verify(attachmentCleanupRecordRepository).save(existing);
+    }
+
+    @Test
+    void successfulDeferredCleanupCompletesRecord() {
+        Conversation conv = expiredConversation("conv-f4-lookup-ok");
+        Message msg = messageWithAttachment("msg-f4-lookup-ok", conv.getId());
+        AttachmentCleanupRecord existing = cleanupRecord("rec-lookup-ok", 0);
+        existing.setConversationId(conv.getId());
+
+        stubExpiredConversation(conv, msg);
+
+        retentionService.cleanupExpiredConversations(50);
+
+        org.mockito.Mockito.verifyNoInteractions(storagePort);
+
+        when(attachmentCleanupRecordRepository
+                .findTop100ByStatusOrderByLastAttemptAtAsc(
+                        com.gamagerecruiters.marketplace.modules.messaging.domain.AttachmentCleanupStatus.PENDING))
+                .thenReturn(List.of(existing));
+
+        when(conversationRepository.existsById(conv.getId())).thenReturn(false);
+
+        assertThat(retentionService.retryPendingAttachmentCleanups()).isEqualTo(1);
+        assertThat(existing.getStatus().name()).isEqualTo("COMPLETED");
+
+        verify(storagePort).delete(PUBLIC_ID);
+        verify(attachmentCleanupRecordRepository).save(existing);
+    }
+
+    @Test
+    void retryDoesNotDeleteAttachmentWhileConversationExists() {
+        AttachmentCleanupRecord existing = cleanupRecord("rec-protected", 0);
+        existing.setConversationId("conv-protected");
+
+        when(attachmentCleanupRecordRepository
+                .findTop100ByStatusOrderByLastAttemptAtAsc(
+                        com.gamagerecruiters.marketplace.modules.messaging.domain.AttachmentCleanupStatus.PENDING))
+                .thenReturn(List.of(existing));
+
+        when(conversationRepository.existsById("conv-protected")).thenReturn(true);
+
+        assertThat(retentionService.retryPendingAttachmentCleanups()).isZero();
+        assertThat(existing.getAttempts()).isZero();
+        assertThat(existing.getStatus().name()).isEqualTo("PENDING");
+
+        org.mockito.Mockito.verifyNoInteractions(storagePort);
+    }
+
+    private static Conversation expiredConversation(String id) {
+        Conversation conv = new Conversation();
+        conv.setId(id);
+        conv.setExpiresAt(NOW.minusSeconds(60));
+        return conv;
+    }
+
+    private static Message messageWithAttachment(String messageId, String conversationId) {
+        Message msg = new Message();
+        msg.setId(messageId);
+        msg.setConversationId(conversationId);
+        msg.setAttachments(List.of(new MessageAttachment(
+                "att-" + messageId, "/api/v1/messages/" + messageId + "/attachments/att-" + messageId,
+                PUBLIC_ID, "photo.jpg", "image/jpeg", 1024)));
+        return msg;
+    }
+
+    private static AttachmentCleanupRecord cleanupRecord(String id, int attempts) {
+        AttachmentCleanupRecord record = new AttachmentCleanupRecord();
+        record.setId(id);
+        record.setPublicId(PUBLIC_ID);
+        record.setConversationId("conv-f4");
+        record.setAttempts(attempts);
+        record.setStatus(AttachmentCleanupStatus.PENDING);
+        return record;
+    }
+
+    private void stubExpiredConversation(Conversation conv, Message msg) {
+        when(conversationRepository.findByExpiresAtLessThanEqualOrderByExpiresAtAsc(eq(NOW), any(Pageable.class)))
+                .thenReturn(List.of(conv));
+        when(conversationRepository.findById(conv.getId())).thenReturn(Optional.of(conv));
+        when(messageRepository.existsByConversationIdAndFlaggedTrue(conv.getId())).thenReturn(false);
+        when(messageRepository.existsByConversationIdAndStatus(conv.getId(), MessageStatus.HIDDEN)).thenReturn(false);
+        when(messageRepository.findByConversationId(conv.getId())).thenReturn(List.of(msg));
     }
 }

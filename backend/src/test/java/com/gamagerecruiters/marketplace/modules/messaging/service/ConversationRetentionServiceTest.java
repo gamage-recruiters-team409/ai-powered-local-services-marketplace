@@ -73,7 +73,7 @@ class ConversationRetentionServiceTest {
     }
 
     @Test
-    void cleansExpiredUnbookedPreBookingConversationAndBestEffortDeletesAttachments() {
+    void cleansExpiredUnbookedPreBookingConversationWithoutPrematureAttachmentDeletion() {
         Conversation expired = new Conversation();
         expired.setId("conv-old");
         expired.setExpiresAt(NOW.minusSeconds(60));
@@ -93,7 +93,7 @@ class ConversationRetentionServiceTest {
         int removed = retentionService.cleanupExpiredConversations(50);
 
         assertThat(removed).isEqualTo(1);
-        verify(storagePort).delete("pub-1");
+        org.mockito.Mockito.verifyNoInteractions(storagePort);
         verify(messageRepository).deleteByConversationId("conv-old");
         verify(conversationRepository).delete(expired);
     }
@@ -368,7 +368,7 @@ class ConversationRetentionServiceTest {
         record.setAttempts(0);
         record.setStatus(AttachmentCleanupStatus.PENDING);
 
-        when(attachmentCleanupRecordRepository.findTop100ByOrderByLastAttemptAtAsc())
+        when(attachmentCleanupRecordRepository.findTop100ByStatusOrderByLastAttemptAtAsc(AttachmentCleanupStatus.PENDING))
                 .thenReturn(List.of(record));
         doThrow(new RuntimeException("Cloudinary down")).when(storagePort).delete("pub-fail");
         when(attachmentCleanupRecordRepository.save(any(AttachmentCleanupRecord.class)))
@@ -394,7 +394,7 @@ class ConversationRetentionServiceTest {
         record.setAttempts(1);
         record.setStatus(AttachmentCleanupStatus.PENDING);
 
-        when(attachmentCleanupRecordRepository.findTop100ByOrderByLastAttemptAtAsc())
+        when(attachmentCleanupRecordRepository.findTop100ByStatusOrderByLastAttemptAtAsc(AttachmentCleanupStatus.PENDING))
                 .thenReturn(List.of(record));
         when(attachmentCleanupRecordRepository.save(any(AttachmentCleanupRecord.class)))
                 .thenAnswer(inv -> inv.getArgument(0));

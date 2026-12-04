@@ -7,6 +7,7 @@ import java.util.Optional;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.mongodb.repository.MongoRepository;
+import org.springframework.data.mongodb.repository.Query;
 
 import com.gamagerecruiters.marketplace.modules.messaging.domain.Conversation;
 
@@ -22,5 +23,6 @@ public interface ConversationRepository extends MongoRepository<Conversation, St
     Page<Conversation> findByCustomerIdOrProviderId(
             String customerId, String providerId, Pageable pageable);
 
+    @Query("{ 'expiresAt': { '$lte': ?0 }, '$or': [ { 'nextCleanupCheckAt': null }, { 'nextCleanupCheckAt': { '$lte': ?0 } } ] }")
     List<Conversation> findByExpiresAtLessThanEqualOrderByExpiresAtAsc(Instant now, Pageable pageable);
 }

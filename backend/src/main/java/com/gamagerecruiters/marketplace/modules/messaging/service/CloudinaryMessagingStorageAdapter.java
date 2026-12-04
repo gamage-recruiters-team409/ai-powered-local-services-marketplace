@@ -28,7 +28,7 @@ public class CloudinaryMessagingStorageAdapter implements MessagingStoragePort {
     private static final Logger log = LoggerFactory.getLogger(CloudinaryMessagingStorageAdapter.class);
     private static final String BASE_FOLDER = "localserve/messaging";
     private static final String RESOURCE_TYPE = "image";
-    private static final String DELIVERY_TYPE = "upload";
+    private static final String DELIVERY_TYPE = "authenticated";
     private static final Pattern SAFE_SEGMENT = Pattern.compile("[^A-Za-z0-9_-]");
 
     private final Cloudinary cloudinary;

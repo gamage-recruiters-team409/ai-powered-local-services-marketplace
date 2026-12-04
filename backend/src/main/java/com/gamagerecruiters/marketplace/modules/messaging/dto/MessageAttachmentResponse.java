@@ -1,13 +1,12 @@
 package com.gamagerecruiters.marketplace.modules.messaging.dto;
 
-import java.util.regex.Pattern;
 
 import com.gamagerecruiters.marketplace.modules.messaging.domain.MessageAttachment;
 
 /**
  * Participant-safe attachment metadata exposed on chat messages and read-only moderation views.
  * {@code url} is the authenticated delivery endpoint path, never the raw Cloudinary URL.
- * {@code fileName} is masked if it contains phone numbers or email addresses.
+ * {@code fileName} is always a neutral server-generated name, including for historical attachments.
  */
 public record MessageAttachmentResponse(
         String id,
@@ -16,8 +15,6 @@ public record MessageAttachmentResponse(
         String contentType,
         long sizeBytes
 ) {
-    private static final Pattern PHONE_PATTERN = Pattern.compile("\\d{7,}");
-    private static final Pattern EMAIL_PATTERN = Pattern.compile("(?i)[\\w.+-]+@[\\w-]+\\.[\\w.-]+");
 
     public static MessageAttachmentResponse from(MessageAttachment attachment, String messageId) {
         if (attachment == null) {
@@ -29,21 +26,14 @@ public record MessageAttachmentResponse(
         return new MessageAttachmentResponse(
                 attachment.getId(),
                 deliveryPath,
-                maskFileName(attachment.getFileName(), attachment.getContentType()),
+                neutralFileName(attachment.getContentType()),
                 attachment.getContentType(),
                 attachment.getSizeBytes()
         );
     }
 
-    private static String maskFileName(String fileName, String contentType) {
-        if (fileName == null || fileName.isBlank()) {
-            return fileName;
-        }
-        if (PHONE_PATTERN.matcher(fileName).find() || EMAIL_PATTERN.matcher(fileName).find()) {
-            String format = deriveFormat(contentType, fileName);
-            return "Image attachment." + format;
-        }
-        return fileName;
+    private static String neutralFileName(String contentType) {
+        return "Image attachment." + deriveFormat(contentType, null);
     }
 
     private static String deriveFormat(String contentType, String fileName) {
