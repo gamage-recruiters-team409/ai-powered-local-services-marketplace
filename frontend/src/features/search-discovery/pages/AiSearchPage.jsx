@@ -7,6 +7,7 @@ import AiKeySetup from '../../../shared/components/ai/AiKeySetup';
 import { getAiKeyStatus } from '../../../shared/services/aiKeyApi';
 import { AuthContext } from '../../auth/context/authContextValue';
 import SearchResultCard from '../components/SearchResultCard.jsx';
+import { useCustomerFavourites } from '../hooks/useCustomerFavourites';
 import {
   SearchEmptyState,
   SearchErrorState,
@@ -37,6 +38,7 @@ function getInitialValues() {
 export function AiSearchPage() {
   const auth = useContext(AuthContext);
   const signedInUser = auth?.isAuthenticated && auth?.user ? auth.user : null;
+  const { isFavourited, showFavourite, toggleFavourite } = useCustomerFavourites();
   const { items: accountMenuItems, showBecomeProvider } = useMemo(
     () => resolveAccountNavigation(signedInUser, Boolean(auth?.mustChangePassword)),
     [auth?.mustChangePassword, signedInUser],
@@ -387,6 +389,9 @@ export function AiSearchPage() {
                                 <SearchResultCard
                                   key={item.id || item.providerId}
                                   item={item}
+                                  isFavourited={isFavourited}
+                                  onToggleFavourite={toggleFavourite}
+                                  showFavourite={showFavourite}
                                 />
                               ))}
                             </div>

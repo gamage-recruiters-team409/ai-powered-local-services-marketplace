@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -18,9 +18,16 @@ vi.mock('../../../shared/services/aiKeyApi', () => ({
   removeAiKey: vi.fn(),
 }));
 
+vi.mock('../../customer-account/services/favouritesApi.js', () => ({
+  addFavourite: vi.fn(),
+  getFavourites: vi.fn(),
+  removeFavourite: vi.fn(),
+}));
+
 import AiSearchPage from './AiSearchPage.jsx';
 import { fetchSemanticSearchResults } from '../services/semanticSearchAdapter.js';
 import { getAiKeyStatus } from '../../../shared/services/aiKeyApi';
+import { addFavourite, getFavourites } from '../../customer-account/services/favouritesApi.js';
 import { AuthContext } from '../../auth/context/authContextValue';
 
 const RESPONSE = {
@@ -86,6 +93,14 @@ describe('AiSearchPage', () => {
       hint: '****abcd',
       updatedAt: '2026-01-01T00:00:00.000Z',
     });
+    getFavourites.mockResolvedValue({
+      content: [],
+      page: 0,
+      size: 50,
+      totalElements: 0,
+      totalPages: 1,
+    });
+    addFavourite.mockResolvedValue({});
   });
 
   it('shows interpretation and ranking explanations without persisting the query', async () => {
@@ -114,6 +129,24 @@ describe('AiSearchPage', () => {
       size: 20,
     });
     expect(JSON.stringify(localStorage)).toBe(storageBefore);
+  });
+
+  it('saves AI listing results as listing favourites', async () => {
+    renderPage();
+
+    fireEvent.change(await screen.findByLabelText('WHAT DO YOU NEED?'), {
+      target: { value: 'plumber' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Find matches' }));
+
+    const heart = await screen.findByRole('button', {
+      name: /save ada plumbing to favorites/i,
+    });
+    fireEvent.click(heart);
+
+    await waitFor(() => {
+      expect(addFavourite).toHaveBeenCalledWith('LISTING', 'listing-1');
+    });
   });
 
   it('does not call the semantic endpoint for an empty query', async () => {

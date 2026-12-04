@@ -10,6 +10,7 @@ import { PublicLayout } from '../../../shared/layouts/public';
 import { resolveAccountNavigation } from '../../../shared/layouts/public/accountNavigation';
 import { AuthContext } from '../../auth/context/authContextValue';
 import { bookServicePath } from '../../booking-scheduling/routes/bookingPaths';
+import { useCustomerFavourites } from '../hooks/useCustomerFavourites';
 import FeaturePendingModal from '../components/FeaturePendingModal';
 import { FALLBACK_PROVIDER_IMAGE } from '../fixtures/providerImages.js';
 import {
@@ -120,7 +121,37 @@ function RatingStars({ rating }) {
   );
 }
 
-function ProfileHeader({ provider }) {
+function FavouriteButton({ name, isFavorited, onToggle, className = '' }) {
+  return (
+    <button
+      type="button"
+      className={`favorite-btn ${isFavorited ? 'favorite-btn-active' : ''} ${className}`.trim()}
+      onClick={onToggle}
+      aria-label={isFavorited ? `Remove ${name} from favorites` : `Save ${name} to favorites`}
+      aria-pressed={isFavorited}
+    >
+      <svg
+        className="heart-icon"
+        viewBox="0 0 24 24"
+        fill={isFavorited ? '#ef4444' : 'none'}
+        stroke={isFavorited ? '#ef4444' : 'currentColor'}
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
+      </svg>
+    </button>
+  );
+}
+
+function ProfileHeader({
+  provider,
+  showFavourite,
+  isFavorited,
+  onToggleFavourite,
+}) {
   const handleImageError = (event) => {
     const image = event.currentTarget;
 
@@ -144,6 +175,10 @@ function ProfileHeader({ provider }) {
             : ''
         }`
       : 'Rating not provided';
+  const providerTargetId = provider.providerId || provider.id;
+  const providerFavorited = Boolean(
+    providerTargetId && isFavorited?.('PROVIDER', providerTargetId),
+  );
 
   return (
     <section
@@ -161,12 +196,22 @@ function ProfileHeader({ provider }) {
 
       <div className="provider-profile-hero-copy">
         <div className="provider-profile-title-block">
-          <h1
-            id="provider-profile-name"
-            className="provider-profile-name"
-          >
-            {provider.name}
-          </h1>
+          <div className="provider-profile-title-row">
+            <h1
+              id="provider-profile-name"
+              className="provider-profile-name"
+            >
+              {provider.name}
+            </h1>
+            {showFavourite && providerTargetId && (
+              <FavouriteButton
+                name={provider.name}
+                isFavorited={providerFavorited}
+                onToggle={() => onToggleFavourite?.('PROVIDER', providerTargetId)}
+                className="provider-profile-favorite-btn"
+              />
+            )}
+          </div>
 
           <p className="provider-profile-meta">
             {provider.category && <span>{provider.category}</span>}
@@ -429,7 +474,15 @@ function OverviewPanel({
   );
 }
 
-function ServicesPanel({ provider, serviceOptions, primaryListingId, onBook }) {
+function ServicesPanel({
+  provider,
+  serviceOptions,
+  primaryListingId,
+  onBook,
+  showFavourite,
+  isFavorited,
+  onToggleFavourite,
+}) {
   const providerPrice = formatPrice(provider.pricing);
   const providerInclusions = formatInclusions(provider.inclusions);
 
@@ -481,6 +534,12 @@ function ServicesPanel({ provider, serviceOptions, primaryListingId, onBook }) {
           const hasServicePrice = servicePrice !== NOT_PROVIDED;
           const hasServiceInclusions = serviceInclusions !== NOT_PROVIDED;
           const targetListingId = service.listingId || primaryListingId;
+          const favouriteListingId = typeof service.listingId === 'string'
+            ? service.listingId.trim()
+            : '';
+          const serviceFavorited = Boolean(
+            favouriteListingId && isFavorited?.('LISTING', favouriteListingId),
+          );
 
           return (
             <article
@@ -488,7 +547,16 @@ function ServicesPanel({ provider, serviceOptions, primaryListingId, onBook }) {
               className="provider-profile-service-card"
             >
               <div className="provider-profile-service-copy">
-                <h3>{service.label}</h3>
+                <div className="provider-profile-service-title-row">
+                  <h3>{service.label}</h3>
+                  {showFavourite && favouriteListingId && (
+                    <FavouriteButton
+                      name={service.label}
+                      isFavorited={serviceFavorited}
+                      onToggle={() => onToggleFavourite?.('LISTING', favouriteListingId)}
+                    />
+                  )}
+                </div>
                 {service.description ? (
                   <p>{service.description}</p>
                 ) : (
@@ -733,6 +801,7 @@ function AvailabilityPanel({ availability, onBook, canBook }) {
 export function ProviderProfilePage() {
   const auth = useContext(AuthContext);
   const signedInUser = auth?.isAuthenticated && auth?.user ? auth.user : null;
+  const { isFavourited, showFavourite, toggleFavourite } = useCustomerFavourites();
   const { items: accountMenuItems, showBecomeProvider } = useMemo(
     () => resolveAccountNavigation(signedInUser, Boolean(auth?.mustChangePassword)),
     [auth?.mustChangePassword, signedInUser],
@@ -1004,7 +1073,12 @@ export function ProviderProfilePage() {
                 </span>
               </nav>
 
-              <ProfileHeader provider={provider} />
+              <ProfileHeader
+                provider={provider}
+                showFavourite={showFavourite}
+                isFavorited={isFavourited}
+                onToggleFavourite={toggleFavourite}
+              />
 
               <ProfileTabs
                 activeTab={activeTab}
@@ -1029,6 +1103,9 @@ export function ProviderProfilePage() {
                       serviceOptions={serviceOptions}
                       primaryListingId={primaryListingId}
                       onBook={handleBookingClick}
+                      showFavourite={showFavourite}
+                      isFavorited={isFavourited}
+                      onToggleFavourite={toggleFavourite}
                     />
                   )}
 

@@ -25,7 +25,19 @@ vi.mock('../services/searchAdapter', async (importOriginal) => {
   };
 });
 
+vi.mock('../../customer-account/services/favouritesApi.js', () => ({
+  addFavourite: vi.fn(),
+  getFavourites: vi.fn(),
+  removeFavourite: vi.fn(),
+}));
+
 import { fetchSearchResults } from '../services/searchAdapter.js';
+import {
+  addFavourite,
+  getFavourites,
+  removeFavourite,
+} from '../../customer-account/services/favouritesApi.js';
+import { AuthContext } from '../../auth/context/authContextValue.js';
 import SearchResultsPage from './SearchResultsPage.jsx';
 
 const provider = {
@@ -91,13 +103,15 @@ function BookingTargetStub() {
   return <div>Booking slot page: {listingId}</div>;
 }
 
-function renderSearchPage() {
+function renderSearchPage(auth = null) {
   return render(
     <MemoryRouter initialEntries={['/search']}>
-      <Routes>
-        <Route path="/search" element={<SearchResultsPage />} />
-        <Route path="/customer/book/:listingId" element={<BookingTargetStub />} />
-      </Routes>
+      <AuthContext.Provider value={auth}>
+        <Routes>
+          <Route path="/search" element={<SearchResultsPage />} />
+          <Route path="/customer/book/:listingId" element={<BookingTargetStub />} />
+        </Routes>
+      </AuthContext.Provider>
     </MemoryRouter>,
   );
 }
@@ -105,6 +119,15 @@ function renderSearchPage() {
 beforeEach(() => {
   vi.stubEnv('VITE_SEARCH_FIXTURE_MODE', 'true');
   fetchSearchResults.mockResolvedValue(fixtureResponse);
+  getFavourites.mockResolvedValue({
+    content: [],
+    page: 0,
+    size: 50,
+    totalElements: 0,
+    totalPages: 1,
+  });
+  addFavourite.mockResolvedValue({});
+  removeFavourite.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -951,5 +974,30 @@ describe('SearchResultsPage pagination', () => {
     expect(
       screen.getByRole('link', { name: 'View profile for Sparse Provider' }).getAttribute('href'),
     ).toBe('/providers/canonical-id');
+  });
+
+  it('loads and removes a saved provider heart for customers', async () => {
+    const auth = {
+      isAuthenticated: true,
+      user: { id: 'customer-1', role: 'CUSTOMER' },
+    };
+    getFavourites.mockImplementation((type) => Promise.resolve({
+      content: type === 'PROVIDER' ? [{ targetId: 'prv-001' }] : [],
+      page: 0,
+      size: 50,
+      totalElements: type === 'PROVIDER' ? 1 : 0,
+      totalPages: 1,
+    }));
+
+    renderSearchPage(auth);
+
+    const heart = await screen.findByRole('button', {
+      name: /remove maya's home care from favorites/i,
+    });
+    await userEvent.click(heart);
+
+    await waitFor(() => {
+      expect(removeFavourite).toHaveBeenCalledWith('PROVIDER', 'prv-001');
+    });
   });
 });

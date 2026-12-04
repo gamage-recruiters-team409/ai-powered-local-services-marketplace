@@ -9,7 +9,9 @@ export { isFixtureModeEnabled };
 
 export const DEFAULT_SEMANTIC_PAGE = 0;
 export const DEFAULT_SEMANTIC_SIZE = 20;
-const SEMANTIC_REQUEST_TIMEOUT_MS = 12000;
+// Backend semantic AI extraction defaults to 20s and falls back to deterministic
+// search on timeout/failure; keep the client timeout above that budget.
+const SEMANTIC_REQUEST_TIMEOUT_MS = 30000;
 
 function asObject(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
