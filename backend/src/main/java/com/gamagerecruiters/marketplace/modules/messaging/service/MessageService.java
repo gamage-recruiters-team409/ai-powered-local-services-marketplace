@@ -39,6 +39,11 @@ public interface MessageService {
                                                        int page, int size);
 
     /**
+     * Count-only flagged-message total for the ADMIN dashboard (exposes no message bodies).
+     */
+    long countFlaggedMessages();
+
+    /**
      * WP09 calls this from its report endpoint so the participant check cannot be forgotten.
      */
     void reportMessage(String messageId);

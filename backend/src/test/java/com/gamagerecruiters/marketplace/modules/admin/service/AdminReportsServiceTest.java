@@ -431,4 +431,25 @@ class AdminReportsServiceTest {
         assertThat(report.available()).isFalse();
         assertThat(report.source()).isEqualTo("WP03 Catalog Module / WP07 Payment Gateway");
     }
+
+    @Test
+    @DisplayName("category-performance degrades gracefully to revenueAvailable=false when WP07 throws")
+    void categoryPerformanceDegradesGracefullyWhenWp07Throws() {
+        CategoryService catalog = Mockito.mock(CategoryService.class);
+        FinancialReportingFacade finance = Mockito.mock(FinancialReportingFacade.class);
+        AdminReportsService svc = new AdminReportsService(
+                mongoTemplate, Optional.empty(), Optional.of(catalog), Optional.of(finance), CLOCK);
+
+        CategoryTreeResponse home = root("c-home", "Home Services", "home-services",
+                new BigDecimal("10.0"), true, List.of());
+        when(catalog.getAllCategoriesForAdmin()).thenReturn(List.of(home));
+        when(finance.getCategoryFinancialPerformanceSummaries(any(), any()))
+                .thenThrow(new IllegalStateException("Invalid category payment financial snapshot"));
+
+        AdminReportResponse report = svc.generateReport("category-performance", null, null, 0, 20);
+        assertThat(report.available()).isTrue();
+        assertThat(report.rows()).hasSize(1);
+        assertThat(report.rows().get(0)).containsEntry("revenueAvailable", false);
+        assertThat(report.totals()).containsEntry("revenueAvailable", false);
+    }
 }

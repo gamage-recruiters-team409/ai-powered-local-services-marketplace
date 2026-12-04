@@ -354,6 +354,12 @@ public class MessageServiceImpl implements MessageService {
                 flaggedMessages.getTotalElements(), flaggedMessages.getTotalPages());
     }
 
+    @Override
+    @PreAuthorize("@adminAccessPolicyService.canViewArea(authentication, 'ADMIN') || @adminAccessPolicyService.canViewArea(authentication, 'MODERATOR')")
+    public long countFlaggedMessages() {
+        return mongoTemplate.count(Query.query(Criteria.where("flagged").is(true)), Message.class);
+    }
+
     /**
      * WP09 calls this from the report endpoint so the participant check cannot be forgotten.
      */

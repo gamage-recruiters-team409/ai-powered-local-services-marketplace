@@ -781,9 +781,10 @@ public class AdminReportsService {
                     }
                 }
             } catch (Exception e) {
-                log.error("event=CATEGORY_PERFORMANCE_REVENUE_FETCH_FAILED cause={}", e.getMessage());
-                throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "REPORT_SOURCE_UNAVAILABLE",
-                        "Failed to retrieve category revenue data: " + e.getMessage());
+                log.warn("event=CATEGORY_PERFORMANCE_REVENUE_FETCH_FAILED cause={} — returning catalog rows with revenueAvailable=false",
+                        e.getMessage());
+                revenueAvailable = false;
+                revenueById.clear();
             }
         }
 
