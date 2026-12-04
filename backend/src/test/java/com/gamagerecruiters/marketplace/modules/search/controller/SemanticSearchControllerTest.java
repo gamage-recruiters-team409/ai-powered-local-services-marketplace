@@ -2,6 +2,7 @@ package com.gamagerecruiters.marketplace.modules.search.controller;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
@@ -125,6 +126,30 @@ class SemanticSearchControllerTest {
                 eq(30),
                 any());
         verify(analyticsService).recordAiMatchClick(any());
+    }
+
+    @Test
+    void aiMatchClickRateLimitIgnoresSpoofedForwardedForHeader() throws Exception {
+        String[] spoofed = {"203.0.113.1", "203.0.113.2", "203.0.113.3"};
+
+        for (String forwardedFor : spoofed) {
+            mockMvc.perform(post("/api/v1/search/ai-match-click")
+                            .header("X-Forwarded-For", forwardedFor)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"query\":\"plumber\",\"location\":\"Colombo\",\"providerId\":\"provider-1\"}"))
+                    .andExpect(status().isNoContent());
+        }
+
+        verify(rateLimitService, times(spoofed.length)).check(
+                eq(SemanticSearchController.AI_MATCH_CLICK_RATE_LIMIT),
+                eq("127.0.0.1"),
+                eq(30),
+                any());
+        verify(rateLimitService, never()).check(
+                eq(SemanticSearchController.AI_MATCH_CLICK_RATE_LIMIT),
+                argThat(ip -> ip.startsWith("203.0.113.")),
+                eq(30),
+                any());
     }
 
     @Test

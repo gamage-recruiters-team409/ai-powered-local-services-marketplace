@@ -211,9 +211,11 @@ export function useCustomerFavourites() {
   const isFavouriteTypeAvailable = useCallback(
     (type) => {
       const normalizedType = normalizeType(type);
-      return Boolean(normalizedType && favouriteStatus[normalizedType] === LOAD_STATUS.READY);
+      if (!normalizedType) return false;
+      if (isGuest) return true;
+      return favouriteStatus[normalizedType] === LOAD_STATUS.READY;
     },
-    [favouriteStatus],
+    [favouriteStatus, isGuest],
   );
 
   const retryFavourites = useCallback(() => {

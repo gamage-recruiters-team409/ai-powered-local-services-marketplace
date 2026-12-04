@@ -110,10 +110,6 @@ public class SemanticSearchController {
         if (request == null) {
             return "unknown";
         }
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (forwarded != null && !forwarded.isBlank()) {
-            return forwarded.split(",")[0].trim();
-        }
         String remoteAddr = request.getRemoteAddr();
         return remoteAddr == null || remoteAddr.isBlank() ? "unknown" : remoteAddr;
     }

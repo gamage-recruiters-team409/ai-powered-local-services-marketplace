@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
 vi.mock('../services/semanticSearchAdapter', async (importOriginal) => {
   const actual = await importOriginal();
@@ -187,6 +187,24 @@ describe('AiSearchPage', () => {
     ).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Sign in' })).toBeTruthy();
     expect(screen.queryByLabelText('WHAT DO YOU NEED?')).toBeNull();
+  });
+
+  it('sends signed-out visitors from AI search to login', async () => {
+    render(
+      <MemoryRouter initialEntries={['/ai-search']}>
+        <AuthContext.Provider value={{ ...signedInAuth, isAuthenticated: false, user: null }}>
+          <Routes>
+            <Route path="/ai-search" element={<AiSearchPage />} />
+            <Route path="/login" element={<div>Login page</div>} />
+          </Routes>
+        </AuthContext.Provider>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole('link', { name: 'Sign in' }));
+
+    expect(await screen.findByText('Login page')).toBeTruthy();
+    expect(addFavourite).not.toHaveBeenCalled();
   });
 
   it('prompts for a Gemini key when the signed-in user has not saved one', async () => {

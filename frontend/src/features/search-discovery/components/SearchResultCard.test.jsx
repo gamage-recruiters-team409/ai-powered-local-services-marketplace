@@ -67,6 +67,28 @@ describe('SearchResultCard favourites', () => {
     expect(screen.queryByRole('button', { name: /favorites/i })).toBeNull();
   });
 
+  it('disables the heart when the favourite type is unavailable', () => {
+    renderCard({ isFavouriteTypeAvailable: () => false });
+
+    expect(
+      screen.getByRole('button', { name: /save maya home care to favorites/i }).disabled,
+    ).toBe(true);
+  });
+
+  it('keeps guest-like hearts clickable when availability reports ready', () => {
+    const onToggleFavourite = vi.fn();
+    renderCard({
+      isFavouriteTypeAvailable: () => true,
+      onToggleFavourite,
+    });
+
+    const heart = screen.getByRole('button', { name: /save maya home care to favorites/i });
+    expect(heart.disabled).toBe(false);
+    fireEvent.click(heart);
+
+    expect(onToggleFavourite).toHaveBeenCalledWith('PROVIDER', 'provider-1');
+  });
+
   it('notifies the parent when the profile link is clicked', () => {
     const onProfileClick = vi.fn();
     renderCard({ onProfileClick });

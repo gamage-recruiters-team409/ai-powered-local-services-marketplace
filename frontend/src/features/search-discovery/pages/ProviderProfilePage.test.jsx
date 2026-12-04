@@ -1072,4 +1072,27 @@ describe('ProviderProfilePage booking and pending actions', () => {
       expect(removeFavourite).toHaveBeenCalledWith('LISTING', 'listing-1');
     });
   });
+
+  it('keeps guest provider hearts clickable and redirects to login', async () => {
+    render(
+      <MemoryRouter initialEntries={['/providers/prv-001']}>
+        <AuthContext.Provider value={null}>
+          <Routes>
+            <Route path="/providers/:providerId" element={<ProviderProfilePage />} />
+            <Route path="/login" element={<div>Login page</div>} />
+          </Routes>
+        </AuthContext.Provider>
+      </MemoryRouter>,
+    );
+
+    const heart = await screen.findByRole('button', {
+      name: /save maya's home care to favorites/i,
+    });
+    expect(heart.disabled).toBe(false);
+
+    await userEvent.click(heart);
+
+    expect(await screen.findByText('Login page')).toBeTruthy();
+    expect(addFavourite).not.toHaveBeenCalled();
+  });
 });
