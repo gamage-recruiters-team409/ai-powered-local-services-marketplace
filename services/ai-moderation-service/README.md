@@ -56,19 +56,19 @@ and distributed from a controlled, versioned location — **not** retrained per 
 | Field | Value |
 |-------|-------|
 | `model_version` | `ai-004-cnn-v1.0.0` |
-| Distribution | GitHub Release tag **`ai-004-model-v1.0.0`** (attach the 3 files), or the team shared drive folder `AI-004/models/v1.0.0/` |
+| Distribution | GitHub Release [`ai-004-cnn-v1.0.0`](https://github.com/gamage-recruiters-team409/ai-powered-local-services-marketplace/releases/tag/ai-004-cnn-v1.0.0) (the 3 files + `SHA256SUMS.txt` are attached) |
 | Artifacts | `moderation_cnn.keras`, `tokenizer.json`, `thresholds.json` |
 | Checksums | `SHA256SUMS.txt` published next to the artifacts (one line per file) |
 
 The model `SHA256` and `model_version` are printed by the notebook's authoritative
-evaluation cell and recorded in `metrics.json` / `thresholds.json`. Record them in the
-release notes, e.g.:
+evaluation cell and recorded in `metrics.json` / `thresholds.json`. The published
+`SHA256SUMS.txt` for `ai-004-cnn-v1.0.0` is:
 
 ```
-# SHA256SUMS.txt (example — fill in from the notebook's authoritative cell output)
-<sha256>  moderation_cnn.keras
-<sha256>  tokenizer.json
-<sha256>  thresholds.json
+# SHA256SUMS.txt — verify each downloaded artifact against these values
+7338a3656b99d8297ddeaf43a36a4733a60d2c59d84e6f7e205cbb94c9a3e861  moderation_cnn.keras
+dc3cf007653ee721986ebf65add43461fac7a288ed082448bd75da1f0e441adc  tokenizer.json
+43f816cc7f8389d1275aa21d93d49bd087baa0c16a1b4420ac11d27c7b14088c  thresholds.json
 ```
 
 ### Clean-environment setup & startup verification (no retraining)
@@ -78,8 +78,9 @@ release notes, e.g.:
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 
-# 2. Fetch the three artifacts for the target version into this directory, then
-#    VERIFY checksums against the published SHA256SUMS.txt before starting:
+# 2. Download the three artifacts + SHA256SUMS.txt for ai-004-cnn-v1.0.0 from the
+#    GitHub Release into this directory, then VERIFY checksums before starting:
+#    https://github.com/gamage-recruiters-team409/ai-powered-local-services-marketplace/releases/tag/ai-004-cnn-v1.0.0
 sha256sum -c SHA256SUMS.txt          # Windows: CertUtil -hashfile moderation_cnn.keras SHA256
 
 # 3. Start the service (loads the artifacts; no training happens)
