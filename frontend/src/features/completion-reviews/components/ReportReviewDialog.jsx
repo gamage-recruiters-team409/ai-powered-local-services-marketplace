@@ -6,13 +6,17 @@ import ModalTitle from './ModalTitle'
 import { reviewApi, reviewErrorMessage } from '../api'
 import { REPORT_DETAILS_MAX_LENGTH, REPORT_REASONS, validateReport } from '../utils/reviewUtils'
 
-/** Backend code for "you already reported this review" – shown as done, not as a failure. */
-const ALREADY_REPORTED = 'REVIEW_ALREADY_REPORTED'
+/**
+ * Backend codes for "you already reported this review" – shown as done, not as a failure.
+ * WP09 (POST /reports) returns MODERATION_ALREADY_REPORTED; the older WP08 code is kept as a fallback.
+ */
+const ALREADY_REPORTED = new Set(['MODERATION_ALREADY_REPORTED', 'REVIEW_ALREADY_REPORTED'])
 
 /**
- * S10 – Report review dialog (customer or provider, POST /reviews/{reviewId}/reports).
+ * S10 – Report review dialog (customer or provider). Submits through reviewApi.reportReview, which posts to the
+ * WP09 reporting endpoint (POST /reports) and opens a PENDING moderation case.
  * Reason is required; details are optional (required for "Something else", max 500).
- * After a successful report (or 409 REVIEW_ALREADY_REPORTED) it shows a short confirmation and
+ * After a successful report (or a 409 already-reported) it shows a short confirmation and
  * calls `onReported(reviewId)` so the page can show "Reported" instead of the button.
  *
  * Reusable: other pages that show published reviews (e.g. the WP04 public provider profile)
@@ -57,7 +61,7 @@ function ReportReviewForm({ review, onClose, onReported, api }) {
       setDone('sent')
       onReported?.(review.id)
     } catch (err) {
-      if (err?.response?.data?.error === ALREADY_REPORTED) {
+      if (ALREADY_REPORTED.has(err?.response?.data?.error)) {
         setDone('already')
         onReported?.(review.id)
       } else {

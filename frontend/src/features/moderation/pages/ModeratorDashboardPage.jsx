@@ -10,25 +10,11 @@ import { DonutChart, TrendChart } from '../components/Charts'
 import { AiScoreChip, ContentTypeCell, StatusChip } from '../components/Chips'
 import { ExcerptCell } from '../components/Placeholder'
 import { StatCards } from '../components/StatCards'
+import { reasonLabel } from '../config/moderationConfig'
 import { getDashboard, isRequestCancelled } from '../services/moderationService'
 import { parseApiError } from '../utils/errors'
 import { formatDate } from '../utils/format'
 import styles from '../moderation.module.css'
-
-const REASON_LABELS = {
-  ABUSIVE: 'Abusive language',
-  HARASSMENT: 'Harassment',
-  SPAM: 'Spam',
-  FRAUD: 'Fraud / Scam',
-  OFF_PLATFORM: 'Off-platform',
-  CONTACT_DETAILS: 'Contact details',
-  OTHER: 'Other',
-  UNSPECIFIED: 'Unspecified',
-}
-
-function reasonLabel(code) {
-  return REASON_LABELS[code] ?? code ?? 'Unspecified'
-}
 
 export default function ModeratorDashboardPage() {
   const { area } = useAreaAccess() ?? {}

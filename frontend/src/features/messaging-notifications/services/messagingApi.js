@@ -54,11 +54,22 @@ export async function sendMessage(bookingId, body) {
 }
 
 /**
- * Flags a message for moderator review.
+ * Reports a message for moderator review (WP09, FR-ADM-005).
+ *
+ * Posts to the WP09 reporting endpoint so the report opens a PENDING moderation_case that shows up in the
+ * moderation Reported-content queue and increments the dashboard Pending / Reports-per-day / Reports-by-reason
+ * counts. WP09 still enforces the WP06 participant rule and flags the message (via its content gateway), so the
+ * message also keeps surfacing in the "Flagged messages" tile. The conversation UI has no reason picker, so a
+ * neutral "OTHER" category is sent; the optional details are left empty.
  *
  * @param {string} messageId message identifier
- * @returns {Promise<void>}
+ * @returns {Promise<{reportId: string, status: string, createdAt: string}>} reporter-facing acknowledgement
  */
 export async function reportMessage(messageId) {
-  await apiClient.post(`/messages/${encodeURIComponent(messageId)}/report`);
+  const { data } = await apiClient.post('/reports', {
+    contentType: 'MESSAGE',
+    contentRef: messageId,
+    reason: 'OTHER',
+  });
+  return data;
 }

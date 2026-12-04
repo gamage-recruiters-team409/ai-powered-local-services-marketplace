@@ -524,4 +524,59 @@ class ModerationServiceTest {
                 com.gamagerecruiters.marketplace.modules.messaging.domain.FlagSource.AI,
                 com.gamagerecruiters.marketplace.modules.messaging.domain.MessageStatus.HIDDEN, 1, 20);
     }
+
+    // ------------------------------------------------------------------ per-status insights (Reported-content tabs)
+
+    @Test
+    void insightsAggregatesPerStatusByReasonAndTrendFromRealCases() {
+        // total for the HIDDEN tab
+        when(mongoTemplate.count(any(org.springframework.data.mongodb.core.query.Query.class), eq(ModerationCase.class)))
+                .thenReturn(4L);
+
+        // Two aggregate() calls in order: first perDay (by decisionAt), then byReason.
+        var perDay = new org.springframework.data.mongodb.core.aggregation.AggregationResults<>(
+                List.of(new org.bson.Document("_id", "2026-12-01").append("count", 2)), new org.bson.Document());
+        var byReason = new org.springframework.data.mongodb.core.aggregation.AggregationResults<>(
+                List.of(new org.bson.Document("_id", "HARASSMENT").append("count", 3),
+                        new org.bson.Document("_id", "SPAM").append("count", 1)), new org.bson.Document());
+        when(mongoTemplate.aggregate(any(org.springframework.data.mongodb.core.aggregation.Aggregation.class),
+                eq(ModerationCase.COLLECTION), eq(org.bson.Document.class)))
+                .thenReturn(perDay).thenReturn(byReason);
+
+        var insights = service.insights(CaseStatus.HIDDEN, null, null, null);
+
+        assertThat(insights.status()).isEqualTo("HIDDEN");
+        assertThat(insights.total()).isEqualTo(4L);
+        // by-reason is real and most-cited first
+        assertThat(insights.byReason()).hasSize(2);
+        assertThat(insights.byReason().get(0).reason()).isEqualTo("HARASSMENT");
+        assertThat(insights.byReason().get(0).count()).isEqualTo(3L);
+        // 14-day window is zero-filled, with the one real day carrying its count
+        assertThat(insights.perDay()).hasSize(14);
+        assertThat(insights.perDay()).anySatisfy(d -> {
+            assertThat(d.day().toString()).isEqualTo("2026-12-01");
+            assertThat(d.count()).isEqualTo(2L);
+        });
+        assertThat(insights.perDay().stream().mapToLong(
+                com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationDashboardResponse.DayCount::count)
+                .sum()).isEqualTo(2L);
+    }
+
+    @Test
+    void insightsOnAnEmptyTabReturnsZeroTotalEmptyReasonsAndZeroFilledTrend() {
+        when(mongoTemplate.count(any(org.springframework.data.mongodb.core.query.Query.class), eq(ModerationCase.class)))
+                .thenReturn(0L);
+        var empty = new org.springframework.data.mongodb.core.aggregation.AggregationResults<>(
+                List.<org.bson.Document>of(), new org.bson.Document());
+        when(mongoTemplate.aggregate(any(org.springframework.data.mongodb.core.aggregation.Aggregation.class),
+                eq(ModerationCase.COLLECTION), eq(org.bson.Document.class)))
+                .thenReturn(empty);
+
+        var insights = service.insights(CaseStatus.REJECTED, null, null, null);
+
+        assertThat(insights.total()).isZero();
+        assertThat(insights.byReason()).isEmpty();
+        assertThat(insights.perDay()).hasSize(14);
+        assertThat(insights.perDay()).allSatisfy(d -> assertThat(d.count()).isZero());
+    }
 }

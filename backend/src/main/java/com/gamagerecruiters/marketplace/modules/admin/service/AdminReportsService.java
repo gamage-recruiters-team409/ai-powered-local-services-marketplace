@@ -7,21 +7,26 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.TreeMap;
 
 import org.bson.Document;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
@@ -30,11 +35,22 @@ import org.springframework.stereotype.Service;
 
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
 import com.gamagerecruiters.marketplace.modules.admin.dto.AdminReportResponse;
+import com.gamagerecruiters.marketplace.modules.catalog.dto.CategoryResponse;
+import com.gamagerecruiters.marketplace.modules.catalog.dto.CategoryTreeResponse;
+import com.gamagerecruiters.marketplace.modules.catalog.service.CategoryService;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.BookingSyncState;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.Dispute;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.DisputeDecision;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.DisputeStatus;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.ResolutionAction;
+import com.gamagerecruiters.marketplace.modules.payment.service.AdminFinancialReportingService.CategoryFinancialPerformanceSummary;
+import com.gamagerecruiters.marketplace.modules.payment.service.FinancialReportingFacade;
+import com.gamagerecruiters.marketplace.modules.provider.domain.ProviderProfile;
+import com.gamagerecruiters.marketplace.modules.review.domain.ModerationFlag;
+import com.gamagerecruiters.marketplace.modules.review.domain.ReportReason;
+import com.gamagerecruiters.marketplace.modules.review.dto.RatingAggregate;
+import com.gamagerecruiters.marketplace.modules.review.dto.ReviewFlagCounts;
+import com.gamagerecruiters.marketplace.modules.review.service.ReviewRatingFacade;
 
 /**
  * Super Admin Reports service (SRS 13.3 / 13.5).
@@ -47,17 +63,41 @@ public class AdminReportsService {
 
     private static final String FORMULA_START = "=+-@\t\r";
     private static final String BOM = "\uFEFF";
+    private static final ZoneId COLOMBO_ZONE = ZoneId.of("Asia/Colombo");
 
     private final MongoTemplate mongoTemplate;
+    private final Optional<ReviewRatingFacade> ratingFacade;
+    private final Optional<CategoryService> categoryService;
+    private final Optional<FinancialReportingFacade> financialReportingFacade;
     private final Clock clock;
 
     @Autowired
-    public AdminReportsService(MongoTemplate mongoTemplate) {
-        this(mongoTemplate, Clock.systemUTC());
+    public AdminReportsService(MongoTemplate mongoTemplate,
+                               Optional<ReviewRatingFacade> ratingFacade,
+                               Optional<CategoryService> categoryService,
+                               Optional<FinancialReportingFacade> financialReportingFacade) {
+        this(mongoTemplate, ratingFacade, categoryService, financialReportingFacade, Clock.systemUTC());
     }
 
+    /** Kept for tests and callers that do not exercise the WP08-backed reports. */
     public AdminReportsService(MongoTemplate mongoTemplate, Clock clock) {
+        this(mongoTemplate, Optional.empty(), Optional.empty(), Optional.empty(), clock);
+    }
+
+    /** Kept for tests that only exercise the WP08 review-facade-backed reports. */
+    public AdminReportsService(MongoTemplate mongoTemplate, Optional<ReviewRatingFacade> ratingFacade, Clock clock) {
+        this(mongoTemplate, ratingFacade, Optional.empty(), Optional.empty(), clock);
+    }
+
+    public AdminReportsService(MongoTemplate mongoTemplate,
+                               Optional<ReviewRatingFacade> ratingFacade,
+                               Optional<CategoryService> categoryService,
+                               Optional<FinancialReportingFacade> financialReportingFacade,
+                               Clock clock) {
         this.mongoTemplate = mongoTemplate;
+        this.ratingFacade = ratingFacade;
+        this.categoryService = categoryService;
+        this.financialReportingFacade = financialReportingFacade;
         this.clock = clock;
     }
 
@@ -73,6 +113,12 @@ public class AdminReportsService {
         } else if ("search-and-ai".equals(normalizedType) || "search-ai".equals(normalizedType)
                 || "search_and_ai".equals(normalizedType)) {
             return generateSearchAndAiReport(from, to, page, size);
+        } else if ("provider-performance".equals(normalizedType)) {
+            return generateProviderPerformanceReport(from, to, page, size);
+        } else if ("moderation".equals(normalizedType)) {
+            return generateModerationReport(from, to, page, size);
+        } else if ("category-performance".equals(normalizedType) || "categories".equals(normalizedType)) {
+            return generateCategoryPerformanceReport(from, to, page, size);
         }
 
         return getUnavailableReportResponse(normalizedType);
@@ -88,6 +134,12 @@ public class AdminReportsService {
         } else if ("search-and-ai".equals(normalizedType) || "search-ai".equals(normalizedType)
                 || "search_and_ai".equals(normalizedType)) {
             return exportSearchAndAiCsv(actorId, from, to);
+        } else if ("provider-performance".equals(normalizedType)) {
+            return exportProviderPerformanceCsv(actorId, from, to);
+        } else if ("moderation".equals(normalizedType)) {
+            return exportModerationCsv(actorId, from, to);
+        } else if ("category-performance".equals(normalizedType) || "categories".equals(normalizedType)) {
+            return exportCategoryPerformanceCsv(actorId, from, to);
         }
 
         AdminReportResponse unavail = getUnavailableReportResponse(normalizedType);
@@ -478,6 +530,437 @@ public class AdminReportsService {
 
         Query query = Query.query(new Criteria().andOperator(criteria, dateCrit));
         return mongoTemplate.find(query, Dispute.class);
+    }
+
+    // ---------------------------------------------------------------- WP08 Reviews facade-backed reports
+
+    /** First instant of {@code date} in Asia/Colombo. */
+    private static Instant startOfDay(LocalDate date) {
+        return date.atStartOfDay(COLOMBO_ZONE).toInstant();
+    }
+
+    /**
+     * Provider-performance report — the real "rating shift" per provider (WP08 ReviewRatingFacade). The shift is the
+     * change in average published-review rating between the selected period {@code [from, to]} and the immediately
+     * preceding window of the same length, both in Asia/Colombo. Only real facade numbers are used: when a provider has
+     * no published reviews in a period its rating is shown blank and no shift is computed (never a fabricated 0.0).
+     */
+    private AdminReportResponse generateProviderPerformanceReport(LocalDate from, LocalDate to, int page, int size) {
+        if (ratingFacade.isEmpty()) {
+            return getUnavailableReportResponse("provider-performance");
+        }
+        LocalDate effectiveTo = to != null ? to : LocalDate.ofInstant(clock.instant(), COLOMBO_ZONE);
+        LocalDate effectiveFrom = from != null ? from : effectiveTo.minusDays(30);
+        if (effectiveFrom.isAfter(effectiveTo)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_DATE_RANGE", "from date must not be after to date");
+        }
+
+        long days = ChronoUnit.DAYS.between(effectiveFrom, effectiveTo) + 1;
+        Instant currentFrom = startOfDay(effectiveFrom);
+        Instant currentTo = startOfDay(effectiveTo.plusDays(1));
+        Instant previousFrom = startOfDay(effectiveFrom.minusDays(days));
+        Instant previousTo = currentFrom; // previous window ends where the current one begins
+
+        int validPage = Math.max(0, page);
+        int validSize = size > 0 ? size : 20;
+
+        long totalElements = mongoTemplate.count(new Query(), ProviderProfile.class);
+        Query query = new Query().with(Sort.by(Sort.Direction.DESC, "createdAt", "_id"))
+                .skip((long) validPage * validSize).limit(validSize);
+        List<ProviderProfile> profiles = mongoTemplate.find(query, ProviderProfile.class);
+
+        List<String> providerIds = new ArrayList<>();
+        for (ProviderProfile p : profiles) {
+            String id = p.getUserId() != null ? p.getUserId() : p.getId();
+            if (id != null && !id.isBlank()) {
+                providerIds.add(id);
+            }
+        }
+
+        Map<String, RatingAggregate> current;
+        Map<String, RatingAggregate> previous;
+        try {
+            current = ratingFacade.get().getProviderRatingsBetween(providerIds, currentFrom, currentTo);
+            previous = ratingFacade.get().getProviderRatingsBetween(providerIds, previousFrom, previousTo);
+        } catch (Exception e) {
+            log.error("event=PROVIDER_PERFORMANCE_RATING_FETCH_FAILED cause={}", e.getMessage());
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "REPORT_SOURCE_UNAVAILABLE",
+                    "Failed to retrieve provider rating data: " + e.getMessage());
+        }
+
+        List<Map<String, Object>> rows = new ArrayList<>();
+        double sumShift = 0;
+        long shiftCount = 0;
+        for (ProviderProfile p : profiles) {
+            String id = p.getUserId() != null ? p.getUserId() : p.getId();
+            String name = (p.getDisplayName() != null && !p.getDisplayName().isBlank()) ? p.getDisplayName() : id;
+            RatingAggregate cur = current.get(id);
+            RatingAggregate prev = previous.get(id);
+            long curCount = cur != null ? cur.ratingCount() : 0L;
+            long prevCount = prev != null ? prev.ratingCount() : 0L;
+            Double curAvg = curCount > 0 ? cur.ratingAvg() : null;
+            Double prevAvg = prevCount > 0 ? prev.ratingAvg() : null;
+            Double shift = (curCount > 0 && prevCount > 0)
+                    ? Math.round((cur.ratingAvg() - prev.ratingAvg()) * 10.0) / 10.0
+                    : null;
+            if (shift != null) {
+                sumShift += shift;
+                shiftCount++;
+            }
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("providerId", id);
+            row.put("name", name);
+            row.put("currentRating", curAvg);
+            row.put("currentReviews", curCount);
+            row.put("previousRating", prevAvg);
+            row.put("previousReviews", prevCount);
+            row.put("ratingShift", shift);
+            rows.add(row);
+        }
+
+        Map<String, Object> totals = new LinkedHashMap<>();
+        totals.put("providers", totalElements);
+        totals.put("currentPeriod", effectiveFrom + " to " + effectiveTo);
+        totals.put("previousPeriod", effectiveFrom.minusDays(days) + " to " + effectiveFrom.minusDays(1));
+        totals.put("averageRatingShift", shiftCount > 0 ? Math.round((sumShift / shiftCount) * 10.0) / 10.0 : null);
+
+        int totalPages = Math.max(1, (int) Math.ceil((double) totalElements / validSize));
+        return AdminReportResponse.available("provider-performance", "ReviewRatingFacade", rows, totals,
+                validPage, validSize, totalElements, totalPages);
+    }
+
+    /**
+     * Moderation report — the real review-flag section (WP08 ReviewRatingFacade): user reports by reason, automated
+     * holds by flag and the number of reviews a moderator removed, all raised in {@code [from, to]} (Asia/Colombo).
+     * Every enum bucket is present (0 when none); no numbers are fabricated.
+     */
+    private AdminReportResponse generateModerationReport(LocalDate from, LocalDate to, int page, int size) {
+        if (ratingFacade.isEmpty()) {
+            return getUnavailableReportResponse("moderation");
+        }
+        LocalDate effectiveTo = to != null ? to : LocalDate.ofInstant(clock.instant(), COLOMBO_ZONE);
+        LocalDate effectiveFrom = from != null ? from : effectiveTo.minusDays(30);
+        if (effectiveFrom.isAfter(effectiveTo)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_DATE_RANGE", "from date must not be after to date");
+        }
+        Instant fromInstant = startOfDay(effectiveFrom);
+        Instant toInstant = startOfDay(effectiveTo.plusDays(1));
+
+        ReviewFlagCounts counts;
+        try {
+            counts = ratingFacade.get().countReviewFlagsBetween(fromInstant, toInstant);
+        } catch (Exception e) {
+            log.error("event=MODERATION_REVIEW_FLAGS_FETCH_FAILED cause={}", e.getMessage());
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "REPORT_SOURCE_UNAVAILABLE",
+                    "Failed to retrieve review flag data: " + e.getMessage());
+        }
+
+        List<Map<String, Object>> allRows = new ArrayList<>();
+        long totalUserReports = 0;
+        for (ReportReason reason : ReportReason.values()) {
+            long count = counts.reportsByReason().getOrDefault(reason, 0L);
+            totalUserReports += count;
+            allRows.add(flagRow("User report", reason.name(), count));
+        }
+        long totalAutomatedHolds = 0;
+        for (ModerationFlag flag : ModerationFlag.values()) {
+            long count = counts.automatedHoldsByFlag().getOrDefault(flag, 0L);
+            totalAutomatedHolds += count;
+            allRows.add(flagRow("Automated hold", flag.name(), count));
+        }
+        allRows.add(flagRow("Removed", "REMOVED_REVIEWS", counts.removedReviews()));
+
+        Map<String, Object> totals = new LinkedHashMap<>();
+        totals.put("totalUserReports", totalUserReports);
+        totals.put("totalAutomatedHolds", totalAutomatedHolds);
+        totals.put("removedReviews", counts.removedReviews());
+        totals.put("period", effectiveFrom + " to " + effectiveTo);
+
+        int validPage = Math.max(0, page);
+        int validSize = size > 0 ? size : 20;
+        int totalElements = allRows.size();
+        int totalPages = Math.max(1, (int) Math.ceil((double) totalElements / validSize));
+        int fromIndex = Math.min(validPage * validSize, totalElements);
+        int toIndex = Math.min(fromIndex + validSize, totalElements);
+        return AdminReportResponse.available("moderation", "ReviewRatingFacade",
+                allRows.subList(fromIndex, toIndex), totals, validPage, validSize, totalElements, totalPages);
+    }
+
+    private static Map<String, Object> flagRow(String category, String type, long count) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("category", category);
+        row.put("type", type);
+        row.put("count", count);
+        return row;
+    }
+
+    private CsvExport exportProviderPerformanceCsv(String actorId, LocalDate from, LocalDate to) {
+        AdminReportResponse report = generateProviderPerformanceReport(from, to, 0, Integer.MAX_VALUE);
+        requireAvailable(report);
+        StringBuilder sb = new StringBuilder(BOM);
+        sb.append("Provider ID,Name,Current Rating,Current Reviews,Previous Rating,Previous Reviews,Rating Shift\r\n");
+        for (Map<String, Object> row : report.rows()) {
+            sb.append(cell(str(row.get("providerId")))).append(',')
+              .append(cell(str(row.get("name")))).append(',')
+              .append(cell(str(row.get("currentRating")))).append(',')
+              .append(cell(str(row.get("currentReviews")))).append(',')
+              .append(cell(str(row.get("previousRating")))).append(',')
+              .append(cell(str(row.get("previousReviews")))).append(',')
+              .append(cell(str(row.get("ratingShift")))).append("\r\n");
+        }
+        LocalDate effectiveTo = to != null ? to : LocalDate.ofInstant(clock.instant(), COLOMBO_ZONE);
+        LocalDate effectiveFrom = from != null ? from : effectiveTo.minusDays(30);
+        String filename = String.format("provider-performance-%s-to-%s.csv", effectiveFrom, effectiveTo);
+        log.info("event=PROVIDER_PERFORMANCE_REPORT_EXPORTED actorId={} rows={}", actorId, report.rows().size());
+        return new CsvExport(sb.toString().getBytes(StandardCharsets.UTF_8), filename, report.rows().size());
+    }
+
+    private CsvExport exportModerationCsv(String actorId, LocalDate from, LocalDate to) {
+        AdminReportResponse report = generateModerationReport(from, to, 0, Integer.MAX_VALUE);
+        requireAvailable(report);
+        StringBuilder sb = new StringBuilder(BOM);
+        sb.append("Category,Type,Count\r\n");
+        for (Map<String, Object> row : report.rows()) {
+            sb.append(cell(str(row.get("category")))).append(',')
+              .append(cell(str(row.get("type")))).append(',')
+              .append(cell(str(row.get("count")))).append("\r\n");
+        }
+        LocalDate effectiveTo = to != null ? to : LocalDate.ofInstant(clock.instant(), COLOMBO_ZONE);
+        LocalDate effectiveFrom = from != null ? from : effectiveTo.minusDays(30);
+        String filename = String.format("moderation-%s-to-%s.csv", effectiveFrom, effectiveTo);
+        log.info("event=MODERATION_REPORT_EXPORTED actorId={} rows={}", actorId, report.rows().size());
+        return new CsvExport(sb.toString().getBytes(StandardCharsets.UTF_8), filename, report.rows().size());
+    }
+
+    // ---------------------------------------------------------------- WP03 Catalog + WP07 revenue-backed report
+
+    /**
+     * Category-performance report. The category structure (every root and subcategory, active and inactive) comes from
+     * the real WP03 {@link CategoryService#getAllCategoriesForAdmin()}, so deactivated categories are never dropped from
+     * historical reports. Revenue per category is combined in from the real WP07
+     * {@link FinancialReportingFacade#getCategoryFinancialPerformanceSummaries} aggregation, keyed by exact category id.
+     *
+     * <p>The report is available whenever WP03 is wired (the catalog is the backbone). Each row carries
+     * {@code revenueAvailable}: it is {@code false} only where WP07 revenue-by-category is not available (the WP07
+     * facade is not wired). A category that simply had no captured payments in the window reports zero revenue, which is
+     * a real figure, not an unavailable one.
+     */
+    private AdminReportResponse generateCategoryPerformanceReport(LocalDate from, LocalDate to, int page, int size) {
+        if (categoryService.isEmpty()) {
+            return getUnavailableReportResponse("category-performance");
+        }
+        LocalDate effectiveTo = to != null ? to : LocalDate.ofInstant(clock.instant(), COLOMBO_ZONE);
+        LocalDate effectiveFrom = from != null ? from : effectiveTo.minusDays(30);
+        if (effectiveFrom.isAfter(effectiveTo)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_DATE_RANGE", "from date must not be after to date");
+        }
+        Instant fromInstant = startOfDay(effectiveFrom);
+        Instant toInstant = startOfDay(effectiveTo.plusDays(1));
+
+        List<CategoryTreeResponse> trees;
+        try {
+            trees = categoryService.get().getAllCategoriesForAdmin();
+        } catch (Exception e) {
+            log.error("event=CATEGORY_PERFORMANCE_CATALOG_FETCH_FAILED cause={}", e.getMessage());
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "REPORT_SOURCE_UNAVAILABLE",
+                    "Failed to retrieve category catalog data: " + e.getMessage());
+        }
+        if (trees == null) {
+            trees = List.of();
+        }
+
+        // WP07 revenue per category, keyed by exact categoryId. Absent facade => revenue not available at all.
+        boolean revenueAvailable = financialReportingFacade.isPresent();
+        Map<String, CategoryFinancialPerformanceSummary> revenueById = new HashMap<>();
+        if (revenueAvailable) {
+            try {
+                for (CategoryFinancialPerformanceSummary s :
+                        financialReportingFacade.get().getCategoryFinancialPerformanceSummaries(fromInstant, toInstant)) {
+                    if (s.categoryId() != null) {
+                        revenueById.put(s.categoryId(), s);
+                    }
+                }
+            } catch (Exception e) {
+                log.error("event=CATEGORY_PERFORMANCE_REVENUE_FETCH_FAILED cause={}", e.getMessage());
+                throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "REPORT_SOURCE_UNAVAILABLE",
+                        "Failed to retrieve category revenue data: " + e.getMessage());
+            }
+        }
+
+        List<Map<String, Object>> allRows = new ArrayList<>();
+        BigDecimal totalGross = BigDecimal.ZERO;
+        BigDecimal totalNet = BigDecimal.ZERO;
+        BigDecimal totalRefunds = BigDecimal.ZERO;
+        BigDecimal totalCommission = BigDecimal.ZERO;
+        long totalPayments = 0;
+        long totalCategories = 0;
+
+        for (CategoryTreeResponse root : trees) {
+            if (root == null) {
+                continue;
+            }
+            CategoryRevenueTotals rootTotals = addCategoryRow(allRows, root.id(), root.name(), root.slug(), null,
+                    root.commissionRate(), root.active(), revenueAvailable, revenueById);
+            totalGross = totalGross.add(rootTotals.gross);
+            totalNet = totalNet.add(rootTotals.net);
+            totalRefunds = totalRefunds.add(rootTotals.refunds);
+            totalCommission = totalCommission.add(rootTotals.commission);
+            totalPayments += rootTotals.payments;
+            totalCategories++;
+
+            if (root.subcategories() != null) {
+                for (CategoryResponse sub : root.subcategories()) {
+                    if (sub == null) {
+                        continue;
+                    }
+                    String parentId = sub.parentId() != null ? sub.parentId() : root.id();
+                    CategoryRevenueTotals subTotals = addCategoryRow(allRows, sub.id(), sub.name(), sub.slug(), parentId,
+                            sub.commissionRate(), sub.active(), revenueAvailable, revenueById);
+                    totalGross = totalGross.add(subTotals.gross);
+                    totalNet = totalNet.add(subTotals.net);
+                    totalRefunds = totalRefunds.add(subTotals.refunds);
+                    totalCommission = totalCommission.add(subTotals.commission);
+                    totalPayments += subTotals.payments;
+                    totalCategories++;
+                }
+            }
+        }
+
+        Map<String, Object> totals = new LinkedHashMap<>();
+        totals.put("totalCategories", totalCategories);
+        totals.put("period", effectiveFrom + " to " + effectiveTo);
+        totals.put("revenueAvailable", revenueAvailable);
+        if (revenueAvailable) {
+            totals.put("grossRevenue", totalGross);
+            totals.put("netRevenue", totalNet);
+            totals.put("refundVolume", totalRefunds);
+            totals.put("capturedCommission", totalCommission);
+            totals.put("capturedPayments", totalPayments);
+            totals.put("currency", "LKR");
+        } else {
+            totals.put("grossRevenue", null);
+            totals.put("netRevenue", null);
+            totals.put("refundVolume", null);
+            totals.put("capturedCommission", null);
+            totals.put("capturedPayments", null);
+        }
+
+        int validPage = Math.max(0, page);
+        int validSize = size > 0 ? size : 20;
+        int totalElements = allRows.size();
+        int totalPages = Math.max(1, (int) Math.ceil((double) totalElements / validSize));
+        int fromIndex = Math.min(validPage * validSize, totalElements);
+        int toIndex = Math.min(fromIndex + validSize, totalElements);
+        return AdminReportResponse.available("category-performance",
+                "WP03 CategoryService + WP07 FinancialReportingFacade",
+                allRows.subList(fromIndex, toIndex), totals, validPage, validSize, totalElements, totalPages);
+    }
+
+    /** Small carrier for a single category's revenue contribution to the report totals. */
+    private static final class CategoryRevenueTotals {
+        private final BigDecimal gross;
+        private final BigDecimal net;
+        private final BigDecimal refunds;
+        private final BigDecimal commission;
+        private final long payments;
+
+        private CategoryRevenueTotals(BigDecimal gross, BigDecimal net, BigDecimal refunds,
+                                      BigDecimal commission, long payments) {
+            this.gross = gross;
+            this.net = net;
+            this.refunds = refunds;
+            this.commission = commission;
+            this.payments = payments;
+        }
+    }
+
+    /**
+     * Build one report row for a category node and return its revenue contribution. The WP03 fields are always
+     * populated; the WP07 revenue fields are present only when revenue is available, zero-filled when the category had
+     * no captured payments in the window.
+     */
+    private CategoryRevenueTotals addCategoryRow(List<Map<String, Object>> rows, String id, String name, String slug,
+                                                 String parentId, BigDecimal commissionRate, boolean active,
+                                                 boolean revenueAvailable,
+                                                 Map<String, CategoryFinancialPerformanceSummary> revenueById) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("categoryId", id);
+        row.put("name", name);
+        row.put("slug", slug);
+        row.put("parentId", parentId);
+        row.put("level", parentId == null ? "root" : "sub");
+        row.put("commissionRate", commissionRate);
+        row.put("active", active);
+
+        if (!revenueAvailable) {
+            row.put("revenueAvailable", false);
+            row.put("grossRevenue", null);
+            row.put("netRevenue", null);
+            row.put("refundVolume", null);
+            row.put("capturedCommission", null);
+            row.put("capturedPayments", null);
+            row.put("currency", null);
+            rows.add(row);
+            return new CategoryRevenueTotals(BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, 0L);
+        }
+
+        CategoryFinancialPerformanceSummary s = id != null ? revenueById.get(id) : null;
+        BigDecimal gross = s != null ? s.grossVolume() : BigDecimal.ZERO;
+        BigDecimal net = s != null ? s.netVolume() : BigDecimal.ZERO;
+        BigDecimal refunds = s != null ? s.refundVolume() : BigDecimal.ZERO;
+        BigDecimal commission = s != null ? s.capturedCommission() : BigDecimal.ZERO;
+        long payments = s != null ? s.capturedPaymentCount() : 0L;
+        String currency = s != null && s.currency() != null ? s.currency() : "LKR";
+
+        row.put("revenueAvailable", true);
+        row.put("grossRevenue", gross);
+        row.put("netRevenue", net);
+        row.put("refundVolume", refunds);
+        row.put("capturedCommission", commission);
+        row.put("capturedPayments", payments);
+        row.put("currency", currency);
+        rows.add(row);
+        return new CategoryRevenueTotals(gross, net, refunds, commission, payments);
+    }
+
+    private CsvExport exportCategoryPerformanceCsv(String actorId, LocalDate from, LocalDate to) {
+        AdminReportResponse report = generateCategoryPerformanceReport(from, to, 0, Integer.MAX_VALUE);
+        requireAvailable(report);
+        StringBuilder sb = new StringBuilder(BOM);
+        sb.append("Category ID,Name,Slug,Parent ID,Level,Commission Rate,Active,"
+                + "Gross Revenue,Net Revenue,Refund Volume,Captured Commission,Captured Payments,Currency\r\n");
+        for (Map<String, Object> row : report.rows()) {
+            boolean revAvail = Boolean.TRUE.equals(row.get("revenueAvailable"));
+            sb.append(cell(str(row.get("categoryId")))).append(',')
+              .append(cell(str(row.get("name")))).append(',')
+              .append(cell(str(row.get("slug")))).append(',')
+              .append(cell(str(row.get("parentId")))).append(',')
+              .append(cell(str(row.get("level")))).append(',')
+              .append(cell(str(row.get("commissionRate")))).append(',')
+              .append(cell(str(row.get("active")))).append(',')
+              .append(cell(revAvail ? str(row.get("grossRevenue")) : "Unavailable")).append(',')
+              .append(cell(revAvail ? str(row.get("netRevenue")) : "Unavailable")).append(',')
+              .append(cell(revAvail ? str(row.get("refundVolume")) : "Unavailable")).append(',')
+              .append(cell(revAvail ? str(row.get("capturedCommission")) : "Unavailable")).append(',')
+              .append(cell(revAvail ? str(row.get("capturedPayments")) : "Unavailable")).append(',')
+              .append(cell(str(row.get("currency")))).append("\r\n");
+        }
+        LocalDate effectiveTo = to != null ? to : LocalDate.ofInstant(clock.instant(), COLOMBO_ZONE);
+        LocalDate effectiveFrom = from != null ? from : effectiveTo.minusDays(30);
+        String filename = String.format("category-performance-%s-to-%s.csv", effectiveFrom, effectiveTo);
+        log.info("event=CATEGORY_PERFORMANCE_REPORT_EXPORTED actorId={} rows={}", actorId, report.rows().size());
+        return new CsvExport(sb.toString().getBytes(StandardCharsets.UTF_8), filename, report.rows().size());
+    }
+
+    private static void requireAvailable(AdminReportResponse report) {
+        if (!report.available()) {
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "REPORT_SOURCE_UNAVAILABLE",
+                    report.reason() != null ? report.reason() : "Report source is not available yet");
+        }
+    }
+
+    private static String str(Object value) {
+        return value == null ? "" : String.valueOf(value);
     }
 
     private static AdminReportResponse getUnavailableReportResponse(String type) {

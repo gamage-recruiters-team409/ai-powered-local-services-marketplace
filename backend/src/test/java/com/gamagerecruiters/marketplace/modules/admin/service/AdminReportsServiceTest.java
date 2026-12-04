@@ -8,6 +8,8 @@ import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
@@ -26,10 +28,23 @@ import org.springframework.http.HttpStatus;
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
 import com.gamagerecruiters.marketplace.modules.admin.dto.AdminReportResponse;
 import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
+import com.gamagerecruiters.marketplace.modules.catalog.dto.CategoryResponse;
+import com.gamagerecruiters.marketplace.modules.catalog.dto.CategoryTreeResponse;
+import com.gamagerecruiters.marketplace.modules.catalog.service.CategoryService;
+import com.gamagerecruiters.marketplace.modules.payment.service.AdminFinancialReportingService.CategoryFinancialPerformanceSummary;
+import com.gamagerecruiters.marketplace.modules.payment.service.FinancialReportingFacade;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.Dispute;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.DisputeDecision;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.DisputeStatus;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.ResolutionAction;
+import com.gamagerecruiters.marketplace.modules.provider.domain.ProviderProfile;
+import com.gamagerecruiters.marketplace.modules.review.domain.ModerationFlag;
+import com.gamagerecruiters.marketplace.modules.review.domain.ReportReason;
+import com.gamagerecruiters.marketplace.modules.review.dto.RatingAggregate;
+import com.gamagerecruiters.marketplace.modules.review.dto.ReviewFlagCounts;
+import com.gamagerecruiters.marketplace.modules.review.service.ReviewRatingFacade;
+import org.mockito.Mockito;
+import org.springframework.test.util.ReflectionTestUtils;
 
 @ExtendWith(MockitoExtension.class)
 class AdminReportsServiceTest {
@@ -227,5 +242,193 @@ class AdminReportsServiceTest {
 
         assertThat(ex.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
         assertThat(ex.getErrorCode()).isEqualTo("REPORT_SOURCE_UNAVAILABLE");
+    }
+
+    @Test
+    @DisplayName("provider-performance report computes the real rating shift from two WP08 periods")
+    void providerPerformanceReportComputesRatingShift() {
+        ReviewRatingFacade facade = Mockito.mock(ReviewRatingFacade.class);
+        AdminReportsService svc = new AdminReportsService(mongoTemplate, Optional.of(facade), CLOCK);
+
+        ProviderProfile p = new ProviderProfile();
+        ReflectionTestUtils.setField(p, "userId", "prov-1");
+        ReflectionTestUtils.setField(p, "displayName", "Ace Plumbing");
+
+        when(mongoTemplate.count(any(), eq(ProviderProfile.class))).thenReturn(1L);
+        when(mongoTemplate.find(any(), eq(ProviderProfile.class))).thenReturn(List.of(p));
+        // First facade call = current period, second = previous period.
+        when(facade.getProviderRatingsBetween(any(), any(), any())).thenReturn(
+                Map.of("prov-1", new RatingAggregate("prov-1", 4.5, 10)),
+                Map.of("prov-1", new RatingAggregate("prov-1", 4.0, 8)));
+
+        AdminReportResponse report = svc.generateReport("provider-performance",
+                LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 14), 0, 20);
+
+        assertThat(report.available()).isTrue();
+        assertThat(report.source()).isEqualTo("ReviewRatingFacade");
+        assertThat(report.rows()).hasSize(1);
+        assertThat(report.rows().get(0)).containsEntry("providerId", "prov-1");
+        assertThat(report.rows().get(0)).containsEntry("name", "Ace Plumbing");
+        assertThat(report.rows().get(0)).containsEntry("currentRating", 4.5);
+        assertThat(report.rows().get(0)).containsEntry("previousRating", 4.0);
+        assertThat(report.rows().get(0)).containsEntry("ratingShift", 0.5);
+        assertThat(report.totals()).containsEntry("averageRatingShift", 0.5);
+    }
+
+    @Test
+    @DisplayName("provider-performance leaves rating blank and shift null when a period has no reviews (no fabrication)")
+    void providerPerformanceDoesNotFabricateWhenNoReviews() {
+        ReviewRatingFacade facade = Mockito.mock(ReviewRatingFacade.class);
+        AdminReportsService svc = new AdminReportsService(mongoTemplate, Optional.of(facade), CLOCK);
+
+        ProviderProfile p = new ProviderProfile();
+        ReflectionTestUtils.setField(p, "userId", "prov-2");
+
+        when(mongoTemplate.count(any(), eq(ProviderProfile.class))).thenReturn(1L);
+        when(mongoTemplate.find(any(), eq(ProviderProfile.class))).thenReturn(List.of(p));
+        when(facade.getProviderRatingsBetween(any(), any(), any())).thenReturn(
+                Map.of("prov-2", new RatingAggregate("prov-2", 4.2, 3)),
+                Map.of("prov-2", new RatingAggregate("prov-2", 0.0, 0)));
+
+        AdminReportResponse report = svc.generateReport("provider-performance", null, null, 0, 20);
+
+        assertThat(report.rows().get(0).get("previousRating")).isNull();
+        assertThat(report.rows().get(0).get("ratingShift")).isNull();
+        assertThat(report.rows().get(0)).containsEntry("previousReviews", 0L);
+        assertThat(report.totals().get("averageRatingShift")).isNull();
+    }
+
+    @Test
+    @DisplayName("moderation report builds the real review-flag section from the WP08 facade")
+    void moderationReportBuildsReviewFlagSection() {
+        ReviewRatingFacade facade = Mockito.mock(ReviewRatingFacade.class);
+        AdminReportsService svc = new AdminReportsService(mongoTemplate, Optional.of(facade), CLOCK);
+
+        ReviewFlagCounts counts = new ReviewFlagCounts(
+                Map.of(ReportReason.SPAM, 3L, ReportReason.FAKE, 1L),
+                Map.of(ModerationFlag.CONTACT_DETAILS, 2L, ModerationFlag.AI_SCORE, 5L),
+                4L);
+        when(facade.countReviewFlagsBetween(any(), any())).thenReturn(counts);
+
+        AdminReportResponse report = svc.generateReport("moderation",
+                LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 14), 0, 50);
+
+        assertThat(report.available()).isTrue();
+        assertThat(report.source()).isEqualTo("ReviewRatingFacade");
+        assertThat(report.rows()).anySatisfy(r -> {
+            assertThat(r).containsEntry("category", "User report");
+            assertThat(r).containsEntry("type", "SPAM");
+            assertThat(r).containsEntry("count", 3L);
+        });
+        assertThat(report.rows()).anySatisfy(r -> {
+            assertThat(r).containsEntry("type", "AI_SCORE");
+            assertThat(r).containsEntry("count", 5L);
+        });
+        assertThat(report.totals()).containsEntry("totalUserReports", 4L);
+        assertThat(report.totals()).containsEntry("totalAutomatedHolds", 7L);
+        assertThat(report.totals()).containsEntry("removedReviews", 4L);
+    }
+
+    @Test
+    @DisplayName("WP08-backed reports stay available=false when the review facade is absent")
+    void reportsUnavailableWithoutReviewFacade() {
+        AdminReportResponse pp = service.generateReport("provider-performance", null, null, 0, 20);
+        assertThat(pp.available()).isFalse();
+        assertThat(pp.source()).isEqualTo("WP05 Booking System / WP08 Reviews");
+
+        AdminReportResponse mod = service.generateReport("moderation", null, null, 0, 20);
+        assertThat(mod.available()).isFalse();
+        assertThat(mod.source()).isEqualTo("WP06 Messaging / WP08 Reviews");
+    }
+
+    private static CategoryTreeResponse root(String id, String name, String slug, BigDecimal rate, boolean active,
+                                             List<CategoryResponse> subs) {
+        return new CategoryTreeResponse(id, name, slug, "desc", "icon", rate, active, subs);
+    }
+
+    private static CategoryResponse sub(String id, String name, String slug, String parentId, BigDecimal rate,
+                                        boolean active) {
+        return new CategoryResponse(id, name, slug, "desc", "icon", parentId, rate, active, NOW, NOW);
+    }
+
+    @Test
+    @DisplayName("category-performance combines the real WP03 tree with WP07 revenue keyed by category id")
+    void categoryPerformanceCombinesCatalogAndRevenue() {
+        CategoryService catalog = Mockito.mock(CategoryService.class);
+        FinancialReportingFacade finance = Mockito.mock(FinancialReportingFacade.class);
+        AdminReportsService svc = new AdminReportsService(
+                mongoTemplate, Optional.empty(), Optional.of(catalog), Optional.of(finance), CLOCK);
+
+        CategoryResponse plumbing = sub("c-plumb", "Plumbing", "plumbing", "c-home",
+                new BigDecimal("12.0"), true);
+        CategoryTreeResponse home = root("c-home", "Home Services", "home-services",
+                new BigDecimal("10.0"), true, List.of(plumbing));
+        when(catalog.getAllCategoriesForAdmin()).thenReturn(List.of(home));
+
+        // WP07 revenue only for the Plumbing subcategory; the root has no direct captures.
+        when(finance.getCategoryFinancialPerformanceSummaries(any(), any())).thenReturn(List.of(
+                new CategoryFinancialPerformanceSummary("c-plumb", 4L,
+                        new BigDecimal("1000.00"), 1L, new BigDecimal("100.00"),
+                        new BigDecimal("900.00"), new BigDecimal("120.00"), "LKR")));
+
+        AdminReportResponse report = svc.generateReport("category-performance",
+                LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 27), 0, 20);
+
+        assertThat(report.available()).isTrue();
+        assertThat(report.source()).isEqualTo("WP03 CategoryService + WP07 FinancialReportingFacade");
+        assertThat(report.rows()).hasSize(2);
+
+        Map<String, Object> rootRow = report.rows().stream()
+                .filter(r -> "c-home".equals(r.get("categoryId"))).findFirst().orElseThrow();
+        assertThat(rootRow).containsEntry("level", "root").containsEntry("parentId", null);
+        assertThat(rootRow).containsEntry("revenueAvailable", true);
+        assertThat(rootRow).containsEntry("grossRevenue", BigDecimal.ZERO);
+        assertThat(rootRow).containsEntry("capturedPayments", 0L);
+
+        Map<String, Object> subRow = report.rows().stream()
+                .filter(r -> "c-plumb".equals(r.get("categoryId"))).findFirst().orElseThrow();
+        assertThat(subRow).containsEntry("level", "sub").containsEntry("parentId", "c-home");
+        assertThat(subRow).containsEntry("revenueAvailable", true);
+        assertThat(subRow).containsEntry("grossRevenue", new BigDecimal("1000.00"));
+        assertThat(subRow).containsEntry("netRevenue", new BigDecimal("900.00"));
+        assertThat(subRow).containsEntry("capturedCommission", new BigDecimal("120.00"));
+        assertThat(subRow).containsEntry("capturedPayments", 4L);
+
+        assertThat(report.totals()).containsEntry("totalCategories", 2L);
+        assertThat(report.totals()).containsEntry("revenueAvailable", true);
+        assertThat(report.totals()).containsEntry("grossRevenue", new BigDecimal("1000.00"));
+        assertThat(report.totals()).containsEntry("netRevenue", new BigDecimal("900.00"));
+    }
+
+    @Test
+    @DisplayName("category-performance keeps inactive categories and marks revenue available=false when WP07 is absent")
+    void categoryPerformanceRevenueUnavailableWithoutWp07() {
+        CategoryService catalog = Mockito.mock(CategoryService.class);
+        AdminReportsService svc = new AdminReportsService(
+                mongoTemplate, Optional.empty(), Optional.of(catalog), Optional.empty(), CLOCK);
+
+        CategoryTreeResponse retired = root("c-old", "Retired Category", "retired",
+                new BigDecimal("8.0"), false, List.of());
+        when(catalog.getAllCategoriesForAdmin()).thenReturn(List.of(retired));
+
+        AdminReportResponse report = svc.generateReport("category-performance", null, null, 0, 20);
+
+        assertThat(report.available()).isTrue();
+        assertThat(report.rows()).hasSize(1);
+        Map<String, Object> row = report.rows().get(0);
+        // Deactivated category is retained in the historical report.
+        assertThat(row).containsEntry("categoryId", "c-old").containsEntry("active", false);
+        assertThat(row).containsEntry("revenueAvailable", false);
+        assertThat(row.get("grossRevenue")).isNull();
+        assertThat(report.totals()).containsEntry("revenueAvailable", false);
+        assertThat(report.totals().get("grossRevenue")).isNull();
+    }
+
+    @Test
+    @DisplayName("category-performance stays available=false when the WP03 catalog service is absent")
+    void categoryPerformanceUnavailableWithoutCatalog() {
+        AdminReportResponse report = service.generateReport("category-performance", null, null, 0, 20);
+        assertThat(report.available()).isFalse();
+        assertThat(report.source()).isEqualTo("WP03 Catalog Module / WP07 Payment Gateway");
     }
 }

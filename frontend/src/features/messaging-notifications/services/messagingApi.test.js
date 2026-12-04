@@ -70,10 +70,15 @@ describe('messagingApi', () => {
     expect(apiClient.post).toHaveBeenCalledWith('/bookings/booking%2Fa%20b/messages', { body: 'Hello' });
   });
 
-  it('reports a URL-encoded message id without a request body', async () => {
-    apiClient.post.mockResolvedValue({});
+  it('reports a message to the WP09 reporting endpoint, creating a moderation case', async () => {
+    const ack = { reportId: 'case-1', status: 'PENDING', createdAt: '2026-12-01T10:00:00Z' };
+    apiClient.post.mockResolvedValue({ data: ack });
 
-    await expect(reportMessage('message/a b')).resolves.toBeUndefined();
-    expect(apiClient.post).toHaveBeenCalledWith('/messages/message%2Fa%20b/report');
+    await expect(reportMessage('message/a b')).resolves.toEqual(ack);
+    expect(apiClient.post).toHaveBeenCalledWith('/reports', {
+      contentType: 'MESSAGE',
+      contentRef: 'message/a b',
+      reason: 'OTHER',
+    });
   });
 });

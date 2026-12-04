@@ -29,6 +29,7 @@ import com.gamagerecruiters.marketplace.modules.moderation.domain.ContentType;
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationCaseDetailResponse;
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationDashboardResponse;
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationDecisionRequest;
+import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationInsightsResponse;
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationPageResponse;
 import com.gamagerecruiters.marketplace.modules.moderation.security.ModerationAccess;
 import com.gamagerecruiters.marketplace.modules.moderation.service.ModerationCsvExporter;
@@ -71,6 +72,20 @@ public class ModerationController {
     @GetMapping("/dashboard")
     public ResponseEntity<ModerationDashboardResponse> dashboard() {
         return ResponseEntity.ok(moderationService.dashboard());
+    }
+
+    /**
+     * Per-status insights for one Reported-content tab: the by-reason breakdown and the 14-day trend for the cases that
+     * match {@code status} plus the same type/score/search filters as the queue. MODERATOR / SUPER_ADMIN (class-level
+     * VIEW). Omit {@code status} for an all-statuses view.
+     */
+    @GetMapping("/insights")
+    public ResponseEntity<ModerationInsightsResponse> insights(
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String type,
+            @RequestParam(required = false) Double minScore,
+            @RequestParam(required = false) String search) {
+        return ResponseEntity.ok(moderationService.insights(parseStatus(status), parseType(type), minScore, search));
     }
 
     /**

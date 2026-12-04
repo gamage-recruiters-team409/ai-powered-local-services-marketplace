@@ -105,6 +105,18 @@ class ModerationReportIntegrationTest {
         assertThat(queue.totalElements()).isEqualTo(1L);
         assertThat(queue.content().get(0).contentRef()).isEqualTo(messageId);
 
+        // 2b. Dashboard Pending count reflects the new PENDING case (counts read from moderation_cases).
+        when(mongoTemplate.aggregate(any(org.springframework.data.mongodb.core.aggregation.Aggregation.class),
+                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.eq(org.bson.Document.class)))
+                .thenReturn(new org.springframework.data.mongodb.core.aggregation.AggregationResults<>(
+                        List.of(), new org.bson.Document()));
+        when(messageService.listFlaggedMessages(any(), any(), org.mockito.ArgumentMatchers.anyInt(),
+                org.mockito.ArgumentMatchers.anyInt()))
+                .thenReturn(new com.gamagerecruiters.marketplace.modules.messaging.dto.ModerationMessagePageResponse(
+                        List.of(), 0, 1, 1L, 1));
+        var dashboard = service.dashboard();
+        assertThat(dashboard.pendingCount()).isEqualTo(1L);
+
         // 3. Moderator hides message -> owning WP06 messageService.hideMessage() is invoked
         when(repository.findById("case-100")).thenReturn(Optional.of(created));
         when(repository.countByTargetIdAndStatus(any(), any())).thenReturn(1L);
@@ -113,5 +125,78 @@ class ModerationReportIntegrationTest {
 
         assertThat(detail.status()).isEqualTo(CaseStatus.HIDDEN);
         verify(messageService).hideMessage(messageId, moderatorId, "Policy violation");
+    }
+
+    @Test
+    void reviewReportCreatesCaseAppearsInQueueAndIncrementsDashboardPending() {
+        var reviewModerationService = mock(
+                com.gamagerecruiters.marketplace.modules.review.moderation.ReviewModerationService.class);
+        ContentModerationGateway gateway = new ContentModerationGateway(messageService, reviewModerationService, null);
+        AiModerationScorer scorer = new AiModerationScorer(
+                new RuleBasedAiModerationAdapter(), new PiiRedactor(), logRepository, settings,
+                true, 0.60, 0.85);
+        when(settings.getDouble(any(), org.mockito.ArgumentMatchers.anyDouble())).thenReturn(0.60);
+        ModerationService service = new ModerationService(repository, mongoTemplate, gateway, scorer, clock);
+
+        String reviewId = "rev-200";
+        String customerId = "cust-9";
+
+        var reviewView = new com.gamagerecruiters.marketplace.modules.review.dto.ModerationReviewResponse(
+                reviewId, "book-9", "list-9", "prov-9", "Pat Provider", "author-9", "Chris Customer",
+                2, "terrible, call me on 0771234567", com.gamagerecruiters.marketplace.modules.review.domain.ReviewStatus.PUBLISHED,
+                List.of(), 0, false, null, null, clock.instant(), 3L);
+        var reviewDetail = new com.gamagerecruiters.marketplace.modules.review.dto.ModerationReviewDetailResponse(
+                reviewView, List.of(), List.of());
+        // Eligibility gate + excerpt both resolve the review through the WP08 read facade.
+        when(reviewModerationService.getDetail(reviewId)).thenReturn(reviewDetail);
+
+        when(repository.findByContentTypeAndContentRefAndReporterIdAndStatus(
+                ContentType.REVIEW, reviewId, customerId, CaseStatus.PENDING)).thenReturn(Optional.empty());
+        when(repository.insert(any(ModerationCase.class))).thenAnswer(inv -> {
+            ModerationCase c = inv.getArgument(0);
+            if (c.getId() == null) {
+                try {
+                    var f = ModerationCase.class.getDeclaredField("id");
+                    f.setAccessible(true);
+                    f.set(c, "case-200");
+                } catch (Exception ignored) { }
+            }
+            return c;
+        });
+
+        // 1. Customer reports the review -> a PENDING moderation case is created (no WP08 mutation; review stays visible).
+        ReportAcknowledgementResponse ack = service.report(customerId,
+                new CreateReportRequest(ContentType.REVIEW, reviewId, "CONTACT_DETAILS", "Shared a phone number"));
+        assertThat(ack.reportId()).isEqualTo("case-200");
+        assertThat(ack.status()).isEqualTo(CaseStatus.PENDING);
+
+        // 2. Case appears in the moderator Reported-content queue.
+        ModerationCase created = ModerationCase.open(ContentType.REVIEW, reviewId, "author-9", customerId,
+                FlagSource.USER_REPORT, "CONTACT_DETAILS", "Shared a phone number", clock.instant());
+        when(mongoTemplate.count(any(Query.class), org.mockito.ArgumentMatchers.eq(ModerationCase.class)))
+                .thenReturn(1L);
+        when(mongoTemplate.find(any(Query.class), org.mockito.ArgumentMatchers.eq(ModerationCase.class)))
+                .thenReturn(List.of(created));
+
+        var queue = service.getQueue(CaseStatus.PENDING, ContentType.REVIEW, null, null, 0, 20);
+        assertThat(queue.totalElements()).isEqualTo(1L);
+        assertThat(queue.content().get(0).contentRef()).isEqualTo(reviewId);
+
+        // 3. Dashboard Pending count reflects the new PENDING case.
+        when(mongoTemplate.aggregate(any(org.springframework.data.mongodb.core.aggregation.Aggregation.class),
+                org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.eq(org.bson.Document.class)))
+                .thenReturn(new org.springframework.data.mongodb.core.aggregation.AggregationResults<>(
+                        List.of(), new org.bson.Document()));
+        when(messageService.listFlaggedMessages(any(), any(), org.mockito.ArgumentMatchers.anyInt(),
+                org.mockito.ArgumentMatchers.anyInt()))
+                .thenReturn(new com.gamagerecruiters.marketplace.modules.messaging.dto.ModerationMessagePageResponse(
+                        List.of(), 0, 1, 0L, 1));
+        var dashboard = service.dashboard();
+        assertThat(dashboard.pendingCount()).isEqualTo(1L);
+
+        // The review report never mutates WP08 (no hide/remove on a report).
+        org.mockito.Mockito.verify(reviewModerationService, org.mockito.Mockito.never())
+                .remove(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(),
+                        any(com.gamagerecruiters.marketplace.modules.review.dto.RemoveReviewRequest.class));
     }
 }
