@@ -505,4 +505,23 @@ class ModerationServiceTest {
 
         assertThat(detail.status()).isEqualTo(CaseStatus.REJECTED);
     }
+
+    @Test
+    void listFlaggedMessagesDelegatesToTheGatewayFacade() {
+        var page = new com.gamagerecruiters.marketplace.modules.messaging.dto.ModerationMessagePageResponse(
+                List.of(), 1, 20, 42, 3);
+        when(gateway.listFlaggedMessages(
+                com.gamagerecruiters.marketplace.modules.messaging.domain.FlagSource.AI,
+                com.gamagerecruiters.marketplace.modules.messaging.domain.MessageStatus.HIDDEN, 1, 20))
+                .thenReturn(page);
+
+        var result = service.listFlaggedMessages(
+                com.gamagerecruiters.marketplace.modules.messaging.domain.FlagSource.AI,
+                com.gamagerecruiters.marketplace.modules.messaging.domain.MessageStatus.HIDDEN, 1, 20);
+
+        assertThat(result).isSameAs(page);
+        verify(gateway).listFlaggedMessages(
+                com.gamagerecruiters.marketplace.modules.messaging.domain.FlagSource.AI,
+                com.gamagerecruiters.marketplace.modules.messaging.domain.MessageStatus.HIDDEN, 1, 20);
+    }
 }

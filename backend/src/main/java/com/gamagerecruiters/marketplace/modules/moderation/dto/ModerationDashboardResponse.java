@@ -6,10 +6,13 @@ import java.util.List;
 /**
  * The moderation dashboard (GET /moderation/dashboard). Counts are over all cases; the weekly figures use the
  * Asia/Colombo week. {@code reportsPerDay} covers the last 14 Asia/Colombo days (zero-filled).
+ * {@code flaggedMessages} is the live count of flagged WP06 messages (all sources/statuses) read through the
+ * messaging facade (MODERATOR area).
  */
 public record ModerationDashboardResponse(
         long pendingCount,
         long flaggedByAi,
+        long flaggedMessages,
         long hiddenThisWeek,
         long rejectedThisWeek,
         List<DayCount> reportsPerDay,

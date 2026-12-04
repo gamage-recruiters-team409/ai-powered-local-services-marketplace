@@ -120,10 +120,15 @@ public class AdminDashboardService {
         appealsMeta.put("oldestAge", oldestAppealAge);
         MetricItem appealsWaitingMetric = MetricItem.available(appealsCount, "DisputeService", appealsMeta);
 
-        // 3. Reported content (WP06/WP08 flag facade not exposed -> available: false)
+        // 3. Reported content — intentionally available:false in the ADMIN area.
+        // The WP06 flagged-message facade (MessageService.listFlaggedMessages) now exists and IS wired into the
+        // MODERATOR moderation dashboard, but it is restricted to MODERATOR/SUPER_ADMIN — calling it here as ADMIN
+        // would 403. This tile stays unavailable until an ADMIN-permitted count-only method is exposed.
+        // TODO(WP06/Danaja): expose MessageService.countFlaggedMessages() permitted for the ADMIN area so this
+        // tile can show the flagged-content total without the MODERATOR-only listFlaggedMessages call.
         MetricItem reportedContentMetric = MetricItem.unavailable(
                 "WP06 Messaging / WP08 Reviews",
-                "Flagged content aggregates connect once WP06/WP08 moderation facades are available");
+                "Flagged-content total needs an ADMIN-permitted count method; the WP06 facade is MODERATOR/SUPER_ADMIN only");
 
         // 4. Overdue bookings (from operations dashboard)
         long overdueCount = 0;

@@ -200,6 +200,18 @@ public class ModerationService {
         return new ModerationPageResponse(content, safePage, safeSize, total, totalPages, thresholdsView());
     }
 
+    /**
+     * The flagged WP06 message items of the reported-content queue (MODERATOR / SUPER_ADMIN). Delegates to the WP06
+     * public facade through the gateway; {@code flagSource} and {@code status} are optional filters (null = all),
+     * newest-flag-first. Count-only callers pass {@code size = 1} and read {@code totalElements()}.
+     */
+    public com.gamagerecruiters.marketplace.modules.messaging.dto.ModerationMessagePageResponse listFlaggedMessages(
+            com.gamagerecruiters.marketplace.modules.messaging.domain.FlagSource flagSource,
+            com.gamagerecruiters.marketplace.modules.messaging.domain.MessageStatus status,
+            int page, int size) {
+        return contentGateway.listFlaggedMessages(flagSource, status, page, size);
+    }
+
     /** The effective AI thresholds, exposed so every moderation screen classifies scores with the same policy (F8). */
     private ModerationThresholdsView thresholdsView() {
         ModerationThresholds t = scorer.thresholds();
@@ -395,6 +407,16 @@ public class ModerationService {
         long flaggedByAi = mongoTemplate.count(
                 new Query(Criteria.where("aiScore").gte(thresholds.flag())), ModerationCase.class);
 
+        // Flagged WP06 messages (all sources/statuses) via the messaging facade. Best-effort: a WP06 outage must not
+        // blank the whole moderation dashboard, so a failure degrades this one tile to 0 rather than failing the call.
+        long flaggedMessages;
+        try {
+            flaggedMessages = contentGateway.countFlaggedMessages();
+        } catch (RuntimeException ex) {
+            log.warn("event=MODERATION_FLAGGED_MESSAGE_COUNT_UNAVAILABLE cause={}", ex.getClass().getSimpleName());
+            flaggedMessages = 0;
+        }
+
         Instant weekStart = startOfWeek(now);
         long hiddenThisWeek = mongoTemplate.count(decidedSinceQuery(CaseStatus.HIDDEN, weekStart), ModerationCase.class);
         long rejectedThisWeek = mongoTemplate.count(decidedSinceQuery(CaseStatus.REJECTED, weekStart),
@@ -409,7 +431,8 @@ public class ModerationService {
         List<ModerationCaseResponse> latestPending = mongoTemplate.find(latest, ModerationCase.class).stream()
                 .map(this::toRow).toList();
 
-        return new ModerationDashboardResponse(pendingCount, flaggedByAi, hiddenThisWeek, rejectedThisWeek,
+        return new ModerationDashboardResponse(pendingCount, flaggedByAi, flaggedMessages, hiddenThisWeek,
+                rejectedThisWeek,
                 reportsPerDay, reportsByReason, latestPending,
                 new ModerationThresholdsView(thresholds.flag(), thresholds.highRisk()));
     }
