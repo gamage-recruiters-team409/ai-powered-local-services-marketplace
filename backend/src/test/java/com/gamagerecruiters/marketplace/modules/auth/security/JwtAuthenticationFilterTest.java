@@ -101,6 +101,81 @@ class JwtAuthenticationFilterTest {
     }
 
     @Test
+    @DisplayName("Public search request with a valid token should authenticate without a database lookup")
+    void shouldAuthenticatePublicRequestWithoutDatabaseLookup() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/search");
+        request.addHeader("Authorization", "Bearer valid-token");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain filterChain = spy(new MockFilterChain());
+
+        when(tokenService.validateToken("valid-token")).thenReturn(true);
+        when(tokenService.getUserIdFromToken("valid-token")).thenReturn("user-1");
+        when(tokenService.getRoleFromToken("valid-token")).thenReturn(Role.CUSTOMER);
+        when(tokenService.getEmailFromToken("valid-token")).thenReturn("public@marketplace.local");
+
+        jwtAuthenticationFilter.doFilter(request, response, filterChain);
+
+        verify(filterChain).doFilter(request, response);
+        verify(userInternalService, never()).getById("user-1");
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        assertThat(authentication).isNotNull();
+        assertThat(authentication.isAuthenticated()).isTrue();
+        UserPrincipal principal = (UserPrincipal) authentication.getPrincipal();
+        assertThat(principal.getUserId()).isEqualTo("user-1");
+        assertThat(principal.getEmail()).isEqualTo("public@marketplace.local");
+        assertThat(principal.getRole()).isEqualTo(Role.CUSTOMER);
+    }
+
+    @Test
+    @DisplayName("Public AI match click request with a valid token should authenticate without a database lookup")
+    void shouldAuthenticateAiMatchClickWithoutDatabaseLookup() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/search/ai-match-click");
+        request.addHeader("Authorization", "Bearer valid-token");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain filterChain = spy(new MockFilterChain());
+
+        when(tokenService.validateToken("valid-token")).thenReturn(true);
+        when(tokenService.getUserIdFromToken("valid-token")).thenReturn("user-1");
+        when(tokenService.getRoleFromToken("valid-token")).thenReturn(Role.CUSTOMER);
+        when(tokenService.getEmailFromToken("valid-token")).thenReturn("public@marketplace.local");
+
+        jwtAuthenticationFilter.doFilter(request, response, filterChain);
+
+        verify(filterChain).doFilter(request, response);
+        verify(userInternalService, never()).getById("user-1");
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        assertThat(authentication).isNotNull();
+        UserPrincipal principal = (UserPrincipal) authentication.getPrincipal();
+        assertThat(principal.getUserId()).isEqualTo("user-1");
+        assertThat(principal.getRole()).isEqualTo(Role.CUSTOMER);
+    }
+
+    @Test
+    @DisplayName("Protected provider profile route should still load the current user from the database")
+    void shouldLoadCurrentUserForProtectedProviderMeRoute() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/providers/me");
+        request.addHeader("Authorization", "Bearer valid-token");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain filterChain = spy(new MockFilterChain());
+
+        when(tokenService.validateToken("valid-token")).thenReturn(true);
+        when(tokenService.getUserIdFromToken("valid-token")).thenReturn("user-1");
+        when(tokenService.getRoleFromToken("valid-token")).thenReturn(Role.PROVIDER);
+
+        User activeProvider = new User();
+        activeProvider.setId("user-1");
+        activeProvider.setEmail("provider@marketplace.local");
+        activeProvider.setRole(Role.PROVIDER);
+        activeProvider.setStatus(UserStatus.ACTIVE);
+        when(userInternalService.getById("user-1")).thenReturn(activeProvider);
+
+        jwtAuthenticationFilter.doFilter(request, response, filterChain);
+
+        verify(filterChain).doFilter(request, response);
+        verify(userInternalService).getById("user-1");
+    }
+
+    @Test
     @DisplayName("Malformed or invalid token should return 401 with standard error body and halt filter chain")
     void shouldRejectWhenTokenIsMalformedOrInvalid() throws Exception {
         MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/protected");

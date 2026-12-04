@@ -16,6 +16,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.gamagerecruiters.marketplace.common.dto.ErrorResponse;
+import com.gamagerecruiters.marketplace.common.util.ApiPaths;
 import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
 import com.gamagerecruiters.marketplace.modules.auth.domain.User;
 import com.gamagerecruiters.marketplace.modules.auth.domain.UserStatus;
@@ -66,7 +67,6 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
         if (StringUtils.hasText(token)) {
             if (!tokenService.validateToken(token)) {
-                // If an invalid/expired token was explicitly supplied, reject immediately
                 jwtAuthenticationEntryPoint.commence(
                         request,
                         response,
@@ -79,55 +79,48 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 String userId = tokenService.getUserIdFromToken(token);
                 Role tokenRole = tokenService.getRoleFromToken(token);
 
-                // Issue 2: Load the CURRENT user from DB via UserInternalService
-                User user;
-                try {
-                    user = userInternalService.getById(userId);
-                } catch (Exception e) {
-                    user = null;
+                if (isPublicRequest(request)) {
+                    UserPrincipal principal = new UserPrincipal(userId, tokenService.getEmailFromToken(token), tokenRole);
+                    UsernamePasswordAuthenticationToken authentication =
+                            new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities());
+                    authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
+                    SecurityContextHolder.getContext().setAuthentication(authentication);
+                } else {
+                    User user = loadUser(userId);
+                    if (user == null || user.getStatus() != UserStatus.ACTIVE) {
+                        jwtAuthenticationEntryPoint.commence(
+                                request,
+                                response,
+                                new BadCredentialsException("User account is inactive or does not exist")
+                        );
+                        return;
+                    }
+                    if (user.getRole() != tokenRole) {
+                        jwtAuthenticationEntryPoint.commence(
+                                request,
+                                response,
+                                new BadCredentialsException("Token permissions have been superseded by account changes")
+                        );
+                        return;
+                    }
+                    if (user.isMustChangePassword() && !isAllowedDuringPasswordChange(request)) {
+                        response.setStatus(HttpStatus.FORBIDDEN.value());
+                        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+                        ErrorResponse errorResponse = new ErrorResponse(
+                                HttpStatus.FORBIDDEN.value(),
+                                "PASSWORD_CHANGE_REQUIRED",
+                                "Password change required before accessing this resource",
+                                request.getRequestURI()
+                        );
+                        objectMapper.writeValue(response.getOutputStream(), errorResponse);
+                        return;
+                    }
+                    UserPrincipal principal = new UserPrincipal(user.getId(), user.getEmail(), user.getRole());
+                    UsernamePasswordAuthenticationToken authentication =
+                            new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities());
+                    authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
+                    SecurityContextHolder.getContext().setAuthentication(authentication);
                 }
-
-                // Reject if user does not exist or status is not ACTIVE
-                if (user == null || user.getStatus() != UserStatus.ACTIVE) {
-                    jwtAuthenticationEntryPoint.commence(
-                            request,
-                            response,
-                            new BadCredentialsException("User account is inactive or does not exist")
-                    );
-                    return;
-                }
-
-                // Reject if token role differs from current database role
-                if (user.getRole() != tokenRole) {
-                    jwtAuthenticationEntryPoint.commence(
-                            request,
-                            response,
-                            new BadCredentialsException("Token permissions have been superseded by account changes")
-                    );
-                    return;
-                }
-
-                // Reject if user must change password and request is not on the allow-list
-                if (user.isMustChangePassword() && !isAllowedDuringPasswordChange(request)) {
-                    response.setStatus(HttpStatus.FORBIDDEN.value());
-                    response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-                    ErrorResponse errorResponse = new ErrorResponse(
-                            HttpStatus.FORBIDDEN.value(),
-                            "PASSWORD_CHANGE_REQUIRED",
-                            "Password change required before accessing this resource",
-                            request.getRequestURI()
-                    );
-                    objectMapper.writeValue(response.getOutputStream(), errorResponse);
-                    return;
-                }
-
-                // Build principal using current database role and state
-                UserPrincipal principal = new UserPrincipal(user.getId(), user.getEmail(), user.getRole());
-                UsernamePasswordAuthenticationToken authentication =
-                        new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities());
-                authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
-
-                SecurityContextHolder.getContext().setAuthentication(authentication);
             } catch (Exception e) {
                 jwtAuthenticationEntryPoint.commence(
                         request,
@@ -139,6 +132,14 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         }
 
         filterChain.doFilter(request, response);
+    }
+
+    private User loadUser(String userId) {
+        try {
+            return userInternalService.getById(userId);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private String resolveToken(HttpServletRequest request) {
@@ -159,5 +160,48 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 ? uri.substring(contextPath.length())
                 : uri;
         return ALLOWED_PASSWORD_CHANGE_PATHS.contains(path);
+    }
+
+    private boolean isPublicRequest(HttpServletRequest request) {
+        String uri = request.getRequestURI();
+        String contextPath = request.getContextPath();
+        String path = (StringUtils.hasText(contextPath) && uri.startsWith(contextPath))
+                ? uri.substring(contextPath.length())
+                : uri;
+        String method = request.getMethod();
+
+        if ("/api/health".equals(path)) {
+            return true;
+        }
+        if ("GET".equalsIgnoreCase(method)
+                && (path.equals(ApiPaths.API_V1 + "/categories")
+                        || path.startsWith(ApiPaths.API_V1 + "/categories/"))) {
+            return true;
+        }
+        if ("GET".equalsIgnoreCase(method) && path.equals(ApiPaths.API_V1 + "/search")) {
+            return true;
+        }
+        if ("GET".equalsIgnoreCase(method)
+                && path.matches(ApiPaths.API_V1 + "/providers/[^/]+")
+                && !path.equals(ApiPaths.API_V1 + "/providers/me")) {
+            return true;
+        }
+        if ("GET".equalsIgnoreCase(method)
+                && path.equals(ApiPaths.API_V1 + "/listings/locations/districts")) {
+            return true;
+        }
+        if ("GET".equalsIgnoreCase(method)
+                && path.matches(ApiPaths.API_V1 + "/listings/[^/]+")
+                && !path.equals(ApiPaths.API_V1 + "/listings/me")) {
+            return true;
+        }
+        if ("GET".equalsIgnoreCase(method)
+                && path.matches(ApiPaths.API_V1 + "/calendar/feed/[^/]+")) {
+            return true;
+        }
+        return "POST".equalsIgnoreCase(method)
+                && (path.equals(ApiPaths.API_V1 + "/search/semantic")
+                        || path.equals(ApiPaths.API_V1 + "/search/comparison-summary")
+                        || path.equals(ApiPaths.API_V1 + "/search/ai-match-click"));
     }
 }
