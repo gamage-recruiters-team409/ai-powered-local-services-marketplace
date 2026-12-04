@@ -1353,6 +1353,7 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
                     Criteria.where("_id").is(conversation.getId())
                             .and("cleanupState")
                             .ne(ConversationCleanupState.CLAIMED));
+            query.addCriteria(Criteria.where("version").is(conversation.getVersion()));
 
             Update update = new Update()
                     .set("updatedAt", Instant.now());
@@ -1368,6 +1369,7 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
                         "CONVERSATION_UPDATE_CONFLICT",
                         "Conversation cleanup is in progress or the conversation no longer exists.");
             }
+            conversation.setVersion(guarded.getVersion());
 
             return;
         }

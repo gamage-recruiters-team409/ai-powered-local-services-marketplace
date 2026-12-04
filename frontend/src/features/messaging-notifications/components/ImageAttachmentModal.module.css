@@ -205,23 +205,77 @@
   gap: 12px;
 }
 
-.uploadProgress progress {
+.uploadTrack {
+  position: relative;
   width: 100%;
   height: 8px;
   overflow: hidden;
-  border: 0;
   border-radius: 999px;
-  accent-color: var(--cus-color-primary, var(--prv-color-primary, #0f766e));
-}
-
-.uploadProgress progress::-webkit-progress-bar {
   background: var(--color-bg-subtle, #e2e8f0);
-  border-radius: 999px;
 }
 
-.uploadProgress progress::-webkit-progress-value {
+.uploadIndicator {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 40%;
+  border-radius: inherit;
   background: var(--cus-color-primary, var(--prv-color-primary, #0f766e));
-  border-radius: 999px;
+  animation: attachmentUploadSweep 1.4s ease-in-out infinite;
+}
+
+@keyframes attachmentUploadSweep {
+  from {
+    transform: translateX(-100%);
+  }
+
+  to {
+    transform: translateX(250%);
+  }
+}
+
+.uploadComplete {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 100%;
+  border-radius: inherit;
+  background: var(--cus-color-primary, var(--prv-color-primary, #0f766e));
+  transform-origin: left center;
+  animation: attachmentUploadComplete 300ms ease-out forwards;
+}
+
+@keyframes attachmentUploadComplete {
+  from {
+    transform: scaleX(0.4);
+  }
+
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .uploadComplete {
+    animation: none;
+  }
+}
+
+.screenReaderStatus {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .uploadIndicator {
+    animation: none;
+    left: 30%;
+  }
 }
 
 .actions {

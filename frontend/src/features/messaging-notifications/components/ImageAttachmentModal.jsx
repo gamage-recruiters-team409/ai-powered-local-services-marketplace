@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
-import { Spinner } from '../../../shared/components/feedback';
+import { Spinner, useToast } from '../../../shared/components/feedback';
 import { formatFileSize, validateChatImageFile } from '../utils/chatAttachments';
 import styles from './ImageAttachmentModal.module.css';
 
@@ -50,6 +50,29 @@ function ImageAttachmentDialogBody({ initialFile = null, onClose, onSend }) {
   const [deliveryUncertain, setDeliveryUncertain] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [loadingTick, setLoadingTick] = useState(0);
+  const [uploadSucceeded, setUploadSucceeded] = useState(false);
+  const toast = useToast();
+
+  useEffect(() => {
+    if (!uploading || uploadSucceeded) return undefined;
+
+    setLoadingTick(0);
+
+    const timer = window.setInterval(() => {
+      setLoadingTick((tick) => tick + 1);
+    }, 500);
+
+    return () => window.clearInterval(timer);
+  }, [uploading, uploadProgress >= 100, uploadSucceeded]);
+
+  const loadingDots = '.'.repeat((loadingTick % 3) + 1);
+
+  const uploadStatus = uploadSucceeded
+    ? 'Image sent successfully!'
+    : uploadProgress >= 100
+      ? `${loadingTick >= 8 ? 'Still processing' : 'Finalizing image'}${loadingDots}`
+      : `Uploading image${loadingDots}`;
 
   const overlayRef = useRef(null);
   const dialogRef = useRef(null);
@@ -123,6 +146,7 @@ function ImageAttachmentDialogBody({ initialFile = null, onClose, onSend }) {
       setValidationError(clientError);
       return;
     }
+    setUploadSucceeded(false);
     setUploading(true);
     setUploadError(null);
     setDeliveryUncertain(false);
@@ -135,12 +159,18 @@ function ImageAttachmentDialogBody({ initialFile = null, onClose, onSend }) {
           const total = Number(event?.total);
           const loaded = Number(event?.loaded);
           if (Number.isFinite(total) && total > 0 && Number.isFinite(loaded)) {
-            setUploadProgress(Math.min(100, Math.max(0, Math.round((loaded / total) * 100))));
+            setUploadProgress(Math.min(100, Math.max(0, Math.floor((loaded / total) * 100))));
           }
         },
       });
       if (activeRef.current) {
-        onClose();
+        setUploadSucceeded(true);
+        await new Promise((resolve) => window.setTimeout(resolve, 500));
+
+        if (activeRef.current) {
+          toast.success('Image sent successfully.');
+          onClose();
+        }
       }
     } catch (error) {
       if (activeRef.current) {
@@ -276,14 +306,21 @@ function ImageAttachmentDialogBody({ initialFile = null, onClose, onSend }) {
           ) : null}
 
           {uploading ? (
-            <div className={styles.uploadProgress} aria-live="polite">
+            <div className={styles.uploadProgress}>
               <div className={styles.uploadProgressLabel}>
-                <span>{uploadProgress >= 100 ? 'Finalizing image…' : `Uploading image… ${uploadProgress}%`}</span>
-                <span>{uploadProgress}%</span>
+                <span aria-hidden="true">{uploadStatus}</span>
+                <span className={styles.screenReaderStatus} role="status">
+                  {uploadSucceeded ? 'Image sent successfully!' : uploadProgress >= 100 ? 'Finalizing image' : 'Uploading image'}
+                </span>
               </div>
-              <progress value={uploadProgress} max="100" aria-label={`Image upload progress: ${uploadProgress}%`}>
-                {uploadProgress}%
-              </progress>
+              <div
+                className={styles.uploadTrack}
+                role="progressbar"
+                aria-label={uploadSucceeded ? 'Image upload complete' : 'Image upload in progress'}
+                aria-valuenow={uploadSucceeded ? 100 : undefined}
+              >
+                <div className={uploadSucceeded ? styles.uploadComplete : styles.uploadIndicator} />
+              </div>
             </div>
           ) : null}
 
@@ -304,8 +341,8 @@ function ImageAttachmentDialogBody({ initialFile = null, onClose, onSend }) {
             >
               {uploading ? (
                 <>
-                  <Spinner size="sm" label="Uploading image" />
-                  <span>Uploading...</span>
+                  {!uploadSucceeded && <Spinner size="sm" label="Uploading image" />}
+                  <span>{uploadSucceeded ? 'Sent' : 'Uploading'}</span>
                 </>
               ) : deliveryUncertain ? 'Check conversation' : uploadError ? 'Retry send' : 'Send image'}
             </button>

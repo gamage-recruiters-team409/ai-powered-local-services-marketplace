@@ -4,11 +4,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ImageAttachmentModal } from './ImageAttachmentModal';
 
+const { mockToastSuccess } = vi.hoisted(() => ({
+  mockToastSuccess: vi.fn(),
+}));
+
+vi.mock('../../../shared/components/feedback', async (importOriginal) => ({
+  ...(await importOriginal()),
+  useToast: () => ({ success: mockToastSuccess }),
+}));
+
 describe('ImageAttachmentModal', () => {
   const originalCreateObjectUrl = URL.createObjectURL;
   const originalRevokeObjectUrl = URL.revokeObjectURL;
 
   beforeEach(() => {
+    mockToastSuccess.mockClear();
     URL.createObjectURL = vi.fn(() => 'blob:mock-preview-url');
     URL.revokeObjectURL = vi.fn();
   });
@@ -59,10 +69,29 @@ describe('ImageAttachmentModal', () => {
     const { onUploadProgress } = onSend.mock.calls[0][0];
     expect(onUploadProgress).toEqual(expect.any(Function));
     await act(async () => { onUploadProgress({ loaded: 45, total: 100 }); });
-    expect(screen.getByRole('progressbar').value).toBe(45);
-    expect(screen.getByText('Uploading image… 45%')).toBeTruthy();
+    expect(screen.getByRole('progressbar').hasAttribute('aria-valuenow')).toBe(false);
+    expect(screen.getByRole('status', { name: '' }).textContent).toBe('Uploading image');
+    expect(mockToastSuccess).not.toHaveBeenCalled();
+
+    await act(async () => { onUploadProgress({ loaded: 100, total: 100 }); });
+
+    expect(screen.getByRole('status', { name: '' }).textContent).toBe('Finalizing image');
+    expect(screen.getByRole('progressbar').hasAttribute('aria-valuenow')).toBe(false);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(mockToastSuccess).not.toHaveBeenCalled();
 
     await act(async () => { resolveUpload(); });
+
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('100');
+    expect(screen.getByRole('status', { name: '' }).textContent).toBe('Image sent successfully!');
+    expect(screen.getByRole('button', { name: 'Sent' }).disabled).toBe(true);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(mockToastSuccess).not.toHaveBeenCalled();
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1), { timeout: 2000 });
+
+    expect(mockToastSuccess).toHaveBeenCalledTimes(1);
+    expect(mockToastSuccess).toHaveBeenCalledWith('Image sent successfully.');
     expect(onClose).toHaveBeenCalledTimes(1);
     rerender(<ImageAttachmentModal open={false} onClose={onClose} onSend={onSend} />);
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:mock-preview-url');
@@ -80,10 +109,11 @@ describe('ImageAttachmentModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send image' }));
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(onClose).not.toHaveBeenCalled();
+    expect(mockToastSuccess).not.toHaveBeenCalled();
 
     const retryButton = screen.getByRole('button', { name: 'Retry send' });
     fireEvent.click(retryButton);
-    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1), { timeout: 2000 });
   });
 
   it('explains uncertain delivery after a timeout and sends the user back to the conversation', async () => {
