@@ -225,6 +225,20 @@ export async function fetchPublicProviderSummary(providerId) {
 }
 
 /**
+ * Fetches a short-lived signed URL for a private chat image attachment.
+ *
+ * @param {string} messageId message identifier
+ * @param {string} attachmentId attachment identifier
+ * @returns {Promise<{url: string, expiresAt: string, contentType: string, fileName: string}>}
+ */
+export async function getAttachmentDeliveryUrl(messageId, attachmentId) {
+  const response = await apiClient.get(
+    `/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`,
+  );
+  return response.data;
+}
+
+/**
  * Flags a message for moderator review.
  *
  * @param {string} messageId message identifier

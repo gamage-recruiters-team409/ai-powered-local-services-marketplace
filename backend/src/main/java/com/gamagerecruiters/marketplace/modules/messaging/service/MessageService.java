@@ -1,12 +1,15 @@
 package com.gamagerecruiters.marketplace.modules.messaging.service;
 
 import java.time.Instant;
+
 import org.springframework.web.multipart.MultipartFile;
+
 import com.gamagerecruiters.marketplace.modules.messaging.domain.FlagSource;
 import com.gamagerecruiters.marketplace.modules.messaging.domain.MessageStatus;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.ConversationLookupResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.ConversationPageResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.ConversationResponse;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.MessageAttachmentDeliveryResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.MessagePageResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.MessagePollingResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.MessageResponse;
@@ -58,7 +61,14 @@ public interface MessageService {
     boolean isMessageParticipant(String messageId, String userId);
 
     ModerationMessageResponse getMessageForModeration(String messageId);
+/**
+     * Returns a short-lived signed URL for a private chat image attachment.
+     * Allowed for conversation participants (unless the message is HIDDEN) and
+     * authorised moderators/mediators via {@code adminAccessPolicyService.canViewArea}.
+     */
+    MessageAttachmentDeliveryResponse getAttachmentDeliveryUrl(String messageId, String attachmentId);
 
+    
     ModerationMessagePageResponse listFlaggedMessages(FlagSource flagSource, MessageStatus status,
                                                        int page, int size);
 

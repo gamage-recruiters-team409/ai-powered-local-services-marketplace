@@ -1,6 +1,7 @@
 package com.gamagerecruiters.marketplace.modules.messaging.service;
 
 import java.io.IOException;
+import java.time.Instant;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
@@ -92,6 +93,65 @@ public class CloudinaryMessagingStorageAdapter implements MessagingStoragePort {
                     "ATTACHMENT_UPLOAD_FAILED",
                     "Image upload failed. You can still send text messages or try again."
             );
+        }
+    }
+
+    @Override
+    public String signedUrl(String publicId, String format, Instant expiresAt) {
+        if (!hasText(publicId) || !isAvailable()) {
+            throw new ApiException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "ATTACHMENT_STORAGE_UNAVAILABLE",
+                    "Image storage is temporarily unavailable."
+            );
+        }
+        try {
+            return cloudinary.privateDownload(
+                    publicId.trim(),
+                    format,
+                    ObjectUtils.asMap(
+                            "resource_type", RESOURCE_TYPE,
+                            "type", DELIVERY_TYPE,
+                            "expires_at", expiresAt.getEpochSecond(),
+                            "attachment", false
+                    )
+            );
+        } catch (Exception ex) {
+            log.warn("event=MESSAGING_ATTACHMENT_SIGNED_URL_FAILED publicId={} cause={}",
+                    publicId, ex.getClass().getSimpleName());
+            throw new ApiException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "ATTACHMENT_STORAGE_UNAVAILABLE",
+                    "Image storage is temporarily unavailable."
+            );
+        }
+    }
+
+    @Override
+    public void delete(String publicId) {
+        if (!hasText(publicId)) {
+            return;
+        }
+        if (!isAvailable()) {
+            throw new ApiException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "ATTACHMENT_STORAGE_UNAVAILABLE",
+                    "Image storage is temporarily unavailable."
+            );
+        }
+        try {
+            cloudinary.uploader().destroy(
+                    publicId.trim(),
+                    ObjectUtils.asMap(
+                            "resource_type", RESOURCE_TYPE,
+                            "type", DELIVERY_TYPE,
+                            "invalidate", true
+                    )
+            );
+        } catch (IOException | RuntimeException ex) {
+            log.warn("event=MESSAGING_ATTACHMENT_DELETE_FAILED publicId={} cause={}",
+                    publicId, ex.getClass().getSimpleName());
+            throw new IllegalStateException("Attachment deletion failed for " + publicId, ex);
         }
     }
 

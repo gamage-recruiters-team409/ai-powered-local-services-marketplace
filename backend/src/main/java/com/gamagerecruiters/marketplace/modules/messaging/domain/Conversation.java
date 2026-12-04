@@ -29,6 +29,9 @@ public class Conversation {
     private Instant bookingCompletedAt;
     private Instant expiresAt;
     private boolean evidenceRetained;
+    private ConversationCleanupState cleanupState = ConversationCleanupState.ACTIVE;
+    private Instant cleanupClaimedAt;
+    private Instant nextCleanupCheckAt;
 
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }
@@ -62,4 +65,10 @@ public class Conversation {
     public void setExpiresAt(Instant expiresAt) { this.expiresAt = expiresAt; }
     public boolean isEvidenceRetained() { return evidenceRetained; }
     public void setEvidenceRetained(boolean evidenceRetained) { this.evidenceRetained = evidenceRetained; }
+    public ConversationCleanupState getCleanupState() { return cleanupState == null ? ConversationCleanupState.ACTIVE : cleanupState; }
+    public void setCleanupState(ConversationCleanupState cleanupState) { this.cleanupState = cleanupState == null ? ConversationCleanupState.ACTIVE : cleanupState; }
+    public Instant getCleanupClaimedAt() { return cleanupClaimedAt; }
+    public void setCleanupClaimedAt(Instant cleanupClaimedAt) { this.cleanupClaimedAt = cleanupClaimedAt; }
+    public Instant getNextCleanupCheckAt() { return nextCleanupCheckAt; }
+    public void setNextCleanupCheckAt(Instant nextCleanupCheckAt) { this.nextCleanupCheckAt = nextCleanupCheckAt; }
 }

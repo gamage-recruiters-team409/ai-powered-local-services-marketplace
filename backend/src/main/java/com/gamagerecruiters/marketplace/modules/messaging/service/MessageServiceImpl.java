@@ -1,6 +1,7 @@
 package com.gamagerecruiters.marketplace.modules.messaging.service;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -11,32 +12,33 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 
+import org.bson.types.ObjectId;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.dao.DuplicateKeyException;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
-import org.springframework.data.support.PageableExecutionUtils;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
+import org.springframework.data.support.PageableExecutionUtils;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.security.access.prepost.PreAuthorize;
-import org.springframework.stereotype.Service;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
-import org.bson.types.ObjectId;
 
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
 import com.gamagerecruiters.marketplace.common.exception.ResourceNotFoundException;
@@ -53,6 +55,7 @@ import com.gamagerecruiters.marketplace.modules.listing.domain.ListingStatus;
 import com.gamagerecruiters.marketplace.modules.listing.dto.ListingResponse;
 import com.gamagerecruiters.marketplace.modules.listing.service.ListingService;
 import com.gamagerecruiters.marketplace.modules.messaging.domain.Conversation;
+import com.gamagerecruiters.marketplace.modules.messaging.domain.ConversationCleanupState;
 import com.gamagerecruiters.marketplace.modules.messaging.domain.FlagSource;
 import com.gamagerecruiters.marketplace.modules.messaging.domain.Message;
 import com.gamagerecruiters.marketplace.modules.messaging.domain.MessageAttachment;
@@ -61,12 +64,13 @@ import com.gamagerecruiters.marketplace.modules.messaging.domain.MessageType;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.ConversationLookupResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.ConversationPageResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.ConversationResponse;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.MessageAttachmentDeliveryResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.MessageAttachmentResponse;
-import com.gamagerecruiters.marketplace.modules.messaging.dto.ModerationMessagePageResponse;
-import com.gamagerecruiters.marketplace.modules.messaging.dto.ModerationMessageResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.MessagePageResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.MessagePollingResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.MessageResponse;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.ModerationMessagePageResponse;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.ModerationMessageResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.RealTimeMessagePayload;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.StartConversationRequest;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.StartConversationResponse;
@@ -519,6 +523,53 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
                 flaggedMessages.getTotalElements(), flaggedMessages.getTotalPages());
     }
 
+    @Override
+    public MessageAttachmentDeliveryResponse getAttachmentDeliveryUrl(String messageId, String attachmentId) {
+        String userId = requireUser();
+        Message message = findMessage(messageId);
+        Conversation conversation = conversationRepository.findById(message.getConversationId())
+                .orElseThrow(() -> new ResourceNotFoundException("CONVERSATION_NOT_FOUND", "Conversation not found"));
+
+        boolean participant = userId.equals(conversation.getCustomerId())
+                || userId.equals(conversation.getProviderId());
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        boolean moderator = adminAccessPolicyService.canViewArea(authentication, Role.MODERATOR);
+
+        if (!participant && !moderator) {
+            throw new AccessDeniedException("Access denied: user is not a participant in this conversation");
+        }
+        if (participant && !moderator && message.getStatus() == MessageStatus.HIDDEN) {
+            throw new AccessDeniedException("Access denied: message is hidden");
+        }
+
+        MessageAttachment attachment = message.getAttachments().stream()
+                .filter(a -> attachmentId.equals(a.getId()))
+                .findFirst()
+                .orElseThrow(() -> new ResourceNotFoundException("ATTACHMENT_NOT_FOUND", "Attachment not found"));
+
+        if (storagePort == null || !storagePort.isAvailable()) {
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "ATTACHMENT_STORAGE_UNAVAILABLE",
+                    "Image storage is temporarily unavailable.");
+        }
+
+        String format = deriveImageFormat(attachment.getContentType());
+        Instant expiresAt = Instant.now().plus(Duration.ofMinutes(5));
+        String signedUrl = storagePort.signedUrl(attachment.getPublicId(), format, expiresAt);
+        return new MessageAttachmentDeliveryResponse(
+                signedUrl, expiresAt, attachment.getContentType(), attachment.getFileName());
+    }
+
+    private static String deriveImageFormat(String contentType) {
+        if (contentType == null) {
+            return "jpg";
+        }
+        return switch (contentType.toLowerCase(java.util.Locale.ROOT)) {
+            case "image/png" -> "png";
+            case "image/webp" -> "webp";
+            default -> "jpg";
+        };
+    }
+
     /**
      * WP09 calls this from the report endpoint so the participant check cannot be forgotten.
      */
@@ -541,6 +592,8 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
         if (message.isFlagged()) {
             return;
         }
+        Conversation conversation = conversationRepository.findById(message.getConversationId()).orElse(null);
+        ensureConversationNotClaimed(conversation);
         message.setFlagged(true);
         message.setFlagSource(source);
         message.setFlaggedAt(Instant.now());
@@ -571,6 +624,7 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
         try {
             Message saved = messageRepository.save(message);
             Conversation conversation = conversationRepository.findById(saved.getConversationId()).orElse(null);
+            ensureConversationNotClaimed(conversation);
             return toModerationResponse(saved, conversation);
         } catch (OptimisticLockingFailureException e) {
             throw messageUpdateConflict();
@@ -616,6 +670,7 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
         Optional<Conversation> alreadyLinked = conversationRepository.findByChatKey(bookingKey);
         if (alreadyLinked != null && alreadyLinked.isPresent()) {
             Conversation existing = alreadyLinked.get();
+            ensureConversationNotClaimed(existing);
             boolean changed = false;
             if (trimToNull(existing.getBookingId()) == null) {
                 existing.setBookingId(cleanBookingId);
@@ -636,6 +691,12 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
             if (changed) {
                 existing.setUpdatedAt(now);
                 conversationRepository.save(existing);
+            }
+            // A previous conversion can persist the booking link before its marker write succeeds.
+            // Recover that partial state on every idempotent retry, but never add markers to an
+            // ordinary booking conversation that was not converted from a pre-booking inquiry.
+            if (existing.getLinkedToBookingAt() != null) {
+                ensureBookingCreatedMarker(existing, now);
             }
             return;
         }
@@ -675,10 +736,14 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
             return;
         }
 
+        ensureBookingCreatedMarker(savedConversation, now);
+    }
+
+    private void ensureBookingCreatedMarker(Conversation conversation, Instant now) {
         if (!messageRepository.existsByConversationIdAndTypeAndBody(
-                savedConversation.getId(), MessageType.SYSTEM, BOOKING_CREATED_MARKER)) {
+                conversation.getId(), MessageType.SYSTEM, BOOKING_CREATED_MARKER)) {
             Message marker = new Message();
-            marker.setConversationId(savedConversation.getId());
+            marker.setConversationId(conversation.getId());
             marker.setSenderId(SYSTEM_SENDER_ID);
             marker.setType(MessageType.SYSTEM);
             marker.setBody(BOOKING_CREATED_MARKER);
@@ -686,15 +751,15 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
             marker.setCreatedAt(now);
             Message savedMarker = messageRepository.save(marker);
 
-            savedConversation.setLastMessageAt(now);
-            savedConversation.setUpdatedAt(now);
+            conversation.setLastMessageAt(now);
+            conversation.setUpdatedAt(now);
             try {
-                conversationRepository.save(savedConversation);
+                conversationRepository.save(conversation);
             } catch (DataAccessException e) {
                 log.warn("Conversation metadata update failed after system marker save");
             }
             MessageResponse markerResponse = toResponse(savedMarker, null);
-            scheduleRealTimeSystemMarkerPush(markerResponse, savedConversation);
+            scheduleRealTimeSystemMarkerPush(markerResponse, conversation);
         }
     }
 
@@ -855,6 +920,7 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
     private MessageResponse sendConversationMessageInternal(String conversationId, String body, MultipartFile file) {
         String userId = requireUser();
         Conversation conversation = loadAuthorizedConversation(conversationId, userId);
+        ensureConversationNotClaimed(conversation);
 
         boolean hasAttachment = hasUploadedFile(file);
         String originalBody = hasAttachment ? validateOptionalBody(body) : validateBody(body);
@@ -1111,11 +1177,16 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
             );
         }
         MessagingStoragePort.StoredChatImage stored = storagePort.store(scopeId, validated.content(), validated.type());
+        String attachmentId = UUID.randomUUID().toString();
         MessageAttachment attachment = new MessageAttachment(
-                UUID.randomUUID().toString(),
+                attachmentId,
                 stored.url(),
                 stored.publicId(),
-                validated.fileName(),
+                // Do not disclose client-controlled filenames to chat participants: filenames can
+                // contain phone numbers or email addresses before contact sharing is permitted.
+                // OCR is not implemented; the neutral display name prevents contact details
+                // embedded in filenames (e.g. "0771234567.jpg", "someone@mail.com.png") from leaking.
+                "Image attachment." + validated.type().format(),
                 validated.type().mimeType(),
                 validated.sizeBytes()
         );
@@ -1164,7 +1235,9 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
         String chatKey = chatKey(bookingId, participants);
         Optional<Conversation> existing = conversationRepository.findByChatKey(chatKey);
         if (existing.isPresent()) {
-            return existing.get();
+            Conversation conversation = existing.get();
+            ensureConversationNotClaimed(conversation);
+            return conversation;
         }
         Conversation created = new Conversation();
         created.setChatKey(chatKey);
@@ -1178,9 +1251,62 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
         try {
             return conversationRepository.save(created);
         } catch (DuplicateKeyException e) {
-            return conversationRepository.findByChatKey(chatKey)
+            Conversation conversation = conversationRepository.findByChatKey(chatKey)
                     .orElseThrow(() -> new IllegalStateException("Conversation was duplicated but cannot be re-read", e));
+            ensureConversationNotClaimed(conversation);
+            return conversation;
         }
+    }
+
+    /**
+     * Releases a cleanup claim and refreshes expiry so retention cleanup cannot delete
+     * a conversation that is actively being used. Called before any write that proves
+     * the conversation is still alive (message send, booking link, moderation flag/hide).
+     * <p>
+     * The release is a single atomic conditional update ({@code findAndModify} on
+     * {@code _id} + {@code cleanupState=CLAIMED}), so a cleanup claim cannot slip in
+     * between a read and a save. When the conversation is not claimed the update
+     * matches nothing and is a no-op.
+     */
+    private void ensureConversationNotClaimed(Conversation conversation) {
+        if (conversation == null || conversation.getId() == null) {
+            return;
+        }
+        Instant now = Instant.now();
+        Instant refreshedExpiry = (conversation.getBookingId() == null && conversation.getSeriesId() == null)
+                ? retentionService.computePreBookingExpiry(now)
+                : retentionService.computeBookingCompletionExpiry(now);
+
+        if (mongoTemplate != null) {
+            Query query = Query.query(Criteria.where("_id").is(conversation.getId())
+                    .and("cleanupState").is(ConversationCleanupState.CLAIMED));
+            Update update = new Update()
+                    .set("cleanupState", ConversationCleanupState.ACTIVE)
+                    .set("cleanupClaimedAt", null)
+                    .set("nextCleanupCheckAt", null)
+                    .set("expiresAt", refreshedExpiry)
+                    .set("updatedAt", now);
+            Conversation released = mongoTemplate.findAndModify(
+                    query, update, FindAndModifyOptions.options().returnNew(true), Conversation.class);
+            if (released != null && conversation.getCleanupState() == ConversationCleanupState.CLAIMED) {
+                conversation.setCleanupState(released.getCleanupState());
+                conversation.setCleanupClaimedAt(released.getCleanupClaimedAt());
+                conversation.setNextCleanupCheckAt(released.getNextCleanupCheckAt());
+                conversation.setExpiresAt(released.getExpiresAt());
+                conversation.setUpdatedAt(released.getUpdatedAt());
+            }
+            return;
+        }
+
+        if (conversation.getCleanupState() != ConversationCleanupState.CLAIMED) {
+            return;
+        }
+        conversation.setCleanupState(ConversationCleanupState.ACTIVE);
+        conversation.setCleanupClaimedAt(null);
+        conversation.setNextCleanupCheckAt(null);
+        conversation.setExpiresAt(refreshedExpiry);
+        conversation.setUpdatedAt(now);
+        conversationRepository.save(conversation);
     }
 
     private String requireUser() {
@@ -1285,7 +1411,7 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
         List<MessageAttachmentResponse> attachmentResponses = hidden
                 ? List.of()
                 : message.getAttachments().stream()
-                        .map(MessageAttachmentResponse::from)
+                        .map(attachment -> MessageAttachmentResponse.from(attachment, message.getId()))
                         .toList();
         return new MessageResponse(
                 message.getId(),
@@ -1431,7 +1557,7 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
 
     private ModerationMessageResponse toModerationResponse(Message message, Conversation conversation) {
         List<MessageAttachmentResponse> attachmentResponses = message.getAttachments().stream()
-                .map(MessageAttachmentResponse::from)
+                .map(attachment -> MessageAttachmentResponse.from(attachment, message.getId()))
                 .toList();
         return new ModerationMessageResponse(
                 message.getId(), message.getConversationId(),

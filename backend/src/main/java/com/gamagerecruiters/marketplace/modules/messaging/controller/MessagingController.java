@@ -17,11 +17,12 @@ import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
-import com.gamagerecruiters.marketplace.common.util.ApiPaths;
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
+import com.gamagerecruiters.marketplace.common.util.ApiPaths;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.ConversationLookupResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.ConversationPageResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.ConversationResponse;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.MessageAttachmentDeliveryResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.MessagePageResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.MessagePollingResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.MessageResponse;
@@ -206,6 +207,19 @@ public class MessagingController {
             @RequestPart(value = "file", required = false) MultipartFile file) {
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(messageService.sendMessageWithAttachment(bookingId, body, file));
+    }
+
+    /**
+     * Returns a short-lived signed URL for a private chat image attachment.
+     * Allowed for conversation participants (unless the message is HIDDEN) and
+     * authorised moderators/mediators.
+     */
+    @GetMapping("/messages/{messageId}/attachments/{attachmentId}")
+    @PreAuthorize("hasAnyRole('CUSTOMER', 'PROVIDER', 'MODERATOR', 'SUPER_ADMIN')")
+    public ResponseEntity<MessageAttachmentDeliveryResponse> getAttachmentDeliveryUrl(
+            @PathVariable String messageId,
+            @PathVariable String attachmentId) {
+        return ResponseEntity.ok(messageService.getAttachmentDeliveryUrl(messageId, attachmentId));
     }
 
     /**

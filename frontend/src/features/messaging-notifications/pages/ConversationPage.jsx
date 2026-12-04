@@ -3,6 +3,7 @@ import { Link, useLocation, useParams } from 'react-router-dom';
 
 import { useAuth } from '../../auth';
 import { ConfirmDialog, Spinner, useToast } from '../../../shared/components/feedback';
+import { AuthenticatedAttachmentImage } from '../components/AuthenticatedAttachmentImage';
 import { ImageAttachmentModal } from '../components/ImageAttachmentModal';
 import { MessagingPageShell } from '../components/MessagingPageShell';
 import { RealtimeConnectionBanner } from '../components/RealtimeConnectionBanner';
@@ -28,10 +29,6 @@ const MAX_SWEEP_RETRIES = 3;
 
 function fullDate(isoString) {
   return isoString && !Number.isNaN(Date.parse(isoString)) ? new Date(isoString).toLocaleString() : '';
-}
-
-function isSafeMediaUrl(url) {
-  return typeof url === 'string' && /^https?:\/\//i.test(url.trim());
 }
 
 function formatBookingStatus(status) {
@@ -481,7 +478,7 @@ function ConversationPageContent({ bookingId, conversationIdParam = null, mode =
               const mine = message.senderId === user?.id;
               const hidden = message.status === 'HIDDEN';
               const attachments = !hidden && Array.isArray(message.attachments)
-                ? message.attachments.filter((item) => isSafeMediaUrl(item?.url))
+                ? message.attachments.filter((item) => item?.id)
                 : [];
               const canReport = !mine && !hidden && Boolean(message.id);
               return (
@@ -494,20 +491,11 @@ function ConversationPageContent({ bookingId, conversationIdParam = null, mode =
                         {attachments.length > 0 && (
                           <div className={styles.attachmentList}>
                             {attachments.map((attachment, idx) => (
-                              <a
+                              <AuthenticatedAttachmentImage
                                 key={attachment.id || `${message.id}-att-${idx}`}
-                                href={attachment.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className={styles.attachmentLink}
-                              >
-                                <img
-                                  src={attachment.url}
-                                  alt={attachment.fileName ? `Attachment: ${attachment.fileName}` : 'Chat image attachment'}
-                                  className={styles.attachmentImage}
-                                  loading="lazy"
-                                />
-                              </a>
+                                messageId={message.id}
+                                attachment={attachment}
+                              />
                             ))}
                           </div>
                         )}

@@ -1,17 +1,5 @@
 package com.gamagerecruiters.marketplace.modules.messaging.service;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.argThat;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
-import static org.mockito.Mockito.when;
-
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
@@ -21,18 +9,32 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import org.mockito.Mock;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.access.AccessDeniedException;
@@ -57,6 +59,7 @@ import com.gamagerecruiters.marketplace.modules.listing.dto.ListingResponse;
 import com.gamagerecruiters.marketplace.modules.listing.service.ListingService;
 import com.gamagerecruiters.marketplace.modules.messaging.domain.ChatImageType;
 import com.gamagerecruiters.marketplace.modules.messaging.domain.Conversation;
+import com.gamagerecruiters.marketplace.modules.messaging.domain.ConversationCleanupState;
 import com.gamagerecruiters.marketplace.modules.messaging.domain.Message;
 import com.gamagerecruiters.marketplace.modules.messaging.domain.MessageAttachment;
 import com.gamagerecruiters.marketplace.modules.messaging.domain.MessageStatus;
@@ -282,8 +285,36 @@ class PreBookingAndAttachmentsServiceTest {
         verify(realTimeDeliveryService).pushMessage(eq(PROVIDER_ID), any(RealTimeMessagePayload.class));
 
         // Second call (e.g. duplicate event or retry) does not insert a duplicate marker.
+        when(messageRepository.existsByConversationIdAndTypeAndBody("conv-pre", MessageType.SYSTEM, "Booking created"))
+                .thenReturn(true);
         service.linkBookingToConversation(BOOKING_ID, null, LISTING_ID, CUSTOMER_ID, PROVIDER_ID);
         verify(messageRepository, org.mockito.Mockito.times(1)).save(any(Message.class));
+    }
+
+    @Test
+    void linkBookingRecoversMissingMarkerOnRetryAfterPartialConversion() {
+        Conversation existing = new Conversation();
+        existing.setId("conv-partial");
+        existing.setChatKey(BOOKING_ID);
+        existing.setBookingId(BOOKING_ID);
+        existing.setListingId(LISTING_ID);
+        existing.setCustomerId(CUSTOMER_ID);
+        existing.setProviderId(PROVIDER_ID);
+        existing.setLinkedToBookingAt(FIXED_NOW.minusSeconds(60));
+        existing.setExpiresAt(null);
+
+        when(conversationRepository.findByChatKey(BOOKING_ID)).thenReturn(Optional.of(existing));
+        when(messageRepository.existsByConversationIdAndTypeAndBody("conv-partial", MessageType.SYSTEM, "Booking created"))
+                .thenReturn(false);
+
+        service.linkBookingToConversation(BOOKING_ID, null, LISTING_ID, CUSTOMER_ID, PROVIDER_ID);
+
+        ArgumentCaptor<Message> markerCaptor = ArgumentCaptor.forClass(Message.class);
+        verify(messageRepository).save(markerCaptor.capture());
+        assertThat(markerCaptor.getValue().getType()).isEqualTo(MessageType.SYSTEM);
+        assertThat(markerCaptor.getValue().getBody()).isEqualTo("Booking created");
+        verify(realTimeDeliveryService).pushMessage(eq(CUSTOMER_ID), any(RealTimeMessagePayload.class));
+        verify(realTimeDeliveryService).pushMessage(eq(PROVIDER_ID), any(RealTimeMessagePayload.class));
     }
 
     @Test
@@ -301,7 +332,7 @@ class PreBookingAndAttachmentsServiceTest {
             MockMultipartFile file = new MockMultipartFile("file", "photo.img", mime, sample[0]);
             MessageResponse res = service.sendMessageWithAttachment(BOOKING_ID, "See attached", file);
             assertThat(res.attachments()).hasSize(1);
-            assertThat(res.attachments().get(0).url()).startsWith("https://");
+            assertThat(res.attachments().get(0).url()).startsWith("/api/v1/messages/");
         }
         verify(realTimeDeliveryService, org.mockito.Mockito.times(3))
                 .pushMessage(eq(PROVIDER_ID), argThat(payload -> payload.attachments().size() == 1));
@@ -437,6 +468,79 @@ class PreBookingAndAttachmentsServiceTest {
         assertThatThrownBy(() -> service.startConversation(
                 new StartConversationRequest(null, "missing", null, "Hello")))
                 .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void sendMessageReleasesCleanupClaimAtomicallyWhenClaimed() {
+        BookingParticipants bp = new BookingParticipants(
+                BOOKING_ID, null, LISTING_ID, CUSTOMER_ID, PROVIDER_ID, BookingStatus.CONFIRMED, null, null);
+        when(bookingFacade.getBookingParticipants(BOOKING_ID)).thenReturn(bp);
+
+        Conversation conv = new Conversation();
+        conv.setId("conv-claimed");
+        conv.setBookingId(BOOKING_ID);
+        conv.setChatKey(BOOKING_ID);
+        conv.setCustomerId(CUSTOMER_ID);
+        conv.setProviderId(PROVIDER_ID);
+        conv.setCleanupState(ConversationCleanupState.CLAIMED);
+        conv.setCleanupClaimedAt(FIXED_NOW.minusSeconds(120));
+        conv.setExpiresAt(FIXED_NOW.minusSeconds(60));
+        when(conversationRepository.findByChatKey(BOOKING_ID)).thenReturn(Optional.of(conv));
+
+        Conversation released = new Conversation();
+        released.setId("conv-claimed");
+        released.setCleanupState(ConversationCleanupState.ACTIVE);
+        released.setCleanupClaimedAt(null);
+        released.setNextCleanupCheckAt(null);
+        released.setExpiresAt(FIXED_NOW.plusSeconds(86400));
+        released.setUpdatedAt(FIXED_NOW);
+        when(mongoTemplate.findAndModify(any(Query.class), any(Update.class),
+                any(FindAndModifyOptions.class), eq(Conversation.class)))
+                .thenReturn(released);
+
+        MessageResponse response = service.sendMessage(BOOKING_ID, "hello after claim");
+
+        assertThat(response.body()).isEqualTo("hello after claim");
+        assertThat(conv.getCleanupState()).isEqualTo(ConversationCleanupState.ACTIVE);
+        assertThat(conv.getCleanupClaimedAt()).isNull();
+        assertThat(conv.getExpiresAt()).isEqualTo(FIXED_NOW.plusSeconds(86400));
+
+        ArgumentCaptor<Query> queryCaptor = ArgumentCaptor.forClass(Query.class);
+        ArgumentCaptor<Update> updateCaptor = ArgumentCaptor.forClass(Update.class);
+        verify(mongoTemplate).findAndModify(queryCaptor.capture(), updateCaptor.capture(),
+                any(FindAndModifyOptions.class), eq(Conversation.class));
+        assertThat(queryCaptor.getValue().getQueryObject().toString())
+                .contains("cleanupState").contains("CLAIMED");
+        assertThat(updateCaptor.getValue().getUpdateObject().toString())
+                .contains("cleanupState").contains("ACTIVE");
+    }
+
+    @Test
+    void sendMessageWithActiveConversationRunsAtomicCheckButLeavesStateUntouched() {
+        BookingParticipants bp = new BookingParticipants(
+                BOOKING_ID, null, LISTING_ID, CUSTOMER_ID, PROVIDER_ID, BookingStatus.CONFIRMED, null, null);
+        when(bookingFacade.getBookingParticipants(BOOKING_ID)).thenReturn(bp);
+
+        Conversation conv = new Conversation();
+        conv.setId("conv-active");
+        conv.setBookingId(BOOKING_ID);
+        conv.setChatKey(BOOKING_ID);
+        conv.setCustomerId(CUSTOMER_ID);
+        conv.setProviderId(PROVIDER_ID);
+        conv.setCleanupState(ConversationCleanupState.ACTIVE);
+        conv.setExpiresAt(FIXED_NOW.plusSeconds(3600));
+        when(conversationRepository.findByChatKey(BOOKING_ID)).thenReturn(Optional.of(conv));
+        when(mongoTemplate.findAndModify(any(Query.class), any(Update.class),
+                any(FindAndModifyOptions.class), eq(Conversation.class)))
+                .thenReturn(null);
+
+        MessageResponse response = service.sendMessage(BOOKING_ID, "hello active");
+
+        assertThat(response.body()).isEqualTo("hello active");
+        assertThat(conv.getCleanupState()).isEqualTo(ConversationCleanupState.ACTIVE);
+        assertThat(conv.getExpiresAt()).isEqualTo(FIXED_NOW.plusSeconds(3600));
+        verify(mongoTemplate).findAndModify(any(Query.class), any(Update.class),
+                any(FindAndModifyOptions.class), eq(Conversation.class));
     }
 
     private static ListingResponse activeListing(String id, String providerId, String title) {

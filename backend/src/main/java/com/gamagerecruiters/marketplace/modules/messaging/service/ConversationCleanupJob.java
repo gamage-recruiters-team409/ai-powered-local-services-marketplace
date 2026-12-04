@@ -50,5 +50,13 @@ public class ConversationCleanupJob {
         } catch (RuntimeException ex) {
             log.warn("event=MESSAGING_RETENTION_CLEANUP_FAILED cause={}", ex.getClass().getSimpleName());
         }
+        try {
+            int retried = retentionService.retryPendingAttachmentCleanups();
+            if (retried > 0) {
+                log.info("event=MESSAGING_ATTACHMENT_CLEANUP_RETRY_RUN retried={}", retried);
+            }
+        } catch (RuntimeException ex) {
+            log.warn("event=MESSAGING_ATTACHMENT_CLEANUP_RETRY_FAILED cause={}", ex.getClass().getSimpleName());
+        }
     }
 }

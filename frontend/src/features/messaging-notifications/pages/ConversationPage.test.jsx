@@ -11,6 +11,7 @@ const unread = vi.hoisted(() => {
 vi.mock('../../auth', () => ({ useAuth: () => auth }));
 vi.mock('../hooks/useUnreadCounts', () => ({ useUnreadCounts: () => unread }));
 vi.mock('../services/messagingApi', () => ({
+  getAttachmentDeliveryUrl: vi.fn(),
   getConversation: vi.fn(),
   listConversationMessages: vi.fn(),
   listMessages: vi.fn(),
@@ -25,6 +26,7 @@ vi.mock('../services/messagingApi', () => ({
 vi.mock('../services/notificationsApi', () => ({ listNotifications: vi.fn(), markNotificationRead: vi.fn() }));
 import { ToastProvider } from '../../../shared/components/feedback';
 import {
+  getAttachmentDeliveryUrl,
   getConversation,
   listConversationMessages,
   listMessages,
@@ -282,6 +284,7 @@ describe('ConversationPage', () => {
   });
 
   it('renders image attachments cleanly, strips hidden message attachments, and shows Booking created marker without Report button', async () => {
+    getAttachmentDeliveryUrl.mockResolvedValue({ url: 'https://res.cloudinary.com/demo/signed-leak.jpg' });
     listMessages.mockResolvedValue(messagePage([
       {
         id: 'm-img',
@@ -290,7 +293,7 @@ describe('ConversationPage', () => {
         body: 'Here is the leak',
         status: 'VISIBLE',
         messageType: 'USER',
-        attachments: [{ id: 'a1', url: 'https://res.cloudinary.com/demo/leak.jpg', fileName: 'leak.jpg', contentType: 'image/jpeg', sizeBytes: 1200 }],
+        attachments: [{ id: 'a1', url: '/api/v1/messages/m-img/attachments/a1', fileName: 'leak.jpg', contentType: 'image/jpeg', sizeBytes: 1200 }],
         createdAt: '2026-01-01T10:00:00Z',
       },
       {
@@ -309,7 +312,7 @@ describe('ConversationPage', () => {
         body: null,
         status: 'HIDDEN',
         messageType: 'USER',
-        attachments: [{ id: 'a2', url: 'https://res.cloudinary.com/demo/secret.jpg', fileName: 'secret.jpg', contentType: 'image/jpeg', sizeBytes: 1200 }],
+        attachments: [{ id: 'a2', url: '/api/v1/messages/m-hidden-img/attachments/a2', fileName: 'secret.jpg', contentType: 'image/jpeg', sizeBytes: 1200 }],
         createdAt: '2026-01-01T10:10:00Z',
       },
     ]));
@@ -317,7 +320,8 @@ describe('ConversationPage', () => {
     renderPage();
 
     const img = await screen.findByAltText('Attachment: leak.jpg');
-    expect(img.getAttribute('src')).toBe('https://res.cloudinary.com/demo/leak.jpg');
+    expect(img.getAttribute('src')).toBe('https://res.cloudinary.com/demo/signed-leak.jpg');
+    expect(getAttachmentDeliveryUrl).toHaveBeenCalledWith('m-img', 'a1');
     expect(screen.getByText('Booking created')).toBeTruthy();
     expect(screen.queryByAltText('Attachment: secret.jpg')).toBeNull();
     expect(screen.getAllByRole('button', { name: 'Report message' })).toHaveLength(1);
