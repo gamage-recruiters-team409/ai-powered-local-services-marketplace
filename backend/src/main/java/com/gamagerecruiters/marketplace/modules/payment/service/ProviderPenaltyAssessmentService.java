@@ -21,6 +21,11 @@ import com.gamagerecruiters.marketplace.modules.payment.repository.BookingCancel
  */
 @Service
 public class ProviderPenaltyAssessmentService {
+    private FinancialNotificationService financialNotifications = FinancialNotificationService.none();
+    @org.springframework.beans.factory.annotation.Autowired
+    void setFinancialNotifications(FinancialNotificationService notifications) {
+        this.financialNotifications = Objects.requireNonNull(notifications);
+    }
 
     private static final String EVENT_KEY_PREFIX = "cancellation-penalty:";
 
@@ -97,7 +102,6 @@ public class ProviderPenaltyAssessmentService {
         assessment.setAmount(penaltyAmount);
         assessment.setCreatedAt(Instant.now());
 
-        return Optional.of(
-                earningsLedgerService.appendEvent(assessment));
+        var committed = earningsLedgerService.appendEvent(assessment); financialNotifications.sendCommittedPenalty(settlement.getProviderId(), settlement.getBookingId()); return Optional.of(committed);
     }
 }

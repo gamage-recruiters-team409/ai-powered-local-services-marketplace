@@ -4,40 +4,43 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
- * Prevents premature activation of the customer payment workflow.
- *
- * <p>
- * The customer Checkout and booking confirmation implementations
- * remain unavailable for live financial operations until late-payment
- * reconciliation and recovery have been implemented and verified.
- * </p>
- *
- * <p>
- * This temporary safety guard does not modify or disable the
- * existing Stripe gateway and webhook capture functionality.
- * </p>
+ * Keeps customer payment activation fail-closed while allowing explicitly
+ * enabled Stripe sandbox integration testing.
  */
 @Component
 public final class CustomerPaymentActivationGuard {
 
-    /**
-     * Validates the activation flags during application startup.
-     *
-     * @param customerCheckoutEnabled    customer Checkout activation flag
-     * @param bookingConfirmationEnabled booking confirmation activation flag
-     * @throws IllegalStateException if either incomplete workflow is enabled
-     */
     public CustomerPaymentActivationGuard(
-            @Value("${app.payment.customer-checkout.enabled:false}") boolean customerCheckoutEnabled,
+            @Value("${app.payment.customer-checkout.enabled:false}")
+            boolean customerCheckoutEnabled,
+            @Value("${app.payment.booking-confirmation.enabled:false}")
+            boolean bookingConfirmationEnabled,
+            @Value("${app.payment.sandbox-qa.enabled:false}")
+            boolean sandboxQaEnabled,
+            @Value("${app.payment.stripe.enabled:false}")
+            boolean stripeEnabled,
+            @Value("${app.payment.stripe.secret-key:}")
+            String stripeSecretKey,
+            @Value("${app.payment.stripe.webhook-secret:}")
+            String webhookSecret) {
 
-            @Value("${app.payment.booking-confirmation.enabled:false}") boolean bookingConfirmationEnabled) {
+        if (!customerCheckoutEnabled && !bookingConfirmationEnabled) {
+            return;
+        }
 
-        // Fail closed until the complete financial lifecycle is verified.
-        if (customerCheckoutEnabled || bookingConfirmationEnabled) {
+        if (!customerCheckoutEnabled
+                || !bookingConfirmationEnabled
+                || !sandboxQaEnabled
+                || !stripeEnabled
+                || stripeSecretKey == null
+                || !stripeSecretKey.trim().startsWith("sk_test_")
+                || stripeSecretKey.trim().length() <= "sk_test_".length()
+                || webhookSecret == null
+                || !webhookSecret.trim().startsWith("whsec_")
+                || webhookSecret.trim().length() <= "whsec_".length()) {
             throw new IllegalStateException(
                     "Customer payment workflow activation is blocked "
-                            + "until late-payment reconciliation is implemented "
-                            + "and verified");
+                            + "outside explicitly enabled Stripe sandbox QA");
         }
     }
 }

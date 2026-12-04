@@ -37,7 +37,10 @@ public class BookingCancellationEarningsService {
     private final BookingCancellationRefundProcessor refundProcessor;
     private final EarningsRecognitionTransactionService recognitionService;
 
+    private final PaymentCaptureEvidenceResolver captureEvidenceResolver;
+
     public BookingCancellationEarningsService(
+            PaymentCaptureEvidenceResolver captureEvidenceResolver,
             BookingCancellationSettlementRepository repository,
             PaymentPersistenceService paymentPersistenceService,
             BookingFacade bookingFacade,
@@ -46,6 +49,7 @@ public class BookingCancellationEarningsService {
 
         this.repository = Objects.requireNonNull(repository);
 
+        this.captureEvidenceResolver = Objects.requireNonNull(captureEvidenceResolver);
         this.paymentPersistenceService = Objects.requireNonNull(paymentPersistenceService);
 
         this.bookingFacade = Objects.requireNonNull(bookingFacade);
@@ -236,11 +240,16 @@ public class BookingCancellationEarningsService {
         if (payment.getPaidAt() == null
                 || payment.getPaidAt().isAfter(
                         settlement.getCancelledAt())
-                || payment.getGatewayPaymentIntentId() == null
-                || payment.getGatewayPaymentIntentId().isBlank()) {
+                || (payment.getRecurringSeriesPaymentId() == null
+                    && (payment.getGatewayPaymentIntentId() == null
+                        || payment.getGatewayPaymentIntentId().isBlank()))) {
 
             throw new IllegalStateException(
                     "Verified cancellation payment capture is required");
+        }
+
+        if (payment.getRecurringSeriesPaymentId() != null) {
+            captureEvidenceResolver.resolvePaymentIntent(payment);
         }
 
         if (payment.getRefundReservationToken() != null

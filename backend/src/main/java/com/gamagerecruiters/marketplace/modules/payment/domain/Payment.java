@@ -43,6 +43,14 @@ public class Payment {
      */
     private String categoryId;
 
+    /**
+     * Internal recurring series payment owning this visit allocation.
+     *
+     * Null for individual and legacy payments.
+     * This is an internal association, not a gateway reference.
+     */
+    private String recurringSeriesPaymentId;
+
     private String gatewayRef;
 
     /**
@@ -147,6 +155,36 @@ public class Payment {
 
     public void setId(String id) {
         this.id = id;
+    }
+
+    public String getRecurringSeriesPaymentId() {
+        return recurringSeriesPaymentId;
+    }
+
+    /**
+     * Associates this visit payment with its recurring series payment.
+     * Only trusted internal payment creation workflows may call this method.
+     *
+     * An established association cannot be replaced or removed.
+     */
+    public void setRecurringSeriesPaymentId(String seriesPaymentId) {
+
+        if (seriesPaymentId == null
+                || !seriesPaymentId.matches(
+                        "wp07-series-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")) {
+
+            throw new IllegalArgumentException(
+                    "Invalid recurring series payment ID");
+        }
+
+        if (recurringSeriesPaymentId != null
+                && !recurringSeriesPaymentId.equals(seriesPaymentId)) {
+
+            throw new IllegalStateException(
+                    "Recurring series payment association cannot be changed");
+        }
+
+        this.recurringSeriesPaymentId = seriesPaymentId;
     }
 
     public String getBookingId() {

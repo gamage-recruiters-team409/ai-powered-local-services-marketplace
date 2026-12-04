@@ -57,6 +57,12 @@ class StripeCheckoutSessionPersistenceServiceTest {
         org.bson.Document query =
                 queryCaptor.getValue().getQueryObject();
 
+        org.junit.jupiter.api.Assertions.assertTrue(
+                query.containsKey("recurringSeriesPaymentId"));
+
+        org.junit.jupiter.api.Assertions.assertNull(
+                query.get("recurringSeriesPaymentId"));
+
         org.bson.Document update =
                 updateCaptor.getValue().getUpdateObject();
 

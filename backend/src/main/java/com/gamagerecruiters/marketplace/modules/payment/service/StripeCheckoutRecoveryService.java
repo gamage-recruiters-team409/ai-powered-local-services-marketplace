@@ -69,6 +69,11 @@ public class StripeCheckoutRecoveryService {
                 .orElseThrow(() -> new IllegalStateException(
                         "Payment not found for checkout recovery"));
 
+        if (payment.getRecurringSeriesPaymentId() != null) {
+            throw new IllegalStateException(
+                    "Recurring visit payment requires series checkout");
+        }
+
         // Never overwrite an already attached session reference.
         if (payment.getGatewayRef() != null) {
 

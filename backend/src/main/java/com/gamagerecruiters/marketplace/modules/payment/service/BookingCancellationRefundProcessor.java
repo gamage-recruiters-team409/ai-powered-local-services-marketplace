@@ -28,7 +28,10 @@ public class BookingCancellationRefundProcessor {
 
     private final PaymentPersistenceService paymentPersistenceService;
 
+    private final PaymentCaptureEvidenceResolver captureEvidenceResolver;
+
     public BookingCancellationRefundProcessor(
+            PaymentCaptureEvidenceResolver captureEvidenceResolver,
             RefundOperationRepository refundRepository,
             RefundExecutionService refundExecutionService,
             PaymentPersistenceService paymentPersistenceService) {
@@ -37,6 +40,7 @@ public class BookingCancellationRefundProcessor {
 
         this.refundExecutionService = Objects.requireNonNull(refundExecutionService);
 
+        this.captureEvidenceResolver = Objects.requireNonNull(captureEvidenceResolver);
         this.paymentPersistenceService = Objects.requireNonNull(paymentPersistenceService);
     }
 
@@ -192,11 +196,16 @@ public class BookingCancellationRefundProcessor {
         }
 
         if (payment.getPaidAt() == null
-                || payment.getGatewayPaymentIntentId() == null
-                || payment.getGatewayPaymentIntentId().isBlank()) {
+                || (payment.getRecurringSeriesPaymentId() == null
+                    && (payment.getGatewayPaymentIntentId() == null
+                        || payment.getGatewayPaymentIntentId().isBlank()))) {
 
             throw new IllegalStateException(
                     "Verified payment capture evidence is required");
+        }
+
+        if (payment.getRecurringSeriesPaymentId() != null) {
+            captureEvidenceResolver.resolvePaymentIntent(payment);
         }
 
         return payment;
@@ -238,7 +247,9 @@ public class BookingCancellationRefundProcessor {
                         settlement.getCurrency(), operation.getCurrency())
 
                 || !Objects.equals(
-                        payment.getGatewayPaymentIntentId(),
+                        payment.getRecurringSeriesPaymentId() == null
+                                ? payment.getGatewayPaymentIntentId()
+                                : captureEvidenceResolver.resolvePaymentIntent(payment),
                         operation.getGatewayPaymentReference())
 
                 || !sameMoney(

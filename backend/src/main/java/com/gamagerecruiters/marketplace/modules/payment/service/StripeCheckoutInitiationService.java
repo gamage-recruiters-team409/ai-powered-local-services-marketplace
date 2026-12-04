@@ -101,6 +101,11 @@ public class StripeCheckoutInitiationService {
         authorizationService.requirePaymentInitiationStatus(
                 payment.getBookingId(), customerId.trim());
 
+        if (payment.getRecurringSeriesPaymentId() != null) {
+            throw new IllegalStateException(
+                    "Recurring visit payment requires series checkout");
+        }
+
         if (payment.getStatus() != PaymentStatus.INITIATED) {
             throw new IllegalStateException(
                     "Payment attempt is not eligible for Checkout initiation");
