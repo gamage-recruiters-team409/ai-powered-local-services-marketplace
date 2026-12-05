@@ -90,11 +90,11 @@ describe('FinancialDashboardPage', () => {
 
     await screen.findByRole('heading', { name: /Financial Command Center/ })
 
-    const thirtyBtn = screen.getByText('30 Days')
-    fireEvent.click(thirtyBtn)
+    const sevenBtn = screen.getByText('7 Days')
+    fireEvent.click(sevenBtn)
 
     await waitFor(() => {
-      expect(router.state.location.search).toContain('window=30')
+      expect(router.state.location.search).toContain('window=7')
     })
   })
 

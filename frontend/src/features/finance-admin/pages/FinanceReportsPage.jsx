@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { PageError } from '../../../shared/components/feedback'
+import { PageError, Skeleton, SkeletonTable } from '../../../shared/components/feedback'
 import { Button } from '../../../shared/components/forms'
 import { AdminPage, Icon } from '../../../shared/layouts/admin'
 import { getFinanceReport, isRequestCancelled } from '../services/financeApi'
@@ -250,19 +250,6 @@ export default function FinanceReportsPage() {
               <option value="pest-control">Pest Control</option>
             </select>
           </div>
-
-          <div className={styles.quickFilters}>
-            {['MTD', 'Q1', 'YTD'].map((q) => (
-              <button
-                key={q}
-                type="button"
-                className={`${styles.quickFilterBtn} ${quickFilter === q ? styles.quickFilterBtnActive : ''}`}
-                onClick={() => handleQuickFilter(q)}
-              >
-                {q}
-              </button>
-            ))}
-          </div>
         </div>
 
         <div>
@@ -319,8 +306,20 @@ export default function FinanceReportsPage() {
           </div>
         </div>
 
-        {/* Content area: Table or Unavailable Placeholder */}
-        {reportData?.available ? (
+        {/* Content area: Loading Skeleton, Table, or Unavailable Placeholder */}
+        {loading ? (
+          <div aria-busy="true" aria-label="Loading finance report" style={{ padding: '12px 0' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 16, marginBottom: 20 }}>
+              {Array.from({ length: 3 }, (_, i) => (
+                <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <Skeleton width="50%" height={12} />
+                  <Skeleton width="45%" height={24} />
+                </div>
+              ))}
+            </div>
+            <SkeletonTable rows={6} columns={5} />
+          </div>
+        ) : reportData?.available ? (
           <div>
             {reportData.rows && reportData.rows.length > 0 ? (
               <div style={{ overflowX: 'auto', marginBottom: 20 }}>

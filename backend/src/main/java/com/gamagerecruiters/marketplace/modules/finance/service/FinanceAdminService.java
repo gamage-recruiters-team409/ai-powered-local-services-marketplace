@@ -43,7 +43,7 @@ public class FinanceAdminService {
     }
 
     public FinanceDashboardResponse getDashboard(String window) {
-        String effectiveWindow = (window != null && !window.isBlank()) ? window : "14";
+        String effectiveWindow = (window != null && !window.isBlank()) ? window : "7";
         return new FinanceDashboardResponse(
                 paymentsPort.getPaymentsToday(),
                 commissionPort.getCommissionEarnedMonth(),

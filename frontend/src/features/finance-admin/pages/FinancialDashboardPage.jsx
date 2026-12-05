@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { PageError } from '../../../shared/components/feedback'
+import { PageError, Skeleton, SkeletonTable } from '../../../shared/components/feedback'
 import { Button } from '../../../shared/components/forms'
 import { AdminPage, Icon } from '../../../shared/layouts/admin'
 import { getFinanceDashboard, isRequestCancelled } from '../services/financeApi'
@@ -206,7 +206,7 @@ function DonutChart({ distribution }) {
 
 export default function FinancialDashboardPage() {
   const [searchParams, setSearchParams] = useSearchParams()
-  const windowDays = searchParams.get('window') || '14'
+  const windowDays = searchParams.get('window') || '7'
   const [reloadKey, setReloadKey] = useState(0)
 
   const [result, setResult] = useState({ key: null, data: null, error: null })
@@ -280,6 +280,37 @@ export default function FinancialDashboardPage() {
     >
       {error && <PageError error={error} onRetry={() => setReloadKey((k) => k + 1)} />}
 
+      {loading && !error ? (
+        <div aria-busy="true" aria-label="Loading financial dashboard">
+          <div className={styles.dashboardGrid}>
+            {Array.from({ length: 4 }, (_, i) => (
+              <div key={i} className={styles.statCard} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <Skeleton width="45%" height={14} />
+                <Skeleton width="60%" height={28} />
+                <Skeleton width="70%" height={12} />
+              </div>
+            ))}
+          </div>
+          <div className={styles.twoColumnRow} style={{ marginTop: 20 }}>
+            <div className={styles.chartCard}>
+              <Skeleton width="40%" height={18} />
+              <div style={{ marginTop: 14 }}>
+                <Skeleton variant="rect" height={190} />
+              </div>
+            </div>
+            <div className={styles.chartCard}>
+              <Skeleton width="40%" height={18} />
+              <div style={{ marginTop: 14 }}>
+                <Skeleton variant="rect" height={190} />
+              </div>
+            </div>
+          </div>
+          <div className={styles.tableCard} style={{ marginTop: 20 }}>
+            <SkeletonTable rows={5} columns={6} />
+          </div>
+        </div>
+      ) : (
+      <>
       {/* 4 Stat Cards */}
       <div className={styles.dashboardGrid}>
         <StatCard
@@ -339,14 +370,14 @@ export default function FinancialDashboardPage() {
               </p>
             </div>
             <div className={styles.windowToggle}>
-              {['14', '30', 'quarter'].map((w) => (
+              {['7', '14'].map((w) => (
                 <button
                   key={w}
                   type="button"
                   className={`${styles.toggleBtn} ${windowDays === w ? styles.toggleBtnActive : ''}`}
                   onClick={() => handleWindowChange(w)}
                 >
-                  {w === 'quarter' ? 'Quarter' : `${w} Days`}
+                  {`${w} Days`}
                 </button>
               ))}
             </div>
@@ -454,6 +485,8 @@ export default function FinancialDashboardPage() {
           </Link>
         </div>
       </div>
+      </>
+      )}
     </AdminPage>
   )
 }
