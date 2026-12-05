@@ -26,9 +26,12 @@ import com.gamagerecruiters.marketplace.modules.payment.domain.PaymentStatus;
 public class RefundReservationService {
 
     private final MongoTemplate mongoTemplate;
+    private final PaymentCaptureEvidenceResolver evidenceResolver;
 
     public RefundReservationService(MongoTemplate mongoTemplate) {
         this.mongoTemplate = Objects.requireNonNull(mongoTemplate);
+        this.evidenceResolver =
+                new PaymentCaptureEvidenceResolver(mongoTemplate);
     }
 
     /**
@@ -60,9 +63,12 @@ public class RefundReservationService {
         String token = requireText(
                 reservationToken, "Refund reservation token");
 
-        String paymentIntentId = requireText(
-                payment.getGatewayPaymentIntentId(),
-                "Verified gateway PaymentIntent reference");
+        String paymentIntentId =
+                payment.getRecurringSeriesPaymentId() == null
+                        ? requireText(
+                                payment.getGatewayPaymentIntentId(),
+                                "Verified gateway PaymentIntent reference")
+                        : evidenceResolver.resolvePaymentIntent(payment);
 
         PaymentStatus originalStatus = payment.getStatus();
 
@@ -95,7 +101,11 @@ public class RefundReservationService {
                             .is(payment.getCommissionAmount())
                         .and("refundedAmount")
                             .is(payment.getRefundedAmount())
-                        .and("gatewayPaymentIntentId").is(paymentIntentId)
+                        .and("recurringSeriesPaymentId")
+                            .is(payment.getRecurringSeriesPaymentId())
+                        .and("gatewayPaymentIntentId")
+                            .is(payment.getRecurringSeriesPaymentId() == null
+                                    ? paymentIntentId : null)
                         .and("checkoutReservationToken").is(null)
                         .and("refundReservationToken").is(null));
 

@@ -2,8 +2,13 @@ package com.gamagerecruiters.marketplace.modules.search.controller;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -28,15 +33,18 @@ import com.gamagerecruiters.marketplace.modules.auth.security.CustomAccessDenied
 import com.gamagerecruiters.marketplace.modules.auth.security.JwtAuthenticationEntryPoint;
 import com.gamagerecruiters.marketplace.modules.auth.security.JwtAuthenticationFilter;
 import com.gamagerecruiters.marketplace.modules.auth.security.RateLimitExceededException;
+import com.gamagerecruiters.marketplace.modules.auth.security.RateLimitService;
 import com.gamagerecruiters.marketplace.modules.ai.credentials.AiApiKeyService;
 import com.gamagerecruiters.marketplace.modules.auth.service.TokenService;
 import com.gamagerecruiters.marketplace.modules.auth.service.UserInternalService;
+import com.gamagerecruiters.marketplace.modules.search.dto.AiMatchClickRequest;
 import com.gamagerecruiters.marketplace.modules.search.dto.SemanticFilters;
 import com.gamagerecruiters.marketplace.modules.search.dto.SemanticInterpretation;
 import com.gamagerecruiters.marketplace.modules.search.dto.SemanticRanking;
 import com.gamagerecruiters.marketplace.modules.search.dto.SemanticSearchResponse;
 import com.gamagerecruiters.marketplace.modules.search.semantic.SemanticRateLimiter;
 import com.gamagerecruiters.marketplace.modules.search.semantic.SemanticSearchService;
+import com.gamagerecruiters.marketplace.modules.search.service.SearchAnalyticsService;
 
 @WebMvcTest(SemanticSearchController.class)
 @Import({
@@ -59,6 +67,10 @@ class SemanticSearchControllerTest {
     @MockitoBean
     private AiApiKeyService aiApiKeyService;
     @MockitoBean
+    private SearchAnalyticsService analyticsService;
+    @MockitoBean
+    private RateLimitService rateLimitService;
+    @MockitoBean
     private TokenService tokenService;
     @MockitoBean
     private UserInternalService userInternalService;
@@ -72,6 +84,94 @@ class SemanticSearchControllerTest {
                         .content("{\"query\":\"plumber\",\"location\":\"Colombo\",\"page\":0,\"size\":12}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.interpretation.status").value("APPLIED"));
+    }
+
+    @Test
+    void aiMatchClickEndpointAllowsAnonymousAccessAndRecordsEvent() throws Exception {
+        mockMvc.perform(post("/api/v1/search/ai-match-click")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"query\":\"plumber\",\"location\":\"Colombo\",\"providerId\":\"provider-1\"}"))
+                .andExpect(status().isNoContent());
+
+        verify(rateLimitService).check(
+                eq(SemanticSearchController.AI_MATCH_CLICK_RATE_LIMIT),
+                eq("127.0.0.1"),
+                eq(30),
+                any());
+        verify(analyticsService).recordAiMatchClick(
+                new AiMatchClickRequest("plumber", "Colombo", "provider-1"));
+    }
+
+    @Test
+    void aiMatchClickAcceptsTrimmedAnonymousPayload() throws Exception {
+        mockMvc.perform(post("/api/v1/search/ai-match-click")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"query\":\"  plumber  \",\"location\":\" Colombo \",\"providerId\":\" provider-1 \"}"))
+                .andExpect(status().isNoContent());
+
+        verify(analyticsService).recordAiMatchClick(
+                new AiMatchClickRequest("  plumber  ", " Colombo ", " provider-1 "));
+    }
+
+    @Test
+    void aiMatchClickIgnoresInvalidPayloadWithoutFailingRequest() throws Exception {
+        mockMvc.perform(post("/api/v1/search/ai-match-click")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"query\":\"plumber\",\"location\":\"Colombo\"}"))
+                .andExpect(status().isNoContent());
+
+        verify(rateLimitService).check(
+                eq(SemanticSearchController.AI_MATCH_CLICK_RATE_LIMIT),
+                eq("127.0.0.1"),
+                eq(30),
+                any());
+        verify(analyticsService).recordAiMatchClick(any());
+    }
+
+    @Test
+    void aiMatchClickRateLimitIgnoresSpoofedForwardedForHeader() throws Exception {
+        String[] spoofed = {"203.0.113.1", "203.0.113.2", "203.0.113.3"};
+
+        for (String forwardedFor : spoofed) {
+            mockMvc.perform(post("/api/v1/search/ai-match-click")
+                            .header("X-Forwarded-For", forwardedFor)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"query\":\"plumber\",\"location\":\"Colombo\",\"providerId\":\"provider-1\"}"))
+                    .andExpect(status().isNoContent());
+        }
+
+        verify(rateLimitService, times(spoofed.length)).check(
+                eq(SemanticSearchController.AI_MATCH_CLICK_RATE_LIMIT),
+                eq("127.0.0.1"),
+                eq(30),
+                any());
+        verify(rateLimitService, never()).check(
+                eq(SemanticSearchController.AI_MATCH_CLICK_RATE_LIMIT),
+                argThat(ip -> ip.startsWith("203.0.113.")),
+                eq(30),
+                any());
+    }
+
+    @Test
+    void aiMatchClickIsBoundedWhenRateLimitExceeded() throws Exception {
+        doThrow(new RateLimitExceededException(12))
+                .when(rateLimitService)
+                .check(eq(SemanticSearchController.AI_MATCH_CLICK_RATE_LIMIT), anyString(), eq(30), any());
+        doNothing().when(analyticsService).recordAiMatchClick(any());
+
+        for (int i = 0; i < 3; i++) {
+            mockMvc.perform(post("/api/v1/search/ai-match-click")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"query\":\"plumber\",\"location\":\"Colombo\",\"providerId\":\"provider-1\"}"))
+                    .andExpect(status().isNoContent());
+        }
+
+        verify(analyticsService, never()).recordAiMatchClick(any());
+        verify(rateLimitService, times(3)).check(
+                eq(SemanticSearchController.AI_MATCH_CLICK_RATE_LIMIT),
+                anyString(),
+                eq(30),
+                any());
     }
 
     @Test

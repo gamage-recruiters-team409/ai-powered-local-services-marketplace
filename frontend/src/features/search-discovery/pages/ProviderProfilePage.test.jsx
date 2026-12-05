@@ -21,12 +21,24 @@ vi.mock('../services/providerProfileAdapter', async (importOriginal) => {
   };
 });
 
+vi.mock('../../customer-account/services/favouritesApi.js', () => ({
+  addFavourite: vi.fn(),
+  getFavourites: vi.fn(),
+  removeFavourite: vi.fn(),
+}));
+
 import { MOCK_SEARCH_RESULTS } from '../fixtures/mockSearchResults.js';
 import {
   ProviderProfileNotFoundError,
   ProviderProfileUnavailableError,
   fetchProviderProfile,
 } from '../services/providerProfileAdapter.js';
+import {
+  addFavourite,
+  getFavourites,
+  removeFavourite,
+} from '../../customer-account/services/favouritesApi.js';
+import { AuthContext } from '../../auth/context/authContextValue.js';
 import ProviderProfilePage from './ProviderProfilePage.jsx';
 
 beforeAll(() => {
@@ -63,20 +75,22 @@ function BookingRouteStub() {
   return <div>Booking slot page: {listingId}</div>;
 }
 
-function renderProfile(path = '/providers/prv-001') {
+function renderProfile(path = '/providers/prv-001', auth = null) {
   return render(
     <MemoryRouter initialEntries={[path]}>
-      <Routes>
-        <Route
-          path="/providers/:providerId"
-          element={<ProviderProfilePage />}
-        />
-        <Route path="/search" element={<div>Search page</div>} />
-        <Route
-          path="/customer/book/:listingId"
-          element={<BookingRouteStub />}
-        />
-      </Routes>
+      <AuthContext.Provider value={auth}>
+        <Routes>
+          <Route
+            path="/providers/:providerId"
+            element={<ProviderProfilePage />}
+          />
+          <Route path="/search" element={<div>Search page</div>} />
+          <Route
+            path="/customer/book/:listingId"
+            element={<BookingRouteStub />}
+          />
+        </Routes>
+      </AuthContext.Provider>
     </MemoryRouter>,
   );
 }
@@ -111,6 +125,15 @@ function renderProfileWithSwitch(path) {
 
 beforeEach(() => {
   fetchProviderProfile.mockResolvedValue(fixtureResponse(maya));
+  getFavourites.mockResolvedValue({
+    content: [],
+    page: 0,
+    size: 50,
+    totalElements: 0,
+    totalPages: 1,
+  });
+  addFavourite.mockResolvedValue({});
+  removeFavourite.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -986,5 +1009,90 @@ describe('ProviderProfilePage booking and pending actions', () => {
       name: 'Request booking',
     });
     expect(disabledBook.disabled).toBe(true);
+  });
+
+  it('loads and removes a saved provider heart for customers', async () => {
+    const auth = {
+      isAuthenticated: true,
+      user: { id: 'customer-1', role: 'CUSTOMER' },
+    };
+    getFavourites.mockImplementation((type) => Promise.resolve({
+      content: type === 'PROVIDER' ? [{ targetId: 'prv-001' }] : [],
+      page: 0,
+      size: 50,
+      totalElements: type === 'PROVIDER' ? 1 : 0,
+      totalPages: 1,
+    }));
+
+    renderProfile('/providers/prv-001', auth);
+
+    const heart = await screen.findByRole('button', {
+      name: /remove maya's home care from favorites/i,
+    });
+    await userEvent.click(heart);
+
+    await waitFor(() => {
+      expect(removeFavourite).toHaveBeenCalledWith('PROVIDER', 'prv-001');
+    });
+  });
+
+  it('loads and removes a saved service listing heart for customers', async () => {
+    const auth = {
+      isAuthenticated: true,
+      user: { id: 'customer-1', role: 'CUSTOMER' },
+    };
+    fetchProviderProfile.mockResolvedValue(liveResponse({
+      ...maya,
+      providerId: 'prv-001',
+      listings: [
+        {
+          id: 'listing-1',
+          title: 'Deep clean',
+          description: 'Whole-home deep clean.',
+          pricing: { amount: 90, model: 'FIXED' },
+        },
+      ],
+    }));
+    getFavourites.mockImplementation((type) => Promise.resolve({
+      content: type === 'LISTING' ? [{ targetId: 'listing-1' }] : [],
+      page: 0,
+      size: 50,
+      totalElements: type === 'LISTING' ? 1 : 0,
+      totalPages: 1,
+    }));
+
+    renderProfile('/providers/prv-001?tab=services', auth);
+
+    const heart = await screen.findByRole('button', {
+      name: /remove deep clean from favorites/i,
+    });
+    await userEvent.click(heart);
+
+    await waitFor(() => {
+      expect(removeFavourite).toHaveBeenCalledWith('LISTING', 'listing-1');
+    });
+  });
+
+  it('keeps guest provider hearts clickable and redirects to login', async () => {
+    render(
+      <MemoryRouter initialEntries={['/providers/prv-001']}>
+        <AuthContext.Provider value={null}>
+          <Routes>
+            <Route path="/providers/:providerId" element={<ProviderProfilePage />} />
+            <Route path="/login" element={<div>Login page</div>} />
+          </Routes>
+        </AuthContext.Provider>
+      </MemoryRouter>,
+    );
+
+    const heart = await screen.findByRole('button', {
+      name: /save maya's home care to favorites/i,
+    });
+    expect(heart.disabled).toBe(false);
+
+    await userEvent.click(heart);
+
+    expect(await screen.findByText('Login page')).toBeTruthy();
+    expect(addFavourite).not.toHaveBeenCalled();
   });
 });

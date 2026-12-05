@@ -44,6 +44,7 @@ public class StripeCheckoutReservationService {
         Query query = Query.query(
                 Criteria.where("_id").is(paymentId.trim())
                         .and("status").is(PaymentStatus.INITIATED)
+                        .and("recurringSeriesPaymentId").is(null)
                         .and("gatewayRef").is(null)
                         .and("gatewayPaymentIntentId").is(null)
                         .and("checkoutReservedAt").is(null)
@@ -74,6 +75,7 @@ public class StripeCheckoutReservationService {
         Query query = Query.query(
                 Criteria.where("_id").is(paymentId.trim())
                         .and("status").is(PaymentStatus.INITIATED)
+                        .and("recurringSeriesPaymentId").is(null)
                         .and("gatewayRef").is(null)
                         .and("gatewayPaymentIntentId").is(null)
                         .and("checkoutReservationToken").is(reservationToken)
@@ -104,6 +106,7 @@ public class StripeCheckoutReservationService {
         Query query = Query.query(
                 Criteria.where("_id").is(paymentId.trim())
                         .and("status").is(PaymentStatus.INITIATED)
+                        .and("recurringSeriesPaymentId").is(null)
                         .and("gatewayRef").is(null)
                         .and("gatewayPaymentIntentId").is(null)
                         .and("checkoutReservationToken").is(reservationToken)
@@ -154,6 +157,7 @@ public class StripeCheckoutReservationService {
         Query query = Query.query(
                 Criteria.where("_id").is(paymentId.trim())
                         .and("status").is(PaymentStatus.INITIATED)
+                        .and("recurringSeriesPaymentId").is(null)
                         .and("gatewayRef").is(null)
                         .and("gatewayPaymentIntentId").is(null)
                         .and("checkoutSubmissionStarted").is(true)

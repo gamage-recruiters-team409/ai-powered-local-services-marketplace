@@ -169,7 +169,11 @@ final class RefundReservationIntegrityValidator {
                 || !Objects.equals(
                         payment.getCurrency(), operation.getCurrency())
                 || !Objects.equals(
-                        payment.getGatewayPaymentIntentId(),
+                        payment.getRecurringSeriesPaymentId() == null
+                                ? payment.getGatewayPaymentIntentId()
+                                : new PaymentCaptureEvidenceResolver(
+                                        mongoTemplate)
+                                        .resolvePaymentIntent(payment),
                         operation.getGatewayPaymentReference())) {
 
             throw new IllegalStateException(

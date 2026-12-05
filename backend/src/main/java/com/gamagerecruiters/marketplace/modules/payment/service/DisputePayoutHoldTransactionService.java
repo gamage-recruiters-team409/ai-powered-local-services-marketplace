@@ -34,6 +34,12 @@ import com.gamagerecruiters.marketplace.modules.payment.repository.EarningsLedge
  */
 @Service
 public class DisputePayoutHoldTransactionService {
+    private FinancialNotificationService financialNotifications = FinancialNotificationService.none();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setFinancialNotifications(FinancialNotificationService notifications) {
+        this.financialNotifications = java.util.Objects.requireNonNull(notifications);
+    }
 
     private static final String HOLD_EVENT_PREFIX = "DISPUTE_HOLD:";
 
@@ -171,7 +177,9 @@ public class DisputePayoutHoldTransactionService {
                     // the ledger and provider balance updates.
                     hold.markApplied();
 
-                    return holdRepository.save(hold);
+                    DisputePayoutHold saved = holdRepository.save(hold);
+                    financialNotifications.send("PAYOUT_ON_HOLD", saved.getProviderId(), saved.getBookingId());
+                    return saved;
                 }));
     }
 

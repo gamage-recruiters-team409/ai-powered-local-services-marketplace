@@ -352,4 +352,25 @@ class StripeCheckoutRecoveryServiceTest {
                 "open",
                 "unpaid");
     }
+
+    @Test
+    void rejectsRecurringVisitBeforeIndividualCheckoutRecovery() {
+
+        Payment payment = payment(true);
+
+        payment.setRecurringSeriesPaymentId(
+                "wp07-series-12345678-1234-1234-1234-123456789abc");
+
+        when(persistenceService.findPaymentById(PAYMENT_ID))
+                .thenReturn(Optional.of(payment));
+
+        assertThrows(IllegalStateException.class,
+                () -> service.recoverCheckout(PAYMENT_ID));
+
+        verifyNoInteractions(
+                checkoutGateway,
+                reservationService,
+                sessionPersistenceService);
+    }
+
 }

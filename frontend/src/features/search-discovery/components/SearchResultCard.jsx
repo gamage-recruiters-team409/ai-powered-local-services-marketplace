@@ -1,16 +1,52 @@
-import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { FALLBACK_PROVIDER_IMAGE } from '../fixtures/providerImages.js';
+
+function resolveFavouriteTarget(item) {
+  if (!item) return null;
+
+  const listingId = typeof item.listingId === 'string' ? item.listingId.trim() : '';
+  if (listingId) {
+    return { type: 'LISTING', targetId: listingId };
+  }
+
+  const providerId = typeof item.providerId === 'string' ? item.providerId.trim() : '';
+  const fallbackId = typeof item.id === 'string' ? item.id.trim() : '';
+  const targetId = providerId || fallbackId;
+
+  return targetId ? { type: 'PROVIDER', targetId } : null;
+}
 
 /**
  * Reusable Provider & Listing Search Result Card matching the approved reference design.
  * Features photo, verification badge, rating, description, response metrics,
  * next availability, hourly pricing, comparison checkbox, and "View profile" CTA.
  */
-export function SearchResultCard({ item, isSelected = false, onToggleComparison }) {
-  const [isFavorited, setIsFavorited] = useState(false);
-
+export function SearchResultCard({
+  item,
+  isSelected = false,
+  onToggleComparison,
+  isFavouriteTypeAvailable,
+  isFavourited,
+  onToggleFavourite,
+  showFavourite = true,
+  onProfileClick,
+}) {
   if (!item) return null;
+
+  const favouriteTarget = resolveFavouriteTarget(item);
+  const favouriteTypeReady = favouriteTarget
+    ? (typeof isFavouriteTypeAvailable === 'function'
+      ? Boolean(isFavouriteTypeAvailable(favouriteTarget.type))
+      : true)
+    : false;
+  const isFavorited = favouriteTarget
+    ? Boolean(isFavourited?.(favouriteTarget.type, favouriteTarget.targetId))
+    : false;
+
+  const handleFavouriteClick = () => {
+    if (!favouriteTarget) return;
+    onToggleFavourite?.(favouriteTarget.type, favouriteTarget.targetId);
+  };
 
   const handleImageError = (event) => {
     const image = event.currentTarget;
@@ -71,25 +107,30 @@ export function SearchResultCard({ item, isSelected = false, onToggleComparison 
         {/* Header: Name & Favorite */}
         <div className="provider-card-top-row">
           <h3 className="provider-card-title">{name}</h3>
-          <button
-            type="button"
-            className={`favorite-btn ${isFavorited ? 'favorite-btn-active' : ''}`}
-            onClick={() => setIsFavorited(!isFavorited)}
-            aria-label={isFavorited ? `Remove ${name} from favorites` : `Save ${name} to favorites`}
-          >
-            <svg
-              className="heart-icon"
-              viewBox="0 0 24 24"
-              fill={isFavorited ? '#ef4444' : 'none'}
-              stroke={isFavorited ? '#ef4444' : 'currentColor'}
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
+          {showFavourite && favouriteTarget && (
+            <button
+              type="button"
+              className={`favorite-btn ${isFavorited ? 'favorite-btn-active' : ''}`}
+              onClick={handleFavouriteClick}
+              disabled={!favouriteTypeReady}
+              title={favouriteTypeReady ? undefined : 'Favorites are temporarily unavailable'}
+              aria-label={isFavorited ? `Remove ${name} from favorites` : `Save ${name} to favorites`}
+              aria-pressed={isFavorited}
             >
-              <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
-            </svg>
-          </button>
+              <svg
+                className="heart-icon"
+                viewBox="0 0 24 24"
+                fill={isFavorited ? '#ef4444' : 'none'}
+                stroke={isFavorited ? '#ef4444' : 'currentColor'}
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
+              </svg>
+            </button>
+          )}
         </div>
 
         {/* Verification & Rating */}
@@ -184,6 +225,7 @@ export function SearchResultCard({ item, isSelected = false, onToggleComparison 
             to={`/providers/${encodeURIComponent(profileId)}`}
             className="view-profile-btn"
             aria-label={`View profile for ${name}`}
+            onClick={() => onProfileClick?.(item)}
           >
             View profile
           </Link>

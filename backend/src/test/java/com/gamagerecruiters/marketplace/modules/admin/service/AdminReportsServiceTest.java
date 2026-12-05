@@ -221,6 +221,122 @@ class AdminReportsServiceTest {
     }
 
     @Test
+    @DisplayName("search-and-ai report aggregates query rows, zero results and AI engagement")
+    void searchAndAiReportAggregatesQueryRowsAndTotals() {
+        Date day = Date.from(Instant.parse("2026-11-20T08:00:00Z"));
+        org.bson.Document classicPlumber = new org.bson.Document()
+                .append("type", "CLASSIC")
+                .append("query", "plumber")
+                .append("category", "cat-plumbing")
+                .append("totalCount", 5L)
+                .append("resultCount", 5)
+                .append("createdAt", day);
+        org.bson.Document semanticPlumberZero = new org.bson.Document()
+                .append("type", "AI_SEMANTIC")
+                .append("query", "plumber")
+                .append("category", "cat-plumbing")
+                .append("totalCount", 0L)
+                .append("resultCount", 0)
+                .append("aiRecommendationShown", false)
+                .append("createdAt", day);
+        org.bson.Document semanticElectrician = new org.bson.Document()
+                .append("type", "AI_SEMANTIC")
+                .append("query", "electrician")
+                .append("category", "cat-electrical")
+                .append("totalCount", 3L)
+                .append("resultCount", 3)
+                .append("aiRecommendationShown", true)
+                .append("createdAt", day);
+        org.bson.Document semanticElectricianAgain = new org.bson.Document()
+                .append("type", "AI_SEMANTIC")
+                .append("query", "electrician")
+                .append("category", "cat-electrical")
+                .append("totalCount", 4L)
+                .append("resultCount", 4)
+                .append("aiRecommendationShown", true)
+                .append("createdAt", day);
+        org.bson.Document click = new org.bson.Document()
+                .append("type", "AI_MATCH_CLICK")
+                .append("query", "electrician")
+                .append("providerId", "provider-1")
+                .append("createdAt", day);
+
+        when(mongoTemplate.find(any(), eq(org.bson.Document.class), eq("search_analytics")))
+                .thenReturn(List.of(
+                        classicPlumber,
+                        semanticPlumberZero,
+                        semanticElectrician,
+                        semanticElectricianAgain,
+                        click));
+
+        AdminReportResponse report = service.generateReport("search-and-ai",
+                LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 27), 0, 20);
+
+        assertThat(report.available()).isTrue();
+        assertThat(report.type()).isEqualTo("search-and-ai");
+        assertThat(report.rows()).hasSize(2);
+        assertThat(report.rows().get(0))
+                .containsEntry("queryTerm", "electrician")
+                .containsEntry("searchCount", 2L)
+                .containsEntry("zeroResultCount", 0L)
+                .containsEntry("topMatchedCategory", "cat-electrical")
+                .containsEntry("aiRecommendationShown", 2L)
+                .containsEntry("aiMatchClickCount", 1L);
+        assertThat(report.rows().get(1))
+                .containsEntry("queryTerm", "plumber")
+                .containsEntry("searchCount", 2L)
+                .containsEntry("zeroResultCount", 1L)
+                .containsEntry("topMatchedCategory", "cat-plumbing")
+                .containsEntry("aiRecommendationShown", 0L)
+                .containsEntry("aiMatchClickCount", 0L);
+        assertThat(report.totals())
+                .containsEntry("totalSearches", 4L)
+                .containsEntry("zeroResultCount", 1L)
+                .containsEntry("zeroResultRatePct", 25.0)
+                .containsEntry("aiMatchClicks", 1L)
+                .containsEntry("aiMatchConversionPct", 50.0);
+    }
+
+    @Test
+    @DisplayName("search-and-ai pagination and CSV export use query-level dossier columns")
+    void searchAndAiPaginationAndCsvUseQueryColumns() {
+        Date day = Date.from(Instant.parse("2026-11-20T08:00:00Z"));
+        org.bson.Document electrician = new org.bson.Document()
+                .append("type", "AI_SEMANTIC")
+                .append("query", "electrician")
+                .append("category", "cat-electrical")
+                .append("totalCount", 3L)
+                .append("resultCount", 3)
+                .append("aiRecommendationShown", true)
+                .append("createdAt", day);
+        org.bson.Document plumber = new org.bson.Document()
+                .append("type", "CLASSIC")
+                .append("query", "plumber")
+                .append("category", "cat-plumbing")
+                .append("totalCount", 0L)
+                .append("resultCount", 0)
+                .append("createdAt", day);
+
+        when(mongoTemplate.find(any(), eq(org.bson.Document.class), eq("search_analytics")))
+                .thenReturn(List.of(electrician, plumber));
+
+        AdminReportResponse page = service.generateReport("search-and-ai",
+                LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 27), 0, 1);
+        assertThat(page.rows()).hasSize(1);
+        assertThat(page.totalElements()).isEqualTo(2);
+        assertThat(page.totalPages()).isEqualTo(2);
+
+        AdminReportsService.CsvExport export = service.exportReportCsv("admin-1", "search-and-ai",
+                LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 27));
+        String csv = new String(export.bytes(), StandardCharsets.UTF_8);
+        assertThat(csv).startsWith("\uFEFF");
+        assertThat(csv).contains("Query Term,Searches,Zero Results,Top Matched Category,AI Recommendations Shown,AI Match Clicks");
+        assertThat(csv).contains("electrician,1,0,cat-electrical,1,0");
+        assertThat(csv).contains("plumber,1,1,cat-plumbing,0,0");
+        assertThat(csv).doesNotContain("Date,Searches,AI Searches");
+    }
+
+    @Test
     @DisplayName("unavailable reports return available=false with dependent source named")
     void unavailableReportsNamed() {
         AdminReportResponse payouts = service.generateReport("payouts", null, null, 0, 20);

@@ -23,6 +23,27 @@ import com.gamagerecruiters.marketplace.modules.payment.domain.PaymentStatus;
 import com.gamagerecruiters.marketplace.modules.payment.repository.PaymentRepository;
 
 class EarningsRecognitionJobTest {
+    private final PaymentCaptureEvidenceResolver recurringCaptureEvidence = mock(PaymentCaptureEvidenceResolver.class);
+    @Test
+    void recognizesRecurringVisitWithVerifiedParent() {
+        when(payment.getRecurringSeriesPaymentId()).thenReturn("series-test");
+        when(payment.getGatewayPaymentIntentId()).thenReturn(null);
+        when(recurringCaptureEvidence.resolvePaymentIntent(payment)).thenReturn("pi_test");
+        job.run();
+        verify(recurringCaptureEvidence).resolvePaymentIntent(payment);
+        verify(lifecycleService).recordPendingEarnings(PAYMENT_ID);
+    }
+
+    @Test
+    void rejectsRecurringVisitWithInvalidParent() {
+        when(payment.getRecurringSeriesPaymentId()).thenReturn("series-test");
+        when(payment.getGatewayPaymentIntentId()).thenReturn(null);
+        when(recurringCaptureEvidence.resolvePaymentIntent(payment)).thenThrow(new IllegalStateException("Invalid parent"));
+        job.run();
+        verify(recurringCaptureEvidence).resolvePaymentIntent(payment);
+        verifyNoInteractions(lifecycleService);
+    }
+
 
     private static final String PAYMENT_ID = "payment-1";
     private static final String BOOKING_ID = "booking-1";
@@ -504,6 +525,7 @@ class EarningsRecognitionJobTest {
     private EarningsRecognitionJob createJob(int batchSize) {
 
         return new EarningsRecognitionJob(
+                recurringCaptureEvidence,
                 repository,
                 persistenceService,
                 bookingFacade,

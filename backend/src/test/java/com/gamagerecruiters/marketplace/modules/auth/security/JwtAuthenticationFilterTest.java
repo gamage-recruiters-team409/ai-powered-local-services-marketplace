@@ -101,6 +101,214 @@ class JwtAuthenticationFilterTest {
     }
 
     @Test
+    @DisplayName("Public search request with a valid token should authenticate without a database lookup")
+    void shouldAuthenticatePublicRequestWithoutDatabaseLookup() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/search");
+        request.addHeader("Authorization", "Bearer valid-token");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain filterChain = spy(new MockFilterChain());
+
+        when(tokenService.validateToken("valid-token")).thenReturn(true);
+        when(tokenService.getUserIdFromToken("valid-token")).thenReturn("user-1");
+        when(tokenService.getRoleFromToken("valid-token")).thenReturn(Role.CUSTOMER);
+        when(tokenService.getEmailFromToken("valid-token")).thenReturn("public@marketplace.local");
+
+        jwtAuthenticationFilter.doFilter(request, response, filterChain);
+
+        verify(filterChain).doFilter(request, response);
+        verify(userInternalService, never()).getById("user-1");
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        assertThat(authentication).isNotNull();
+        assertThat(authentication.isAuthenticated()).isTrue();
+        UserPrincipal principal = (UserPrincipal) authentication.getPrincipal();
+        assertThat(principal.getUserId()).isEqualTo("user-1");
+        assertThat(principal.getEmail()).isEqualTo("public@marketplace.local");
+        assertThat(principal.getRole()).isEqualTo(Role.CUSTOMER);
+    }
+
+    @Test
+    @DisplayName("Public AI match click request with a valid token should validate the current account")
+    void shouldValidateCurrentAccountForAiMatchClick() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/search/ai-match-click");
+        request.addHeader("Authorization", "Bearer valid-token");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain filterChain = spy(new MockFilterChain());
+
+        when(tokenService.validateToken("valid-token")).thenReturn(true);
+        when(tokenService.getUserIdFromToken("valid-token")).thenReturn("user-1");
+        when(tokenService.getRoleFromToken("valid-token")).thenReturn(Role.CUSTOMER);
+
+        User activeUser = new User();
+        activeUser.setId("user-1");
+        activeUser.setEmail("public@marketplace.local");
+        activeUser.setRole(Role.CUSTOMER);
+        activeUser.setStatus(UserStatus.ACTIVE);
+        when(userInternalService.getById("user-1")).thenReturn(activeUser);
+
+        jwtAuthenticationFilter.doFilter(request, response, filterChain);
+
+        verify(filterChain).doFilter(request, response);
+        verify(userInternalService).getById("user-1");
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        assertThat(authentication).isNotNull();
+        UserPrincipal principal = (UserPrincipal) authentication.getPrincipal();
+        assertThat(principal.getUserId()).isEqualTo("user-1");
+        assertThat(principal.getRole()).isEqualTo(Role.CUSTOMER);
+    }
+
+    @Test
+    @DisplayName("Suspended account cannot use a valid token for semantic search")
+    void shouldRejectSuspendedAccountOnSemanticSearch() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/search/semantic");
+        request.addHeader("Authorization", "Bearer suspended-token");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain filterChain = spy(new MockFilterChain());
+
+        when(tokenService.validateToken("suspended-token")).thenReturn(true);
+        when(tokenService.getUserIdFromToken("suspended-token")).thenReturn("u-suspended-ai");
+        when(tokenService.getRoleFromToken("suspended-token")).thenReturn(Role.CUSTOMER);
+
+        User suspendedUser = new User();
+        suspendedUser.setId("u-suspended-ai");
+        suspendedUser.setEmail("suspended-ai@marketplace.local");
+        suspendedUser.setRole(Role.CUSTOMER);
+        suspendedUser.setStatus(UserStatus.SUSPENDED);
+        when(userInternalService.getById("u-suspended-ai")).thenReturn(suspendedUser);
+
+        jwtAuthenticationFilter.doFilter(request, response, filterChain);
+
+        verify(userInternalService).getById("u-suspended-ai");
+        verify(filterChain, never()).doFilter(request, response);
+        assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+        assertThat(response.getStatus()).isEqualTo(401);
+        assertThat(response.getContentAsString()).contains("User account is inactive or does not exist");
+    }
+
+    @Test
+    @DisplayName("Deleted account cannot use a valid token for comparison summaries")
+    void shouldRejectDeletedAccountOnComparisonSummary() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/search/comparison-summary");
+        request.addHeader("Authorization", "Bearer deleted-token");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain filterChain = spy(new MockFilterChain());
+
+        when(tokenService.validateToken("deleted-token")).thenReturn(true);
+        when(tokenService.getUserIdFromToken("deleted-token")).thenReturn("u-deleted-ai");
+        when(tokenService.getRoleFromToken("deleted-token")).thenReturn(Role.CUSTOMER);
+        when(userInternalService.getById("u-deleted-ai"))
+                .thenThrow(new ResourceNotFoundException("User not found"));
+
+        jwtAuthenticationFilter.doFilter(request, response, filterChain);
+
+        verify(filterChain, never()).doFilter(request, response);
+        assertThat(response.getStatus()).isEqualTo(401);
+        assertThat(response.getContentAsString()).contains("User account is inactive or does not exist");
+    }
+
+    @Test
+    @DisplayName("Changed role cannot use a stale token for the public AI match click endpoint")
+    void shouldRejectChangedRoleOnAiMatchClick() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/search/ai-match-click");
+        request.addHeader("Authorization", "Bearer stale-role-token");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain filterChain = spy(new MockFilterChain());
+
+        when(tokenService.validateToken("stale-role-token")).thenReturn(true);
+        when(tokenService.getUserIdFromToken("stale-role-token")).thenReturn("u-changed-role");
+        when(tokenService.getRoleFromToken("stale-role-token")).thenReturn(Role.CUSTOMER);
+
+        User changedRoleUser = new User();
+        changedRoleUser.setId("u-changed-role");
+        changedRoleUser.setEmail("changed-role@marketplace.local");
+        changedRoleUser.setRole(Role.PROVIDER);
+        changedRoleUser.setStatus(UserStatus.ACTIVE);
+        when(userInternalService.getById("u-changed-role")).thenReturn(changedRoleUser);
+
+        jwtAuthenticationFilter.doFilter(request, response, filterChain);
+
+        verify(filterChain, never()).doFilter(request, response);
+        assertThat(response.getStatus()).isEqualTo(401);
+        assertThat(response.getContentAsString()).contains("Token permissions have been superseded by account changes");
+    }
+
+    @Test
+    @DisplayName("Account requiring password change cannot use a valid token for semantic search")
+    void shouldRejectPasswordChangeRequiredAccountOnSemanticSearch() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/search/semantic");
+        request.addHeader("Authorization", "Bearer flagged-token");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain filterChain = spy(new MockFilterChain());
+
+        when(tokenService.validateToken("flagged-token")).thenReturn(true);
+        when(tokenService.getUserIdFromToken("flagged-token")).thenReturn("u-flagged-ai");
+        when(tokenService.getRoleFromToken("flagged-token")).thenReturn(Role.CUSTOMER);
+
+        User flaggedUser = new User();
+        flaggedUser.setId("u-flagged-ai");
+        flaggedUser.setEmail("flagged-ai@marketplace.local");
+        flaggedUser.setRole(Role.CUSTOMER);
+        flaggedUser.setStatus(UserStatus.ACTIVE);
+        flaggedUser.setMustChangePassword(true);
+        when(userInternalService.getById("u-flagged-ai")).thenReturn(flaggedUser);
+
+        jwtAuthenticationFilter.doFilter(request, response, filterChain);
+
+        verify(filterChain, never()).doFilter(request, response);
+        assertThat(response.getStatus()).isEqualTo(403);
+        assertThat(response.getContentAsString()).contains("PASSWORD_CHANGE_REQUIRED");
+    }
+
+    @Test
+    @DisplayName("Public listing detail route with a token should still load the current user from the database")
+    void shouldLoadCurrentUserForPublicListingDetailRoute() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/listings/listing-1");
+        request.addHeader("Authorization", "Bearer valid-token");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain filterChain = spy(new MockFilterChain());
+
+        when(tokenService.validateToken("valid-token")).thenReturn(true);
+        when(tokenService.getUserIdFromToken("valid-token")).thenReturn("user-1");
+        when(tokenService.getRoleFromToken("valid-token")).thenReturn(Role.CUSTOMER);
+
+        User activeUser = new User();
+        activeUser.setId("user-1");
+        activeUser.setEmail("public@marketplace.local");
+        activeUser.setRole(Role.CUSTOMER);
+        activeUser.setStatus(UserStatus.ACTIVE);
+        when(userInternalService.getById("user-1")).thenReturn(activeUser);
+
+        jwtAuthenticationFilter.doFilter(request, response, filterChain);
+
+        verify(filterChain).doFilter(request, response);
+        verify(userInternalService).getById("user-1");
+    }
+
+    @Test
+    @DisplayName("Protected provider profile route should still load the current user from the database")
+    void shouldLoadCurrentUserForProtectedProviderMeRoute() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/providers/me");
+        request.addHeader("Authorization", "Bearer valid-token");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain filterChain = spy(new MockFilterChain());
+
+        when(tokenService.validateToken("valid-token")).thenReturn(true);
+        when(tokenService.getUserIdFromToken("valid-token")).thenReturn("user-1");
+        when(tokenService.getRoleFromToken("valid-token")).thenReturn(Role.PROVIDER);
+
+        User activeProvider = new User();
+        activeProvider.setId("user-1");
+        activeProvider.setEmail("provider@marketplace.local");
+        activeProvider.setRole(Role.PROVIDER);
+        activeProvider.setStatus(UserStatus.ACTIVE);
+        when(userInternalService.getById("user-1")).thenReturn(activeProvider);
+
+        jwtAuthenticationFilter.doFilter(request, response, filterChain);
+
+        verify(filterChain).doFilter(request, response);
+        verify(userInternalService).getById("user-1");
+    }
+
+    @Test
     @DisplayName("Malformed or invalid token should return 401 with standard error body and halt filter chain")
     void shouldRejectWhenTokenIsMalformedOrInvalid() throws Exception {
         MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/protected");
