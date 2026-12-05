@@ -4,16 +4,34 @@ import { screen, waitFor, fireEvent } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import AuditLogPage from './AuditLogPage'
-import { getAdminAuditLogs } from '../services/superAdminService'
+import { getAdminAuditLogs, getAdminAuditLogSummary } from '../services/superAdminService'
 import { auditLogsResponse, renderSuperAdminPage } from '../testing/renderSuperAdmin'
 
 vi.mock('../services/superAdminService', () => ({
   getAdminAuditLogs: vi.fn(),
+  getAdminAuditLogSummary: vi.fn(),
   isRequestCancelled: () => false,
 }))
 
 beforeEach(() => {
   getAdminAuditLogs.mockReset().mockResolvedValue(auditLogsResponse())
+  getAdminAuditLogSummary.mockReset().mockResolvedValue({
+    criticalMutations: {
+      available: true,
+      count: 42,
+      actions: ['ADMIN_ACCOUNT_CREATED', 'ADMIN_ROLE_CHANGED', 'ADMIN_STATUS_CHANGED', 'PLATFORM_SETTINGS_UPDATED'],
+    },
+    ledgerHealth: {
+      available: true,
+      status: 'Healthy',
+      appendOnly: true,
+      totalEvents: 248,
+      oldestEventAt: '2026-11-01T08:00:00Z',
+      newestEventAt: '2026-11-27T10:00:00Z',
+      timestampsOrdered: true,
+      reconciliationEvents: 0,
+    },
+  })
 })
 
 afterEach(() => vi.restoreAllMocks())
@@ -25,15 +43,40 @@ describe('Audit Log Page', () => {
     expect(screen.getByText('Read-only')).toBeTruthy()
     expect(screen.getByText('Audit Trail Active')).toBeTruthy()
 
-    // Real aggregate count
+    // Real aggregate count, critical mutations, and ledger health
     await waitFor(() => {
       expect(screen.getByText('248')).toBeTruthy() // Total audit events
       expect(screen.getByText('248 Total Events')).toBeTruthy()
       expect(screen.getByText('ACTIVE ACTORS')).toBeTruthy()
+      expect(screen.getByText('42')).toBeTruthy()
+      expect(screen.getByText('100% Immutable')).toBeTruthy()
     })
 
-    // Unavailable placeholders
-    expect(screen.getAllByText(/requires aggregation/i).length).toBe(1)
+    expect(screen.queryByText(/requires aggregation/i)).toBeNull()
+    expect(screen.getByText('Append-only')).toBeTruthy()
+  })
+
+  it('shows 0 and 100% Immutable cleanly when range is empty', async () => {
+    getAdminAuditLogs.mockResolvedValue({ content: [], totalElements: 0, totalPages: 1, page: 0, size: 20 })
+    getAdminAuditLogSummary.mockResolvedValue({
+      criticalMutations: { available: true, count: 0, actions: [] },
+      ledgerHealth: {
+        available: true,
+        status: 'Healthy',
+        appendOnly: true,
+        totalEvents: 0,
+        oldestEventAt: null,
+        newestEventAt: null,
+        timestampsOrdered: true,
+        reconciliationEvents: 0,
+      },
+    })
+    renderSuperAdminPage(AuditLogPage)
+    await waitFor(() => {
+      expect(screen.getByText('No critical events in range')).toBeTruthy()
+      expect(screen.getByText('Append-only · No events in range')).toBeTruthy()
+    })
+    expect(screen.getByText('100% Immutable')).toBeTruthy()
   })
 
   it('renders table columns with time, actor, action, entity, and bracketed before/after pills', async () => {

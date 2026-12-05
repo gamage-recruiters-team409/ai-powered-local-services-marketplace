@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 
-import { PageError } from '../../../shared/components/feedback'
+import { PageError, Skeleton, SkeletonTable } from '../../../shared/components/feedback'
 import { Button, DataTable, Modal } from '../../../shared/components/forms'
 import { AdminPage, Icon } from '../../../shared/layouts/admin'
 import { areaPath } from '../../disputes-admin/config/adminAreas'
@@ -424,7 +424,11 @@ export default function AdminAccountsPage() {
             <p className={styles.summaryLabel}>TOTAL ADMINS</p>
             <span className={styles.summaryIcon}><Icon name="users" size={18} /></span>
           </div>
-          <p className={styles.summaryValue}>{summary ? fmt(summary.total) : '—'}</p>
+          {result.loading && !summary ? (
+            <Skeleton width={64} height={28} />
+          ) : (
+            <p className={styles.summaryValue}>{summary ? fmt(summary.total) : '—'}</p>
+          )}
           <p className={styles.summaryFoot}>All roles assigned</p>
         </article>
 
@@ -433,7 +437,11 @@ export default function AdminAccountsPage() {
             <p className={styles.summaryLabel}>ACTIVE ADMINS</p>
             <span className={styles.summaryIcon}><Icon name="clock" size={18} /></span>
           </div>
-          <p className={styles.summaryValue}>{activeCount !== undefined ? fmt(activeCount) : '—'}</p>
+          {result.loading && activeCount === undefined ? (
+            <Skeleton width={64} height={28} />
+          ) : (
+            <p className={styles.summaryValue}>{activeCount !== undefined ? fmt(activeCount) : '—'}</p>
+          )}
           <p className={styles.summaryFoot}>
             {summary?.total ? `${Math.round(((activeCount || 0) / summary.total) * 100)}% active accounts` : 'Accounts active'}
           </p>
@@ -444,7 +452,11 @@ export default function AdminAccountsPage() {
             <p className={styles.summaryLabel}>ELEVATED ROLES</p>
             <span className={styles.summaryIcon}><Icon name="shield" size={18} /></span>
           </div>
-          <p className={styles.summaryValue}>{elevatedCount !== undefined ? fmt(elevatedCount) : '—'}</p>
+          {result.loading && elevatedCount === undefined ? (
+            <Skeleton width={64} height={28} />
+          ) : (
+            <p className={styles.summaryValue}>{elevatedCount !== undefined ? fmt(elevatedCount) : '—'}</p>
+          )}
           <p className={styles.summaryFoot}>
             {summary?.byRole?.SUPER_ADMIN || 0} Super, {summary?.byRole?.ADMIN || 0} Platform Admin
           </p>
@@ -455,7 +467,11 @@ export default function AdminAccountsPage() {
             <p className={styles.summaryLabel}>FLAGGED / SUSPENDED</p>
             <span className={`${styles.summaryIcon} ${styles.summaryIcon_danger}`}><Icon name="xCircle" size={18} /></span>
           </div>
-          <p className={`${styles.summaryValue} ${styles.summaryValue_danger}`}>{suspendedCount !== undefined ? fmt(suspendedCount) : '—'}</p>
+          {result.loading && suspendedCount === undefined ? (
+            <Skeleton width={64} height={28} />
+          ) : (
+            <p className={`${styles.summaryValue} ${styles.summaryValue_danger}`}>{suspendedCount !== undefined ? fmt(suspendedCount) : '—'}</p>
+          )}
           <p className={styles.summaryFoot}>
             {suspendedCount !== undefined ? `${suspendedCount} Account suspended` : '—'}
           </p>
@@ -519,12 +535,16 @@ export default function AdminAccountsPage() {
         </section>
       ) : (
         <section className={styles.card}>
-          <DataTable
-            columns={columns}
-            data={accounts}
-            loading={result.loading}
-            emptyMessage="No admin accounts match the current filters."
-          />
+          {result.loading && accounts.length === 0 ? (
+            <SkeletonTable rows={6} columns={6} />
+          ) : (
+            <DataTable
+              columns={columns}
+              data={accounts}
+              loading={result.loading}
+              emptyMessage="No admin accounts match the current filters."
+            />
+          )}
 
           {result.data && (
             <div className={styles.paginationRow}>

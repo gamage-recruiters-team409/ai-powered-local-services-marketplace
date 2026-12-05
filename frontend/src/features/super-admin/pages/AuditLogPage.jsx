@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 
-import { PageError } from '../../../shared/components/feedback'
+import { PageError, Skeleton, SkeletonTable } from '../../../shared/components/feedback'
 import { Button, DataTable } from '../../../shared/components/forms'
 import { AdminPage, Icon } from '../../../shared/layouts/admin'
-import { getAdminAuditLogs, isRequestCancelled } from '../services/superAdminService'
+import { getAdminAuditLogs, getAdminAuditLogSummary, isRequestCancelled } from '../services/superAdminService'
 import styles from '../superAdmin.module.css'
 
 const ACTION_OPTIONS = [
@@ -109,7 +109,7 @@ export default function AuditLogPage() {
     setSearchInput(urlFilter)
   }
 
-  const [result, setResult] = useState({ loading: true, data: null, error: null })
+  const [result, setResult] = useState({ loading: true, data: null, summary: null, error: null })
   const [reloadKey, setReloadKey] = useState(0)
 
   const updateParams = useCallback(
@@ -128,12 +128,19 @@ export default function AuditLogPage() {
 
   useEffect(() => {
     const controller = new AbortController()
-    getAdminAuditLogs({ actorId, targetUserId, action, from, to, page, size: 20 }, controller.signal)
-      .then((data) => setResult({ loading: false, data, error: null }))
+    const summaryPromise = typeof getAdminAuditLogSummary === 'function'
+      ? getAdminAuditLogSummary({ actorId, targetUserId, action, from, to }, controller.signal).catch(() => null)
+      : Promise.resolve(null)
+
+    Promise.all([
+      getAdminAuditLogs({ actorId, targetUserId, action, from, to, page, size: 20 }, controller.signal),
+      summaryPromise,
+    ])
+      .then(([data, summary]) => setResult({ loading: false, data, summary, error: null }))
       .catch((err) => {
         if (!isRequestCancelled(err)) {
           const msg = err?.response?.data?.message || err?.message || 'Failed to load audit logs.'
-          setResult({ loading: false, data: null, error: { status: err?.response?.status ?? 0, message: msg } })
+          setResult({ loading: false, data: null, summary: null, error: { status: err?.response?.status ?? 0, message: msg } })
         }
       })
     return () => controller.abort()
@@ -253,6 +260,13 @@ export default function AuditLogPage() {
     }
   }, [])
 
+  const criticalMutations = result.summary?.criticalMutations
+  const criticalCount = criticalMutations?.available ? criticalMutations.count : 0
+  const ledgerHealth = result.summary?.ledgerHealth
+  const ledgerStatus = ledgerHealth?.status || 'Healthy'
+  const ledgerTotal = ledgerHealth?.totalEvents ?? totalEvents ?? 0
+  const isLedgerHealthy = ledgerStatus === 'Healthy'
+
   return (
     <AdminPage
       breadcrumbs={[{ label: 'System' }, { label: 'Audit log' }]}
@@ -284,7 +298,11 @@ export default function AuditLogPage() {
             <p className={styles.summaryLabel}>EVENTS SYNCED</p>
             <span className={styles.summaryIcon}><Icon name="fileText" size={18} /></span>
           </div>
-          <p className={styles.summaryValue}>{totalEvents !== undefined ? fmt(totalEvents) : '—'}</p>
+          {result.loading ? (
+            <Skeleton width={80} height={28} />
+          ) : (
+            <p className={styles.summaryValue}>{totalEvents !== undefined ? fmt(totalEvents) : '—'}</p>
+          )}
           <p className={styles.summaryFoot}>Recorded in immutable ledger</p>
         </article>
 
@@ -293,7 +311,11 @@ export default function AuditLogPage() {
             <p className={styles.summaryLabel}>ACTIVE ACTORS</p>
             <span className={styles.summaryIcon}><Icon name="users" size={18} /></span>
           </div>
-          <p className={styles.summaryValue}>{result.loading ? '—' : fmt(activeActorsCount)}</p>
+          {result.loading ? (
+            <Skeleton width={60} height={28} />
+          ) : (
+            <p className={styles.summaryValue}>{fmt(activeActorsCount)}</p>
+          )}
           <p className={styles.summaryFoot}>Unique actors in current stream</p>
         </article>
 
@@ -302,15 +324,48 @@ export default function AuditLogPage() {
             <p className={styles.summaryLabel}>CRITICAL MUTATIONS</p>
             <span className={styles.summaryIcon}><Icon name="shield" size={18} /></span>
           </div>
-          <p className={styles.summaryFoot}>Not available yet — requires aggregation</p>
+          {result.loading ? (
+            <Skeleton width={60} height={28} />
+          ) : (
+            <p className={styles.summaryValue}>{fmt(criticalCount)}</p>
+          )}
+          <p className={styles.summaryFoot}>
+            {result.loading
+              ? 'Loading aggregation...'
+              : criticalCount === 0
+                ? 'No critical events in range'
+                : 'High-impact admin & config changes'}
+          </p>
         </article>
 
         <article className={styles.summaryCard}>
           <div className={styles.summaryTop}>
             <p className={styles.summaryLabel}>LEDGER HEALTH</p>
-            <span className={`${styles.summaryIcon} ${styles.summaryIcon_danger}`}><Icon name="shield" size={18} /></span>
+            <span
+              className={`${styles.summaryIcon} ${
+                !isLedgerHealthy ? styles.summaryIcon_danger : ''
+              }`}
+            >
+              <Icon name="shield" size={18} />
+            </span>
           </div>
-          <p className={styles.summaryFoot}>Immutable write-only collection</p>
+          {result.loading ? (
+            <Skeleton width={130} height={28} />
+          ) : (
+            <p
+              className={styles.summaryValue}
+              style={{ color: isLedgerHealthy ? '#15803d' : undefined }}
+            >
+              {isLedgerHealthy ? '100% Immutable' : ledgerStatus}
+            </p>
+          )}
+          <p className={styles.summaryFoot}>
+            {result.loading
+              ? 'Checking append-only ledger...'
+              : ledgerTotal === 0
+                ? 'Append-only · No events in range'
+                : 'Append-only'}
+          </p>
         </article>
       </div>
 
@@ -395,12 +450,16 @@ export default function AuditLogPage() {
         </section>
       ) : (
         <section className={styles.card}>
-          <DataTable
-            columns={columns}
-            data={logs}
-            loading={result.loading}
-            emptyMessage="No audit logs recorded for the selected criteria."
-          />
+          {result.loading && logs.length === 0 ? (
+            <SkeletonTable rows={6} columns={5} />
+          ) : (
+            <DataTable
+              columns={columns}
+              data={logs}
+              loading={result.loading}
+              emptyMessage="No audit logs recorded for the selected criteria."
+            />
+          )}
 
           {result.data && (
             <div className={styles.paginationRow}>

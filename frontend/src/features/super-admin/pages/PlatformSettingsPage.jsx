@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
-import { PageError } from '../../../shared/components/feedback'
+import { PageError, Skeleton } from '../../../shared/components/feedback'
 import { Button, Modal } from '../../../shared/components/forms'
 import { AdminPage, Icon } from '../../../shared/layouts/admin'
 import { getSettings, updateGroupSettings, getGroupHistory, isRequestCancelled } from '../services/superAdminService'
@@ -523,7 +523,26 @@ export default function PlatformSettingsPage() {
         {/* Right form */}
         <div className={`${styles.settingsForm} ${styles.settingsFormCard}`}>
           {loading ? (
-            <div className={styles.chartSkeleton} style={{ height: 300 }} />
+            <div role="status" aria-label="Loading settings" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+              <div>
+                <Skeleton width="35%" height={22} />
+                <div style={{ marginTop: 8 }}>
+                  <Skeleton width="55%" height={13} />
+                </div>
+              </div>
+              {Array.from({ length: 4 }, (_, i) => (
+                <div key={i} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 16 }}>
+                  <div style={{ flex: 1 }}>
+                    <Skeleton width="45%" height={14} />
+                    <div style={{ marginTop: 6 }}>
+                      <Skeleton width="75%" height={11} />
+                    </div>
+                  </div>
+                  <Skeleton width={110} height={36} />
+                </div>
+              ))}
+              <Skeleton variant="rect" height={110} />
+            </div>
           ) : groupMeta ? (
             <>
               {/* Header */}

@@ -43,6 +43,13 @@ import com.gamagerecruiters.marketplace.modules.dispute.domain.Dispute;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.DisputeDecision;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.DisputeStatus;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.ResolutionAction;
+import com.gamagerecruiters.marketplace.modules.payment.domain.PaymentStatus;
+import com.gamagerecruiters.marketplace.modules.payment.domain.PayoutStatus;
+import com.gamagerecruiters.marketplace.modules.payment.dto.AdminPayoutReportResponse;
+import com.gamagerecruiters.marketplace.modules.payment.dto.AdminPayoutReportRow;
+import com.gamagerecruiters.marketplace.modules.payment.dto.AdminTransactionReportResponse;
+import com.gamagerecruiters.marketplace.modules.payment.dto.AdminTransactionReportRow;
+import com.gamagerecruiters.marketplace.modules.payment.dto.AdminTransactionResponse;
 import com.gamagerecruiters.marketplace.modules.payment.service.AdminFinancialReportingService.CategoryFinancialPerformanceSummary;
 import com.gamagerecruiters.marketplace.modules.payment.service.FinancialReportingFacade;
 import com.gamagerecruiters.marketplace.modules.provider.domain.ProviderProfile;
@@ -119,6 +126,10 @@ public class AdminReportsService {
             return generateModerationReport(from, to, page, size);
         } else if ("category-performance".equals(normalizedType) || "categories".equals(normalizedType)) {
             return generateCategoryPerformanceReport(from, to, page, size);
+        } else if ("transactions".equals(normalizedType)) {
+            return generateTransactionsReport(from, to, page, size);
+        } else if ("payouts".equals(normalizedType)) {
+            return generatePayoutsReport(from, to, page, size);
         }
 
         return getUnavailableReportResponse(normalizedType);
@@ -140,6 +151,10 @@ public class AdminReportsService {
             return exportModerationCsv(actorId, from, to);
         } else if ("category-performance".equals(normalizedType) || "categories".equals(normalizedType)) {
             return exportCategoryPerformanceCsv(actorId, from, to);
+        } else if ("transactions".equals(normalizedType)) {
+            return exportTransactionsCsv(actorId, from, to);
+        } else if ("payouts".equals(normalizedType)) {
+            return exportPayoutsCsv(actorId, from, to);
         }
 
         AdminReportResponse unavail = getUnavailableReportResponse(normalizedType);
@@ -1151,6 +1166,358 @@ public class AdminReportsService {
             map.put("bookingValue", bookingValue);
             map.put("commission", commissionAvailable ? commission : null);
             map.put("commissionAvailable", commissionAvailable);
+            return map;
+        }
+    }
+
+    private AdminReportResponse generateTransactionsReport(LocalDate from, LocalDate to, int page, int size) {
+        if (financialReportingFacade.isEmpty()) {
+            return getUnavailableReportResponse("transactions");
+        }
+
+        LocalDate effectiveTo = to != null ? to : LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC);
+        LocalDate effectiveFrom = from != null ? from : effectiveTo.minusDays(30);
+        if (effectiveFrom.isAfter(effectiveTo)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_DATE_RANGE", "from date must not be after to date");
+        }
+
+        Instant fromInst = effectiveFrom.atStartOfDay().toInstant(ZoneOffset.UTC);
+        Instant toInst = effectiveTo.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC);
+
+        Map<String, TransactionDayAggregator> byDate = new TreeMap<>(Comparator.reverseOrder());
+        AdminTransactionReportResponse report = null;
+        try {
+            report = financialReportingFacade.get().getTransactionReport(fromInst, toInst, 0, 500);
+        } catch (RuntimeException ex) {
+            log.warn("event=ADMIN_TRANSACTIONS_REPORT_FAILED cause={} — falling back to recent transactions",
+                    ex.getMessage());
+        }
+
+        if (report != null && report.rows() != null) {
+            for (AdminTransactionReportRow row : report.rows()) {
+                if (row.createdAt() != null) {
+                    String dateStr = DateTimeFormatter.ISO_LOCAL_DATE.format(LocalDate.ofInstant(row.createdAt(), ZoneOffset.UTC));
+                    byDate.computeIfAbsent(dateStr, TransactionDayAggregator::new).addRow(row);
+                }
+            }
+        } else if (report == null) {
+            try {
+                List<AdminTransactionResponse> recent = financialReportingFacade.get().getRecentTransactions(500);
+                if (recent != null) {
+                    for (AdminTransactionResponse tx : recent) {
+                        if (tx.timestamp() != null && !tx.timestamp().isBefore(fromInst) && tx.timestamp().isBefore(toInst)) {
+                            String dateStr = DateTimeFormatter.ISO_LOCAL_DATE.format(LocalDate.ofInstant(tx.timestamp(), ZoneOffset.UTC));
+                            byDate.computeIfAbsent(dateStr, TransactionDayAggregator::new).addFallbackTx(tx);
+                        }
+                    }
+                }
+            } catch (RuntimeException ex) {
+                log.warn("event=ADMIN_TRANSACTIONS_FALLBACK_FAILED cause={}", ex.getMessage());
+            }
+        }
+
+        List<Map<String, Object>> allRows = new ArrayList<>();
+        long totalTransactions = 0;
+        long totalPaid = 0;
+        long totalRefunded = 0;
+        BigDecimal totalGrossAmount = BigDecimal.ZERO;
+        BigDecimal totalCommission = BigDecimal.ZERO;
+        BigDecimal totalRefundedAmount = BigDecimal.ZERO;
+
+        for (TransactionDayAggregator agg : byDate.values()) {
+            allRows.add(agg.toMap());
+            totalTransactions += agg.transactions;
+            totalPaid += agg.paid;
+            totalRefunded += agg.refunded;
+            totalGrossAmount = totalGrossAmount.add(agg.grossAmount);
+            totalCommission = totalCommission.add(agg.commission);
+            totalRefundedAmount = totalRefundedAmount.add(agg.refundedAmount);
+        }
+
+        Map<String, Object> totals = new LinkedHashMap<>();
+        totals.put("totalTransactions", totalTransactions);
+        totals.put("totalPaid", totalPaid);
+        totals.put("totalRefunded", totalRefunded);
+        totals.put("totalGrossAmount", totalGrossAmount);
+        totals.put("totalCommission", totalCommission);
+        totals.put("totalRefundedAmount", totalRefundedAmount);
+
+        int validPage = Math.max(0, page);
+        int validSize = size > 0 ? size : 20;
+        int totalElements = allRows.size();
+        int totalPages = Math.max(1, (int) Math.ceil((double) totalElements / validSize));
+        int fromIndex = Math.min(validPage * validSize, totalElements);
+        int toIndex = Math.min(fromIndex + validSize, totalElements);
+
+        return AdminReportResponse.available(
+                "transactions",
+                "WP07 Payment Gateway",
+                allRows.subList(fromIndex, toIndex),
+                totals,
+                validPage,
+                validSize,
+                totalElements,
+                totalPages
+        );
+    }
+
+    private CsvExport exportTransactionsCsv(String actorId, LocalDate from, LocalDate to) {
+        LocalDate effectiveTo = to != null ? to : LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC);
+        LocalDate effectiveFrom = from != null ? from : effectiveTo.minusDays(30);
+
+        AdminReportResponse report = generateTransactionsReport(effectiveFrom, effectiveTo, 0, Integer.MAX_VALUE);
+        requireAvailable(report);
+
+        StringBuilder sb = new StringBuilder(BOM);
+        sb.append("Date,Transactions,Paid,Refunded,Gross Volume,Commission,Refunded Amount\r\n");
+
+        for (Map<String, Object> row : report.rows()) {
+            sb.append(cell(str(row.get("date")))).append(',')
+              .append(cell(str(row.get("transactions")))).append(',')
+              .append(cell(str(row.get("paid")))).append(',')
+              .append(cell(str(row.get("refunded")))).append(',')
+              .append(cell(str(row.get("grossAmount")))).append(',')
+              .append(cell(str(row.get("commission")))).append(',')
+              .append(cell(str(row.get("refundedAmount")))).append("\r\n");
+        }
+
+        byte[] bytes = sb.toString().getBytes(StandardCharsets.UTF_8);
+        String filename = String.format("transactions-%s-to-%s.csv", effectiveFrom, effectiveTo);
+        log.info("event=TRANSACTIONS_REPORT_EXPORTED actorId={} rows={}", actorId, report.rows().size());
+        return new CsvExport(bytes, filename, report.rows().size());
+    }
+
+    private AdminReportResponse generatePayoutsReport(LocalDate from, LocalDate to, int page, int size) {
+        if (financialReportingFacade.isEmpty()) {
+            return getUnavailableReportResponse("payouts");
+        }
+
+        LocalDate effectiveTo = to != null ? to : LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC);
+        LocalDate effectiveFrom = from != null ? from : effectiveTo.minusDays(30);
+        if (effectiveFrom.isAfter(effectiveTo)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_DATE_RANGE", "from date must not be after to date");
+        }
+
+        Instant fromInst = effectiveFrom.atStartOfDay().toInstant(ZoneOffset.UTC);
+        Instant toInst = effectiveTo.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC);
+
+        Map<String, PayoutDayAggregator> byDate = new TreeMap<>(Comparator.reverseOrder());
+        AdminPayoutReportResponse report = null;
+        try {
+            report = financialReportingFacade.get().getPayoutReport(fromInst, toInst, 0, 500);
+        } catch (RuntimeException ex) {
+            log.warn("event=ADMIN_PAYOUTS_REPORT_FAILED cause={} — falling back to mongo payouts query",
+                    ex.getMessage());
+        }
+
+        if (report != null && report.content() != null) {
+            for (AdminPayoutReportRow row : report.content()) {
+                if (row.createdAt() != null) {
+                    String dateStr = DateTimeFormatter.ISO_LOCAL_DATE.format(LocalDate.ofInstant(row.createdAt(), ZoneOffset.UTC));
+                    byDate.computeIfAbsent(dateStr, PayoutDayAggregator::new).addRow(row);
+                }
+            }
+        } else if (report == null) {
+            try {
+                Criteria dateCrit = Criteria.where("createdAt").gte(fromInst).lt(toInst);
+                List<Document> docs = mongoTemplate.find(Query.query(dateCrit), Document.class, "payouts");
+                for (Document doc : docs) {
+                    Instant createdAt = extractInstant(doc.get("createdAt"));
+                    if (createdAt != null) {
+                        String dateStr = DateTimeFormatter.ISO_LOCAL_DATE.format(LocalDate.ofInstant(createdAt, ZoneOffset.UTC));
+                        byDate.computeIfAbsent(dateStr, PayoutDayAggregator::new).addDoc(doc);
+                    }
+                }
+            } catch (RuntimeException ex) {
+                log.warn("event=ADMIN_PAYOUTS_FALLBACK_FAILED cause={}", ex.getMessage());
+            }
+        }
+
+        List<Map<String, Object>> allRows = new ArrayList<>();
+        long totalPayouts = 0;
+        long totalPaid = 0;
+        long totalPending = 0;
+        long totalFailed = 0;
+        BigDecimal totalAmount = BigDecimal.ZERO;
+        BigDecimal totalPaidAmount = BigDecimal.ZERO;
+
+        for (PayoutDayAggregator agg : byDate.values()) {
+            allRows.add(agg.toMap());
+            totalPayouts += agg.payouts;
+            totalPaid += agg.paid;
+            totalPending += agg.pending;
+            totalFailed += agg.failed;
+            totalAmount = totalAmount.add(agg.totalAmount);
+            totalPaidAmount = totalPaidAmount.add(agg.paidAmount);
+        }
+
+        Map<String, Object> totals = new LinkedHashMap<>();
+        totals.put("totalPayouts", totalPayouts);
+        totals.put("totalPaid", totalPaid);
+        totals.put("totalPending", totalPending);
+        totals.put("totalFailed", totalFailed);
+        totals.put("totalAmount", totalAmount);
+        totals.put("totalPaidAmount", totalPaidAmount);
+
+        int validPage = Math.max(0, page);
+        int validSize = size > 0 ? size : 20;
+        int totalElements = allRows.size();
+        int totalPages = Math.max(1, (int) Math.ceil((double) totalElements / validSize));
+        int fromIndex = Math.min(validPage * validSize, totalElements);
+        int toIndex = Math.min(fromIndex + validSize, totalElements);
+
+        return AdminReportResponse.available(
+                "payouts",
+                "WP07 Payment Gateway",
+                allRows.subList(fromIndex, toIndex),
+                totals,
+                validPage,
+                validSize,
+                totalElements,
+                totalPages
+        );
+    }
+
+    private CsvExport exportPayoutsCsv(String actorId, LocalDate from, LocalDate to) {
+        LocalDate effectiveTo = to != null ? to : LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC);
+        LocalDate effectiveFrom = from != null ? from : effectiveTo.minusDays(30);
+
+        AdminReportResponse report = generatePayoutsReport(effectiveFrom, effectiveTo, 0, Integer.MAX_VALUE);
+        requireAvailable(report);
+
+        StringBuilder sb = new StringBuilder(BOM);
+        sb.append("Date,Payouts,Paid,Pending,Failed,Total Amount,Paid Amount\r\n");
+
+        for (Map<String, Object> row : report.rows()) {
+            sb.append(cell(str(row.get("date")))).append(',')
+              .append(cell(str(row.get("payouts")))).append(',')
+              .append(cell(str(row.get("paid")))).append(',')
+              .append(cell(str(row.get("pending")))).append(',')
+              .append(cell(str(row.get("failed")))).append(',')
+              .append(cell(str(row.get("totalAmount")))).append(',')
+              .append(cell(str(row.get("paidAmount")))).append("\r\n");
+        }
+
+        byte[] bytes = sb.toString().getBytes(StandardCharsets.UTF_8);
+        String filename = String.format("payouts-%s-to-%s.csv", effectiveFrom, effectiveTo);
+        log.info("event=PAYOUTS_REPORT_EXPORTED actorId={} rows={}", actorId, report.rows().size());
+        return new CsvExport(bytes, filename, report.rows().size());
+    }
+
+    private static class TransactionDayAggregator {
+        final String date;
+        long transactions = 0;
+        long paid = 0;
+        long refunded = 0;
+        BigDecimal grossAmount = BigDecimal.ZERO;
+        BigDecimal commission = BigDecimal.ZERO;
+        BigDecimal refundedAmount = BigDecimal.ZERO;
+
+        TransactionDayAggregator(String date) {
+            this.date = date;
+        }
+
+        void addRow(AdminTransactionReportRow row) {
+            transactions++;
+            if (row.status() == PaymentStatus.CAPTURED
+                    || row.status() == PaymentStatus.RELEASED
+                    || row.status() == PaymentStatus.PARTIALLY_REFUNDED) {
+                paid++;
+            }
+            if (row.status() == PaymentStatus.REFUNDED || row.status() == PaymentStatus.PARTIALLY_REFUNDED) {
+                refunded++;
+            }
+            if (row.grossAmount() != null) {
+                grossAmount = grossAmount.add(row.grossAmount());
+            }
+            if (row.platformCommissionFee() != null) {
+                commission = commission.add(row.platformCommissionFee());
+            }
+            if (row.refundedAmount() != null) {
+                refundedAmount = refundedAmount.add(row.refundedAmount());
+            }
+        }
+
+        void addFallbackTx(AdminTransactionResponse tx) {
+            transactions++;
+            if (tx.status() == PaymentStatus.CAPTURED
+                    || tx.status() == PaymentStatus.RELEASED
+                    || tx.status() == PaymentStatus.PARTIALLY_REFUNDED) {
+                paid++;
+            }
+            if (tx.status() == PaymentStatus.REFUNDED || tx.status() == PaymentStatus.PARTIALLY_REFUNDED) {
+                refunded++;
+            }
+            if (tx.amount() != null) {
+                grossAmount = grossAmount.add(tx.amount());
+            }
+        }
+
+        Map<String, Object> toMap() {
+            Map<String, Object> map = new LinkedHashMap<>();
+            map.put("date", date);
+            map.put("transactions", transactions);
+            map.put("paid", paid);
+            map.put("refunded", refunded);
+            map.put("grossAmount", grossAmount);
+            map.put("commission", commission);
+            map.put("refundedAmount", refundedAmount);
+            return map;
+        }
+    }
+
+    private static class PayoutDayAggregator {
+        final String date;
+        long payouts = 0;
+        long paid = 0;
+        long pending = 0;
+        long failed = 0;
+        BigDecimal totalAmount = BigDecimal.ZERO;
+        BigDecimal paidAmount = BigDecimal.ZERO;
+
+        PayoutDayAggregator(String date) {
+            this.date = date;
+        }
+
+        void addRow(AdminPayoutReportRow row) {
+            payouts++;
+            BigDecimal amt = row.amount() != null ? row.amount() : BigDecimal.ZERO;
+            totalAmount = totalAmount.add(amt);
+            if (row.status() == PayoutStatus.PAID) {
+                paid++;
+                paidAmount = paidAmount.add(amt);
+            } else if (row.status() == PayoutStatus.FAILED) {
+                failed++;
+            } else {
+                pending++;
+            }
+        }
+
+        void addDoc(Document doc) {
+            payouts++;
+            BigDecimal amt = extractBigDecimal(doc.get("amount"));
+            if (amt == null) amt = BigDecimal.ZERO;
+            totalAmount = totalAmount.add(amt);
+            String status = str(doc.get("status"));
+            if ("PAID".equals(status)) {
+                paid++;
+                paidAmount = paidAmount.add(amt);
+            } else if ("FAILED".equals(status) || "REJECTED".equals(status)) {
+                failed++;
+            } else {
+                pending++;
+            }
+        }
+
+        Map<String, Object> toMap() {
+            Map<String, Object> map = new LinkedHashMap<>();
+            map.put("date", date);
+            map.put("payouts", payouts);
+            map.put("paid", paid);
+            map.put("pending", pending);
+            map.put("failed", failed);
+            map.put("totalAmount", totalAmount);
+            map.put("paidAmount", paidAmount);
             return map;
         }
     }

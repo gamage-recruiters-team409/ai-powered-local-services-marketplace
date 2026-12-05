@@ -31,6 +31,14 @@ import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
 import com.gamagerecruiters.marketplace.modules.catalog.dto.CategoryResponse;
 import com.gamagerecruiters.marketplace.modules.catalog.dto.CategoryTreeResponse;
 import com.gamagerecruiters.marketplace.modules.catalog.service.CategoryService;
+import com.gamagerecruiters.marketplace.modules.payment.domain.PaymentStatus;
+import com.gamagerecruiters.marketplace.modules.payment.domain.PayoutStatus;
+import com.gamagerecruiters.marketplace.modules.payment.dto.AdminPayoutReportResponse;
+import com.gamagerecruiters.marketplace.modules.payment.dto.AdminPayoutReportRow;
+import com.gamagerecruiters.marketplace.modules.payment.dto.AdminTransactionReportResponse;
+import com.gamagerecruiters.marketplace.modules.payment.dto.AdminTransactionReportRow;
+import com.gamagerecruiters.marketplace.modules.payment.dto.AdminTransactionReportSummary;
+import com.gamagerecruiters.marketplace.modules.payment.dto.AdminTransactionResponse;
 import com.gamagerecruiters.marketplace.modules.payment.service.AdminFinancialReportingService.CategoryFinancialPerformanceSummary;
 import com.gamagerecruiters.marketplace.modules.payment.service.FinancialReportingFacade;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.Dispute;
@@ -567,5 +575,114 @@ class AdminReportsServiceTest {
         assertThat(report.rows()).hasSize(1);
         assertThat(report.rows().get(0)).containsEntry("revenueAvailable", false);
         assertThat(report.totals()).containsEntry("revenueAvailable", false);
+    }
+
+    @Test
+    @DisplayName("transactions report aggregates WP07 transaction rows by day and exports CSV")
+    void transactionsReportAggregatesAndExportsCsv() {
+        FinancialReportingFacade finance = Mockito.mock(FinancialReportingFacade.class);
+        AdminReportsService svc = new AdminReportsService(
+                mongoTemplate, Optional.empty(), Optional.empty(), Optional.of(finance), CLOCK);
+
+        Instant fromInst = Instant.parse("2026-11-20T00:00:00Z");
+        Instant toInst = Instant.parse("2026-11-28T00:00:00Z");
+        AdminTransactionReportRow r1 = new AdminTransactionReportRow(
+                "tx-1", "bk-1", "cust-1", "prov-1",
+                new BigDecimal("10000"), BigDecimal.ZERO, "LKR", "CARD",
+                new BigDecimal("1500"), PaymentStatus.CAPTURED,
+                Instant.parse("2026-11-20T09:00:00Z"), Instant.parse("2026-11-20T09:01:00Z"));
+        AdminTransactionReportRow r2 = new AdminTransactionReportRow(
+                "tx-2", "bk-2", "cust-2", "prov-1",
+                new BigDecimal("5000"), new BigDecimal("5000"), "LKR", "CARD",
+                new BigDecimal("750"), PaymentStatus.REFUNDED,
+                Instant.parse("2026-11-20T12:00:00Z"), Instant.parse("2026-11-20T12:01:00Z"));
+
+        AdminTransactionReportSummary summary = new AdminTransactionReportSummary(
+                2L, 1L, new BigDecimal("15000"), new BigDecimal("5000"),
+                new BigDecimal("10000"), new BigDecimal("2250"), "LKR");
+        when(finance.getTransactionReport(any(), any(), eq(0), eq(500)))
+                .thenReturn(new AdminTransactionReportResponse(fromInst, toInst, summary, List.of(r1, r2), 0, 500, 2, 1));
+
+        AdminReportResponse report = svc.generateReport("transactions",
+                LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 27), 0, 20);
+
+        assertThat(report.available()).isTrue();
+        assertThat(report.type()).isEqualTo("transactions");
+        assertThat(report.rows()).hasSize(1);
+        assertThat(report.rows().get(0)).containsEntry("date", "2026-11-20");
+        assertThat(report.rows().get(0)).containsEntry("transactions", 2L);
+        assertThat(report.rows().get(0)).containsEntry("paid", 1L);
+        assertThat(report.rows().get(0)).containsEntry("refunded", 1L);
+        assertThat(report.rows().get(0)).containsEntry("grossAmount", new BigDecimal("15000"));
+        assertThat(report.rows().get(0)).containsEntry("commission", new BigDecimal("2250"));
+        assertThat(report.totals()).containsEntry("totalTransactions", 2L);
+
+        AdminReportsService.CsvExport csv = svc.exportReportCsv("admin-1", "transactions",
+                LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 27));
+        assertThat(new String(csv.bytes(), StandardCharsets.UTF_8))
+                .contains("Date,Transactions,Paid,Refunded,Gross Volume,Commission,Refunded Amount")
+                .contains("2026-11-20,2,1,1,15000,2250,5000");
+    }
+
+    @Test
+    @DisplayName("transactions report falls back to recent transactions when WP07 throws IllegalStateException")
+    void transactionsReportFallsBackOnLegacyRecords() {
+        FinancialReportingFacade finance = Mockito.mock(FinancialReportingFacade.class);
+        AdminReportsService svc = new AdminReportsService(
+                mongoTemplate, Optional.empty(), Optional.empty(), Optional.of(finance), CLOCK);
+
+        when(finance.getTransactionReport(any(), any(), eq(0), eq(500)))
+                .thenThrow(new IllegalStateException("Missing snapshot"));
+        when(finance.getRecentTransactions(500)).thenReturn(List.of(
+                new AdminTransactionResponse("tx-1", "bk-1", new BigDecimal("4000"), "LKR",
+                        PaymentStatus.CAPTURED, Instant.parse("2026-11-22T10:00:00Z"))
+        ));
+
+        AdminReportResponse report = svc.generateReport("transactions",
+                LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 27), 0, 20);
+
+        assertThat(report.available()).isTrue();
+        assertThat(report.rows()).hasSize(1);
+        assertThat(report.rows().get(0)).containsEntry("transactions", 1L);
+        assertThat(report.rows().get(0)).containsEntry("grossAmount", new BigDecimal("4000"));
+    }
+
+    @Test
+    @DisplayName("payouts report aggregates WP07 payout rows by day and exports CSV")
+    void payoutsReportAggregatesAndExportsCsv() {
+        FinancialReportingFacade finance = Mockito.mock(FinancialReportingFacade.class);
+        AdminReportsService svc = new AdminReportsService(
+                mongoTemplate, Optional.empty(), Optional.empty(), Optional.of(finance), CLOCK);
+
+        AdminPayoutReportRow p1 = new AdminPayoutReportRow(
+                "po-1", "prov-1", new BigDecimal("12000"), "LKR", PayoutStatus.PAID,
+                "TRF-1", Instant.parse("2026-11-21T08:00:00Z"),
+                Instant.parse("2026-11-21T09:00:00Z"), Instant.parse("2026-11-21T09:00:00Z"));
+        AdminPayoutReportRow p2 = new AdminPayoutReportRow(
+                "po-2", "prov-2", new BigDecimal("6000"), "LKR", PayoutStatus.PENDING,
+                null, Instant.parse("2026-11-21T10:00:00Z"),
+                Instant.parse("2026-11-21T10:00:00Z"), null);
+
+        when(finance.getPayoutReport(any(), any(), eq(0), eq(500)))
+                .thenReturn(new AdminPayoutReportResponse(List.of(p1, p2), 0, 500, 2, 1));
+
+        AdminReportResponse report = svc.generateReport("payouts",
+                LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 27), 0, 20);
+
+        assertThat(report.available()).isTrue();
+        assertThat(report.type()).isEqualTo("payouts");
+        assertThat(report.rows()).hasSize(1);
+        assertThat(report.rows().get(0)).containsEntry("date", "2026-11-21");
+        assertThat(report.rows().get(0)).containsEntry("payouts", 2L);
+        assertThat(report.rows().get(0)).containsEntry("paid", 1L);
+        assertThat(report.rows().get(0)).containsEntry("pending", 1L);
+        assertThat(report.rows().get(0)).containsEntry("totalAmount", new BigDecimal("18000"));
+        assertThat(report.rows().get(0)).containsEntry("paidAmount", new BigDecimal("12000"));
+
+        AdminReportsService.CsvExport csv = svc.exportReportCsv("admin-1", "payouts",
+                LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 27));
+        assertThat(new String(csv.bytes(), StandardCharsets.UTF_8))
+                .contains("Date,Payouts,Paid,Pending,Failed,Total Amount,Paid Amount")
+                .contains("2026-11-21,2,1,1,0,18000,12000");
     }
 }

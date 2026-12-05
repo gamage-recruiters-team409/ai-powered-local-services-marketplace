@@ -10,6 +10,7 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
@@ -28,6 +29,7 @@ import com.gamagerecruiters.marketplace.modules.admin.domain.AdminAuditAction;
 import com.gamagerecruiters.marketplace.modules.admin.domain.AdminAuditLog;
 import com.gamagerecruiters.marketplace.modules.admin.domain.AuditOutcome;
 import com.gamagerecruiters.marketplace.modules.admin.dto.AdminAuditLogResponse;
+import com.gamagerecruiters.marketplace.modules.admin.dto.AdminAuditLogSummaryResponse;
 import com.gamagerecruiters.marketplace.modules.admin.dto.AdminPageResponse;
 import com.gamagerecruiters.marketplace.modules.admin.repository.AdminAuditLogRepository;
 import com.gamagerecruiters.marketplace.modules.admin.security.SuperAdminAccess;
@@ -170,6 +172,16 @@ public class AdminAuditLogService {
 
     public static final java.util.Set<Role> ADMIN_PERMITTED_TARGET_ROLES = java.util.Set.of(Role.CUSTOMER, Role.PROVIDER);
     public static final java.util.Set<AdminAuditAction> ADMIN_PERMITTED_ACTIONS = java.util.Set.of(AdminAuditAction.ADMIN_STATUS_CHANGED);
+    public static final Set<AdminAuditAction> CRITICAL_ACTIONS = Set.of(
+            AdminAuditAction.ADMIN_ACCOUNT_CREATED,
+            AdminAuditAction.ADMIN_STATUS_CHANGED,
+            AdminAuditAction.ADMIN_ROLE_CHANGED,
+            AdminAuditAction.PLATFORM_SETTINGS_UPDATED
+    );
+    private static final List<String> CRITICAL_ACTION_NAMES = CRITICAL_ACTIONS.stream()
+            .map(Enum::name)
+            .sorted()
+            .toList();
 
     public record CsvExport(byte[] bytes, String filename, int rows) {}
 
@@ -218,6 +230,59 @@ public class AdminAuditLogService {
         Page<AdminAuditLog> result = PageableExecutionUtils.getPage(content, pageable,
                 () -> mongoTemplate.count(countQuery, AdminAuditLog.class));
         return AdminPageResponse.from(result.map(AdminAuditLogResponse::from));
+    }
+
+    /**
+     * Aggregated summary for the Super Admin Audit Log cards: critical mutations count and ledger health.
+     */
+    @PreAuthorize(SuperAdminAccess.SUPER_ADMIN_AREA_EDIT)
+    public AdminAuditLogSummaryResponse getSummary(String actorId, String targetUserId, String action,
+                                                   String search, String from, String to) {
+        Criteria baseCriteria = buildSearchCriteria(Role.SUPER_ADMIN, actorId, targetUserId, action, search, from, to);
+
+        long totalEvents = mongoTemplate.count(new Query(baseCriteria), AdminAuditLog.class);
+
+        long criticalCount;
+        long reconciliationEvents;
+        if (hasText(action)) {
+            AdminAuditAction parsedAction = parseAction(action);
+            criticalCount = CRITICAL_ACTIONS.contains(parsedAction) ? totalEvents : 0L;
+            reconciliationEvents = parsedAction == AdminAuditAction.AUDIT_RECONCILIATION_REQUIRED ? totalEvents : 0L;
+        } else {
+            Criteria criticalCriteria = new Criteria().andOperator(
+                    baseCriteria, Criteria.where(AdminAuditLog.FIELD_ACTION).in(CRITICAL_ACTIONS));
+            criticalCount = mongoTemplate.count(new Query(criticalCriteria), AdminAuditLog.class);
+
+            Criteria reconCriteria = new Criteria().andOperator(
+                    baseCriteria, Criteria.where(AdminAuditLog.FIELD_ACTION).is(AdminAuditAction.AUDIT_RECONCILIATION_REQUIRED));
+            reconciliationEvents = mongoTemplate.count(new Query(reconCriteria), AdminAuditLog.class);
+        }
+
+        Instant oldestAt = null;
+        Instant newestAt = null;
+        if (totalEvents > 0) {
+            AdminAuditLog oldest = mongoTemplate.findOne(
+                    new Query(baseCriteria)
+                            .with(Sort.by(Sort.Direction.ASC, AdminAuditLog.FIELD_CREATED_AT, AdminAuditLog.FIELD_ID))
+                            .limit(1),
+                    AdminAuditLog.class);
+            AdminAuditLog newest = mongoTemplate.findOne(
+                    new Query(baseCriteria)
+                            .with(Sort.by(Sort.Direction.DESC, AdminAuditLog.FIELD_CREATED_AT, AdminAuditLog.FIELD_ID))
+                            .limit(1),
+                    AdminAuditLog.class);
+            oldestAt = oldest != null ? oldest.getCreatedAt() : null;
+            newestAt = newest != null ? newest.getCreatedAt() : null;
+        }
+
+        boolean timestampsOrdered = oldestAt == null || newestAt == null || !oldestAt.isAfter(newestAt);
+        String healthStatus = timestampsOrdered ? "Healthy" : "Check Ordering";
+
+        return new AdminAuditLogSummaryResponse(
+                new AdminAuditLogSummaryResponse.CriticalMutationsSummary(true, criticalCount, CRITICAL_ACTION_NAMES),
+                new AdminAuditLogSummaryResponse.LedgerHealthSummary(
+                        true, healthStatus, true, totalEvents, oldestAt, newestAt, timestampsOrdered, reconciliationEvents)
+        );
     }
 
     /**
