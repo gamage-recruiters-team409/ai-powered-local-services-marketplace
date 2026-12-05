@@ -92,6 +92,15 @@ class MessageServiceImplTest {
 
     @BeforeEach
     void setUp() {
+
+        // Simulate a successful conditional conversation lifecycle update.
+        org.mockito.Mockito.lenient().when(mongoTemplate.findAndModify(
+                org.mockito.ArgumentMatchers.any(org.springframework.data.mongodb.core.query.Query.class),
+                org.mockito.ArgumentMatchers.any(org.springframework.data.mongodb.core.query.Update.class),
+                org.mockito.ArgumentMatchers.any(org.springframework.data.mongodb.core.FindAndModifyOptions.class),
+                org.mockito.ArgumentMatchers.eq(Conversation.class)))
+                .thenAnswer(invocation -> new Conversation());
+
         service = new MessageServiceImpl(
                 bookingFacade, conversationRepository, messageRepository, adminAccessPolicyService, mongoTemplate, notificationService);
         participants = participants(BookingStatus.PENDING_PROVIDER, null);
@@ -529,6 +538,10 @@ class MessageServiceImplTest {
 
     @Test
     void clearFlagPersistsUnflaggedMessage() {
+
+        when(conversationRepository.findById("conversation-1"))
+                .thenReturn(Optional.of(conversation("conversation-1", BOOKING_ID)));
+
         Message message = message("message-1", "conversation-1", "hello", MessageStatus.VISIBLE);
         message.setFlagged(true);
         message.setFlagSource(FlagSource.AI);
@@ -613,6 +626,10 @@ class MessageServiceImplTest {
 
     @Test
     void clearFlagDoesNotUnhideMessage() {
+
+        when(conversationRepository.findById("conversation-1"))
+                .thenReturn(Optional.of(conversation("conversation-1", BOOKING_ID)));
+
         Message message = message("message-1", "conversation-1", "hello", MessageStatus.HIDDEN);
         message.setFlagged(true);
         when(messageRepository.findById("message-1")).thenReturn(Optional.of(message));
@@ -863,6 +880,10 @@ class MessageServiceImplTest {
 
     @Test
     void clearFlagThrowsConflictWhenSaveHasOptimisticLockFailure() {
+
+        when(conversationRepository.findById("conversation-1"))
+                .thenReturn(Optional.of(conversation("conversation-1", BOOKING_ID)));
+
         Message message = message("message-1", "conversation-1", "hello", MessageStatus.VISIBLE);
         message.setVersion(0L);
         when(messageRepository.findById("message-1")).thenReturn(Optional.of(message));

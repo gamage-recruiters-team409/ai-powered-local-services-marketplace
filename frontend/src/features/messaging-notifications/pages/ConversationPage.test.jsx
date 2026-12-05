@@ -10,10 +10,32 @@ const unread = vi.hoisted(() => {
 });
 vi.mock('../../auth', () => ({ useAuth: () => auth }));
 vi.mock('../hooks/useUnreadCounts', () => ({ useUnreadCounts: () => unread }));
-vi.mock('../services/messagingApi', () => ({ listMessages: vi.fn(), pollMessages: vi.fn(), reportMessage: vi.fn(), sendMessage: vi.fn() }));
+vi.mock('../services/messagingApi', () => ({
+  getAttachmentDeliveryUrl: vi.fn(),
+  getConversation: vi.fn(),
+  listConversationMessages: vi.fn(),
+  listMessages: vi.fn(),
+  pollConversationMessages: vi.fn(),
+  pollMessages: vi.fn(),
+  reportMessage: vi.fn(),
+  sendBookingAttachment: vi.fn(),
+  sendConversationAttachment: vi.fn(),
+  sendConversationMessage: vi.fn(),
+  sendMessage: vi.fn(),
+}));
 vi.mock('../services/notificationsApi', () => ({ listNotifications: vi.fn(), markNotificationRead: vi.fn() }));
 import { ToastProvider } from '../../../shared/components/feedback';
-import { listMessages, pollMessages, reportMessage, sendMessage } from '../services/messagingApi';
+import {
+  getAttachmentDeliveryUrl,
+  getConversation,
+  listConversationMessages,
+  listMessages,
+  pollConversationMessages,
+  pollMessages,
+  reportMessage,
+  sendBookingAttachment,
+  sendMessage,
+} from '../services/messagingApi';
 import { listNotifications, markNotificationRead } from '../services/notificationsApi';
 import ConversationPage from './ConversationPage';
 
@@ -259,5 +281,83 @@ describe('ConversationPage', () => {
     expect(markNotificationRead).not.toHaveBeenCalled();
     await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
     expect(markNotificationRead).toHaveBeenCalledWith('late');
+  });
+
+  it('renders image attachments cleanly, strips hidden message attachments, and shows Booking created marker without Report button', async () => {
+    getAttachmentDeliveryUrl.mockResolvedValue({ url: 'https://res.cloudinary.com/demo/signed-leak.jpg' });
+    listMessages.mockResolvedValue(messagePage([
+      {
+        id: 'm-img',
+        conversationId: 'c1',
+        senderId: 'other',
+        body: 'Here is the leak',
+        status: 'VISIBLE',
+        messageType: 'USER',
+        attachments: [{ id: 'a1', url: '/api/v1/messages/m-img/attachments/a1', fileName: 'leak.jpg', contentType: 'image/jpeg', sizeBytes: 1200 }],
+        createdAt: '2026-01-01T10:00:00Z',
+      },
+      {
+        id: 'm-sys',
+        conversationId: 'c1',
+        senderId: 'SYSTEM',
+        body: 'Booking created',
+        status: 'VISIBLE',
+        messageType: 'SYSTEM',
+        createdAt: '2026-01-01T10:05:00Z',
+      },
+      {
+        id: 'm-hidden-img',
+        conversationId: 'c1',
+        senderId: 'other',
+        body: null,
+        status: 'HIDDEN',
+        messageType: 'USER',
+        attachments: [{ id: 'a2', url: '/api/v1/messages/m-hidden-img/attachments/a2', fileName: 'secret.jpg', contentType: 'image/jpeg', sizeBytes: 1200 }],
+        createdAt: '2026-01-01T10:10:00Z',
+      },
+    ]));
+
+    renderPage();
+
+    const img = await screen.findByAltText('Attachment: leak.jpg');
+    expect(img.getAttribute('src')).toBe('https://res.cloudinary.com/demo/signed-leak.jpg');
+    expect(getAttachmentDeliveryUrl).toHaveBeenCalledWith('m-img', 'a1');
+    expect(screen.getByText('Booking created')).toBeTruthy();
+    expect(screen.queryByAltText('Attachment: secret.jpg')).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Report message' })).toHaveLength(1);
+  });
+
+  it('supports pre-booking conversation mode without bookingId and opens image attachment modal', async () => {
+    URL.createObjectURL = vi.fn(() => 'blob:chat-img');
+    URL.revokeObjectURL = vi.fn();
+    getConversation.mockResolvedValue({
+      id: 'conv-pre',
+      bookingId: null,
+      otherParticipantName: 'Kusal Plumbing',
+      contextLabel: 'Pipe Replacement',
+      contactVisible: false,
+    });
+    listConversationMessages.mockResolvedValue(messagePage([
+      { id: 'm1', conversationId: 'conv-pre', senderId: 'me', body: 'Initial inquiry', status: 'VISIBLE', createdAt: '2026-01-01T10:00:00Z' },
+    ]));
+    pollConversationMessages.mockResolvedValue({ content: [], hasMore: false, nextSince: null, nextMessageId: null });
+    sendBookingAttachment.mockResolvedValue({ id: 'm-att', senderId: 'me', attachments: [] });
+
+    render(
+      <MemoryRouter initialEntries={['/customer/messages/conversations/conv-pre']}>
+        <ToastProvider>
+          <Routes>
+            <Route path="/customer/messages/conversations/:conversationId" element={<ConversationPage mode="conversation" />} />
+          </Routes>
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Initial inquiry')).toBeTruthy();
+    expect(await screen.findByText('Pipe Replacement')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'View booking' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Attach image' }));
+    expect(screen.getByRole('dialog', { name: 'Send image attachment' })).toBeTruthy();
   });
 });

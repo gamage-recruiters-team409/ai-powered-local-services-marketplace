@@ -89,7 +89,8 @@ public class StompRealTimeDeliveryService implements RealTimeDeliveryService {
     }
 
     private RealTimeMessagePayload sanitizeMessagePayload(RealTimeMessagePayload payload) {
-        if (payload.status() == MessageStatus.HIDDEN && payload.body() != null) {
+        if (payload.status() == MessageStatus.HIDDEN
+                && (payload.body() != null || (payload.attachments() != null && !payload.attachments().isEmpty()))) {
             return new RealTimeMessagePayload(
                     payload.id(),
                     payload.conversationId(),
@@ -97,7 +98,10 @@ public class StompRealTimeDeliveryService implements RealTimeDeliveryService {
                     payload.senderId(),
                     null,
                     MessageStatus.HIDDEN,
-                    payload.createdAt()
+                    payload.createdAt(),
+                    payload.listingId(),
+                    payload.messageType(),
+                    java.util.List.of()
             );
         }
         return payload;

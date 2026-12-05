@@ -14,6 +14,7 @@ import SettingsPage from '../../features/customer-account/pages/SettingsPage'
 import NotificationsPage from '../../features/messaging-notifications/pages/NotificationsPage'
 import ConversationsPage from '../../features/messaging-notifications/pages/ConversationsPage'
 import ConversationPage from '../../features/messaging-notifications/pages/ConversationPage'
+import NewConversationPage from '../../features/messaging-notifications/pages/NewConversationPage'
 import { BOOKING_ACCOUNT_ROUTES, BOOKING_PAGE_ROUTES } from '../../features/booking-scheduling/routes/bookingRoutes'
 import { CustomerDisputePage } from '../../features/disputes/pages/CustomerDisputePage'
 import { MyDisputesPage } from '../../features/disputes/pages/MyDisputesPage'
@@ -61,6 +62,8 @@ export const CUSTOMER_ACCOUNT_ROUTES = [
   { path: '/customer/account/favorites', element: <FavoritesPage /> },
   { path: '/customer/notifications', element: <NotificationsPage /> },
   { path: '/customer/messages', element: <ConversationsPage /> },
+  { path: '/customer/messages/new', element: <NewConversationPage /> },
+  { path: '/customer/messages/conversations/:conversationId', element: <ConversationPage mode="conversation" /> },
   { path: '/customer/messages/:bookingId', element: <ConversationPage /> },
   // WP09 – My Disputes (sidebar item "My Disputes", active on the list and on each dispute)
   { path: '/customer/disputes', element: <MyDisputesPage role="CUSTOMER" /> },

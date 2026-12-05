@@ -6,8 +6,25 @@ vi.mock('../../../shared/services/tokenStore', () => ({
   default: { getAccessToken: vi.fn(() => 'access-token'), hasRefreshToken: vi.fn(() => true) },
 }));
 vi.mock('../../../shared/services/apiClient', () => ({ refreshSession: vi.fn() }));
-vi.mock('../services/messagingApi', () => ({ listMessages: vi.fn(), pollMessages: vi.fn(), sendMessage: vi.fn() }));
-import { listMessages, pollMessages, sendMessage } from '../services/messagingApi';
+vi.mock('../services/messagingApi', () => ({
+  listConversationMessages: vi.fn(),
+  listMessages: vi.fn(),
+  pollConversationMessages: vi.fn(),
+  pollMessages: vi.fn(),
+  sendBookingAttachment: vi.fn(),
+  sendConversationAttachment: vi.fn(),
+  sendConversationMessage: vi.fn(),
+  sendMessage: vi.fn(),
+}));
+import {
+  listConversationMessages,
+  listMessages,
+  pollConversationMessages,
+  pollMessages,
+  sendConversationAttachment,
+  sendConversationMessage,
+  sendMessage,
+} from '../services/messagingApi';
 import {
   __resetRealtimeClientForTests,
   __setClientFactoryForTests,
@@ -225,5 +242,27 @@ describe('useConversationMessages', () => {
       client.pushMessage({ id: 'a2', conversationId: 'conv-a', bookingId: 'booking-a', senderId: 'other', body: 'Stale', createdAt: '2026-01-01T11:00:00Z' });
     });
     expect(result.current.messages.map((m) => m.id)).toEqual(['b1']);
+  });
+
+  it('supports pre-booking conversationId mode and uploads attachments without duplicating polling copies', async () => {
+    listConversationMessages.mockResolvedValue(history([{ id: 'm1', conversationId: 'conv-1', createdAt: '2026-01-01T10:00:00Z' }]));
+    pollConversationMessages.mockResolvedValue(poll([]));
+    sendConversationMessage.mockResolvedValue({ id: 'm2', conversationId: 'conv-1', body: 'Hi', createdAt: '2026-01-01T11:00:00Z' });
+    sendConversationAttachment.mockResolvedValue({
+      id: 'm3',
+      conversationId: 'conv-1',
+      attachments: [{ id: 'a1', url: 'https://res.cloudinary.com/demo/a.png' }],
+      createdAt: '2026-01-01T12:00:00Z',
+    });
+
+    const { result } = renderHook(() => useConversationMessages('conv-1', { mode: 'conversation' }));
+    await waitFor(() => expect(result.current.status).toBe('ready'));
+
+    await act(async () => {
+      await result.current.send('Hi');
+      await result.current.sendAttachment(new File(['png'], 'a.png', { type: 'image/png' }), '');
+    });
+
+    expect(result.current.messages.map((m) => m.id)).toEqual(['m1', 'm2', 'm3']);
   });
 });

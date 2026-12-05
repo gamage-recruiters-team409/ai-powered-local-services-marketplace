@@ -13,6 +13,7 @@ import { subscribeMessages, subscribeNotifications } from '../services/realtimeC
 import { createDebouncedTask } from '../utils/createDebouncedTask';
 import { formatRelativeTime } from '../utils/formatRelativeTime';
 import { formatBookingReference } from '../utils/formatBookingReference';
+import { buildConversationPath } from '../utils/conversationRoutes';
 import styles from './ConversationsPage.module.css';
 
 const PAGE_SIZE = 10;
@@ -85,8 +86,8 @@ export function ConversationsPage({ role = 'CUSTOMER', basePath }) {
               title="No conversations yet"
               description={
                 isProvider
-                  ? 'Customer messages for your bookings will appear here.'
-                  : 'Your messages will appear here once you have a booking'
+                  ? 'Customer messages from your bookings and inquiries will appear here.'
+                  : 'Your messages will appear here once you message a provider or create a booking.'
               }
               actionLabel={isProvider ? 'View bookings' : 'Browse services'}
               actionTo={isProvider ? '/provider/bookings' : '/search'}
@@ -97,11 +98,53 @@ export function ConversationsPage({ role = 'CUSTOMER', basePath }) {
             <ul className={styles.list}>
               {conversations.map((conversation) => {
                 const activity = conversation.lastMessageAt || conversation.updatedAt;
+                const rowTarget = basePath && conversation.bookingId
+                  ? `${resolvedBasePath}/${encodeURIComponent(conversation.bookingId)}`
+                  : buildConversationPath(
+                    { conversationId: conversation.id, bookingId: conversation.bookingId },
+                    role,
+                  );
+                const bookingLabel = conversation.bookingId
+                  ? `Booking ${formatBookingReference(conversation.bookingId)}`
+                  : 'Pre-booking inquiry';
+                const participantLabel = conversation.otherParticipantName || null;
+                const showContextChip = Boolean(
+                  conversation.contextLabel
+                  && conversation.contextLabel !== bookingLabel
+                  && !(conversation.bookingId == null && conversation.contextLabel === 'Pre-booking inquiry'),
+                );
                 return (
                   <li key={conversation.id}>
-                    <Link className={styles.row} to={`${resolvedBasePath}/${encodeURIComponent(conversation.bookingId)}`}>
-                      <strong>Booking {formatBookingReference(conversation.bookingId)}</strong>
-                      <time dateTime={activity} title={activity ? new Date(activity).toLocaleString() : ''}>{formatRelativeTime(activity)}</time>
+                    <Link className={styles.row} to={rowTarget}>
+                      <div className={styles.rowMain}>
+                        <div className={styles.rowHeader}>
+                          {participantLabel ? (
+                            <strong className={styles.participantName} title={participantLabel}>
+                              {participantLabel}
+                            </strong>
+                          ) : null}
+                          <span
+                            className={`${styles.contextTag} ${!conversation.bookingId ? styles.preBookingTag : ''}`}
+                          >
+                            {participantLabel ? bookingLabel : <strong>{bookingLabel}</strong>}
+                          </span>
+                          {showContextChip ? (
+                            <span className={styles.contextTag} title={conversation.contextLabel}>
+                              {conversation.contextLabel}
+                            </span>
+                          ) : null}
+                        </div>
+                        {conversation.lastMessagePreview ? (
+                          <div className={styles.previewRow}>
+                            <p className={styles.preview} title={conversation.lastMessagePreview}>
+                              {conversation.lastMessagePreview}
+                            </p>
+                          </div>
+                        ) : null}
+                      </div>
+                      <time dateTime={activity} title={activity ? new Date(activity).toLocaleString() : ''}>
+                        {formatRelativeTime(activity)}
+                      </time>
                     </Link>
                   </li>
                 );

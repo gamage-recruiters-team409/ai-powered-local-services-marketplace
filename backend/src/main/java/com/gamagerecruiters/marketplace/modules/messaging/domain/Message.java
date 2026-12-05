@@ -24,6 +24,26 @@ public class Message {
     private Instant createdAt;
     @Version
     private Long version;
+    private MessageType type = MessageType.USER;
+    private java.util.List<MessageAttachment> attachments = new java.util.ArrayList<>();
+
+    public MessageType getType() {
+        return type != null ? type : MessageType.USER;
+    }
+
+    public void setType(MessageType type) {
+        this.type = type != null ? type : MessageType.USER;
+    }
+
+    public java.util.List<MessageAttachment> getAttachments() {
+        return attachments == null ? java.util.List.of() : attachments;
+    }
+
+    public void setAttachments(java.util.List<MessageAttachment> attachments) {
+        this.attachments = attachments == null
+                ? new java.util.ArrayList<>()
+                : new java.util.ArrayList<>(attachments);
+    }
 
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }

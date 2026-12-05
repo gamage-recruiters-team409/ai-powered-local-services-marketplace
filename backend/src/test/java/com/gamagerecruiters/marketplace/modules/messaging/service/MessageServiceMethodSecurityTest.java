@@ -100,6 +100,23 @@ class MessageServiceMethodSecurityTest {
 
     @Test
     void moderatorCanHideClearFlagAndReadModerationData() {
+
+        var guardedConversation =
+                new com.gamagerecruiters.marketplace.modules.messaging.domain.Conversation();
+
+        guardedConversation.setId("conversation-1");
+
+        org.mockito.Mockito.when(
+                conversationRepository.findById("conversation-1"))
+                .thenReturn(java.util.Optional.of(guardedConversation));
+
+        org.mockito.Mockito.when(mongoTemplate.findAndModify(
+                org.mockito.ArgumentMatchers.any(org.springframework.data.mongodb.core.query.Query.class),
+                org.mockito.ArgumentMatchers.any(org.springframework.data.mongodb.core.query.Update.class),
+                org.mockito.ArgumentMatchers.any(org.springframework.data.mongodb.core.FindAndModifyOptions.class),
+                org.mockito.ArgumentMatchers.eq(com.gamagerecruiters.marketplace.modules.messaging.domain.Conversation.class)))
+                .thenReturn(guardedConversation);
+
         loginAs("moderator-1", Role.MODERATOR);
         Message message = message();
         when(messageRepository.findById("message-1")).thenReturn(Optional.of(message));

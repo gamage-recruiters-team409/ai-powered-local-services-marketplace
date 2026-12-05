@@ -1,3 +1,5 @@
+export { ImageAttachmentModal } from './components/ImageAttachmentModal'
+export { MessageProviderButton } from './components/MessageProviderButton'
 export { NotificationBell } from './components/NotificationBell'
 export { NotificationPreferencesTab } from './components/NotificationPreferencesTab'
 export { ProviderMessagesAction } from './components/ProviderMessagesAction'
@@ -15,3 +17,7 @@ export {
   getNotificationPreferences,
   updateNotificationPreferences,
 } from './services/notificationPreferencesApi'
+export {
+  buildConversationPath,
+  buildNewConversationPath,
+} from './utils/conversationRoutes'
