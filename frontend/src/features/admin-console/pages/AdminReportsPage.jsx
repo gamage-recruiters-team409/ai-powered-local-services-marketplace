@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { PageError } from '../../../shared/components/feedback'
+import { PageError, Skeleton, SkeletonTable } from '../../../shared/components/feedback'
 import { AdminPage, Icon } from '../../../shared/layouts/admin'
 import { getAdminReport, isRequestCancelled } from '../services/adminConsoleApi'
 import { UnavailablePlaceholder } from '../components/UnavailablePlaceholder'
@@ -251,61 +251,6 @@ export default function AdminReportsPage() {
           </div>
         </div>
 
-        {/* Filter Controls Bar */}
-        <div className={styles.filterBar}>
-          <div className={styles.filterGroup}>
-            <input
-              type="date"
-              className={styles.filterInput}
-              value={from}
-              onChange={(e) => updateParams({ from: e.target.value, page: 0 })}
-              aria-label="From date"
-            />
-            <input
-              type="date"
-              className={styles.filterInput}
-              value={to}
-              onChange={(e) => updateParams({ to: e.target.value, page: 0 })}
-              aria-label="To date"
-            />
-
-            <select
-              className={styles.filterInput}
-              value={region}
-              onChange={(e) => updateParams({ region: e.target.value, page: 0 })}
-              aria-label="Service Region"
-              disabled
-              title="Region filtering — coming soon"
-            >
-              <option value="">All Regions (National)</option>
-              <option value="Western">Western Province</option>
-              <option value="Central">Central Province</option>
-              <option value="Southern">Southern Province</option>
-            </select>
-
-            <select
-              className={styles.filterInput}
-              value={aggregation}
-              onChange={(e) => updateParams({ aggregation: e.target.value, page: 0 })}
-              aria-label="Aggregation"
-              disabled
-              title="Aggregation grouping — coming soon"
-            >
-              <option value="daily">Daily breakdown</option>
-              <option value="weekly">Weekly summary</option>
-              <option value="monthly">Monthly rollup</option>
-            </select>
-          </div>
-
-          <button
-            type="button"
-            className={`${styles.btn} ${styles.btnPrimary}`}
-            onClick={() => setReloadKey((k) => k + 1)}
-          >
-            <Icon name="refresh" size={16} /> Generate
-          </button>
-        </div>
-
         {/* Report Preview Panel */}
         <div className={styles.panelCard}>
           <div className={styles.panelHeader}>
@@ -344,8 +289,16 @@ export default function AdminReportsPage() {
 
           {/* Conditional Rendering Based on loading and available flag */}
           {isLoading ? (
-            <div style={{ padding: '40px 0', textAlign: 'center', color: '#64748b', fontSize: '0.875rem' }}>
-              Loading report...
+            <div aria-busy="true" aria-label="Loading report" style={{ padding: '12px 0' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 16, marginBottom: 20 }}>
+                {Array.from({ length: 4 }, (_, i) => (
+                  <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <Skeleton width="55%" height={12} />
+                    <Skeleton width="45%" height={24} />
+                  </div>
+                ))}
+              </div>
+              <SkeletonTable rows={6} columns={5} />
             </div>
           ) : isAvailable ? (
             <div>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { PageError } from '../../../shared/components/feedback'
+import { PageError, Skeleton, SkeletonTable } from '../../../shared/components/feedback'
 import { AdminPage, Icon } from '../../../shared/layouts/admin'
 import { ADMIN_ROLES, areaPath } from '../../disputes-admin/config/adminAreas'
 import { getAdminDashboard, isRequestCancelled } from '../services/adminConsoleApi'
@@ -125,6 +125,44 @@ export default function AdminDashboardPage() {
           <PageError error={result.error} onRetry={() => setReloadKey((k) => k + 1)} />
         )}
 
+        {result.loading && !d && !result.error && (
+          <div aria-busy="true" aria-label="Loading dashboard">
+            <div className={styles.statCardsGrid}>
+              {Array.from({ length: 4 }, (_, i) => (
+                <div key={i} className={styles.statCard} style={{ gap: 12 }}>
+                  <Skeleton width="42%" height={14} />
+                  <Skeleton width="55%" height={28} />
+                  <Skeleton width="78%" height={12} />
+                </div>
+              ))}
+            </div>
+            <div className={styles.chartsGrid} style={{ marginTop: 20 }}>
+              <div className={styles.panelCard}>
+                <Skeleton width="45%" height={18} />
+                <div style={{ marginTop: 14 }}>
+                  <Skeleton variant="rect" height={170} />
+                </div>
+              </div>
+              <div className={styles.panelCard}>
+                <Skeleton width="45%" height={18} />
+                <div style={{ marginTop: 14 }}>
+                  <Skeleton variant="rect" height={170} />
+                </div>
+              </div>
+            </div>
+            <div className={styles.bottomGrid} style={{ marginTop: 20 }}>
+              <div className={styles.panelCard}>
+                <SkeletonTable rows={4} columns={4} />
+              </div>
+              <div className={styles.panelCard}>
+                <SkeletonTable rows={4} columns={2} />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {d && (
+        <>
         {/* 4 Stat Cards */}
         <div className={styles.statCardsGrid}>
           <StatCard
@@ -290,7 +328,7 @@ export default function AdminDashboardPage() {
                   <tbody>
                     {d.recentDisputes.map((item) => (
                       <tr key={item.disputeId || item.caseId}>
-                        <td style={{ fontWeight: 600, color: '#0f766e' }}>
+                        <td style={{ fontWeight: 600, color: '#0f766e', whiteSpace: 'nowrap' }}>
                           <Link
                             to={
                               item.disputeId
@@ -313,11 +351,14 @@ export default function AdminDashboardPage() {
                         <td>{item.providerName || 'Provider'}</td>
                         <td style={{ color: '#475569' }}>{item.reason}</td>
                         <td>
-                          <span className={`${styles.chip} ${getStatusChipClass(item.status)}`}>
+                          <span
+                            className={`${styles.chip} ${getStatusChipClass(item.status)}`}
+                            style={{ whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center' }}
+                          >
                             {item.status ? item.status.replace(/_/g, ' ') : 'Open'}
                           </span>
                         </td>
-                        <td style={{ color: '#64748b', fontSize: '0.75rem' }}>
+                        <td style={{ color: '#64748b', fontSize: '0.75rem', whiteSpace: 'nowrap' }}>
                           {timeAgo(item.raisedAt)}
                         </td>
                       </tr>
@@ -462,6 +503,8 @@ export default function AdminDashboardPage() {
             </div>
           </div>
         </div>
+        </>
+        )}
       </div>
     </AdminPage>
   )

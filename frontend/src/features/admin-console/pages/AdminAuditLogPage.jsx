@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { PageError } from '../../../shared/components/feedback'
+import { PageError, SkeletonTable } from '../../../shared/components/feedback'
 import { AdminPage, Icon } from '../../../shared/layouts/admin'
 import { exportAdminAuditLogsCsv, getAdminAuditLogs, isRequestCancelled } from '../services/adminConsoleApi'
 import styles from '../adminConsole.module.css'
@@ -276,6 +276,9 @@ export default function AdminAuditLogPage() {
 
         {/* Audit Log Table */}
         <div className={styles.panelCard}>
+          {result.loading && logs.length === 0 ? (
+            <SkeletonTable rows={8} columns={6} />
+          ) : (
           <div className={styles.tableContainer}>
             <table className={styles.table}>
               <thead>
@@ -327,13 +330,14 @@ export default function AdminAuditLogPage() {
                 ) : (
                   <tr>
                     <td colSpan={6} style={{ textAlign: 'center', padding: '36px 0', color: '#94a3b8' }}>
-                      {result.loading ? 'Loading audit records...' : 'No audit records found.'}
+                      No audit records found.
                     </td>
                   </tr>
                 )}
               </tbody>
             </table>
           </div>
+          )}
 
           {/* Pagination */}
           <div className={styles.paginationBar}>

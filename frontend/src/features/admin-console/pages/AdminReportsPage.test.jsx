@@ -159,7 +159,7 @@ describe('AdminReportsPage', () => {
     expect(screen.queryByText('DSP-1001')).toBeNull()
     expect(screen.queryByRole('button', { name: /Export CSV/ })).toBeNull()
     expect(screen.queryByRole('button', { name: /Print \/ Save PDF/ })).toBeNull()
-    expect(screen.getByText(/Loading report/)).toBeTruthy()
+    expect(screen.getByLabelText(/Loading report/)).toBeTruthy()
 
     // Delayed response from previous selection resolves — must be ignored
     resolveFirstDelayed(mockDisputeReport)

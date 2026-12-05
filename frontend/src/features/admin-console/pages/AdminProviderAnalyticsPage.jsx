@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { PageError } from '../../../shared/components/feedback'
+import { PageError, Skeleton, SkeletonTable } from '../../../shared/components/feedback'
 import { AdminPage, Icon } from '../../../shared/layouts/admin'
 import { exportProviderAnalyticsCsv, getProviderAnalytics, isRequestCancelled } from '../services/adminConsoleApi'
 import { StatCard } from '../components/StatCard'
@@ -14,6 +14,7 @@ export default function AdminProviderAnalyticsPage() {
   const category = params.get('category') || ''
   const search = params.get('search') || ''
   const page = parseInt(params.get('page') || '0', 10)
+  const historyPeriod = params.get('historyPeriod') || ''
   const size = 20
 
   const [prevSearch, setPrevSearch] = useState(search)
@@ -43,7 +44,10 @@ export default function AdminProviderAnalyticsPage() {
 
   const loadData = useCallback(
     (signal) => {
-      getProviderAnalytics({ range, category, search, page, size }, signal)
+      const req = historyPeriod
+        ? { range, category, search, page, size, historyPeriod }
+        : { range, category, search, page, size }
+      getProviderAnalytics(req, signal)
         .then((data) => setResult({ loading: false, data, error: null }))
         .catch((err) => {
           if (!isRequestCancelled(err)) {
@@ -52,7 +56,7 @@ export default function AdminProviderAnalyticsPage() {
           }
         })
     },
-    [range, category, search, page, size],
+    [range, category, search, page, size, historyPeriod],
   )
 
   useEffect(() => {
@@ -120,6 +124,7 @@ export default function AdminProviderAnalyticsPage() {
             onChange={(e) => updateParams({ range: e.target.value, page: 0 })}
             aria-label="Date range"
           >
+            <option value="today">Today</option>
             <option value="7d">Last 7 Days</option>
             <option value="30d">Last 30 Days</option>
             <option value="90d">Last 90 Days</option>
@@ -143,6 +148,39 @@ export default function AdminProviderAnalyticsPage() {
           <PageError error={result.error} onRetry={() => setReloadKey((k) => k + 1)} />
         )}
 
+        {result.loading && !d && !result.error && (
+          <div aria-busy="true" aria-label="Loading provider analytics">
+            <div className={styles.statCardsGrid}>
+              {Array.from({ length: 4 }, (_, i) => (
+                <div key={i} className={styles.statCard} style={{ gap: 12 }}>
+                  <Skeleton width="45%" height={14} />
+                  <Skeleton width="50%" height={28} />
+                  <Skeleton width="72%" height={12} />
+                </div>
+              ))}
+            </div>
+            <div className={styles.equalColGrid} style={{ marginTop: 20 }}>
+              <div className={styles.panelCard}>
+                <Skeleton width="50%" height={18} />
+                <div style={{ marginTop: 14 }}>
+                  <Skeleton variant="rect" height={160} />
+                </div>
+              </div>
+              <div className={styles.panelCard}>
+                <Skeleton width="50%" height={18} />
+                <div style={{ marginTop: 14 }}>
+                  <Skeleton variant="rect" height={160} />
+                </div>
+              </div>
+            </div>
+            <div className={styles.panelCard} style={{ marginTop: 20 }}>
+              <SkeletonTable rows={5} columns={6} />
+            </div>
+          </div>
+        )}
+
+        {d && (
+        <>
         {/* 4 Stat Cards — strictly reflecting available flag */}
         <div className={styles.statCardsGrid}>
           <StatCard
@@ -187,20 +225,41 @@ export default function AdminProviderAnalyticsPage() {
                 <h2 className={styles.panelTitle}>Top providers by bookings</h2>
                 <p className={styles.panelSubtitle}>Top 5 high-volume certified partners ranked by total completed engagements</p>
               </div>
+              <span style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 500, whiteSpace: 'nowrap' }}>
+                {range === 'today' ? 'Today' : range === '7d' ? 'Last 7 Days' : range === '90d' ? 'Last 90 Days' : 'Last 30 Days'}
+              </span>
             </div>
 
             {d?.topProvidersByBookings?.available ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                {d.topProvidersByBookings.items?.map((item) => (
-                  <div key={item.providerId} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <div>
-                      <span style={{ fontWeight: 600, color: '#0f172a' }}>{item.name}</span>
-                      <span style={{ color: '#64748b', fontSize: '0.75rem', marginLeft: 6 }}>({item.category})</span>
-                    </div>
-                    <span style={{ fontWeight: 700, color: '#0f766e' }}>{item.bookings} bookings</span>
+              d.topProvidersByBookings.items?.length > 0 ? (() => {
+                const items = d.topProvidersByBookings.items
+                const maxBookings = Math.max(...items.map((i) => i.bookings || 0), 1)
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                    {items.map((item) => {
+                      const pct = Math.max(4, Math.round(((item.bookings || 0) / maxBookings) * 100))
+                      return (
+                        <div key={item.providerId}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                            <div>
+                              <span style={{ fontWeight: 600, color: '#0f172a', fontSize: '0.875rem' }}>{item.name}</span>
+                              <span style={{ color: '#64748b', fontSize: '0.75rem', marginLeft: 6 }}>({item.category})</span>
+                            </div>
+                            <span style={{ fontWeight: 700, color: '#0f172a', fontSize: '0.8125rem' }}>{item.bookings} bookings</span>
+                          </div>
+                          <div style={{ width: '100%', height: 10, background: '#dcfce7', borderRadius: 999, overflow: 'hidden' }}>
+                            <div style={{ width: `${pct}%`, height: '100%', background: '#15803d', borderRadius: 999, transition: 'width 200ms ease' }} />
+                          </div>
+                        </div>
+                      )
+                    })}
                   </div>
-                ))}
-              </div>
+                )
+              })() : (
+                <p style={{ margin: 0, color: '#64748b', fontSize: '0.875rem' }}>
+                  No bookings recorded in this period yet.
+                </p>
+              )
             ) : (
               <UnavailablePlaceholder
                 source={d?.topProvidersByBookings?.source || 'WP05'}
@@ -210,23 +269,130 @@ export default function AdminProviderAnalyticsPage() {
             )}
           </div>
 
-          {/* Completion Rate (Last 6 Months) */}
+          {/* Completion Rate (Last 6 Months / Today / Specific Month) */}
           <div className={styles.panelCard}>
             <div className={styles.panelHeader}>
               <div>
-                <h2 className={styles.panelTitle}>Completion rate (last 6 months)</h2>
+                <h2 className={styles.panelTitle}>
+                  {historyPeriod === 'today'
+                    ? 'Completion rate (today)'
+                    : historyPeriod
+                      ? `Completion rate (${historyPeriod})`
+                      : 'Completion rate (last 6 months)'}
+                </h2>
                 <p className={styles.panelSubtitle}>Tracking fulfillment consistency against regional SLAs</p>
               </div>
+              <select
+                className={styles.filterInput}
+                value={historyPeriod}
+                onChange={(e) => updateParams({ historyPeriod: e.target.value })}
+                aria-label="Completion rate period"
+              >
+                <option value="">Last 6 months</option>
+                <option value="today">Today</option>
+                {Array.from({ length: 6 }).map((_, idx) => {
+                  const dt = new Date()
+                  dt.setMonth(dt.getMonth() - idx)
+                  const ym = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`
+                  return (
+                    <option key={ym} value={ym}>
+                      {ym}
+                    </option>
+                  )
+                })}
+              </select>
             </div>
 
-            {d?.completionRateHistory?.available ? (
-              <div>
-                {/* Chart or points */}
-                <div style={{ fontSize: '0.875rem', color: '#64748b' }}>
-                  Benchmark: {d.completionRateHistory.benchmarkPct}%
+            {d?.completionRateHistory?.available ? (() => {
+              const pts = d.completionRateHistory.points || []
+              const benchmark = d.completionRateHistory.benchmarkPct ?? 92.0
+              const W = 460
+              const H = 190
+              const padL = 40
+              const padR = 46
+              const padT = 24
+              const padB = 28
+              const plotW = W - padL - padR
+              const plotH = H - padT - padB
+              const yFor = (val) => padT + plotH - (Math.max(0, Math.min(100, val)) / 100) * plotH
+              const xFor = (idx) => (pts.length <= 1 ? padL + plotW / 2 : padL + (idx / (pts.length - 1)) * plotW)
+              const validPts = pts
+                .map((p, idx) => ({ ...p, idx, x: xFor(idx), y: p.actualPct != null ? yFor(p.actualPct) : null }))
+                .filter((p) => p.y != null)
+              const linePath = validPts
+                .map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+                .join(' ')
+              const areaPath = validPts.length >= 2
+                ? `${linePath} L ${validPts[validPts.length - 1].x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${validPts[0].x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`
+                : ''
+              const benchY = yFor(benchmark)
+              const yTicks = [0, 25, 50, 75, 100]
+              const formatLabel = (m) => {
+                if (!m || !/^\d{4}-\d{2}$/.test(m)) return m
+                const [y, mo] = m.split('-')
+                const names = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+                return names[parseInt(mo, 10) - 1] || m
+              }
+
+              return (
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 16, fontSize: '0.75rem', color: '#475569', marginBottom: 4 }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#15803d', display: 'inline-block' }} />
+                      <strong>Actual</strong>
+                    </span>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: '#64748b' }}>
+                      <span style={{ width: 14, borderTop: '1.5px dashed #94a3b8', display: 'inline-block' }} />
+                      Benchmark ({benchmark}%)
+                    </span>
+                  </div>
+                  <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: 'auto', display: 'block' }} role="img" aria-label="Completion rate chart">
+                    <defs>
+                      <linearGradient id="compRateAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#15803d" stopOpacity="0.18" />
+                        <stop offset="100%" stopColor="#15803d" stopOpacity="0.0" />
+                      </linearGradient>
+                    </defs>
+                    {yTicks.map((tick) => {
+                      const ty = yFor(tick)
+                      return (
+                        <g key={tick}>
+                          <line x1={padL} y1={ty} x2={W - padR} y2={ty} stroke="#f1f5f9" strokeWidth="1" />
+                          <text x={padL - 8} y={ty + 3} textAnchor="end" fontSize="9.5" fill="#94a3b8">{tick}%</text>
+                        </g>
+                      )
+                    })}
+                    <line x1={padL} y1={benchY} x2={W - padR} y2={benchY} stroke="#94a3b8" strokeWidth="1.2" strokeDasharray="3 3" />
+                    <text x={W - padR + 4} y={benchY + 3} fontSize="9" fill="#64748b">{benchmark}% SLA</text>
+
+                    {areaPath && <path d={areaPath} fill="url(#compRateAreaGrad)" />}
+                    {linePath && <path d={linePath} fill="none" stroke="#15803d" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />}
+
+                    {pts.map((p, idx) => {
+                      const px = xFor(idx)
+                      const hasVal = p.actualPct != null
+                      const py = hasVal ? yFor(p.actualPct) : null
+                      const isLast = idx === pts.length - 1
+                      return (
+                        <g key={p.month || idx}>
+                          {hasVal && (
+                            <>
+                              <circle cx={px} cy={py} r={isLast ? 4 : 3.5} fill={isLast ? '#15803d' : '#ffffff'} stroke="#15803d" strokeWidth="2" />
+                              <text x={px} y={py - 8} textAnchor="middle" fontSize="9.5" fontWeight="700" fill={isLast ? '#15803d' : '#0f172a'}>
+                                {p.actualPct}%
+                              </text>
+                            </>
+                          )}
+                          <text x={px} y={H - 8} textAnchor="middle" fontSize="10" fontWeight={isLast ? '700' : '500'} fill={isLast ? '#15803d' : '#64748b'}>
+                            {formatLabel(p.month)}
+                          </text>
+                        </g>
+                      )
+                    })}
+                  </svg>
                 </div>
-              </div>
-            ) : (
+              )
+            })() : (
               <UnavailablePlaceholder
                 source={d?.completionRateHistory?.source || 'WP05'}
                 reason={d?.completionRateHistory?.reason}
@@ -400,6 +566,8 @@ export default function AdminProviderAnalyticsPage() {
             )}
           </div>
         </div>
+        </>
+        )}
       </div>
     </AdminPage>
   )
