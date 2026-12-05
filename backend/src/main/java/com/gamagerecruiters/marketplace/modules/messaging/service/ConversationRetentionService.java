@@ -7,6 +7,8 @@ import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.List;
 import java.util.Objects;
+import java.util.UUID;
+import java.time.temporal.ChronoUnit;
 
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -55,6 +57,7 @@ public class ConversationRetentionService {
     public static final int DEFAULT_BOOKING_RETENTION_MONTHS = 24;
     private static final Duration PROTECTED_DEFER_DURATION = Duration.ofHours(24);
     private static final int MAX_ATTACHMENT_CLEANUP_ATTEMPTS = 10;
+    static final Duration CLEANUP_CLAIM_LEASE = Duration.ofMinutes(15);
 
     private final ConversationRepository conversationRepository;
     private final MessageRepository messageRepository;
@@ -168,6 +171,7 @@ public class ConversationRetentionService {
      * via {@code nextCleanupCheckAt} so they do not starve eligible conversations.
      */
     public int cleanupExpiredConversations(int batchSize) {
+        recoverAbandonedClaims(clock.instant());
         int safeBatch = Math.max(1, batchSize);
         Instant now = clock.instant();
         List<Conversation> candidates = conversationRepository
@@ -182,16 +186,20 @@ public class ConversationRetentionService {
             if (candidate == null || candidate.getId() == null) {
                 continue;
             }
-            Conversation claimed = claimForCleanup(candidate.getId(), now);
+            Conversation claimed = claimForCleanup(
+                    candidate.getId(),
+                    clock.instant().truncatedTo(ChronoUnit.MILLIS));
             if (claimed == null) {
                 continue;
             }
+            String originalClaimToken = claimed.getCleanupClaimToken();
             try {
                 if (processClaimedConversationAtomically(claimed, now)) {
                     removedCount++;
                 }
             } finally {
-                releaseClaimIfStillOwned(claimed.getId(), now);
+                releaseClaimIfStillOwned(
+                        claimed.getId(), originalClaimToken, clock.instant());
             }
         }
         return removedCount;
@@ -249,63 +257,133 @@ public class ConversationRetentionService {
      * Atomically claims a conversation for cleanup. Returns the claimed document or null
      * if another process already claimed it or it is no longer eligible.
      */
-    private Conversation claimForCleanup(String conversationId, Instant now) {
+    /**
+     * Recovers expired cleanup leases, including conversations that
+     * are no longer eligible for retention deletion.
+     *
+     * Recovery and transactional cleanup fencing both write the same
+     * conversation document, preventing unsafe concurrent ownership changes.
+     */
+    private void recoverAbandonedClaims(Instant now) {
         if (mongoTemplate == null) {
-            Conversation conversation = conversationRepository.findById(conversationId).orElse(null);
-            if (conversation == null || conversation.getCleanupState() == ConversationCleanupState.CLAIMED) {
+            return;
+        }
+
+        Instant staleBefore = now.minus(CLEANUP_CLAIM_LEASE);
+
+        Query query = Query.query(
+                new Criteria().andOperator(
+                        Criteria.where("cleanupState")
+                                .is(ConversationCleanupState.CLAIMED),
+                        new Criteria().orOperator(
+                                Criteria.where("cleanupClaimedAt").lte(staleBefore),
+                                Criteria.where("cleanupClaimedAt").is(null))));
+
+        Update update = new Update()
+                .set("cleanupState", ConversationCleanupState.ACTIVE)
+                .set("cleanupClaimedAt", null)
+                .set("cleanupClaimToken", null)
+                .set("updatedAt", now);
+
+        mongoTemplate.updateMulti(query, update, Conversation.class);
+    }
+
+    private Conversation claimForCleanup(String conversationId, Instant now) {
+        Instant staleBefore = now.minus(CLEANUP_CLAIM_LEASE);
+        String claimToken = UUID.randomUUID().toString();
+
+        if (mongoTemplate == null) {
+            Conversation conversation = conversationRepository
+                    .findById(conversationId).orElse(null);
+
+            if (conversation == null
+                    || conversation.getExpiresAt() == null
+                    || conversation.getExpiresAt().isAfter(now)
+                    || (conversation.getNextCleanupCheckAt() != null
+                        && conversation.getNextCleanupCheckAt().isAfter(now))) {
                 return null;
             }
+
+            if (conversation.getCleanupState() == ConversationCleanupState.CLAIMED
+                    && conversation.getCleanupClaimedAt() != null
+                    && conversation.getCleanupClaimedAt().isAfter(staleBefore)) {
+                return null;
+            }
+
             conversation.setCleanupState(ConversationCleanupState.CLAIMED);
             conversation.setCleanupClaimedAt(now);
+            conversation.setCleanupClaimToken(claimToken);
             conversation.setUpdatedAt(now);
             return conversationRepository.save(conversation);
         }
 
-        Query query = Query.query(Criteria.where("_id").is(conversationId)
-                .and("cleanupState").ne(ConversationCleanupState.CLAIMED)
-                .and("expiresAt").lte(now));
+        Criteria availableClaim = new Criteria().orOperator(
+                Criteria.where("cleanupState").ne(ConversationCleanupState.CLAIMED),
+                new Criteria().andOperator(
+                        Criteria.where("cleanupState").is(ConversationCleanupState.CLAIMED),
+                        new Criteria().orOperator(
+                                Criteria.where("cleanupClaimedAt").lte(staleBefore),
+                                Criteria.where("cleanupClaimedAt").is(null))));
+
+        Criteria dueForCleanup = new Criteria().orOperator(
+                Criteria.where("nextCleanupCheckAt").is(null),
+                Criteria.where("nextCleanupCheckAt").lte(now));
+
+        Query query = Query.query(new Criteria().andOperator(
+                Criteria.where("_id").is(conversationId),
+                Criteria.where("expiresAt").lte(now),
+                availableClaim,
+                dueForCleanup));
+
         Update update = new Update()
                 .set("cleanupState", ConversationCleanupState.CLAIMED)
                 .set("cleanupClaimedAt", now)
+                .set("cleanupClaimToken", claimToken)
                 .set("updatedAt", now);
+
         return mongoTemplate.findAndModify(
-                query, update, FindAndModifyOptions.options().returnNew(true), Conversation.class);
+                query, update,
+                FindAndModifyOptions.options().returnNew(true),
+                Conversation.class);
     }
 
     /**
-     * Releases the cleanup claim if the conversation still exists and was not deleted.
-     * Called in a finally block so claims are never left dangling.
+     * Releases only the claim owned by the original cleanup worker.
      */
-    private void releaseClaimIfStillOwned(String conversationId, Instant now) {
+    private void releaseClaimIfStillOwned(
+            String conversationId, String claimToken, Instant now) {
+
+        if (claimToken == null) {
+            return;
+        }
+
         if (mongoTemplate == null) {
             conversationRepository.findById(conversationId).ifPresent(conversation -> {
-                if (conversation.getCleanupState() == ConversationCleanupState.CLAIMED) {
+                if (conversation.getCleanupState() == ConversationCleanupState.CLAIMED
+                        && Objects.equals(conversation.getCleanupClaimToken(), claimToken)) {
                     conversation.setCleanupState(ConversationCleanupState.ACTIVE);
                     conversation.setCleanupClaimedAt(null);
+                    conversation.setCleanupClaimToken(null);
                     conversation.setUpdatedAt(now);
                     conversationRepository.save(conversation);
                 }
             });
             return;
         }
+
         Query query = Query.query(Criteria.where("_id").is(conversationId)
-                .and("cleanupState").is(ConversationCleanupState.CLAIMED));
+                .and("cleanupState").is(ConversationCleanupState.CLAIMED)
+                .and("cleanupClaimToken").is(claimToken));
+
         Update update = new Update()
                 .set("cleanupState", ConversationCleanupState.ACTIVE)
                 .set("cleanupClaimedAt", null)
+                .set("cleanupClaimToken", null)
                 .set("updatedAt", now);
+
         mongoTemplate.updateFirst(query, update, Conversation.class);
     }
 
-    /**
-     * Processes a claimed conversation: re-checks eligibility, deletes if safe,
-     * or defers if protected.
-     * <p>
-     * Re-reads the conversation from the repository so concurrent activity
-     * (message send, booking link, moderation flag/hide) that released the claim
-     * and refreshed expiry is respected. If the claim was released or expiry
-     * was extended, the conversation is deferred instead of deleted.
-     */
     private MessagingTransactions messagingTransactions;
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -316,8 +394,7 @@ public class ConversationRetentionService {
     private boolean processClaimedConversationAtomically(
             Conversation conversation, Instant now) {
         if (messagingTransactions == null) {
-            if (mongoTemplate != null
-                    && !(mongoTemplate instanceof org.springframework.data.mongodb.core.MongoTemplate)) {
+            if (mongoTemplate != null) {
                 throw new IllegalStateException("Messaging transaction support unavailable");
             }
             return processClaimedConversation(conversation, now);
@@ -329,13 +406,40 @@ public class ConversationRetentionService {
     private boolean processClaimedConversation(Conversation conversation, Instant now) {
         String conversationId = conversation.getId();
 
-        Conversation fresh = conversationRepository.findById(conversationId).orElse(null);
-        if (fresh == null) {
+        String claimToken = conversation.getCleanupClaimToken();
+        if (claimToken == null) {
             return false;
         }
-        if (fresh.getCleanupState() != ConversationCleanupState.CLAIMED) {
+
+        Conversation fresh;
+
+        if (mongoTemplate != null) {
+            Instant fenceTime = clock.instant().truncatedTo(ChronoUnit.MILLIS);
+
+            Query ownershipQuery = Query.query(
+                    Criteria.where("_id").is(conversationId)
+                            .and("cleanupState").is(ConversationCleanupState.CLAIMED)
+                            .and("cleanupClaimToken").is(claimToken)
+                            .and("cleanupClaimedAt")
+                            .gt(fenceTime.minus(CLEANUP_CLAIM_LEASE)));
+
+            // Acquire a write fence inside the cleanup transaction.
+            // A replacement worker must contend on the same document.
+            fresh = mongoTemplate.findAndModify(
+                    ownershipQuery,
+                    new Update().set("cleanupClaimedAt", fenceTime),
+                    FindAndModifyOptions.options().returnNew(true),
+                    Conversation.class);
+        } else {
+            fresh = conversationRepository.findById(conversationId).orElse(null);
+        }
+
+        if (fresh == null
+                || fresh.getCleanupState() != ConversationCleanupState.CLAIMED
+                || !Objects.equals(fresh.getCleanupClaimToken(), claimToken)) {
             return false;
         }
+
         if (fresh.getExpiresAt() == null || fresh.getExpiresAt().isAfter(now)) {
             deferProtectedConversation(fresh, now);
             return false;
@@ -347,6 +451,7 @@ public class ConversationRetentionService {
             conversation.setExpiresAt(null);
             conversation.setCleanupState(ConversationCleanupState.ACTIVE);
             conversation.setCleanupClaimedAt(null);
+            conversation.setCleanupClaimToken(null);
             conversation.setNextCleanupCheckAt(null);
             conversation.setUpdatedAt(now);
             conversationRepository.save(conversation);
@@ -375,23 +480,23 @@ public class ConversationRetentionService {
 
     /**
      * Verifies the cleanup claim is still held for the same claim token
-     * ({@code cleanupState=CLAIMED} and matching {@code cleanupClaimedAt})
+     * ({@code cleanupState=CLAIMED} and matching {@code cleanupClaimToken})
      * immediately before any destructive work. If a concurrent message send,
      * booking link, or moderation action released the claim, this returns false
      * and no messages or attachments are deleted.
      */
     private boolean claimStillHeld(Conversation conversation) {
         String conversationId = conversation.getId();
-        Instant claimedAt = conversation.getCleanupClaimedAt();
+        String claimToken = conversation.getCleanupClaimToken();
         if (mongoTemplate != null) {
             Query query = Query.query(Criteria.where("_id").is(conversationId)
                     .and("cleanupState").is(ConversationCleanupState.CLAIMED)
-                    .and("cleanupClaimedAt").is(claimedAt));
+                    .and("cleanupClaimToken").is(claimToken));
             return mongoTemplate.exists(query, Conversation.class);
         }
         return conversationRepository.findById(conversationId)
                 .map(c -> c.getCleanupState() == ConversationCleanupState.CLAIMED
-                        && Objects.equals(c.getCleanupClaimedAt(), claimedAt))
+                        && Objects.equals(c.getCleanupClaimToken(), claimToken))
                 .orElse(false);
     }
 
@@ -402,17 +507,17 @@ public class ConversationRetentionService {
      */
     private boolean deleteConversationIfClaimHeld(Conversation conversation) {
         String conversationId = conversation.getId();
-        Instant claimedAt = conversation.getCleanupClaimedAt();
+        String claimToken = conversation.getCleanupClaimToken();
         if (mongoTemplate != null) {
             Query query = Query.query(Criteria.where("_id").is(conversationId)
                     .and("cleanupState").is(ConversationCleanupState.CLAIMED)
-                    .and("cleanupClaimedAt").is(claimedAt));
+                    .and("cleanupClaimToken").is(claimToken));
             DeleteResult result = mongoTemplate.remove(query, Conversation.class);
             return result != null && result.getDeletedCount() == 1;
         }
         boolean stillHeld = conversationRepository.findById(conversationId)
                 .map(c -> c.getCleanupState() == ConversationCleanupState.CLAIMED
-                        && Objects.equals(c.getCleanupClaimedAt(), claimedAt))
+                        && Objects.equals(c.getCleanupClaimToken(), claimToken))
                 .orElse(false);
         if (!stillHeld) {
             return false;
@@ -427,6 +532,7 @@ public class ConversationRetentionService {
     private void deferProtectedConversation(Conversation conversation, Instant now) {
         conversation.setCleanupState(ConversationCleanupState.ACTIVE);
         conversation.setCleanupClaimedAt(null);
+        conversation.setCleanupClaimToken(null);
         conversation.setNextCleanupCheckAt(now.plus(PROTECTED_DEFER_DURATION));
         conversation.setUpdatedAt(now);
         conversationRepository.save(conversation);

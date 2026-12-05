@@ -31,6 +31,7 @@ public class Conversation {
     private boolean evidenceRetained;
     private ConversationCleanupState cleanupState = ConversationCleanupState.ACTIVE;
     private Instant cleanupClaimedAt;
+    private String cleanupClaimToken;
     private Instant nextCleanupCheckAt;
 
     public String getId() { return id; }
@@ -67,6 +68,8 @@ public class Conversation {
     public void setEvidenceRetained(boolean evidenceRetained) { this.evidenceRetained = evidenceRetained; }
     public ConversationCleanupState getCleanupState() { return cleanupState == null ? ConversationCleanupState.ACTIVE : cleanupState; }
     public void setCleanupState(ConversationCleanupState cleanupState) { this.cleanupState = cleanupState == null ? ConversationCleanupState.ACTIVE : cleanupState; }
+    public String getCleanupClaimToken() { return cleanupClaimToken; }
+    public void setCleanupClaimToken(String cleanupClaimToken) { this.cleanupClaimToken = cleanupClaimToken; }
     public Instant getCleanupClaimedAt() { return cleanupClaimedAt; }
     public void setCleanupClaimedAt(Instant cleanupClaimedAt) { this.cleanupClaimedAt = cleanupClaimedAt; }
     public Instant getNextCleanupCheckAt() { return nextCleanupCheckAt; }

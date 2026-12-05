@@ -23,6 +23,6 @@ public interface ConversationRepository extends MongoRepository<Conversation, St
     Page<Conversation> findByCustomerIdOrProviderId(
             String customerId, String providerId, Pageable pageable);
 
-    @Query("{ 'expiresAt': { '$lte': ?0 }, '$or': [ { 'nextCleanupCheckAt': null }, { 'nextCleanupCheckAt': { '$lte': ?0 } } ] }")
+    @Query("{ 'expiresAt': { '$lte': ?0 }, 'cleanupState': { '$ne': 'CLAIMED' }, '$or': [ { 'nextCleanupCheckAt': null }, { 'nextCleanupCheckAt': { '$lte': ?0 } } ] }")
     List<Conversation> findByExpiresAtLessThanEqualOrderByExpiresAtAsc(Instant now, Pageable pageable);
 }

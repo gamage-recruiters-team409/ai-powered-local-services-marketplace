@@ -54,11 +54,15 @@ class ConversationRetentionServiceTest {
     @Mock private MessagingStoragePort storagePort;
     @Mock private AttachmentCleanupRecordRepository attachmentCleanupRecordRepository;
     @Mock private MongoTemplate mongoTemplate;
+    @Mock private MessagingTransactions messagingTransactions;
 
     private ConversationRetentionService retentionService;
 
     @BeforeEach
     void setUp() {
+        when(messagingTransactions.inTransaction(any()))
+                .thenAnswer(inv ->
+                        ((java.util.function.Supplier<?>) inv.getArgument(0)).get());
         retentionService = new ConversationRetentionService(
                 conversationRepository,
                 messageRepository,
@@ -180,6 +184,8 @@ class ConversationRetentionServiceTest {
         claimed.setId("conv-claimed");
         claimed.setExpiresAt(NOW.minusSeconds(60));
         claimed.setCleanupState(ConversationCleanupState.CLAIMED);
+        claimed.setCleanupClaimedAt(NOW.minusSeconds(60));
+        claimed.setCleanupClaimToken("active-worker");
 
         when(conversationRepository.findByExpiresAtLessThanEqualOrderByExpiresAtAsc(eq(NOW), any(Pageable.class)))
                 .thenReturn(List.of(claimed));
@@ -302,7 +308,20 @@ class ConversationRetentionServiceTest {
                 .thenReturn(List.of(claimed));
         when(mongoTemplate.findAndModify(any(Query.class), any(Update.class),
                 any(FindAndModifyOptions.class), eq(Conversation.class)))
-                .thenReturn(claimed);
+                .thenAnswer(inv -> {
+                    Update update = inv.getArgument(1);
+                    org.bson.Document values =
+                            (org.bson.Document) update.getUpdateObject().get("$set");
+
+                    if (values.containsKey("cleanupClaimToken")) {
+                        claimed.setCleanupClaimToken(
+                                values.getString("cleanupClaimToken"));
+                        return claimed;
+                    }
+
+                    fresh.setCleanupClaimToken(claimed.getCleanupClaimToken());
+                    return fresh;
+                });
         when(conversationRepository.findById("conv-atomic")).thenReturn(Optional.of(fresh));
         when(messageRepository.existsByConversationIdAndFlaggedTrue("conv-atomic")).thenReturn(false);
         when(messageRepository.existsByConversationIdAndStatus("conv-atomic", MessageStatus.HIDDEN)).thenReturn(false);
@@ -314,6 +333,8 @@ class ConversationRetentionServiceTest {
         retentionService = new ConversationRetentionService(
                 conversationRepository, messageRepository, bookingFacade, storagePort,
                 attachmentCleanupRecordRepository, mongoTemplate, 7, 24, Clock.fixed(NOW, ZoneOffset.UTC));
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                retentionService, "messagingTransactions", messagingTransactions);
 
         int removed = retentionService.cleanupExpiredConversations(50);
 
@@ -342,7 +363,20 @@ class ConversationRetentionServiceTest {
                 .thenReturn(List.of(claimed));
         when(mongoTemplate.findAndModify(any(Query.class), any(Update.class),
                 any(FindAndModifyOptions.class), eq(Conversation.class)))
-                .thenReturn(claimed);
+                .thenAnswer(inv -> {
+                    Update update = inv.getArgument(1);
+                    org.bson.Document values =
+                            (org.bson.Document) update.getUpdateObject().get("$set");
+
+                    if (values.containsKey("cleanupClaimToken")) {
+                        claimed.setCleanupClaimToken(
+                                values.getString("cleanupClaimToken"));
+                        return claimed;
+                    }
+
+                    fresh.setCleanupClaimToken(claimed.getCleanupClaimToken());
+                    return fresh;
+                });
         when(conversationRepository.findById("conv-atomic-abort")).thenReturn(Optional.of(fresh));
         when(messageRepository.existsByConversationIdAndFlaggedTrue("conv-atomic-abort")).thenReturn(false);
         when(messageRepository.existsByConversationIdAndStatus("conv-atomic-abort", MessageStatus.HIDDEN)).thenReturn(false);
@@ -351,6 +385,8 @@ class ConversationRetentionServiceTest {
         retentionService = new ConversationRetentionService(
                 conversationRepository, messageRepository, bookingFacade, storagePort,
                 attachmentCleanupRecordRepository, mongoTemplate, 7, 24, Clock.fixed(NOW, ZoneOffset.UTC));
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                retentionService, "messagingTransactions", messagingTransactions);
 
         int removed = retentionService.cleanupExpiredConversations(50);
 
@@ -377,6 +413,8 @@ class ConversationRetentionServiceTest {
         retentionService = new ConversationRetentionService(
                 conversationRepository, messageRepository, bookingFacade, storagePort,
                 attachmentCleanupRecordRepository, mongoTemplate, 7, 24, Clock.fixed(NOW, ZoneOffset.UTC));
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                retentionService, "messagingTransactions", messagingTransactions);
 
         int retried = retentionService.retryPendingAttachmentCleanups();
 
@@ -402,10 +440,215 @@ class ConversationRetentionServiceTest {
         retentionService = new ConversationRetentionService(
                 conversationRepository, messageRepository, bookingFacade, storagePort,
                 attachmentCleanupRecordRepository, mongoTemplate, 7, 24, Clock.fixed(NOW, ZoneOffset.UTC));
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                retentionService, "messagingTransactions", messagingTransactions);
 
         int retried = retentionService.retryPendingAttachmentCleanups();
 
         assertThat(retried).isEqualTo(1);
         assertThat(record.getStatus()).isEqualTo(AttachmentCleanupStatus.COMPLETED);
     }
+
+    @Test
+    void abandonedClaimIsRecoveredAndCleanupContinues() {
+        Conversation abandoned = new Conversation();
+        abandoned.setId("conv-abandoned");
+        abandoned.setExpiresAt(NOW.minusSeconds(3600));
+        abandoned.setCleanupState(ConversationCleanupState.CLAIMED);
+        abandoned.setCleanupClaimedAt(
+                NOW.minus(ConversationRetentionService.CLEANUP_CLAIM_LEASE)
+                        .minusSeconds(1));
+        abandoned.setCleanupClaimToken("interrupted-worker");
+
+        when(conversationRepository
+                .findByExpiresAtLessThanEqualOrderByExpiresAtAsc(
+                        eq(NOW), any(Pageable.class)))
+                .thenReturn(List.of(abandoned));
+
+        when(conversationRepository.findById("conv-abandoned"))
+                .thenReturn(Optional.of(abandoned));
+
+        assertThat(retentionService.cleanupExpiredConversations(10))
+                .isEqualTo(1);
+
+        assertThat(abandoned.getCleanupClaimToken())
+                .isNotEqualTo("interrupted-worker");
+
+        verify(messageRepository)
+                .deleteByConversationId("conv-abandoned");
+
+        verify(conversationRepository).delete(abandoned);
+    }
+
+    @Test
+    void legacyClaimWithoutTimestampIsRecoverable() {
+        Conversation abandoned = new Conversation();
+        abandoned.setId("conv-legacy-claim");
+        abandoned.setExpiresAt(NOW.minusSeconds(3600));
+        abandoned.setCleanupState(ConversationCleanupState.CLAIMED);
+
+        when(conversationRepository
+                .findByExpiresAtLessThanEqualOrderByExpiresAtAsc(
+                        eq(NOW), any(Pageable.class)))
+                .thenReturn(List.of(abandoned));
+
+        when(conversationRepository.findById("conv-legacy-claim"))
+                .thenReturn(Optional.of(abandoned));
+
+        assertThat(retentionService.cleanupExpiredConversations(10))
+                .isEqualTo(1);
+
+        verify(messageRepository)
+                .deleteByConversationId("conv-legacy-claim");
+    }
+
+    @Test
+    void activeClaimDoesNotPreventCleanupOfAnotherCandidate() {
+        Conversation active = new Conversation();
+        active.setId("conv-active-worker");
+        active.setExpiresAt(NOW.minusSeconds(3600));
+        active.setCleanupState(ConversationCleanupState.CLAIMED);
+        active.setCleanupClaimedAt(NOW.minusSeconds(60));
+        active.setCleanupClaimToken("active-worker");
+
+        Conversation eligible = new Conversation();
+        eligible.setId("conv-next-eligible");
+        eligible.setExpiresAt(NOW.minusSeconds(60));
+
+        when(conversationRepository
+                .findByExpiresAtLessThanEqualOrderByExpiresAtAsc(
+                        eq(NOW), any(Pageable.class)))
+                .thenReturn(List.of(active, eligible));
+
+        when(conversationRepository.findById("conv-active-worker"))
+                .thenReturn(Optional.of(active));
+
+        when(conversationRepository.findById("conv-next-eligible"))
+                .thenReturn(Optional.of(eligible));
+
+        assertThat(retentionService.cleanupExpiredConversations(10))
+                .isEqualTo(1);
+
+        assertThat(active.getCleanupState())
+                .isEqualTo(ConversationCleanupState.CLAIMED);
+
+        assertThat(active.getCleanupClaimToken())
+                .isEqualTo("active-worker");
+
+        verify(messageRepository, never())
+                .deleteByConversationId("conv-active-worker");
+
+        verify(messageRepository)
+                .deleteByConversationId("conv-next-eligible");
+    }
+
+    @Test
+    void previousWorkerCannotDeleteOrReleaseReplacementClaim() {
+        Conversation original = new Conversation();
+        original.setId("conv-replacement");
+        original.setExpiresAt(NOW.minusSeconds(3600));
+
+        Conversation replacement = new Conversation();
+        replacement.setId("conv-replacement");
+        replacement.setExpiresAt(NOW.minusSeconds(3600));
+        replacement.setCleanupState(ConversationCleanupState.CLAIMED);
+        replacement.setCleanupClaimedAt(NOW);
+        replacement.setCleanupClaimToken("replacement-worker");
+
+        when(conversationRepository
+                .findByExpiresAtLessThanEqualOrderByExpiresAtAsc(
+                        eq(NOW), any(Pageable.class)))
+                .thenReturn(List.of(original));
+
+        when(conversationRepository.findById("conv-replacement"))
+                .thenReturn(Optional.of(original))
+                .thenReturn(Optional.of(replacement));
+
+        assertThat(retentionService.cleanupExpiredConversations(10))
+                .isZero();
+
+        assertThat(replacement.getCleanupState())
+                .isEqualTo(ConversationCleanupState.CLAIMED);
+
+        assertThat(replacement.getCleanupClaimToken())
+                .isEqualTo("replacement-worker");
+
+        verify(messageRepository, never())
+                .deleteByConversationId("conv-replacement");
+
+        verify(conversationRepository, never())
+                .save(argThat(c -> c == replacement));
+
+        verify(conversationRepository, never())
+                .delete(any(Conversation.class));
+    }
+
+    @Test
+    void recoverySweepUsesLeaseBoundaryAndClearsAbandonedOwnership() {
+        retentionService = new ConversationRetentionService(
+                conversationRepository, messageRepository,
+                bookingFacade, storagePort,
+                attachmentCleanupRecordRepository, mongoTemplate,
+                7, 24, Clock.fixed(NOW, ZoneOffset.UTC));
+
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                retentionService, "messagingTransactions", messagingTransactions);
+
+        when(conversationRepository
+                .findByExpiresAtLessThanEqualOrderByExpiresAtAsc(
+                        eq(NOW), any(Pageable.class)))
+                .thenReturn(List.of());
+
+        assertThat(retentionService.cleanupExpiredConversations(10))
+                .isZero();
+
+        org.mockito.ArgumentCaptor<Query> queryCaptor =
+                org.mockito.ArgumentCaptor.forClass(Query.class);
+
+        org.mockito.ArgumentCaptor<Update> updateCaptor =
+                org.mockito.ArgumentCaptor.forClass(Update.class);
+
+        verify(mongoTemplate).updateMulti(
+                queryCaptor.capture(),
+                updateCaptor.capture(),
+                eq(Conversation.class));
+
+        org.bson.Document query =
+                queryCaptor.getValue().getQueryObject();
+
+        List<?> conditions = (List<?>) query.get("$and");
+
+        org.bson.Document stateCondition =
+                (org.bson.Document) conditions.get(0);
+
+        assertThat(stateCondition.get("cleanupState"))
+                .isEqualTo(ConversationCleanupState.CLAIMED);
+
+        org.bson.Document leaseCondition =
+                (org.bson.Document) conditions.get(1);
+
+        List<?> alternatives = (List<?>) leaseCondition.get("$or");
+
+        org.bson.Document expired =
+                (org.bson.Document) alternatives.get(0);
+
+        org.bson.Document cutoff =
+                (org.bson.Document) expired.get("cleanupClaimedAt");
+
+        assertThat(cutoff.get("$lte"))
+                .isEqualTo(NOW.minus(
+                        ConversationRetentionService.CLEANUP_CLAIM_LEASE));
+
+        org.bson.Document changes =
+                (org.bson.Document) updateCaptor.getValue()
+                        .getUpdateObject().get("$set");
+
+        assertThat(changes.get("cleanupState"))
+                .isEqualTo(ConversationCleanupState.ACTIVE);
+
+        assertThat(changes)
+                .containsEntry("cleanupClaimedAt", null)
+                .containsEntry("cleanupClaimToken", null);
+    }
+
 }

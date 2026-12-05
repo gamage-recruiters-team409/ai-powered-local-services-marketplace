@@ -75,7 +75,7 @@ class ConcurrentCleanupTest {
                 // claimForCleanup: return ACTIVE so claim succeeds
                 conv.setCleanupState(ConversationCleanupState.ACTIVE);
                 conv.setExpiresAt(NOW.minusSeconds(60));
-            } else {
+            } else if (call == 1) {
                 // processClaimedConversation: simulate concurrent refresh
                 conv.setCleanupState(ConversationCleanupState.CLAIMED);
                 conv.setExpiresAt(NOW.plusSeconds(3600));
@@ -109,7 +109,7 @@ class ConcurrentCleanupTest {
             int call = findByIdCalls.getAndIncrement();
             if (call == 0) {
                 conv.setCleanupState(ConversationCleanupState.ACTIVE);
-            } else {
+            } else if (call == 1) {
                 conv.setCleanupState(ConversationCleanupState.CLAIMED);
             }
             return Optional.of(conv);
@@ -142,7 +142,7 @@ class ConcurrentCleanupTest {
             int call = findByIdCalls.getAndIncrement();
             if (call == 0) {
                 conv.setCleanupState(ConversationCleanupState.ACTIVE);
-            } else {
+            } else if (call == 1) {
                 conv.setCleanupState(ConversationCleanupState.CLAIMED);
             }
             return Optional.of(conv);
@@ -176,7 +176,7 @@ class ConcurrentCleanupTest {
             int call = findByIdCalls.getAndIncrement();
             if (call == 0) {
                 conv.setCleanupState(ConversationCleanupState.ACTIVE);
-            } else {
+            } else if (call == 1) {
                 conv.setCleanupState(ConversationCleanupState.CLAIMED);
             }
             return Optional.of(conv);
@@ -212,7 +212,7 @@ class ConcurrentCleanupTest {
             int call = findByIdCalls.getAndIncrement();
             if (call == 0) {
                 conv.setCleanupState(ConversationCleanupState.ACTIVE);
-            } else {
+            } else if (call == 1) {
                 // Simulate concurrent operation releasing claim before processClaimedConversation reads
                 conv.setCleanupState(ConversationCleanupState.ACTIVE);
             }
