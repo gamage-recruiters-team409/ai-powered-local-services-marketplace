@@ -306,6 +306,22 @@ public class AdminProviderAnalyticsService {
         }
         double benchmark = 92.0;
         try {
+            if ("30d".equalsIgnoreCase(historyPeriod)) {
+                LocalDate to = LocalDate.now(clock.withZone(COLOMBO_ZONE));
+                LocalDate windowStart = to.minusDays(29);
+                java.time.format.DateTimeFormatter labelFmt =
+                        java.time.format.DateTimeFormatter.ofPattern("MMM d", java.util.Locale.ENGLISH);
+                List<AdminProviderAnalyticsResponse.HistoryPoint> points = new ArrayList<>(6);
+                for (int i = 0; i < 6; i++) {
+                    LocalDate bucketStart = windowStart.plusDays(i * 5L);
+                    LocalDate bucketEnd = bucketStart.plusDays(4L);
+                    FulfillmentRates rates = bookingStatsFacade.get().getPlatformFulfillmentRates(bucketStart, bucketEnd);
+                    Double pct = rates != null ? rates.completionRatePercent() : null;
+                    points.add(new AdminProviderAnalyticsResponse.HistoryPoint(
+                            bucketEnd.format(labelFmt), pct, benchmark));
+                }
+                return new CompletionRateHistorySection(true, "BookingStatsFacade", null, benchmark, points);
+            }
             if ("today".equalsIgnoreCase(historyPeriod)) {
                 LocalDate today = LocalDate.now(clock.withZone(COLOMBO_ZONE));
                 FulfillmentRates rates = bookingStatsFacade.get().getPlatformFulfillmentRates(today, today);

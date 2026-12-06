@@ -43,7 +43,7 @@ export default function AdminProviderAnalyticsPage() {
 
   const loadData = useCallback(
     (signal) => {
-      getProviderAnalytics({ range, category, search, page, size }, signal)
+      getProviderAnalytics({ range, category, search, page, size, historyPeriod: '30d' }, signal)
         .then((data) => setResult({ loading: false, data, error: null }))
         .catch((err) => {
           if (!isRequestCancelled(err)) {
