@@ -17,8 +17,13 @@ function formatToastPreview(message) {
     return 'A message in this conversation was removed.';
   }
   const raw = typeof message?.body === 'string' ? message.body.trim() : '';
+  const hasAttachment = Array.isArray(message?.attachments) && message.attachments.length > 0;
+  if (hasAttachment) {
+    const combined = raw ? `Photo: ${raw}` : 'Sent a photo attachment.';
+    return combined.length > 120 ? `${combined.slice(0, 117)}...` : combined;
+  }
   if (!raw) {
-    return 'You received a new message.';
+    return message?.messageType === 'SYSTEM' ? 'Booking created' : 'You received a new message.';
   }
   return raw.length > 120 ? `${raw.slice(0, 117)}...` : raw;
 }

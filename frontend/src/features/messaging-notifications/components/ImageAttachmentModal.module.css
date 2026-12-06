@@ -1,0 +1,320 @@
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(15, 23, 42, 0.56);
+  backdrop-filter: blur(2px);
+}
+
+.dialog {
+  width: 100%;
+  max-width: 500px;
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  border-radius: var(--radius-lg, 14px);
+  border: 1px solid var(--cus-color-border, var(--prv-color-border, #e2e8f0));
+  background: var(--color-surface, #ffffff);
+  box-shadow: 0 24px 48px rgba(15, 23, 42, 0.22);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.dialog form {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--cus-color-heading, var(--prv-color-heading, #0f172a));
+}
+
+.closeButton {
+  border: none;
+  background: transparent;
+  color: var(--cus-color-muted, var(--prv-color-muted, #64748b));
+  font-size: 1.15rem;
+  line-height: 1;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.closeButton:hover:not(:disabled) {
+  background: var(--color-bg-subtle, #f1f5f9);
+  color: var(--cus-color-heading, var(--prv-color-heading, #0f172a));
+}
+
+.hint {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--cus-color-muted, var(--prv-color-muted, #64748b));
+}
+
+.pickerBox {
+  border: 1.5px dashed var(--cus-color-border, var(--prv-color-border, #cbd5e1));
+  border-radius: 10px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  background: var(--color-bg-subtle, #f8fafc);
+  text-align: center;
+}
+
+.hiddenInput {
+  display: none;
+}
+
+.chooseButton {
+  border: 1px solid var(--cus-color-border, var(--prv-color-border, #cbd5e1));
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--cus-color-heading, var(--prv-color-heading, #0f172a));
+  padding: 8px 14px;
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.chooseButton:hover:not(:disabled) {
+  border-color: var(--cus-color-primary, var(--prv-color-primary, #0f766e));
+}
+
+.previewWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.previewImage {
+  width: 100%;
+  max-height: min(220px, 24dvh);
+  object-fit: contain;
+  border-radius: 8px;
+  background: #0f172a08;
+  border: 1px solid var(--cus-color-border, var(--prv-color-border, #e2e8f0));
+}
+
+.fileMeta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  font-size: 0.84rem;
+  color: var(--cus-color-heading, var(--prv-color-heading, #0f172a));
+}
+
+.fileName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.fileSize {
+  flex-shrink: 0;
+  color: var(--cus-color-muted, var(--prv-color-muted, #64748b));
+}
+
+.captionField {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.captionLabel {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--cus-color-heading, var(--prv-color-heading, #0f172a));
+}
+
+.captionInput {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--cus-color-border, var(--prv-color-border, #cbd5e1));
+  border-radius: 8px;
+  padding: 9px 11px;
+  font: inherit;
+  font-size: 0.92rem;
+  resize: vertical;
+  background: #ffffff;
+  color: var(--cus-color-heading, var(--prv-color-heading, #0f172a));
+  caret-color: var(--cus-color-heading, var(--prv-color-heading, #0f172a));
+}
+
+.captionInput::placeholder {
+  color: var(--cus-color-muted, var(--prv-color-muted, #64748b));
+  opacity: 1;
+}
+
+.captionInput:focus {
+  outline: 2px solid var(--cus-color-primary, var(--prv-color-primary, #0f766e));
+  outline-offset: 1px;
+}
+
+.captionFooter {
+  display: flex;
+  justify-content: flex-end;
+  font-size: 0.78rem;
+  color: var(--cus-color-muted, var(--prv-color-muted, #64748b));
+}
+
+.errorBox {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+  font-size: 0.85rem;
+}
+
+.uploadProgress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--cus-color-heading, var(--prv-color-heading, #0f172a));
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
+.uploadProgressLabel {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.uploadTrack {
+  position: relative;
+  width: 100%;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--color-bg-subtle, #e2e8f0);
+}
+
+.uploadIndicator {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 40%;
+  border-radius: inherit;
+  background: var(--cus-color-primary, var(--prv-color-primary, #0f766e));
+  animation: attachmentUploadSweep 1.4s ease-in-out infinite;
+}
+
+@keyframes attachmentUploadSweep {
+  from {
+    transform: translateX(-100%);
+  }
+
+  to {
+    transform: translateX(250%);
+  }
+}
+
+.uploadComplete {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 100%;
+  border-radius: inherit;
+  background: var(--cus-color-primary, var(--prv-color-primary, #0f766e));
+  transform-origin: left center;
+  animation: attachmentUploadComplete 300ms ease-out forwards;
+}
+
+@keyframes attachmentUploadComplete {
+  from {
+    transform: scaleX(0.4);
+  }
+
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .uploadComplete {
+    animation: none;
+  }
+}
+
+.screenReaderStatus {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .uploadIndicator {
+    animation: none;
+    left: 30%;
+  }
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.cancelButton {
+  border: 1px solid var(--cus-color-border, var(--prv-color-border, #cbd5e1));
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--cus-color-heading, var(--prv-color-heading, #0f172a));
+  padding: 9px 16px;
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sendButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: none;
+  border-radius: 8px;
+  background: var(--cus-color-primary, var(--prv-color-primary, #0f766e));
+  color: #ffffff;
+  padding: 9px 16px;
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sendButton:disabled,
+.cancelButton:disabled,
+.closeButton:disabled,
+.chooseButton:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}

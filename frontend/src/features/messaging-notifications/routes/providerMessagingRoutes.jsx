@@ -13,6 +13,10 @@ const PROVIDER_ONLY = [ROLES.PROVIDER];
 
 export const PROVIDER_MESSAGING_ROUTES = [
   { path: '/provider/messages', element: <ConversationsPage role="PROVIDER" /> },
+  {
+    path: '/provider/messages/conversations/:conversationId',
+    element: <ConversationPage role="PROVIDER" mode="conversation" />,
+  },
   { path: '/provider/messages/:bookingId', element: <ConversationPage role="PROVIDER" /> },
   { path: '/provider/notifications', element: <NotificationsPage role="PROVIDER" /> },
 ];

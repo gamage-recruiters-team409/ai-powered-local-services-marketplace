@@ -1,11 +1,9 @@
 package com.gamagerecruiters.marketplace.modules.messaging.integration;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.when;
-
 import java.time.Instant;
 import java.util.List;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import org.bson.Document;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -16,8 +14,11 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 import org.junit.jupiter.api.condition.DisabledIfSystemProperty;
+import static org.mockito.Mockito.when;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -37,9 +38,9 @@ import com.gamagerecruiters.marketplace.modules.messaging.domain.Conversation;
 import com.gamagerecruiters.marketplace.modules.messaging.domain.FlagSource;
 import com.gamagerecruiters.marketplace.modules.messaging.domain.Message;
 import com.gamagerecruiters.marketplace.modules.messaging.domain.MessageStatus;
-import com.gamagerecruiters.marketplace.modules.messaging.dto.MessagePollingResponse;
-import com.gamagerecruiters.marketplace.modules.messaging.dto.MessagePageResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.ConversationPageResponse;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.MessagePageResponse;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.MessagePollingResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.repository.ConversationRepository;
 import com.gamagerecruiters.marketplace.modules.messaging.repository.MessageRepository;
 import com.gamagerecruiters.marketplace.modules.messaging.service.MessageService;
@@ -249,6 +250,43 @@ class MessagingMongoIntegrationTest {
         assertThat(firstRun).containsExactlyElementsOf(expectedOrder);
         assertThat(firstRun).doesNotHaveDuplicates();
         assertThat(secondRun).containsExactlyElementsOf(firstRun);
+    }
+
+    @Test
+    @DisplayName("Real MongoDB: cleanup candidate query skips future nextCleanupCheckAt and reaches eligible conversations")
+    void cleanupCandidateQuerySkipsDeferredProtectedConversations() {
+        Instant now = Instant.parse("2026-12-10T10:00:00Z");
+        Instant past = now.minusSeconds(3600);
+        Instant future = now.plusSeconds(3600);
+
+        List<Conversation> protectedConversations = java.util.stream.IntStream.rangeClosed(1, 3)
+                .mapToObj(index -> {
+                    Conversation conversation = conversation("conv-protected-" + index, "booking-protected-" + index);
+                    conversation.setExpiresAt(past);
+                    conversation.setNextCleanupCheckAt(future);
+                    return conversation;
+                })
+                .toList();
+
+        Conversation eligibleNullCheck = conversation("conv-eligible-null-check", "booking-eligible-null-check");
+        eligibleNullCheck.setExpiresAt(past);
+        eligibleNullCheck.setNextCleanupCheckAt(null);
+
+        Conversation eligiblePastCheck = conversation("conv-eligible-past-check", "booking-eligible-past-check");
+        eligiblePastCheck.setExpiresAt(past);
+        eligiblePastCheck.setNextCleanupCheckAt(past);
+
+        conversationRepository.saveAll(java.util.stream.Stream.concat(
+                protectedConversations.stream(),
+                java.util.stream.Stream.of(eligibleNullCheck, eligiblePastCheck)).toList());
+
+        List<Conversation> candidates = conversationRepository.findByExpiresAtLessThanEqualOrderByExpiresAtAsc(
+                now, PageRequest.of(0, 3, Sort.by(Sort.Direction.ASC, "expiresAt")));
+
+        assertThat(candidates).extracting(Conversation::getId)
+                .containsExactlyInAnyOrder("conv-eligible-null-check", "conv-eligible-past-check");
+        assertThat(conversationRepository.findById("conv-protected-1").orElseThrow().getNextCleanupCheckAt())
+                .isEqualTo(future);
     }
 
     private List<String> conversationIdsAcrossPages() {

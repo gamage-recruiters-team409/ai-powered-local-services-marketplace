@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 
 import {
@@ -10,8 +10,8 @@ import { PublicLayout } from '../../../shared/layouts/public';
 import { resolveAccountNavigation } from '../../../shared/layouts/public/accountNavigation';
 import { AuthContext } from '../../auth/context/authContextValue';
 import { bookServicePath } from '../../booking-scheduling/routes/bookingPaths';
+import { MessageProviderButton } from '../../messaging-notifications';
 import { useCustomerFavourites } from '../hooks/useCustomerFavourites';
-import FeaturePendingModal from '../components/FeaturePendingModal';
 import { FALLBACK_PROVIDER_IMAGE } from '../fixtures/providerImages.js';
 import {
   fetchProviderProfile,
@@ -41,13 +41,6 @@ import {
 } from '../utils/providerProfile.js';
 import '../styles/search-discovery.css';
 import '../styles/provider-profile.css';
-
-const MESSAGE_PENDING_ACTION = {
-  badgeText: 'MILESTONE BOUNDARY',
-  title: 'Messaging is not available yet',
-  message:
-    'Direct messaging will be connected in a later milestone. For now, review the provider details and request a booking when you are ready.',
-};
 
 function resolvePrimaryListingId(provider, isFixture) {
   const firstListingId = Array.isArray(provider?.listings)
@@ -334,7 +327,7 @@ function ProfileTabs({ activeTab, buildTabHref, reviewCount }) {
   );
 }
 
-function BookingCard({ provider, onBook, onMessage, canBook }) {
+function BookingCard({ provider, onBook, primaryListingId, canBook }) {
   return (
     <aside
       className="provider-profile-booking"
@@ -369,19 +362,17 @@ function BookingCard({ provider, onBook, onMessage, canBook }) {
         >
           Request booking
         </button>
-        <button
-          type="button"
+        <MessageProviderButton
           className="provider-profile-secondary-btn"
-          onClick={onMessage}
-        >
-          Message provider
-        </button>
+          listingId={primaryListingId}
+          providerId={provider?.id}
+        />
       </div>
 
       <p className="provider-profile-booking-note">
         {canBook
-          ? 'Messaging is not connected yet.'
-          : 'No bookable service listings are published yet. Messaging is not connected yet.'}
+          ? 'Start a conversation before booking. Contact details stay hidden until confirmation.'
+          : 'You can message this provider before booking. Contact details stay hidden until confirmation.'}
       </p>
 
       <dl className="provider-profile-facts">
@@ -850,8 +841,6 @@ export function ProviderProfilePage() {
     error: null,
   });
   const [retryNonce, setRetryNonce] = useState(0);
-  const [pendingAction, setPendingAction] = useState(null);
-  const pendingTriggerRef = useRef(null);
 
   useEffect(() => {
     let isCancelled = false;
@@ -967,13 +956,6 @@ export function ProviderProfilePage() {
     }
     navigate(bookServicePath(listingId));
   };
-
-  const handleMessageClick = (event) => {
-    pendingTriggerRef.current = event.currentTarget;
-    setPendingAction(MESSAGE_PENDING_ACTION);
-  };
-
-  const handleClosePending = () => setPendingAction(null);
 
   const handleRetry = () => {
     setProfileState({
@@ -1169,7 +1151,7 @@ export function ProviderProfilePage() {
                   <BookingCard
                     provider={provider}
                     onBook={handleBookingClick}
-                    onMessage={handleMessageClick}
+                    primaryListingId={primaryListingId}
                     canBook={Boolean(primaryListingId)}
                   />
                 </div>
@@ -1179,14 +1161,6 @@ export function ProviderProfilePage() {
           </div>
         </div>
 
-        <FeaturePendingModal
-          isOpen={Boolean(pendingAction)}
-          title={pendingAction?.title ?? ''}
-          message={pendingAction?.message ?? ''}
-          badgeText={pendingAction?.badgeText}
-          triggerRef={pendingTriggerRef}
-          onClose={handleClosePending}
-        />
       </div>
     </PublicLayout>
   );

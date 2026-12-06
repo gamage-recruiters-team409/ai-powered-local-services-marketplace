@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useLocation, useParams } from 'react-router-dom';
 
 import { useAuth } from '../../auth';
 import { ConfirmDialog, Spinner, useToast } from '../../../shared/components/feedback';
+import { AuthenticatedAttachmentImage } from '../components/AuthenticatedAttachmentImage';
+import { ImageAttachmentModal } from '../components/ImageAttachmentModal';
 import { MessagingPageShell } from '../components/MessagingPageShell';
 import { RealtimeConnectionBanner } from '../components/RealtimeConnectionBanner';
 import { useRealtimeStatus } from '../hooks/useRealtimeStatus';
@@ -12,7 +14,7 @@ import {
   getConversationBookingContext,
   isContactVisibleBookingStatus,
 } from '../services/bookingContextApi';
-import { reportMessage } from '../services/messagingApi';
+import * as messagingApi from '../services/messagingApi';
 import { listNotifications, markNotificationRead } from '../services/notificationsApi';
 import { registerOpenConversation, subscribeNotifications } from '../services/realtimeClient';
 import { createDebouncedTask } from '../utils/createDebouncedTask';
@@ -40,22 +42,50 @@ function formatBookingStatus(status) {
     .join(' ');
 }
 
-function ConversationPageContent({ bookingId, role = 'CUSTOMER' }) {
+function ConversationPageContent({ bookingId, conversationIdParam = null, mode = 'booking', role = 'CUSTOMER' }) {
   const isProvider = role === 'PROVIDER';
+  const isConversationMode = mode === 'conversation';
+  const targetId = isConversationMode ? conversationIdParam : bookingId;
   const messagesBasePath = isProvider ? '/provider/messages' : '/customer/messages';
-  const bookingDetailsPath = `${isProvider ? '/provider/bookings' : '/customer/bookings'}/${encodeURIComponent(bookingId)}`;
+  const location = useLocation();
+  const initialConversationState = location.state?.initialConversation || null;
 
   const { user } = useAuth();
   const toast = useToast();
   const { globalBannerMounted } = useRealtimeStatus();
   const { refresh } = useUnreadCounts();
-  const { messages, status, error, hasOlder, loadOlder, send, sending, retry, newMessagesWaiting, clearNewMessagesWaiting } = useConversationMessages(bookingId);
-  const conversationId = messages[0]?.conversationId;
+  const {
+    messages,
+    status,
+    error,
+    hasOlder,
+    loadOlder,
+    send,
+    sendAttachment,
+    sending,
+    retry,
+    newMessagesWaiting,
+    clearNewMessagesWaiting,
+  } = useConversationMessages(targetId, { mode });
+
+  const metaKey = `${role}:${mode}:${targetId}`;
+  const [conversationMetaState, setConversationMetaState] = useState({
+    key: initialConversationState?.id === conversationIdParam ? metaKey : null,
+    data: initialConversationState,
+  });
+  const conversationMeta = conversationMetaState.key === metaKey ? conversationMetaState.data : null;
+
+  const effectiveBookingId = bookingId || conversationMeta?.bookingId || null;
+  const conversationId = messages[0]?.conversationId || conversationMeta?.id || conversationIdParam || null;
   const latestIncomingId = [...messages].reverse().find((message) => message.senderId !== user?.id)?.id || null;
-  const contextKey = `${role}:${bookingId}`;
+  const bookingDetailsPath = effectiveBookingId
+    ? `${isProvider ? '/provider/bookings' : '/customer/bookings'}/${encodeURIComponent(effectiveBookingId)}`
+    : null;
+  const contextKey = `${role}:${effectiveBookingId || ''}`;
   const [bookingContextState, setBookingContextState] = useState({ key: null, data: null });
   const bookingContext = bookingContextState.key === contextKey ? bookingContextState.data : null;
   const [body, setBody] = useState('');
+  const [attachmentOpen, setAttachmentOpen] = useState(false);
   const [reportTargetId, setReportTargetId] = useState(null);
   const [reporting, setReporting] = useState(false);
   const listRef = useRef(null);
@@ -77,18 +107,40 @@ function ConversationPageContent({ bookingId, role = 'CUSTOMER' }) {
   }, []);
 
   useEffect(() => {
-    if (!bookingId && !conversationId) {
+    if (!isConversationMode || !conversationIdParam || typeof messagingApi.getConversation !== 'function') {
       return undefined;
     }
-    return registerOpenConversation({ bookingId, conversationId });
-  }, [bookingId, conversationId]);
+    let active = true;
+    void messagingApi.getConversation(conversationIdParam)
+      .then((data) => {
+        if (active && data) {
+          setConversationMetaState({ key: metaKey, data });
+        }
+      })
+      .catch(() => {
+        // Optional metadata enhancement; message thread remains functional.
+      });
+    return () => {
+      active = false;
+    };
+  }, [conversationIdParam, isConversationMode, metaKey]);
 
   useEffect(() => {
+    if (!effectiveBookingId && !conversationId) {
+      return undefined;
+    }
+    return registerOpenConversation({ bookingId: effectiveBookingId, conversationId });
+  }, [effectiveBookingId, conversationId]);
+
+  useEffect(() => {
+    if (!effectiveBookingId) {
+      return undefined;
+    }
     let active = true;
     const initialController = new AbortController();
     let refreshController = null;
 
-    void getConversationBookingContext(bookingId, role, initialController.signal).then((context) => {
+    void getConversationBookingContext(effectiveBookingId, role, initialController.signal).then((context) => {
       if (active && !initialController.signal.aborted) {
         setBookingContextState({ key: contextKey, data: context || null });
       }
@@ -99,7 +151,7 @@ function ConversationPageContent({ bookingId, role = 'CUSTOMER' }) {
       refreshController?.abort();
       const nextController = new AbortController();
       refreshController = nextController;
-      void getConversationBookingContext(bookingId, role, nextController.signal).then((context) => {
+      void getConversationBookingContext(effectiveBookingId, role, nextController.signal).then((context) => {
         if (active && !nextController.signal.aborted && context) {
           setBookingContextState({ key: contextKey, data: context });
         }
@@ -108,7 +160,7 @@ function ConversationPageContent({ bookingId, role = 'CUSTOMER' }) {
 
     const unsubscribe = subscribeNotifications((notification) => {
       if (
-        notification?.bookingId === bookingId
+        notification?.bookingId === effectiveBookingId
         && notification?.type
         && notification.type !== 'NEW_MESSAGE'
       ) {
@@ -123,7 +175,7 @@ function ConversationPageContent({ bookingId, role = 'CUSTOMER' }) {
       debouncedRefresh.cancel();
       unsubscribe();
     };
-  }, [bookingId, contextKey, role]);
+  }, [contextKey, effectiveBookingId, role]);
 
   useEffect(() => {
     notificationSweepFirstRunRef.current = false;
@@ -132,7 +184,7 @@ function ConversationPageContent({ bookingId, role = 'CUSTOMER' }) {
     notificationSweepRetryRef.current = { incomingId: null, count: 0 };
     notificationSweepPendingRef.current = false;
     initialScrollRef.current = true;
-  }, [bookingId]);
+  }, [targetId]);
 
   useEffect(() => {
     if (status !== 'ready' || !conversationId) return undefined;
@@ -261,6 +313,16 @@ function ConversationPageContent({ bookingId, role = 'CUSTOMER' }) {
     }
   };
 
+  const handleSendAttachment = async ({ file, body: caption, onUploadProgress }) => {
+    if (typeof sendAttachment !== 'function') {
+      throw new Error('Image attachments are unavailable.');
+    }
+    await sendAttachment(file, caption, onUploadProgress);
+    if (mountedRef.current) {
+      inputRef.current?.focus();
+    }
+  };
+
   const confirmReport = async () => {
     const targetId = reportTargetId;
     if (!targetId || reportInFlightRef.current) return;
@@ -268,7 +330,7 @@ function ConversationPageContent({ bookingId, role = 'CUSTOMER' }) {
     reportInFlightRef.current = true;
     setReporting(true);
     try {
-      await reportMessage(targetId);
+      await messagingApi.reportMessage(targetId);
       if (mountedRef.current) {
         toast.success('Message reported. A moderator will review it.');
       }
@@ -338,8 +400,12 @@ function ConversationPageContent({ bookingId, role = 'CUSTOMER' }) {
     );
   }
 
-  const bookingConfirmed = isContactVisibleBookingStatus(bookingContext?.status);
-  const counterpartyName = isProvider ? bookingContext?.customerName : bookingContext?.providerName;
+  const bookingConfirmed = Boolean(
+    effectiveBookingId
+    && (isContactVisibleBookingStatus(bookingContext?.status) || conversationMeta?.contactVisible),
+  );
+  const counterpartyName = (isProvider ? bookingContext?.customerName : bookingContext?.providerName)
+    || conversationMeta?.otherParticipantName;
   const scheduleSummary = [
     bookingContext?.localDate,
     bookingContext?.localStart && bookingContext?.localEnd
@@ -354,25 +420,42 @@ function ConversationPageContent({ bookingId, role = 'CUSTOMER' }) {
         <header className={styles.header}>
           <Link to={messagesBasePath}>Back to messages</Link>
           <div className={styles.headerMeta}>
-            <strong>Booking {bookingContext?.ref || formatBookingReference(bookingId)}</strong>
-            <Link to={bookingDetailsPath}>View booking</Link>
+            {effectiveBookingId ? (
+              <>
+                <strong>Booking {bookingContext?.ref || formatBookingReference(effectiveBookingId)}</strong>
+                {bookingDetailsPath ? <Link to={bookingDetailsPath}>View booking</Link> : null}
+              </>
+            ) : (
+              <strong>{conversationMeta?.otherParticipantName || 'Pre-booking inquiry'}</strong>
+            )}
           </div>
         </header>
 
-        {bookingContext && (
-          <section className={styles.contextCard} aria-label="Booking context">
+        {(bookingContext || conversationMeta) && (
+          <section className={styles.contextCard} aria-label={effectiveBookingId ? 'Booking context' : 'Conversation context'}>
             <div className={styles.contextPrimary}>
-              <strong>{bookingContext.serviceTitle || `Booking ${bookingContext.ref || formatBookingReference(bookingId)}`}</strong>
-              {bookingContext.status && (
+              <strong>
+                {bookingContext?.serviceTitle
+                  || conversationMeta?.contextLabel
+                  || (effectiveBookingId
+                    ? `Booking ${bookingContext?.ref || formatBookingReference(effectiveBookingId)}`
+                    : 'Pre-booking inquiry')}
+              </strong>
+              {bookingContext?.status ? (
                 <span className={styles.contextStatus}>{formatBookingStatus(bookingContext.status)}</span>
-              )}
+              ) : !effectiveBookingId ? (
+                <span className={styles.contextStatus}>Pre-booking</span>
+              ) : null}
             </div>
             <div className={styles.contextMeta}>
               {counterpartyName && (
                 <span>{isProvider ? `Customer: ${counterpartyName}` : `Provider: ${counterpartyName}`}</span>
               )}
               {scheduleSummary && <span>{scheduleSummary}</span>}
-              {bookingContext.address?.district && <span>{bookingContext.address.district}</span>}
+              {bookingContext?.address?.district && <span>{bookingContext.address.district}</span>}
+              {!effectiveBookingId && (
+                <span>Pre-booking inquiries without a booking expire after 7 days.</span>
+              )}
             </div>
           </section>
         )}
@@ -389,12 +472,47 @@ function ConversationPageContent({ bookingId, role = 'CUSTOMER' }) {
             <p className={styles.emptyMessages}>No messages yet. Send a message to start the conversation.</p>
           ) : (
             messages.map((message) => {
+              if (message.messageType === 'SYSTEM') {
+                return (
+                  <div key={message.id} className={styles.systemEvent}>
+                    <span className={styles.systemBadge} title={fullDate(message.createdAt)}>
+                      {message.body || 'Booking created'}
+                    </span>
+                  </div>
+                );
+              }
               const mine = message.senderId === user?.id;
               const hidden = message.status === 'HIDDEN';
+              const attachments = !hidden && Array.isArray(message.attachments)
+                ? message.attachments.filter((item) => item?.id)
+                : [];
               const canReport = !mine && !hidden && Boolean(message.id);
               return (
                 <div key={message.id} className={`${styles.message} ${mine ? styles.mine : styles.theirs}`}>
-                  <div className={`${styles.bubble} ${hidden ? styles.hidden : ''}`}>{hidden ? 'This message was removed by a moderator.' : message.body}</div>
+                  <div className={`${styles.bubble} ${hidden ? styles.hidden : ''}`}>
+                    {hidden ? (
+                      'This message was removed by a moderator.'
+                    ) : (
+                      <>
+                        {attachments.length > 0 && (
+                          <div className={styles.attachmentList}>
+                            {attachments.map((attachment, idx) => (
+                              <AuthenticatedAttachmentImage
+                                key={attachment.id || `${message.id}-att-${idx}`}
+                                messageId={message.id}
+                                attachment={attachment}
+                              />
+                            ))}
+                          </div>
+                        )}
+                        {message.body ? (
+                          attachments.length > 0
+                            ? <p className={styles.messageText}>{message.body}</p>
+                            : message.body
+                        ) : null}
+                      </>
+                    )}
+                  </div>
                   <div className={styles.messageMeta}>
                     <time dateTime={message.createdAt} title={fullDate(message.createdAt)}>{formatRelativeTime(message.createdAt)}</time>
                     {canReport && <button type="button" className={styles.report} aria-label="Report message" onClick={() => setReportTargetId(message.id)}>Report</button>}
@@ -408,9 +526,34 @@ function ConversationPageContent({ bookingId, role = 'CUSTOMER' }) {
         <div className={styles.composer}>
           <label htmlFor="message-body">Message</label>
           <textarea id="message-body" ref={inputRef} maxLength={2000} value={body} onChange={(event) => setBody(event.target.value)} onKeyDown={keyDown} />
-          <div className={styles.composerFooter}><span>{body.length}/2000</span><button type="button" onClick={() => void submit()} disabled={!body.trim() || body.length > 2000 || sending}>Send</button></div>
+          <div className={styles.composerFooter}>
+            <span>{body.length}/2000</span>
+            <div className={styles.composerActions}>
+              <button
+                type="button"
+                className={styles.attachButton}
+                onClick={() => setAttachmentOpen(true)}
+                disabled={sending}
+              >
+                Attach image
+              </button>
+              <button
+                type="button"
+                className={styles.sendButton}
+                onClick={() => void submit()}
+                disabled={!body.trim() || body.length > 2000 || sending}
+              >
+                Send
+              </button>
+            </div>
+          </div>
         </div>
       </div>
+      <ImageAttachmentModal
+        open={attachmentOpen}
+        onClose={() => setAttachmentOpen(false)}
+        onSend={handleSendAttachment}
+      />
       <ConfirmDialog
         open={reportTargetId !== null}
         title="Report this message?"
@@ -426,9 +569,18 @@ function ConversationPageContent({ bookingId, role = 'CUSTOMER' }) {
   );
 }
 
-export function ConversationPage({ role = 'CUSTOMER' }) {
-  const { bookingId } = useParams();
-  return <ConversationPageContent key={`${role}:${bookingId}`} bookingId={bookingId} role={role} />;
+export function ConversationPage({ role = 'CUSTOMER', mode = 'booking' }) {
+  const { bookingId, conversationId } = useParams();
+  const key = `${role}:${mode}:${mode === 'conversation' ? conversationId : bookingId}`;
+  return (
+    <ConversationPageContent
+      key={key}
+      bookingId={bookingId}
+      conversationIdParam={conversationId}
+      mode={mode}
+      role={role}
+    />
+  );
 }
 
 export default ConversationPage;

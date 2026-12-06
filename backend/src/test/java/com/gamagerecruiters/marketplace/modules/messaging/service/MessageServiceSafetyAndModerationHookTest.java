@@ -83,6 +83,15 @@ class MessageServiceSafetyAndModerationHookTest {
 
     @BeforeEach
     void setUp() {
+
+        // Simulate a successful conditional conversation lifecycle update.
+        org.mockito.Mockito.lenient().when(mongoTemplate.findAndModify(
+                org.mockito.ArgumentMatchers.any(org.springframework.data.mongodb.core.query.Query.class),
+                org.mockito.ArgumentMatchers.any(org.springframework.data.mongodb.core.query.Update.class),
+                org.mockito.ArgumentMatchers.any(org.springframework.data.mongodb.core.FindAndModifyOptions.class),
+                org.mockito.ArgumentMatchers.eq(Conversation.class)))
+                .thenAnswer(invocation -> new Conversation());
+
         safetyService = MessageSafetyService.createForTest(true, 2, 60L, 1000, true, Clock.fixed(NOW, ZoneOffset.UTC));
         service = new MessageServiceImpl(
                 bookingFacade,

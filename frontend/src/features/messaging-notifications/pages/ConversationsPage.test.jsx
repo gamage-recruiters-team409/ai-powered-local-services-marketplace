@@ -33,4 +33,24 @@ describe('ConversationsPage', () => {
     listConversations.mockResolvedValueOnce(page([])); fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByText('No conversations yet')).toBeTruthy();
   });
+
+  it('displays participant display name, masked/image preview, and pre-booking conversation route links', async () => {
+    listConversations.mockResolvedValue(page([{
+      id: 'conv-pre-1',
+      bookingId: null,
+      otherParticipantName: 'Kusal Plumbing',
+      contextLabel: 'Kitchen Sink Repair',
+      lastMessagePreview: 'Call [contact hidden]',
+      lastMessageHasAttachment: false,
+      lastMessageAt: new Date().toISOString(),
+    }]));
+
+    renderPage();
+
+    const rowLink = await screen.findByRole('link', { name: /Kusal Plumbing/ });
+    expect(rowLink.getAttribute('href')).toBe('/customer/messages/conversations/conv-pre-1');
+    expect(screen.getByText('Pre-booking inquiry')).toBeTruthy();
+    expect(screen.getByText('Kitchen Sink Repair')).toBeTruthy();
+    expect(screen.getByText('Call [contact hidden]')).toBeTruthy();
+  });
 });

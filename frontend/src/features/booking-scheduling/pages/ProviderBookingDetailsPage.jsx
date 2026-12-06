@@ -276,7 +276,12 @@ export function ProviderBookingDetailsPage() {
                 <p className={styles.providerName}>{name ?? 'Customer'}</p>
                 <p className={styles.small}>Booking {booking.ref}</p>
               </div>
-              {/* WP06: "Message customer" goes here when the messaging page is available. */}
+              <Link
+                to={`/provider/messages/${encodeURIComponent(booking.id)}`}
+                className={`${styles.btnLink} shared-btn shared-btn--secondary shared-btn--small`}
+              >
+                Message customer
+              </Link>
             </section>
 
             <section className={styles.card} aria-labelledby="bk-req-title">
