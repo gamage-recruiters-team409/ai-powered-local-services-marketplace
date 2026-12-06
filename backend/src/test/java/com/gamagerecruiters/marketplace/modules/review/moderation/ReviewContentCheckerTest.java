@@ -1,6 +1,7 @@
 package com.gamagerecruiters.marketplace.modules.review.moderation;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -114,5 +115,20 @@ class ReviewContentCheckerTest {
     void noScorer() {
         ReviewContentChecker rulesOnly = new ReviewContentChecker("", (ReviewModerationScorer) null);
         assertTrue(rulesOnly.check("Polite but suspicious text").isEmpty());
+    }
+
+    @Test
+    @DisplayName("AI score for moderators: the scorer's score; none without a scorer, for blank text or when it fails")
+    void aiScoreForModerators() {
+        ReviewModerationScorer scorer = mock(ReviewModerationScorer.class);
+        when(scorer.score("Total scam")).thenReturn(new ReviewAiScore(0.78, "FRAUD"));
+        ReviewContentChecker withScorer = new ReviewContentChecker("", scorer);
+
+        assertEquals(new ReviewAiScore(0.78, "FRAUD"), withScorer.aiScore("Total scam"));
+        assertNull(withScorer.aiScore("  "));
+        assertNull(new ReviewContentChecker("", (ReviewModerationScorer) null).aiScore("Total scam"));
+
+        when(scorer.score("Broken")).thenThrow(new IllegalStateException("AI service down"));
+        assertNull(withScorer.aiScore("Broken"));
     }
 }

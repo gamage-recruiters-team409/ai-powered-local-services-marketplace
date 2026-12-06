@@ -1,11 +1,17 @@
 package com.gamagerecruiters.marketplace.modules.review.moderation;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,6 +31,7 @@ import com.gamagerecruiters.marketplace.common.exception.ResourceNotFoundExcepti
 import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
 import com.gamagerecruiters.marketplace.modules.review.domain.ModerationAction;
 import com.gamagerecruiters.marketplace.modules.review.domain.ModerationEntry;
+import com.gamagerecruiters.marketplace.modules.review.domain.ModerationFlag;
 import com.gamagerecruiters.marketplace.modules.review.domain.ProviderReply;
 import com.gamagerecruiters.marketplace.modules.review.domain.RemovalReason;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReportStatus;
@@ -32,6 +39,7 @@ import com.gamagerecruiters.marketplace.modules.review.domain.Review;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReviewReport;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReviewStatus;
 import com.gamagerecruiters.marketplace.modules.review.dto.ModerationPageResponse;
+import com.gamagerecruiters.marketplace.modules.review.dto.ModerationQueueCounts;
 import com.gamagerecruiters.marketplace.modules.review.dto.ModerationReplyResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ModerationReviewDetailResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ModerationReviewResponse;
@@ -40,6 +48,7 @@ import com.gamagerecruiters.marketplace.modules.review.dto.RemoveReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.RestoreReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReportReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewReportResponse;
+import com.gamagerecruiters.marketplace.modules.review.dto.UndoDecisionRequest;
 import com.gamagerecruiters.marketplace.modules.review.mapper.ReviewMapper;
 import com.gamagerecruiters.marketplace.modules.review.repository.ReviewRepository;
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewAtomicUpdates;
@@ -64,6 +73,11 @@ import com.gamagerecruiters.marketplace.modules.review.service.ReviewTransaction
  *       review's moderation history (BR-014), closes the open reports in the same transaction, and recalculates
  *       the stored ratings (FR-REV-004). Providers can never delete reviews (BR-012).</li>
  *   <li>Restore: a moderator can put a removed review back (REMOVED -> PUBLISHED), with the same revision rule.</li>
+ *   <li>Undo: a moderator can undo their own last decision for {@link #UNDO_WINDOW} (toast "Undo"): the review
+ *       goes back to its earlier status and removal reason, and the reports that decision closed are opened again,
+ *       in one transaction with the same revision rule.</li>
+ *   <li>Queue tabs and filters (S14): Pending / Removed / Resolved, source, star rating, submitted date and a
+ *       search on the review text and the customer / provider name; counts per tab for the same filters.</li>
  *   <li>Provider replies: a moderator can hide a provider's reply and show it again (same revision rule). The
  *       review, its status and the ratings do not change; the decision is recorded in the review's history.</li>
  *   <li>Other modules (WP09 Admin Console) use the same rules through {@link ReviewModerationFacade}.</li>
@@ -74,6 +88,24 @@ public class ReviewModerationService implements ReviewModerationFacade {
 
     static final int DEFAULT_PAGE_SIZE = 20;
     static final int MAX_PAGE_SIZE = 50;
+
+    /** How long a moderator can undo their own last decision. */
+    public static final Duration UNDO_WINDOW = Duration.ofMinutes(10);
+
+    private static final Set<ModerationAction> UNDOABLE = EnumSet.of(ModerationAction.PUBLISHED,
+            ModerationAction.REPORTS_DISMISSED, ModerationAction.REMOVED, ModerationAction.RESTORED);
+
+    /** Decisions after which a published review counts as resolved (S14 "Resolved" tab). */
+    private static final List<String> RESOLVING_ACTIONS = List.of(ModerationAction.PUBLISHED.name(),
+            ModerationAction.REPORTS_DISMISSED.name(), ModerationAction.RESTORED.name());
+
+    private static final List<String> RULE_FLAGS = List.of(ModerationFlag.CONTACT_DETAILS.name(),
+            ModerationFlag.LINK.name(), ModerationFlag.BLOCKED_WORDS.name());
+
+    private static final Pattern SPECIAL_REGEX_CHARS = Pattern.compile("[\\\\^$.|?*+()\\[\\]{}]");
+
+    /** At most this many customers / providers are looked up for a name search. */
+    static final int MAX_NAME_LOOKUP = 500;
 
     private static final Logger log = LoggerFactory.getLogger(ReviewModerationService.class);
 
@@ -164,6 +196,55 @@ public class ReviewModerationService implements ReviewModerationFacade {
         return new ModerationPageResponse(content, safePage, safeSize, total, totalPages);
     }
 
+    /**
+     * S14 queue with tabs and filters. Pending: oldest first (as before); Removed / Resolved: latest change first.
+     */
+    public ModerationPageResponse getQueue(ModerationQueueQuery request) {
+        int safePage = Math.max(request.page(), 0);
+        int safeSize = Math.min(Math.max(request.size(), 1), MAX_PAGE_SIZE);
+        Set<String> nameMatches = nameMatches(request);
+
+        Query query = new Query(queueCriteria(request, nameMatches));
+        long total = mongoTemplate.count(query, Review.class);
+        Sort sort = request.tab() == ModerationQueueTab.PENDING
+                ? Sort.by(Sort.Direction.ASC, "createdAt").and(Sort.by("_id"))
+                : Sort.by(Sort.Direction.DESC, "updatedAt").and(Sort.by("_id"));
+        query.with(sort).skip((long) safePage * safeSize).limit(safeSize);
+        List<Review> reviews = mongoTemplate.find(query, Review.class);
+
+        int totalPages = (int) Math.ceil((double) total / safeSize);
+        return new ModerationPageResponse(toModerationResponses(reviews), safePage, safeSize, total, totalPages);
+    }
+
+    /** S14 tab counts for the same filters. */
+    public ModerationQueueCounts getQueueCounts(ModerationQueueQuery request) {
+        Set<String> nameMatches = nameMatches(request);
+        return new ModerationQueueCounts(
+                count(request.withTab(ModerationQueueTab.PENDING), nameMatches),
+                count(request.withTab(ModerationQueueTab.REMOVED), nameMatches),
+                count(request.withTab(ModerationQueueTab.RESOLVED), nameMatches));
+    }
+
+    /**
+     * Customers / providers of the reviews in scope (all tabs, same filters except the search) whose name contains
+     * the search text. Names are read in one call for at most {@link #MAX_NAME_LOOKUP} people.
+     */
+    private Set<String> nameMatches(ModerationQueueQuery request) {
+        if (request.search() == null) {
+            return Set.of();
+        }
+        Query scope = new Query(criteria(null, request, null, false));
+        Set<String> ids = new java.util.LinkedHashSet<>();
+        ids.addAll(mongoTemplate.findDistinct(scope, "providerId", Review.class, String.class));
+        ids.addAll(mongoTemplate.findDistinct(scope, "customerId", Review.class, String.class));
+        return people.idsWithNameContaining(ids.stream().filter(Objects::nonNull).limit(MAX_NAME_LOOKUP).toList(),
+                request.search());
+    }
+
+    private long count(ModerationQueueQuery request, Set<String> nameMatches) {
+        return mongoTemplate.count(new Query(queueCriteria(request, nameMatches)), Review.class);
+    }
+
     public ModerationReviewDetailResponse getDetail(String reviewId) {
         Review review = findReview(reviewId);
         List<ReviewReportResponse> openReports = openReports(reviewId).stream()
@@ -181,6 +262,10 @@ public class ReviewModerationService implements ReviewModerationFacade {
     /** Publishes a held review, or keeps a reported published review and closes its reports. */
     public ModerationReviewResponse publish(String moderatorId, String reviewId, PublishReviewRequest request) {
         long revision = requireRevision(request == null ? null : request.revision());
+        // A reason is required (S16), also for Java callers that skip Bean Validation
+        if (request.reasonCode() == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Please choose a reason");
+        }
         Review review = findReview(reviewId);
         ReviewStatus status = review.getStatus();
         ModerationAction action;
@@ -200,7 +285,8 @@ public class ReviewModerationService implements ReviewModerationFacade {
 
         Instant now = clock.instant();
         ModerationEntry entry = ModerationEntry.of(action, status, ReviewStatus.PUBLISHED, moderatorId, now);
-        entry.setNote(trimToNull(request == null ? null : request.note()));
+        entry.setPublishReason(request.reasonCode());
+        entry.setNote(trimToNull(request.note()));
 
         Review decided = decide(review, revision, requireReports, ReviewStatus.PUBLISHED, null, entry, action,
                 moderatorId, now);
@@ -248,6 +334,76 @@ public class ReviewModerationService implements ReviewModerationFacade {
                 ModerationAction.RESTORED, moderatorId, now);
         notifier.restored(decided);
         return toModerationResponses(List.of(decided)).get(0);
+    }
+
+    /**
+     * Undoes the moderator's own last decision (publish, keep, remove or restore) within {@link #UNDO_WINDOW}:
+     * the review goes back to the status it had before, with the removal reason that applies to it, and the reports
+     * that decision closed are opened again. One transaction; the review must still have the revision that the
+     * decision produced, so an undo after any later change is rejected (409).
+     */
+    public ModerationReviewResponse undo(String moderatorId, String reviewId, UndoDecisionRequest request) {
+        long revision = requireRevision(request == null ? null : request.revision());
+        Review review = findReview(reviewId);
+        List<ModerationEntry> history = review.getModerationHistory() == null ? List.of() : review.getModerationHistory();
+        ModerationEntry last = history.isEmpty() ? null : history.get(history.size() - 1);
+        Instant now = clock.instant();
+        if (last == null || !UNDOABLE.contains(last.getAction()) || !Objects.equals(moderatorId, last.getActorId())
+                || last.getAt() == null || now.isAfter(last.getAt().plus(UNDO_WINDOW))
+                || review.getStatus() != last.getToStatus() || last.getFromStatus() == null) {
+            throw new ResourceConflictException("REVIEW_UNDO_NOT_AVAILABLE",
+                    "This decision can no longer be undone");
+        }
+        if (review.getModerationRevision() != revision) {
+            throw staleRevision();
+        }
+
+        ReviewStatus currentStatus = review.getStatus();
+        ReviewStatus target = last.getFromStatus();
+        RemovalReason removalReason = target == ReviewStatus.REMOVED ? previousRemovalReason(history) : null;
+        ModerationEntry entry = ModerationEntry.of(ModerationAction.UNDONE, currentStatus, target, moderatorId, now);
+        entry.setUndoneAction(last.getAction());
+
+        Review undone = transactions.inTransaction(() -> {
+            int reopened = reopenReports(reviewId, last);
+            return reviewUpdates.applyUndo(reviewId, revision, currentStatus, target, removalReason, reopened, entry, now)
+                    .orElseThrow(ReviewModerationService::staleRevision);
+        });
+        log.info("event=REVIEW_DECISION_UNDONE reviewId={} undone={} from={} to={} moderatorId={}",
+                reviewId, last.getAction(), currentStatus, target, moderatorId);
+        ratingStats.recompute(undone.getProviderId(), undone.getListingId());
+        if (last.getAction() == ModerationAction.REMOVED && target == ReviewStatus.PUBLISHED) {
+            notifier.restored(undone);
+        } else if (last.getAction() == ModerationAction.RESTORED) {
+            notifier.removed(undone);
+        }
+        return toModerationResponses(List.of(undone)).get(0);
+    }
+
+    /** The reason of the latest removal in the history (for undoing a restore). */
+    private static RemovalReason previousRemovalReason(List<ModerationEntry> history) {
+        for (int i = history.size() - 1; i >= 0; i--) {
+            ModerationEntry entry = history.get(i);
+            if (entry.getAction() == ModerationAction.REMOVED && entry.getReasonCode() != null) {
+                return entry.getReasonCode();
+            }
+        }
+        return RemovalReason.OTHER;
+    }
+
+    /** Opens again the reports that the undone decision closed; returns how many. */
+    private int reopenReports(String reviewId, ModerationEntry decision) {
+        Query query = new Query(Criteria.where("reviewId").is(reviewId)
+                .and("status").is(ReportStatus.RESOLVED.name())
+                .and("resolution").is(decision.getAction().name())
+                .and("resolvedBy").is(decision.getActorId())
+                .and("resolvedAt").is(decision.getAt()));
+        Update update = new Update()
+                .set("status", ReportStatus.OPEN)
+                .unset("resolution")
+                .unset("resolvedBy")
+                .unset("resolvedAt");
+        return (int) mongoTemplate.updateMulti(query, update, ReviewReport.class).getModifiedCount();
     }
 
     // ------------------------------------------------------------------ ReviewModerationFacade (WP09)
@@ -391,6 +547,65 @@ public class ReviewModerationService implements ReviewModerationFacade {
             case REPORTED -> reported;
             case ALL -> new Criteria().orOperator(flagged, reported);
         };
+    }
+
+    /** S14: tab + filters (all conditions must hold). {@code nameMatches}: users whose name matched the search. */
+    static Criteria queueCriteria(ModerationQueueQuery request, Collection<String> nameMatches) {
+        return criteria(request.tab(), request, nameMatches, true);
+    }
+
+    /** tab null = any tab; withSearch false = ignore the search (used to find the people to look up). */
+    private static Criteria criteria(ModerationQueueTab tab, ModerationQueueQuery request,
+                                     Collection<String> nameMatches, boolean withSearch) {
+        List<Criteria> parts = new ArrayList<>();
+        if (tab != null) {
+            parts.add(switch (tab) {
+                case PENDING -> queueCriteria(ModerationQueueFilter.ALL);
+                case REMOVED -> Criteria.where("status").is(ReviewStatus.REMOVED.name());
+                case RESOLVED -> Criteria.where("status").is(ReviewStatus.PUBLISHED.name())
+                        .and("openReportCount").not().gt(0)
+                        .and("moderationHistory.action").in(RESOLVING_ACTIONS);
+            });
+        }
+        switch (request.source()) {
+            case RULE_CHECK -> parts.add(Criteria.where("moderationFlags").in(RULE_FLAGS));
+            case AI_SCORE -> parts.add(Criteria.where("moderationFlags").all(List.of(ModerationFlag.AI_SCORE.name()))
+                    .nin(RULE_FLAGS));
+            case USER_REPORT -> parts.add(new Criteria().orOperator(
+                    Criteria.where("moderationFlags").is(null),
+                    Criteria.where("moderationFlags").size(0)));
+            case ALL -> {
+                // any source
+            }
+        }
+        if (request.rating() != null) {
+            parts.add(Criteria.where("rating").is(request.rating()));
+        }
+        if (request.from() != null || request.to() != null) {
+            Criteria created = Criteria.where("createdAt");
+            if (request.from() != null) {
+                created = created.gte(request.from());
+            }
+            if (request.to() != null) {
+                created = created.lt(request.to());
+            }
+            parts.add(created);
+        }
+        if (withSearch && request.search() != null) {
+            List<Criteria> matches = new ArrayList<>();
+            matches.add(Criteria.where("comment").regex(escapeRegex(request.search()), "i"));
+            if (nameMatches != null && !nameMatches.isEmpty()) {
+                matches.add(Criteria.where("providerId").in(nameMatches));
+                matches.add(Criteria.where("customerId").in(nameMatches));
+            }
+            parts.add(new Criteria().orOperator(matches));
+        }
+        return parts.isEmpty() ? new Criteria() : new Criteria().andOperator(parts);
+    }
+
+    /** The search text as a literal regular expression (every special character escaped). */
+    static String escapeRegex(String text) {
+        return SPECIAL_REGEX_CHARS.matcher(text).replaceAll("\\\\$0");
     }
 
     private List<ReviewReport> openReports(String reviewId) {

@@ -16,4 +16,12 @@ public interface ReviewModerationScorer {
 
     /** True when the (non-blank) review text should be held for a moderator. */
     boolean shouldHold(String reviewText);
+
+    /**
+     * The advisory score shown to moderators (S14 "AI score", S15 "AI assist"), or null when the text could not be
+     * scored. Implementations that only decide holds may keep this default.
+     */
+    default ReviewAiScore score(String reviewText) {
+        return null;
+    }
 }

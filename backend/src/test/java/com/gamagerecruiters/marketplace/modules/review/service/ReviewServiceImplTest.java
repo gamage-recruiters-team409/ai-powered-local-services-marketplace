@@ -51,6 +51,7 @@ import com.gamagerecruiters.marketplace.modules.review.domain.ProviderReply;
 import com.gamagerecruiters.marketplace.modules.review.domain.Review;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReviewStatus;
 import com.gamagerecruiters.marketplace.modules.review.dto.CreateReviewRequest;
+import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewAiScore;
 import com.gamagerecruiters.marketplace.modules.review.dto.ProviderReplyRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.RatingSummaryResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewPageResponse;
@@ -188,6 +189,22 @@ class ReviewServiceImplTest {
             assertEquals(ModerationAction.AUTO_FLAGGED, entry.getAction());
             assertEquals(ModerationEntry.SYSTEM, entry.getActorId());
             verify(ratingStats).recompute(PROVIDER, "listing-1");
+        }
+
+        @Test
+        @DisplayName("The advisory AI-004 score of the text is stored for moderators (S14/S15)")
+        void storesAiScore() {
+            doReturn(booking(BookingStatus.COMPLETED)).when(bookingFacade).getBookingParticipants(BOOKING);
+            when(completionLookup.findConfirmedAt(BOOKING)).thenReturn(Optional.of(NOW.minus(Duration.ofDays(1))));
+            when(reviewRepository.existsByBookingId(BOOKING)).thenReturn(false);
+            when(contentChecker.aiScore("Total scam")).thenReturn(new ReviewAiScore(0.78, "FRAUD"));
+            ArgumentCaptor<Review> saved = ArgumentCaptor.forClass(Review.class);
+            when(reviewRepository.save(saved.capture())).thenAnswer(inv -> inv.getArgument(0));
+
+            service.createReview(CUSTOMER, new CreateReviewRequest(BOOKING, 1, "Total scam"));
+
+            assertEquals(0.78, saved.getValue().getAiRiskScore());
+            assertEquals("FRAUD", saved.getValue().getAiRiskCategory());
         }
 
         @Test

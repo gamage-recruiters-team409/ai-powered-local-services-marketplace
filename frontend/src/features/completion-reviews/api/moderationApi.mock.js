@@ -1,11 +1,16 @@
 /**
  * In-memory moderation API for local work (VITE_USE_COMPLETION_MOCK=true). Same rules as the backend:
- * queue = held reviews + published reviews with open reports; decisions need the current revision.
+ * Pending = held reviews + published reviews with open reports; Removed; Resolved = published after a decision.
+ * Decisions need the current revision; a moderator can undo their own last decision for 10 minutes.
  */
 import { REMOVAL_REASONS } from '../utils/moderationUtils'
 
 let reviews = []
 let reports = []
+
+const MOCK_MODERATOR = 'mock-moderator'
+const UNDO_WINDOW_MS = 10 * 60_000
+const RULE_FLAGS = ['CONTACT_DETAILS', 'LINK', 'BLOCKED_WORDS']
 
 const wait = (value) => new Promise((resolve) => setTimeout(() => resolve(structuredClone(value)), 250))
 
@@ -17,80 +22,177 @@ function apiError(status, error, message) {
 
 const hoursAgo = (h) => new Date(Date.now() - h * 3600_000).toISOString()
 
+function sourceOf(review) {
+  const flags = review.moderationFlags ?? []
+  if (flags.some((flag) => RULE_FLAGS.includes(flag))) return 'RULE_CHECK'
+  if (flags.includes('AI_SCORE')) return 'AI_SCORE'
+  return 'USER_REPORT'
+}
+
+function toResponse(review) {
+  return { ...review, source: sourceOf(review) }
+}
+
+function demoReview(id, fields) {
+  return {
+    id, listingId: 'ls-1', edited: false, providerReply: null, removalReason: null, openReportCount: 0,
+    moderationFlags: [], history: [], moderationRevision: 0, ...fields, updatedAt: fields.updatedAt ?? fields.createdAt,
+  }
+}
+
 export function seedDemoModeration() {
   reviews = [
-    {
-      id: 'mrv-1', bookingId: 'bk-1042', listingId: 'ls-7', providerId: 'p-1', providerName: "Maya's Home Care",
-      customerId: 'c-1', customerName: 'Amaya Rathnayake', rating: 5,
-      comment: 'Great cleaning! Call me on 077 123 4567 for a direct deal next time.', status: 'AWAITING_MODERATION',
-      moderationFlags: ['CONTACT_DETAILS'], openReportCount: 0, edited: false, providerReply: null,
-      removalReason: null, createdAt: hoursAgo(5), moderationRevision: 0,
-    },
-    {
-      id: 'mrv-2', bookingId: 'bk-1050', listingId: 'ls-3', providerId: 'p-2', providerName: 'Ruwan Electricals',
-      customerId: 'c-2', customerName: 'Kasun Perera', rating: 4,
-      comment: 'Good work. More photos at www.myfixes.lk', status: 'AWAITING_MODERATION',
-      moderationFlags: ['LINK'], openReportCount: 0, edited: true, providerReply: null,
-      removalReason: null, createdAt: hoursAgo(20), moderationRevision: 1,
-    },
-    {
-      id: 'mrv-3', bookingId: 'bk-0991', listingId: 'ls-9', providerId: 'p-1', providerName: "Maya's Home Care",
-      customerId: 'c-3', customerName: 'Nimali Fernando', rating: 1,
-      comment: 'Worst service ever, they are all cheats.', status: 'PUBLISHED',
-      moderationFlags: [], openReportCount: 2, edited: false, providerReply: null,
-      removalReason: null, createdAt: hoursAgo(50), moderationRevision: 2,
-    },
+    demoReview('mrv-1', {
+      bookingId: 'BK-2041', providerId: 'p-1', providerName: 'Bright Home Cleaning', customerId: 'c-88', customerName: 'Nimal P.',
+      rating: 2, comment: 'Call me on 077 123 4567 for a discount next time.', status: 'AWAITING_MODERATION',
+      moderationFlags: ['CONTACT_DETAILS', 'AI_SCORE'], aiRiskScore: 0.91, aiRiskCategory: 'CONTACT_SHARING', createdAt: hoursAgo(30),
+    }),
+    demoReview('mrv-2', {
+      bookingId: 'BK-2038', providerId: 'p-2', providerName: 'Kamal Fixers', customerId: 'c-2', customerName: 'Kasun Perera',
+      rating: 1, comment: 'Worst service, total scam. They asked for an advance payment.', status: 'AWAITING_MODERATION',
+      moderationFlags: ['AI_SCORE'], aiRiskScore: 0.78, aiRiskCategory: 'FRAUD', createdAt: hoursAgo(28),
+    }),
+    demoReview('mrv-3', {
+      bookingId: 'BK-2001', providerId: 'p-3', providerName: 'CoolFix', customerId: 'c-3', customerName: 'Amaya R.',
+      rating: 3, comment: 'Visit www.cheapfix.lk for better deals', status: 'AWAITING_MODERATION',
+      moderationFlags: ['LINK'], aiRiskScore: 0.66, aiRiskCategory: 'SPAM', createdAt: hoursAgo(50),
+    }),
+    demoReview('mrv-4', {
+      bookingId: 'BK-1990', providerId: 'p-4', providerName: 'Shine Cleaners', customerId: 'c-4', customerName: 'Nimali F.',
+      rating: 2, comment: 'Rude staff, they are all cheats.', status: 'PUBLISHED', openReportCount: 2,
+      aiRiskScore: 0.12, aiRiskCategory: 'CLEAN', createdAt: hoursAgo(70), moderationRevision: 2,
+    }),
+    demoReview('mrv-5', {
+      bookingId: 'BK-1950', providerId: 'p-5', providerName: 'Green Hands', customerId: 'c-5', customerName: 'Ruwan S.',
+      rating: 1, comment: 'Message me on WhatsApp for cheaper rates', status: 'REMOVED', removalReason: 'Contains contact details',
+      moderationFlags: ['BLOCKED_WORDS'], aiRiskScore: 0.8, aiRiskCategory: 'CONTACT_SHARING', createdAt: hoursAgo(120), updatedAt: hoursAgo(100),
+      moderationRevision: 1,
+      history: [{ action: 'REMOVED', fromStatus: 'AWAITING_MODERATION', toStatus: 'REMOVED', reasonCode: 'CONTACT_DETAILS', actorId: 'mod-x', at: hoursAgo(100) }],
+    }),
+    demoReview('mrv-6', {
+      bookingId: 'BK-1901', providerId: 'p-1', providerName: 'Bright Home Cleaning', customerId: 'c-6', customerName: 'Dilini K.',
+      rating: 5, comment: 'Lovely work, see our photos at example.com', status: 'PUBLISHED',
+      moderationFlags: ['LINK'], aiRiskScore: 0.2, aiRiskCategory: 'CLEAN', createdAt: hoursAgo(200), updatedAt: hoursAgo(180),
+      moderationRevision: 1,
+      history: [{ action: 'PUBLISHED', fromStatus: 'AWAITING_MODERATION', toStatus: 'PUBLISHED', publishReason: 'AUTOMATIC_CHECK_WRONG', actorId: 'mod-x', at: hoursAgo(180) }],
+    }),
   ]
   reports = [
-    { id: 'rp-1', reviewId: 'mrv-3', reporterRole: 'PROVIDER', reason: 'OFFENSIVE', details: 'Calls us cheats.', status: 'OPEN', createdAt: hoursAgo(30) },
-    { id: 'rp-2', reviewId: 'mrv-3', reporterRole: 'CUSTOMER', reason: 'FAKE', details: null, status: 'OPEN', createdAt: hoursAgo(26) },
+    { id: 'rp-1', reviewId: 'mrv-4', reporterRole: 'PROVIDER', reason: 'OFFENSIVE', details: 'Calls us cheats.', status: 'OPEN', createdAt: hoursAgo(40) },
+    { id: 'rp-2', reviewId: 'mrv-4', reporterRole: 'CUSTOMER', reason: 'FAKE', details: null, status: 'OPEN', createdAt: hoursAgo(36) },
   ]
 }
 
-const inQueue = (r, filter) => {
-  const flagged = r.status === 'AWAITING_MODERATION'
-  const reported = r.status === 'PUBLISHED' && r.openReportCount > 0
-  if (filter === 'FLAGGED') return flagged
-  if (filter === 'REPORTED') return reported
-  return flagged || reported
+function inTab(review, tab) {
+  if (tab === 'REMOVED') return review.status === 'REMOVED'
+  if (tab === 'RESOLVED') {
+    return review.status === 'PUBLISHED' && !(review.openReportCount > 0)
+      && (review.history ?? []).some((entry) => ['PUBLISHED', 'REPORTS_DISMISSED', 'RESTORED'].includes(entry.action))
+  }
+  return review.status === 'AWAITING_MODERATION' || (review.status === 'PUBLISHED' && review.openReportCount > 0)
 }
 
-export async function getQueue({ filter = 'ALL', page = 0, size = 10 } = {}) {
-  const all = reviews.filter((r) => inQueue(r, filter)).sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-  const content = all.slice(page * size, page * size + size)
+function matchesFilters(review, { source, rating, from, q } = {}) {
+  if (source && source !== 'ALL' && sourceOf(review) !== source) return false
+  if (rating && review.rating !== Number(rating)) return false
+  if (from && review.createdAt < from) return false
+  if (q && q.trim()) {
+    const needle = q.trim().toLowerCase()
+    const haystack = [review.comment, review.providerName, review.customerName].join(' ').toLowerCase()
+    if (!haystack.includes(needle)) return false
+  }
+  return true
+}
+
+export async function getQueue({ tab = 'PENDING', page = 0, size = 10, ...filters } = {}) {
+  const all = reviews
+    .filter((r) => inTab(r, tab) && matchesFilters(r, filters))
+    .sort((a, b) => (tab === 'PENDING' ? a.createdAt.localeCompare(b.createdAt) : b.updatedAt.localeCompare(a.updatedAt)))
+  const content = all.slice(page * size, page * size + size).map(toResponse)
   return wait({ content, page, size, totalElements: all.length, totalPages: Math.ceil(all.length / size) })
+}
+
+export async function getQueueCounts(filters = {}) {
+  const count = (tab) => reviews.filter((r) => inTab(r, tab) && matchesFilters(r, filters)).length
+  return wait({ pending: count('PENDING'), removed: count('REMOVED'), resolved: count('RESOLVED') })
 }
 
 export async function getReview(reviewId) {
   const review = reviews.find((r) => r.id === reviewId)
   if (!review) throw apiError(404, 'REVIEW_NOT_FOUND', 'Review not found')
-  return wait({ review, openReports: reports.filter((p) => p.reviewId === reviewId && p.status === 'OPEN'), history: review.history ?? [] })
+  return wait({
+    review: toResponse(review),
+    openReports: reports.filter((p) => p.reviewId === reviewId && p.status === 'OPEN'),
+    history: review.history ?? [],
+  })
 }
 
-function decide(reviewId, revision, apply) {
+function find(reviewId, revision) {
   const review = reviews.find((r) => r.id === reviewId)
   if (!review) throw apiError(404, 'REVIEW_NOT_FOUND', 'Review not found')
   if (review.moderationRevision !== revision) {
     throw apiError(409, 'REVIEW_UPDATE_CONFLICT', 'This review was changed by another request at the same time. Please reload it and try again')
   }
-  apply(review)
-  review.moderationRevision += 1
-  review.openReportCount = 0
-  reports.filter((p) => p.reviewId === reviewId).forEach((p) => { p.status = 'RESOLVED' })
-  return wait(review)
+  return review
 }
 
-export async function publishReview(reviewId, { note, revision }) {
-  return decide(reviewId, revision, (review) => {
-    review.history = [...(review.history ?? []), { action: review.status === 'PUBLISHED' ? 'REPORTS_DISMISSED' : 'PUBLISHED', fromStatus: review.status, toStatus: 'PUBLISHED', note: note || null, at: new Date().toISOString() }]
-    review.status = 'PUBLISHED'
-  })
+function decide(reviewId, revision, action, toStatus, extra = {}) {
+  const review = find(reviewId, revision)
+  const at = new Date().toISOString()
+  const closed = reports.filter((p) => p.reviewId === reviewId && p.status === 'OPEN')
+  closed.forEach((p) => Object.assign(p, { status: 'RESOLVED', resolution: action, resolvedAt: at }))
+  review.history = [...(review.history ?? []), { action, fromStatus: review.status, toStatus, actorId: MOCK_MODERATOR, at, ...extra }]
+  review.status = toStatus
+  review.openReportCount = 0
+  review.moderationRevision += 1
+  review.updatedAt = at
+  return review
+}
+
+export async function publishReview(reviewId, { reasonCode, note, revision }) {
+  if (!reasonCode) throw apiError(400, 'VALIDATION_FAILED', 'Please choose a reason')
+  const current = reviews.find((r) => r.id === reviewId)
+  const action = current?.status === 'PUBLISHED' ? 'REPORTS_DISMISSED' : 'PUBLISHED'
+  return wait(toResponse(decide(reviewId, revision, action, 'PUBLISHED', { publishReason: reasonCode, note: note || null })))
 }
 
 export async function removeReview(reviewId, { reasonCode, note, revision }) {
-  return decide(reviewId, revision, (review) => {
-    review.history = [...(review.history ?? []), { action: 'REMOVED', fromStatus: review.status, toStatus: 'REMOVED', reasonCode, note: note || null, at: new Date().toISOString() }]
-    review.status = 'REMOVED'
-    review.removalReason = REMOVAL_REASONS.find((r) => r.value === reasonCode)?.label ?? reasonCode
-  })
+  const review = decide(reviewId, revision, 'REMOVED', 'REMOVED', { reasonCode, note: note || null })
+  review.removalReason = REMOVAL_REASONS.find((r) => r.value === reasonCode)?.label ?? reasonCode
+  return wait(toResponse(review))
+}
+
+export async function restoreReview(reviewId, { note, revision }) {
+  const current = reviews.find((r) => r.id === reviewId)
+  if (current && current.status !== 'REMOVED') throw apiError(409, 'REVIEW_NOT_REMOVED', 'Only a removed review can be restored')
+  const review = decide(reviewId, revision, 'RESTORED', 'PUBLISHED', { note: note || null })
+  review.removalReason = null
+  return wait(toResponse(review))
+}
+
+export async function undoDecision(reviewId, { revision }) {
+  const review = reviews.find((r) => r.id === reviewId)
+  if (!review) throw apiError(404, 'REVIEW_NOT_FOUND', 'Review not found')
+  const history = review.history ?? []
+  const last = history[history.length - 1]
+  const undoable = last && ['PUBLISHED', 'REPORTS_DISMISSED', 'REMOVED', 'RESTORED'].includes(last.action)
+    && last.actorId === MOCK_MODERATOR && Date.now() - Date.parse(last.at) <= UNDO_WINDOW_MS && review.status === last.toStatus
+  if (!undoable) throw apiError(409, 'REVIEW_UNDO_NOT_AVAILABLE', 'This decision can no longer be undone')
+  find(reviewId, revision)
+
+  const reopened = reports.filter((p) => p.reviewId === reviewId && p.status === 'RESOLVED' && p.resolution === last.action && p.resolvedAt === last.at)
+  reopened.forEach((p) => Object.assign(p, { status: 'OPEN', resolution: null, resolvedAt: null }))
+  const at = new Date().toISOString()
+  review.history = [...history, { action: 'UNDONE', undoneAction: last.action, fromStatus: review.status, toStatus: last.fromStatus, actorId: MOCK_MODERATOR, at }]
+  review.status = last.fromStatus
+  review.openReportCount = reopened.length
+  if (review.status === 'REMOVED') {
+    const removal = [...history].reverse().find((entry) => entry.action === 'REMOVED')
+    review.removalReason = REMOVAL_REASONS.find((r) => r.value === removal?.reasonCode)?.label ?? 'Breaks the review guidelines'
+  } else {
+    review.removalReason = null
+  }
+  review.moderationRevision += 1
+  review.updatedAt = at
+  return wait(toResponse(review))
 }

@@ -3,6 +3,7 @@ package com.gamagerecruiters.marketplace.modules.review.mapper;
 import java.util.List;
 
 import com.gamagerecruiters.marketplace.modules.review.domain.ModerationEntry;
+import com.gamagerecruiters.marketplace.modules.review.domain.ModerationFlag;
 import com.gamagerecruiters.marketplace.modules.review.domain.ProviderReply;
 import com.gamagerecruiters.marketplace.modules.review.domain.Review;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReviewReport;
@@ -12,6 +13,7 @@ import com.gamagerecruiters.marketplace.modules.review.dto.ModerationReviewRespo
 import com.gamagerecruiters.marketplace.modules.review.dto.ProviderReplyResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewReportResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewResponse;
+import com.gamagerecruiters.marketplace.modules.review.moderation.ModerationSource;
 
 public final class ReviewMapper {
 
@@ -62,8 +64,26 @@ public final class ReviewMapper {
                 toReplyResponse(review.getProviderReply()),
                 removalReason(review),
                 review.getCreatedAt(),
-                review.getModerationRevision()
+                review.getModerationRevision(),
+                moderationSource(review).name(),
+                review.getAiRiskScore(),
+                review.getAiRiskCategory()
         );
+    }
+
+    /**
+     * Why a review came to the moderators: a rule-based flag wins (RULE_CHECK), then the AI-004 flag (AI_SCORE);
+     * a review without flags came in through user reports (USER_REPORT).
+     */
+    public static ModerationSource moderationSource(Review review) {
+        List<ModerationFlag> flags = review.getModerationFlags() == null ? List.of() : review.getModerationFlags();
+        if (flags.stream().anyMatch(flag -> flag != ModerationFlag.AI_SCORE)) {
+            return ModerationSource.RULE_CHECK;
+        }
+        if (flags.contains(ModerationFlag.AI_SCORE)) {
+            return ModerationSource.AI_SCORE;
+        }
+        return ModerationSource.USER_REPORT;
     }
 
     public static ReviewReportResponse toReportResponse(ReviewReport report) {
@@ -85,6 +105,8 @@ public final class ReviewMapper {
                 entry.getToStatus(),
                 entry.getFlags() == null ? List.of() : List.copyOf(entry.getFlags()),
                 entry.getReasonCode(),
+                entry.getPublishReason(),
+                entry.getUndoneAction(),
                 entry.getNote(),
                 entry.getActorId(),
                 entry.getAt()

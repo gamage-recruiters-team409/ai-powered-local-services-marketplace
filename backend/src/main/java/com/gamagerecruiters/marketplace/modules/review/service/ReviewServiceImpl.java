@@ -36,6 +36,7 @@ import com.gamagerecruiters.marketplace.modules.review.dto.ReviewPageResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.UpdateReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.mapper.ReviewMapper;
+import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewAiScore;
 import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewContentChecker;
 import com.gamagerecruiters.marketplace.modules.review.repository.ReviewRepository;
 
@@ -149,6 +150,12 @@ public class ReviewServiceImpl implements ReviewService {
         // Automated checks before publishing (FR-REV-003)
         List<ModerationFlag> flags = contentChecker.check(review.getComment());
         review.setModerationFlags(flags);
+        // Advisory AI-004 score for moderators (S14/S15); never decides anything by itself
+        ReviewAiScore aiScore = contentChecker.aiScore(review.getComment());
+        if (aiScore != null) {
+            review.setAiRiskScore(aiScore.score());
+            review.setAiRiskCategory(aiScore.category());
+        }
         if (flags.isEmpty()) {
             review.setStatus(ReviewStatus.PUBLISHED);
         } else {
@@ -204,6 +211,9 @@ public class ReviewServiceImpl implements ReviewService {
         Review updated = reviewUpdates.applyCustomerEdit(reviewId, customerId, request.rating(), comment,
                         now.minus(EDIT_WINDOW), now, newStatus, flags, flagEntry)
                 .orElseThrow(() -> editRejectedByConcurrentChange(reviewId));
+        // Advisory AI-004 score of the new text (S14/S15); not part of the edit rules, so written separately
+        ReviewAiScore aiScore = contentChecker.aiScore(comment);
+        reviewUpdates.setAiScore(reviewId, aiScore);
         ratingStats.recompute(updated.getProviderId(), updated.getListingId());
         return ReviewMapper.toResponse(updated);
     }

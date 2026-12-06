@@ -17,6 +17,7 @@ import com.gamagerecruiters.marketplace.modules.review.domain.ProviderReply;
 import com.gamagerecruiters.marketplace.modules.review.domain.RemovalReason;
 import com.gamagerecruiters.marketplace.modules.review.domain.Review;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReviewStatus;
+import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewAiScore;
 
 /**
  * Atomic conditional updates for reviews (concurrency protection).
@@ -177,6 +178,45 @@ public class ReviewAtomicUpdates {
             update.set("removalReason", removalReason).set("statusReason", removalReason.getLabel());
         } else if (expectedStatus == ReviewStatus.REMOVED) {
             // Restore: the removal reason no longer applies
+            update.unset("removalReason").unset("statusReason");
+        }
+        return Optional.ofNullable(mongoTemplate.findAndModify(new Query(criteria), update,
+                FindAndModifyOptions.options().returnNew(true), Review.class));
+    }
+
+    /**
+     * Stores the advisory AI-004 score of the current text (null clears it). Only these two fields change: not the
+     * status, the revision or updatedAt, so it never interferes with a moderator decision.
+     */
+    public void setAiScore(String reviewId, ReviewAiScore aiScore) {
+        Update update = aiScore == null
+                ? new Update().unset("aiRiskScore").unset("aiRiskCategory")
+                : new Update().set("aiRiskScore", aiScore.score()).set("aiRiskCategory", aiScore.category());
+        mongoTemplate.updateFirst(new Query(Criteria.where("id").is(reviewId)), update, Review.class);
+    }
+
+    /**
+     * Undoes a moderator's last decision in one conditional update: only if the review still has the revision and
+     * status that decision produced. Sets the earlier status, the removal reason that applies to it (null clears
+     * it), the number of re-opened reports, and appends the UNDONE history entry.
+     *
+     * @return the updated review, or empty when it changed meanwhile
+     */
+    public Optional<Review> applyUndo(String reviewId, long expectedRevision, ReviewStatus expectedStatus,
+                                      ReviewStatus newStatus, RemovalReason removalReason, int reopenedReports,
+                                      ModerationEntry entry, Instant now) {
+        Criteria criteria = Criteria.where("id").is(reviewId)
+                .and("status").is(expectedStatus.name())
+                .and("moderationRevision").is(expectedRevision);
+        Update update = new Update()
+                .set("status", newStatus)
+                .set("openReportCount", reopenedReports)
+                .set("updatedAt", now)
+                .inc("moderationRevision", 1)
+                .push("moderationHistory", entry);
+        if (removalReason != null) {
+            update.set("removalReason", removalReason).set("statusReason", removalReason.getLabel());
+        } else {
             update.unset("removalReason").unset("statusReason");
         }
         return Optional.ofNullable(mongoTemplate.findAndModify(new Query(criteria), update,

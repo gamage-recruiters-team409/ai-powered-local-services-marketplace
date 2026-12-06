@@ -50,6 +50,7 @@ import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
 import com.gamagerecruiters.marketplace.modules.review.domain.ModerationAction;
 import com.gamagerecruiters.marketplace.modules.review.domain.ModerationFlag;
 import com.gamagerecruiters.marketplace.modules.review.domain.RemovalReason;
+import com.gamagerecruiters.marketplace.modules.review.domain.PublishReason;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReportReason;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReportStatus;
 import com.gamagerecruiters.marketplace.modules.review.domain.Review;
@@ -265,8 +266,8 @@ class ReviewModerationIntegrationTest {
         Review reported = save("b2", "cust-2", 2, ReviewStatus.PUBLISHED);
         moderationService.reportReview(PROVIDER, Role.PROVIDER, reported.getId(), new ReportReviewRequest(ReportReason.FAKE, null));
 
-        moderationService.publish(MODERATOR, held.getId(), new PublishReviewRequest("Number is the provider's office", rev(held.getId())));
-        moderationService.publish(MODERATOR, reported.getId(), new PublishReviewRequest(null, rev(reported.getId())));
+        moderationService.publish(MODERATOR, held.getId(), new PublishReviewRequest(PublishReason.NO_POLICY_VIOLATION, "Number is the provider's office", rev(held.getId())));
+        moderationService.publish(MODERATOR, reported.getId(), new PublishReviewRequest(PublishReason.NO_POLICY_VIOLATION, null, rev(reported.getId())));
 
         assertEquals(ReviewStatus.PUBLISHED, stored(held.getId()).getStatus());
         assertEquals(ModerationAction.PUBLISHED, stored(held.getId()).getModerationHistory().get(0).getAction());
@@ -278,7 +279,7 @@ class ReviewModerationIntegrationTest {
         assertEquals(new RatingAggregate(PROVIDER, 3.0, 2), ratingFacade.getProviderRating(PROVIDER));
 
         assertCode(assertThrows(ApiException.class,
-                () -> moderationService.publish(MODERATOR, held.getId(), new PublishReviewRequest(null, rev(held.getId())))),
+                () -> moderationService.publish(MODERATOR, held.getId(), new PublishReviewRequest(PublishReason.NO_POLICY_VIOLATION, null, rev(held.getId())))),
                 "REVIEW_NOT_IN_MODERATION");
         assertEquals(0, moderationService.getQueue(ModerationQueueFilter.ALL, 0, 20).totalElements());
     }
@@ -293,7 +294,7 @@ class ReviewModerationIntegrationTest {
                 CountDownLatch start = new CountDownLatch(1);
                 Future<?> publish = pool.submit(() -> {
                     start.await();
-                    return moderationService.publish("mod-a", held.getId(), new PublishReviewRequest(null, 0L));
+                    return moderationService.publish("mod-a", held.getId(), new PublishReviewRequest(PublishReason.NO_POLICY_VIOLATION, null, 0L));
                 });
                 Future<?> remove = pool.submit(() -> {
                     start.await();
@@ -331,7 +332,8 @@ class ReviewModerationIntegrationTest {
 
         assertEquals(ReviewStatus.AWAITING_MODERATION, edited.status());
         Review held = stored(review.getId());
-        assertEquals(List.of(ModerationFlag.CONTACT_DETAILS), held.getModerationFlags());
+        // Rule check first; the AI-004 score (WP09 scorer, rule-based by default) may add AI_SCORE as well
+        assertEquals(ModerationFlag.CONTACT_DETAILS, held.getModerationFlags().get(0));
         assertEquals(ModerationAction.AUTO_FLAGGED, held.getModerationHistory().get(0).getAction());
         assertEquals(new RatingAggregate(PROVIDER, 0.0, 0), ratingFacade.getProviderRating(PROVIDER));
         assertEquals(1, moderationService.getQueue(ModerationQueueFilter.FLAGGED, 0, 20).totalElements());
@@ -430,7 +432,7 @@ class ReviewModerationIntegrationTest {
         // The author still sees the held review with its text (S09), the provider does not
         assertEquals("Call me on 0771234567", reviewService.getMyReviews(CUSTOMER, 0, 10).content().get(0).comment());
 
-        moderationService.publish(MODERATOR, held.getId(), new PublishReviewRequest("Office number", rev(held.getId())));
+        moderationService.publish(MODERATOR, held.getId(), new PublishReviewRequest(PublishReason.NO_POLICY_VIOLATION, "Office number", rev(held.getId())));
         List<String> afterPublish = reviewService.getProviderOwnReviews(PROVIDER, 0, 10).content().stream()
                 .map(ReviewResponse::id).toList();
         assertEquals(2, afterPublish.size());
@@ -454,7 +456,7 @@ class ReviewModerationIntegrationTest {
         long seenByBoth = rev(review.getId());
         assertEquals(1, seenByBoth);
 
-        moderationService.publish("mod-a", review.getId(), new PublishReviewRequest(null, seenByBoth));
+        moderationService.publish("mod-a", review.getId(), new PublishReviewRequest(PublishReason.NO_POLICY_VIOLATION, null, seenByBoth));
         assertCode(assertThrows(ApiException.class, () -> moderationService.remove("mod-b", review.getId(),
                 new RemoveReviewRequest(RemovalReason.FAKE, null, seenByBoth))), "REVIEW_UPDATE_CONFLICT");
 
@@ -481,7 +483,7 @@ class ReviewModerationIntegrationTest {
         moderationService.reportReview("cust-9", Role.CUSTOMER, review.getId(), new ReportReviewRequest(ReportReason.SPAM, null));
 
         assertCode(assertThrows(ApiException.class,
-                () -> moderationService.publish(MODERATOR, review.getId(), new PublishReviewRequest(null, seen))),
+                () -> moderationService.publish(MODERATOR, review.getId(), new PublishReviewRequest(PublishReason.NO_POLICY_VIOLATION, null, seen))),
                 "REVIEW_UPDATE_CONFLICT");
         assertTrue(reports(review.getId()).stream().allMatch(r -> r.getStatus() == ReportStatus.OPEN));
         assertEquals(2, stored(review.getId()).getOpenReportCount());
@@ -505,7 +507,7 @@ class ReviewModerationIntegrationTest {
         mongoTemplate.updateFirst(new Query(Criteria.where("_id").is(held.getId())),
                 new Update().unset("moderationRevision"), Review.class);
 
-        moderationService.publish(MODERATOR, held.getId(), new PublishReviewRequest(null, 0L));
+        moderationService.publish(MODERATOR, held.getId(), new PublishReviewRequest(PublishReason.NO_POLICY_VIOLATION, null, 0L));
 
         assertEquals(ReviewStatus.PUBLISHED, stored(held.getId()).getStatus());
         assertEquals(1, stored(held.getId()).getModerationRevision());
@@ -524,7 +526,7 @@ class ReviewModerationIntegrationTest {
             long seen = rev(review.getId());
 
             List<Throwable> failures = runTogether(
-                    () -> moderationService.publish("mod-a", review.getId(), new PublishReviewRequest(null, seen)),
+                    () -> moderationService.publish("mod-a", review.getId(), new PublishReviewRequest(PublishReason.NO_POLICY_VIOLATION, null, seen)),
                     () -> moderationService.remove("mod-b", review.getId(), new RemoveReviewRequest(RemovalReason.OFFENSIVE, null, seen)));
 
             assertEquals(1, failures.size(), "exactly one decision must fail in round " + round);
@@ -550,8 +552,8 @@ class ReviewModerationIntegrationTest {
             long seen = rev(review.getId());
 
             List<Throwable> failures = runTogether(
-                    () -> moderationService.publish("mod-a", review.getId(), new PublishReviewRequest(null, seen)),
-                    () -> moderationService.publish("mod-b", review.getId(), new PublishReviewRequest(null, seen)));
+                    () -> moderationService.publish("mod-a", review.getId(), new PublishReviewRequest(PublishReason.NO_POLICY_VIOLATION, null, seen)),
+                    () -> moderationService.publish("mod-b", review.getId(), new PublishReviewRequest(PublishReason.NO_POLICY_VIOLATION, null, seen)));
 
             assertEquals(1, failures.size(), "exactly one dismissal must fail in round " + round);
             assertConflict(failures.get(0));
@@ -575,7 +577,7 @@ class ReviewModerationIntegrationTest {
         assertEquals(new RatingAggregate(PROVIDER, 5.0, 1), ratingFacade.getProviderRating(PROVIDER));
 
         failRatingRecompute();
-        moderationService.publish(MODERATOR, held.getId(), new PublishReviewRequest(null, rev(held.getId())));
+        moderationService.publish(MODERATOR, held.getId(), new PublishReviewRequest(PublishReason.NO_POLICY_VIOLATION, null, rev(held.getId())));
 
         assertEquals(ReviewStatus.PUBLISHED, stored(held.getId()).getStatus());
         assertEquals(1, storedStats("PROVIDER:" + PROVIDER).getRatingCount()); // stale: recompute failed
@@ -734,8 +736,8 @@ class ReviewModerationIntegrationTest {
         moderationService.reportReview(PROVIDER, Role.PROVIDER, reported.getId(), new ReportReviewRequest(ReportReason.FAKE, null));
         clearInvocations(reviewNotifier);
 
-        moderationService.publish(MODERATOR, held.getId(), new PublishReviewRequest(null, rev(held.getId())));
-        moderationService.publish(MODERATOR, reported.getId(), new PublishReviewRequest(null, rev(reported.getId())));
+        moderationService.publish(MODERATOR, held.getId(), new PublishReviewRequest(PublishReason.NO_POLICY_VIOLATION, null, rev(held.getId())));
+        moderationService.publish(MODERATOR, reported.getId(), new PublishReviewRequest(PublishReason.NO_POLICY_VIOLATION, null, rev(reported.getId())));
         verify(reviewNotifier, times(1)).published(org.mockito.ArgumentMatchers.argThat(r -> held.getId().equals(r.getId())));
         verify(reviewNotifier, never()).published(org.mockito.ArgumentMatchers.argThat(r -> reported.getId().equals(r.getId())));
 

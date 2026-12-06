@@ -9,6 +9,8 @@ import com.gamagerecruiters.marketplace.modules.review.domain.ReviewStatus;
 /**
  * A review as the moderator sees it (S14 queue row, S15 detail).
  * moderationRevision: send it back with a publish/remove decision (optimistic concurrency).
+ * source: why it came to the moderators (RULE_CHECK, AI_SCORE or USER_REPORT); aiRiskScore / aiRiskCategory: the
+ * advisory AI-004 assessment (null when not scored).
  */
 public record ModerationReviewResponse(
         String id,
@@ -27,6 +29,9 @@ public record ModerationReviewResponse(
         ProviderReplyResponse providerReply,
         String removalReason,
         Instant createdAt,
-        long moderationRevision
+        long moderationRevision,
+        String source,
+        Double aiRiskScore,
+        String aiRiskCategory
 ) {
 }

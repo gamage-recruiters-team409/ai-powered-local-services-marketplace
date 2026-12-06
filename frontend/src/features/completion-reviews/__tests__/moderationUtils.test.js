@@ -1,6 +1,19 @@
 import { describe, expect, it } from 'vitest'
 
-import { actionLabel, availableActions, excerpt, highlightSegments, moderationErrorMessage, queueSource } from '../utils/moderationUtils'
+import {
+  actionLabel,
+  aiCategoryText,
+  availableActions,
+  dateFrom,
+  excerpt,
+  formatScore,
+  highlightSegments,
+  moderationErrorMessage,
+  queueSource,
+  reportReasonCounts,
+  riskLevel,
+  sourceVariant,
+} from '../utils/moderationUtils'
 
 const hits = (text) => highlightSegments(text).filter((s) => s.hit).map((s) => s.text)
 
@@ -18,7 +31,7 @@ describe('moderationUtils', () => {
     expect(availableActions({ status: 'AWAITING_MODERATION' })).toEqual({ publish: 'PUBLISH', remove: true })
     expect(availableActions({ status: 'PUBLISHED', openReportCount: 2 })).toEqual({ publish: 'KEEP', remove: true })
     expect(availableActions({ status: 'PUBLISHED', openReportCount: 0 })).toEqual({ publish: null, remove: true })
-    expect(availableActions({ status: 'REMOVED' })).toEqual({ publish: null, remove: false })
+    expect(availableActions({ status: 'REMOVED' })).toEqual({ publish: null, remove: false, restore: true })
   })
 
   it('names the queue source and shortens long texts', () => {
@@ -38,5 +51,24 @@ describe('moderationUtils', () => {
     expect(actionLabel('RESTORED')).toBe('Restored by a moderator')
     expect(actionLabel('REPLY_HIDDEN')).toBe("Provider's reply hidden by a moderator")
     expect(actionLabel('REPLY_RESTORED')).toBe("Provider's reply shown again by a moderator")
+  })
+
+  it('formats the AI score, risk level, category, source colour, report counts and date filter', () => {
+    expect(formatScore(0.9)).toBe('0.90')
+    expect(formatScore(null)).toBe('—')
+    expect([riskLevel(0.91), riskLevel(0.66), riskLevel(0.2), riskLevel(null)]).toEqual(['high', 'medium', 'low', 'none'])
+    expect(aiCategoryText('CONTACT_SHARING')).toBe('Likely contains contact details.')
+    expect(sourceVariant('RULE_CHECK')).toBe('error')
+    expect(sourceVariant('AI_SCORE')).toBe('info')
+    expect(sourceVariant('USER_REPORT')).toBe('warning')
+    expect(reportReasonCounts([{ reason: 'SPAM' }, { reason: 'FAKE' }, { reason: 'SPAM' }])).toEqual([
+      { reason: 'SPAM', label: 'Spam', count: 2 },
+      { reason: 'FAKE', label: 'Fake review', count: 1 },
+    ])
+    expect(dateFrom('7', Date.parse('2026-12-08T00:00:00Z'))).toBe('2026-12-01T00:00:00.000Z')
+    expect(dateFrom('')).toBeUndefined()
+    expect(actionLabel('UNDONE')).toBe('Decision undone by the moderator')
+    expect(moderationErrorMessage({ response: { status: 409, data: { error: 'REVIEW_UNDO_NOT_AVAILABLE' } } }))
+      .toBe('This decision can no longer be undone.')
   })
 })

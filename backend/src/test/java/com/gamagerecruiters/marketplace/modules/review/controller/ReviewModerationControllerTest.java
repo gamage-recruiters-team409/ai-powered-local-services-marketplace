@@ -37,14 +37,20 @@ import com.gamagerecruiters.marketplace.modules.auth.security.JwtAuthenticationE
 import com.gamagerecruiters.marketplace.modules.auth.security.JwtAuthenticationFilter;
 import com.gamagerecruiters.marketplace.modules.auth.service.TokenService;
 import com.gamagerecruiters.marketplace.modules.auth.service.UserInternalService;
+import com.gamagerecruiters.marketplace.modules.review.domain.PublishReason;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReportReason;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReportStatus;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReviewStatus;
 import com.gamagerecruiters.marketplace.modules.review.dto.ModerationPageResponse;
+import com.gamagerecruiters.marketplace.modules.review.dto.ModerationQueueCounts;
 import com.gamagerecruiters.marketplace.modules.review.dto.ModerationReviewResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.PublishReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewReportResponse;
+import com.gamagerecruiters.marketplace.modules.review.dto.UndoDecisionRequest;
 import com.gamagerecruiters.marketplace.modules.review.moderation.ModerationQueueFilter;
+import com.gamagerecruiters.marketplace.modules.review.moderation.ModerationQueueQuery;
+import com.gamagerecruiters.marketplace.modules.review.moderation.ModerationQueueTab;
+import com.gamagerecruiters.marketplace.modules.review.moderation.ModerationSource;
 import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewModerationService;
 
 /** Role access and validation for the report and moderation endpoints, through the real security setup. */
@@ -94,7 +100,8 @@ class ReviewModerationControllerTest {
 
     private static ModerationReviewResponse review(ReviewStatus status) {
         return new ModerationReviewResponse("rev-1", "booking-1", "listing-1", "prov-1", "Kamal", "cust-1", "Amaya",
-                2, "Call 0771234567", status, List.of(), 0, false, null, null, Instant.parse("2026-11-18T05:00:00Z"), 1L);
+                2, "Call 0771234567", status, List.of(), 0, false, null, null, Instant.parse("2026-11-18T05:00:00Z"), 1L,
+                "RULE_CHECK", 0.91, "CONTACT_SHARING");
     }
 
     @Test
@@ -191,19 +198,74 @@ class ReviewModerationControllerTest {
     }
 
     @Test
-    @DisplayName("MODERATOR publishes with the revision they saw (note is optional); a negative revision gets 400")
+    @DisplayName("MODERATOR publishes with a reason and the revision they saw (note optional); no reason or a negative revision gets 400")
     void publishWithRevision() throws Exception {
-        when(moderationService.publish(eq("user-MODERATOR"), eq("rev-1"), eq(new PublishReviewRequest(null, 3L))))
+        when(moderationService.publish(eq("user-MODERATOR"), eq("rev-1"),
+                eq(new PublishReviewRequest(PublishReason.NO_POLICY_VIOLATION, null, 3L))))
                 .thenReturn(review(ReviewStatus.PUBLISHED));
         String auth = bearer(Role.MODERATOR);
 
         mockMvc.perform(post(QUEUE + "/rev-1/publish").header("Authorization", auth)
-                        .contentType(MediaType.APPLICATION_JSON).content("{\"revision\":3}"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reasonCode\":\"NO_POLICY_VIOLATION\",\"revision\":3}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("PUBLISHED"));
+                .andExpect(jsonPath("$.status").value("PUBLISHED"))
+                .andExpect(jsonPath("$.aiRiskScore").value(0.91))
+                .andExpect(jsonPath("$.source").value("RULE_CHECK"));
         mockMvc.perform(post(QUEUE + "/rev-1/publish").header("Authorization", auth)
-                        .contentType(MediaType.APPLICATION_JSON).content("{\"revision\":-1}"))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"revision\":3}"))
                 .andExpect(status().isBadRequest());
+        mockMvc.perform(post(QUEUE + "/rev-1/publish").header("Authorization", auth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reasonCode\":\"NO_POLICY_VIOLATION\",\"revision\":-1}"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    @DisplayName("S14 tabs and filters: the query is passed on; counts per tab; invalid tab / rating gets 400")
+    void tabsFiltersAndCounts() throws Exception {
+        Instant from = Instant.parse("2026-11-01T00:00:00Z");
+        ModerationQueueQuery expected = new ModerationQueueQuery(ModerationQueueTab.REMOVED, ModerationSource.AI_SCORE,
+                2, from, null, "kamal", 1, 5);
+        when(moderationService.getQueue(expected))
+                .thenReturn(new ModerationPageResponse(List.of(review(ReviewStatus.REMOVED)), 1, 5, 6, 2));
+        when(moderationService.getQueueCounts(any(ModerationQueueQuery.class)))
+                .thenReturn(new ModerationQueueCounts(8, 5, 42));
+        String auth = bearer(Role.MODERATOR);
+
+        mockMvc.perform(get(QUEUE).header("Authorization", auth).param("tab", "removed").param("source", "AI_SCORE")
+                        .param("rating", "2").param("from", "2026-11-01T00:00:00Z").param("q", " kamal ")
+                        .param("page", "1").param("size", "5"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].status").value("REMOVED"))
+                .andExpect(jsonPath("$.totalElements").value(6));
+        mockMvc.perform(get(QUEUE + "/counts").header("Authorization", bearer(Role.SUPER_ADMIN)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.pending").value(8))
+                .andExpect(jsonPath("$.removed").value(5))
+                .andExpect(jsonPath("$.resolved").value(42));
+        mockMvc.perform(get(QUEUE).header("Authorization", auth).param("tab", "ARCHIVED"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("INVALID_FILTER"));
+        mockMvc.perform(get(QUEUE).header("Authorization", auth).param("tab", "PENDING").param("rating", "6"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(get(QUEUE + "/counts").header("Authorization", bearer(Role.CUSTOMER)))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    @DisplayName("Undo: MODERATOR undoes with the revision (200); SUPER_ADMIN gets 403")
+    void undoEndpoint() throws Exception {
+        when(moderationService.undo(eq("user-MODERATOR"), eq("rev-1"), eq(new UndoDecisionRequest(4L))))
+                .thenReturn(review(ReviewStatus.AWAITING_MODERATION));
+
+        mockMvc.perform(post(QUEUE + "/rev-1/undo").header("Authorization", bearer(Role.MODERATOR))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"revision\":4}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("AWAITING_MODERATION"));
+        mockMvc.perform(post(QUEUE + "/rev-1/undo").header("Authorization", bearer(Role.SUPER_ADMIN))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"revision\":4}"))
+                .andExpect(status().isForbidden());
     }
 
     @ParameterizedTest

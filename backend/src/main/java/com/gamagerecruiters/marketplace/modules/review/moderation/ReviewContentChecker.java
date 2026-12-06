@@ -101,6 +101,22 @@ public class ReviewContentChecker {
         return List.copyOf(flags);
     }
 
+    /**
+     * The advisory AI-004 score of the text for moderators, or null (no scorer, blank text, not scored or the scorer
+     * failed). Never affects whether the review is posted.
+     */
+    public ReviewAiScore aiScore(String text) {
+        if (scorer == null || text == null || text.isBlank()) {
+            return null;
+        }
+        try {
+            return scorer.score(text);
+        } catch (RuntimeException ex) {
+            log.warn("event=REVIEW_SCORER_FAILED cause={}", ex.getClass().getSimpleName());
+            return null;
+        }
+    }
+
     /** AI-004 hold decision; a failing scorer never blocks posting (the rule-based result is used). */
     private boolean scorerHolds(String text) {
         if (scorer == null) {
