@@ -78,4 +78,20 @@ describe('FinanceReportsPage', () => {
       expect(router.state.location.search).toContain('type=payout')
     })
   })
+
+  it('renders only From Date and To Date filters without Service Category', async () => {
+    financeApi.getFinanceReport.mockResolvedValue({
+      reportType: 'payout',
+      available: false,
+      source: 'test',
+      rows: [],
+    })
+
+    renderFinancePage(FinanceReportsPage, { path: '/?type=payout' })
+
+    expect(await screen.findByText('From Date')).toBeTruthy()
+    expect(screen.getByText('To Date')).toBeTruthy()
+    expect(screen.queryByText(/^Service Category/i)).toBeNull()
+    expect(screen.queryByRole('combobox')).toBeNull()
+  })
 })

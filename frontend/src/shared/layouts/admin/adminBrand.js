@@ -14,6 +14,5 @@ export const ADMIN_BRAND = Object.freeze({
   footerLinks: [
     { label: 'Help', href: '/help' },
     { label: 'Terms', href: '/terms' },
-    { label: 'Privacy', href: '/privacy' },
   ],
 })

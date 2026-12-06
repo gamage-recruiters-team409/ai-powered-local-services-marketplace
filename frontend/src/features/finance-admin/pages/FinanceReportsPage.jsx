@@ -229,27 +229,6 @@ export default function FinanceReportsPage() {
               onChange={(e) => updateParam('to', e.target.value)}
             />
           </div>
-
-          <div className={styles.filterGroup}>
-            <label className={styles.filterLabel}>
-              Service Category {currentType === 'payout' && <span style={{ fontSize: '11px', color: 'var(--adm-color-subtle, #64748b)' }}>(Not applicable for payouts)</span>}
-            </label>
-            <select
-              className={styles.filterInput}
-              value={currentType === 'payout' ? '' : categoryFilter}
-              onChange={(e) => updateParam('category', e.target.value)}
-              disabled={currentType === 'payout'}
-              title={currentType === 'payout' ? 'Category filtering is not supported for payout reports' : 'Filter by service category'}
-            >
-              <option value="">{currentType === 'payout' ? 'N/A — All Providers' : 'All Categories'}</option>
-              <option value="cleaning">Cleaning</option>
-              <option value="electrical">Electrical</option>
-              <option value="plumbing">Plumbing</option>
-              <option value="hvac">HVAC & AC</option>
-              <option value="painting">Painting</option>
-              <option value="pest-control">Pest Control</option>
-            </select>
-          </div>
         </div>
 
         <div>
