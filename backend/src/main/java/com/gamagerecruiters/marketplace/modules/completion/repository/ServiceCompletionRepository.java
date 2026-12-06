@@ -21,4 +21,7 @@ public interface ServiceCompletionRepository extends MongoRepository<ServiceComp
      * customer (not confirmed and no issue raised). Used by the 48-hour auto-confirm job.
      */
     List<ServiceCompletion> findByMarkedCompletedAtBeforeAndConfirmedAtIsNullAndIssueRaisedAtIsNull(Instant cutoff);
+
+    /** The customer's completions confirmed at or after {@code since} (S09 "To review"). */
+    List<ServiceCompletion> findByCustomerIdAndConfirmedAtGreaterThanEqual(String customerId, Instant since);
 }

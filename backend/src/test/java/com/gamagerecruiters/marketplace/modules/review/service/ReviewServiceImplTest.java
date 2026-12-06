@@ -54,6 +54,7 @@ import com.gamagerecruiters.marketplace.modules.review.dto.CreateReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewAiScore;
 import com.gamagerecruiters.marketplace.modules.review.dto.ProviderReplyRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.RatingSummaryResponse;
+import com.gamagerecruiters.marketplace.modules.review.dto.ReviewableBookingResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewPageResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.UpdateReviewRequest;
@@ -588,5 +589,28 @@ class ReviewServiceImplTest {
             assertEquals(expected, actual);
             verify(ratingQuery).getRatingSummaries(List.of(PROVIDER, "prov-2"));
         }
+    }
+
+    @Test
+    @DisplayName("S09 To review: confirmed in the last 7 days, COMPLETED, own booking, not reviewed yet – newest first")
+    void bookingsToReview() {
+        Instant since = NOW.minus(ReviewServiceImpl.REVIEW_WINDOW);
+        Instant confirmed = NOW.minus(Duration.ofDays(1));
+        when(completionLookup.findConfirmedSince(CUSTOMER, since)).thenReturn(List.of(
+                new CompletionLookup.ConfirmedCompletion(BOOKING, PROVIDER, confirmed),
+                new CompletionLookup.ConfirmedCompletion("booking-reviewed", PROVIDER, confirmed),
+                new CompletionLookup.ConfirmedCompletion("booking-disputed", PROVIDER, confirmed)));
+        when(reviewRepository.existsByBookingId(BOOKING)).thenReturn(false);
+        when(reviewRepository.existsByBookingId("booking-reviewed")).thenReturn(true);
+        when(reviewRepository.existsByBookingId("booking-disputed")).thenReturn(false);
+        doReturn(booking(BookingStatus.COMPLETED)).when(bookingFacade).getBookingParticipants(BOOKING);
+        doReturn(booking(BookingStatus.DISPUTED)).when(bookingFacade).getBookingParticipants("booking-disputed");
+        when(people.namesOf(any())).thenReturn(Map.of(PROVIDER, "Bright Home Cleaning"));
+
+        List<ReviewableBookingResponse> result = service.getBookingsToReview(CUSTOMER);
+
+        assertEquals(List.of(new ReviewableBookingResponse(BOOKING, "listing-1", PROVIDER, "Bright Home Cleaning",
+                confirmed, confirmed.plus(ReviewServiceImpl.REVIEW_WINDOW))), result);
+        verify(bookingFacade, never()).getBookingParticipants("booking-reviewed");
     }
 }

@@ -1,5 +1,7 @@
 package com.gamagerecruiters.marketplace.modules.review.controller;
 
+import java.util.List;
+
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -18,6 +20,7 @@ import com.gamagerecruiters.marketplace.modules.review.dto.CreateReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.ProviderReplyRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewPageResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewResponse;
+import com.gamagerecruiters.marketplace.modules.review.dto.ReviewableBookingResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.UpdateReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewService;
 
@@ -54,6 +57,13 @@ public class ReviewController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size) {
         return ResponseEntity.ok(reviewService.getMyReviews(CurrentUser.getUserId(), page, size));
+    }
+
+    /** S09 "To review": completed bookings without a review, still inside the 7-day review window. */
+    @GetMapping("/me/to-review")
+    @PreAuthorize("hasRole('CUSTOMER')")
+    public ResponseEntity<List<ReviewableBookingResponse>> getBookingsToReview() {
+        return ResponseEntity.ok(reviewService.getBookingsToReview(CurrentUser.getUserId()));
     }
 
     @PutMapping("/{reviewId}/reply")

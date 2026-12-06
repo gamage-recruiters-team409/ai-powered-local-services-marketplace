@@ -43,6 +43,7 @@ import com.gamagerecruiters.marketplace.modules.review.dto.ProviderReplyResponse
 import com.gamagerecruiters.marketplace.modules.review.dto.RatingSummaryResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewPageResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewResponse;
+import com.gamagerecruiters.marketplace.modules.review.dto.ReviewableBookingResponse;
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewService;
 
 @WebMvcTest({ ReviewController.class, ProviderReviewController.class })
@@ -177,6 +178,23 @@ class ReviewControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalElements").value(1))
                 .andExpect(jsonPath("$.content[0].id").value("rev-1"));
+    }
+
+    @Test
+    @DisplayName("S09 To review: CUSTOMER gets the reviewable bookings (200); PROVIDER gets 403")
+    void customerBookingsToReview() throws Exception {
+        mockUser(CUSTOMER_TOKEN, "cust-1", Role.CUSTOMER);
+        mockUser(PROVIDER_TOKEN, "prov-1", Role.PROVIDER);
+        when(reviewService.getBookingsToReview("cust-1")).thenReturn(List.of(new ReviewableBookingResponse(
+                "booking-1", "listing-1", "prov-1", "Bright Home Cleaning",
+                Instant.parse("2026-11-10T10:00:00Z"), Instant.parse("2026-11-17T10:00:00Z"))));
+
+        mockMvc.perform(get("/api/v1/reviews/me/to-review").header("Authorization", "Bearer " + CUSTOMER_TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].bookingId").value("booking-1"))
+                .andExpect(jsonPath("$[0].providerName").value("Bright Home Cleaning"));
+        mockMvc.perform(get("/api/v1/reviews/me/to-review").header("Authorization", "Bearer " + PROVIDER_TOKEN))
+                .andExpect(status().isForbidden());
     }
 
     @Test

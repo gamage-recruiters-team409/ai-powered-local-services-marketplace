@@ -3,6 +3,7 @@ package com.gamagerecruiters.marketplace.modules.review.service;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -33,6 +34,7 @@ import com.gamagerecruiters.marketplace.modules.review.dto.CreateReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.ProviderReplyRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.RatingSummaryResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewPageResponse;
+import com.gamagerecruiters.marketplace.modules.review.dto.ReviewableBookingResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.UpdateReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.mapper.ReviewMapper;
@@ -221,6 +223,39 @@ public class ReviewServiceImpl implements ReviewService {
     @Override
     public ReviewPageResponse getMyReviews(String customerId, int page, int size) {
         return toPage(reviewRepository.findByCustomerId(customerId, pageable(page, size)));
+    }
+
+    /**
+     * S09 "To review": the same rules as {@link #createReview} – the customer's booking, COMPLETED, confirmed less
+     * than 7 days ago and not reviewed yet. Only completions inside the window are read, so the list stays short.
+     * A booking that cannot be read is left out (it could not be reviewed either).
+     */
+    @Override
+    public List<ReviewableBookingResponse> getBookingsToReview(String customerId) {
+        Instant now = clock.instant();
+        List<CompletionLookup.ConfirmedCompletion> candidates =
+                completionLookup.findConfirmedSince(customerId, now.minus(REVIEW_WINDOW)).stream()
+                        .filter(completion -> !reviewRepository.existsByBookingId(completion.bookingId()))
+                        .toList();
+        List<ReviewableBookingResponse> result = new ArrayList<>();
+        Map<String, String> names = people.namesOf(candidates.stream()
+                .map(CompletionLookup.ConfirmedCompletion::providerId).toList());
+        for (CompletionLookup.ConfirmedCompletion completion : candidates) {
+            BookingParticipants booking;
+            try {
+                booking = bookingFacade.getBookingParticipants(completion.bookingId());
+            } catch (RuntimeException notAvailable) {
+                continue;
+            }
+            if (booking == null || booking.status() != BookingStatus.COMPLETED
+                    || !customerId.equals(booking.customerId())) {
+                continue;
+            }
+            result.add(new ReviewableBookingResponse(booking.bookingId(), booking.listingId(), booking.providerId(),
+                    names.get(booking.providerId()), completion.confirmedAt(),
+                    completion.confirmedAt().plus(REVIEW_WINDOW)));
+        }
+        return result;
     }
 
     @Override
