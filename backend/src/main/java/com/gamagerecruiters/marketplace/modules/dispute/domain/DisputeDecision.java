@@ -29,6 +29,13 @@ public class DisputeDecision {
     /** Builds a decision from validated input; {@code partialPercent} is used only for REFUND_PARTIAL. */
     public static DisputeDecision of(ResolutionAction action, Integer partialPercent, boolean applyPenalty,
                                      String decidedBy, Role decidedByRole, Instant decidedAt, String note) {
+        return of(action, partialPercent, applyPenalty, DisputeRules.PROVIDER_PENALTY_PERCENT,
+                decidedBy, decidedByRole, decidedAt, note);
+    }
+
+    /** Builds a decision using the configured provider penalty percentage from platform settings. */
+    public static DisputeDecision of(ResolutionAction action, Integer partialPercent, boolean applyPenalty,
+                                     int penaltyPercent, String decidedBy, Role decidedByRole, Instant decidedAt, String note) {
         DisputeDecision decision = new DisputeDecision();
         decision.action = action;
         decision.customerRefundPercent = switch (action) {
@@ -37,7 +44,7 @@ public class DisputeDecision {
             case RELEASE_TO_PROVIDER -> 0;
         };
         decision.providerPenaltyApplied = applyPenalty;
-        decision.providerPenaltyPercent = applyPenalty ? DisputeRules.PROVIDER_PENALTY_PERCENT : 0;
+        decision.providerPenaltyPercent = applyPenalty ? penaltyPercent : 0;
         decision.decidedBy = decidedBy;
         decision.decidedByRole = decidedByRole;
         decision.decidedAt = decidedAt;

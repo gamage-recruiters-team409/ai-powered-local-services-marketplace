@@ -56,6 +56,15 @@ export async function getAdminDispute(id, signal) {
   return data
 }
 
+/** GET /admin/disputes/{id}/chat-history -> DisputeChatHistoryResponse. */
+export async function getAdminDisputeChatHistory(id, { page = 0, size = 50 } = {}, signal) {
+  const { data } = await adminDisputeHttp.get(`${itemPath(id)}/chat-history`, {
+    params: { page, size },
+    signal,
+  })
+  return data
+}
+
 /** POST /admin/disputes/{id}/resolve with { action, customerRefundPercent?, applyProviderPenalty?, note }. */
 export async function resolveAdminDispute(id, body) {
   const { data } = await adminDisputeHttp.post(`${itemPath(id)}/resolve`, body)

@@ -127,7 +127,8 @@ export default function AdminAccountsPage() {
   }
 
   // Summary state
-  const [summary, setSummary] = useState(null)
+  const [summaryState, setSummaryState] = useState({ loading: true, data: null })
+  const summary = summaryState.data
 
   // Table state
   const [result, setResult] = useState({ loading: true, data: null, error: null })
@@ -172,9 +173,14 @@ export default function AdminAccountsPage() {
   // Fetch summary
   useEffect(() => {
     const controller = new AbortController()
+    setSummaryState((prev) => ({ ...prev, loading: true }))
     getAdminAccountsSummary(controller.signal)
-      .then(setSummary)
-      .catch(() => {})
+      .then((data) => setSummaryState({ loading: false, data }))
+      .catch((err) => {
+        if (!isRequestCancelled(err)) {
+          setSummaryState((prev) => ({ ...prev, loading: false }))
+        }
+      })
     return () => controller.abort()
   }, [reloadKey])
 
@@ -380,22 +386,34 @@ export default function AdminAccountsPage() {
     [],
   )
 
-  const elevatedCount = summary?.byRole
-    ? (summary.byRole.SUPER_ADMIN || 0) + (summary.byRole.ADMIN || 0)
-    : undefined
-
-  const activeCount = summary?.byStatus
-    ? summary.byStatus.ACTIVE ?? 0
-    : undefined
-
-  const suspendedCount = summary?.byStatus
-    ? summary.byStatus.SUSPENDED ?? 0
-    : undefined
-
   const accounts = useMemo(() => result.data?.content || result.data?.items || [], [result.data])
   const totalAccounts = result.data?.totalElements ?? result.data?.total ?? accounts.length
   const totalPages = result.data?.totalPages ?? 1
   const size = result.data?.size ?? 20
+
+  const effectiveSummary = useMemo(() => {
+    if (summary) return summary
+    if (summaryState.loading || !result.data) return null
+    const byRole = {}
+    const byStatus = { ACTIVE: 0, SUSPENDED: 0 }
+    accounts.forEach((u) => {
+      if (u.role) byRole[u.role] = (byRole[u.role] || 0) + 1
+      if (u.status) byStatus[u.status] = (byStatus[u.status] || 0) + 1
+    })
+    return { total: totalAccounts, byRole, byStatus }
+  }, [summary, summaryState.loading, result.data, accounts, totalAccounts])
+
+  const elevatedCount = effectiveSummary?.byRole
+    ? (effectiveSummary.byRole.SUPER_ADMIN || 0) + (effectiveSummary.byRole.ADMIN || 0)
+    : undefined
+
+  const activeCount = effectiveSummary?.byStatus
+    ? effectiveSummary.byStatus.ACTIVE ?? 0
+    : undefined
+
+  const suspendedCount = effectiveSummary?.byStatus
+    ? effectiveSummary.byStatus.SUSPENDED ?? 0
+    : undefined
 
   return (
     <AdminPage
@@ -424,10 +442,10 @@ export default function AdminAccountsPage() {
             <p className={styles.summaryLabel}>TOTAL ADMINS</p>
             <span className={styles.summaryIcon}><Icon name="users" size={18} /></span>
           </div>
-          {result.loading && !summary ? (
+          {summaryState.loading && !effectiveSummary ? (
             <Skeleton width={64} height={28} />
           ) : (
-            <p className={styles.summaryValue}>{summary ? fmt(summary.total) : '—'}</p>
+            <p className={styles.summaryValue}>{effectiveSummary ? fmt(effectiveSummary.total) : '—'}</p>
           )}
           <p className={styles.summaryFoot}>All roles assigned</p>
         </article>
@@ -437,13 +455,13 @@ export default function AdminAccountsPage() {
             <p className={styles.summaryLabel}>ACTIVE ADMINS</p>
             <span className={styles.summaryIcon}><Icon name="clock" size={18} /></span>
           </div>
-          {result.loading && activeCount === undefined ? (
+          {summaryState.loading && activeCount === undefined ? (
             <Skeleton width={64} height={28} />
           ) : (
             <p className={styles.summaryValue}>{activeCount !== undefined ? fmt(activeCount) : '—'}</p>
           )}
           <p className={styles.summaryFoot}>
-            {summary?.total ? `${Math.round(((activeCount || 0) / summary.total) * 100)}% active accounts` : 'Accounts active'}
+            {effectiveSummary?.total ? `${Math.round(((activeCount || 0) / effectiveSummary.total) * 100)}% active accounts` : 'Accounts active'}
           </p>
         </article>
 
@@ -452,13 +470,13 @@ export default function AdminAccountsPage() {
             <p className={styles.summaryLabel}>ELEVATED ROLES</p>
             <span className={styles.summaryIcon}><Icon name="shield" size={18} /></span>
           </div>
-          {result.loading && elevatedCount === undefined ? (
+          {summaryState.loading && elevatedCount === undefined ? (
             <Skeleton width={64} height={28} />
           ) : (
             <p className={styles.summaryValue}>{elevatedCount !== undefined ? fmt(elevatedCount) : '—'}</p>
           )}
           <p className={styles.summaryFoot}>
-            {summary?.byRole?.SUPER_ADMIN || 0} Super, {summary?.byRole?.ADMIN || 0} Platform Admin
+            {effectiveSummary?.byRole?.SUPER_ADMIN || 0} Super, {effectiveSummary?.byRole?.ADMIN || 0} Platform Admin
           </p>
         </article>
 
@@ -467,7 +485,7 @@ export default function AdminAccountsPage() {
             <p className={styles.summaryLabel}>FLAGGED / SUSPENDED</p>
             <span className={`${styles.summaryIcon} ${styles.summaryIcon_danger}`}><Icon name="xCircle" size={18} /></span>
           </div>
-          {result.loading && suspendedCount === undefined ? (
+          {summaryState.loading && suspendedCount === undefined ? (
             <Skeleton width={64} height={28} />
           ) : (
             <p className={`${styles.summaryValue} ${styles.summaryValue_danger}`}>{suspendedCount !== undefined ? fmt(suspendedCount) : '—'}</p>

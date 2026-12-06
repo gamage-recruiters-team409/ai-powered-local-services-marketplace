@@ -45,6 +45,20 @@ function timeAgo(iso) {
   return ''
 }
 
+function formatRoleLabel(role) {
+  if (!role) return 'System'
+  switch (role) {
+    case 'SUPER_ADMIN': return 'Super Admin'
+    case 'ADMIN': return 'Admin'
+    case 'SUPPORT_ADMIN': return 'Support Admin'
+    case 'MODERATOR': return 'Moderator'
+    case 'FINANCE_ADMIN': return 'Finance Admin'
+    case 'CUSTOMER': return 'Customer'
+    case 'PROVIDER': return 'Provider'
+    default: return role
+  }
+}
+
 function formatTime(iso) {
   if (!iso) return '—'
   const date = new Date(iso)
@@ -176,15 +190,16 @@ export default function AuditLogPage() {
         header: 'ACTOR',
         render: (_, r) => {
           const isHexId = /^[0-9a-f]{24}$/i.test(r.actorId || '')
-          const shortActor = isHexId ? `${r.actorId.slice(0, 8)}...` : (r.actorId || '—')
+          const fallbackActor = isHexId ? `${r.actorId.slice(0, 8)}...` : (r.actorId || '—')
+          const displayName = r.actorName || fallbackActor
           return (
             <div className={styles.tableUserRow}>
               <span className={r.actorRole === 'SUPER_ADMIN' ? styles.avatarEV : styles.avatarGeneric}>
-                {getInitials(r.actorId)}
+                {getInitials(r.actorName || r.actorId)}
               </span>
               <div className={styles.userCell}>
-                <span className={styles.userName} title={r.actorId}>{shortActor}</span>
-                <span className={styles.userEmail}>{r.actorRole || 'System'}</span>
+                <span className={styles.userName} title={r.actorId}>{displayName}</span>
+                <span className={styles.userEmail}>{formatRoleLabel(r.actorRole)}</span>
               </div>
             </div>
           )
@@ -199,10 +214,19 @@ export default function AuditLogPage() {
         key: 'entity',
         header: 'ENTITY',
         render: (_, r) => {
-          let label = r.targetUserId ? `User: ${r.targetUserId}` : 'Platform Config'
-          if (r.targetRole) label = `${r.targetRole}: ${r.targetUserId}`
+          let label = 'Platform Config'
+          if (r.targetUserId && r.targetUserId.startsWith('setting:')) {
+            const grp = r.targetUserId.slice('setting:'.length)
+            const prettyGrp = grp.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
+            label = `Platform Rule: ${prettyGrp}`
+          } else if (r.targetName) {
+            const rolePrefix = r.targetRole ? formatRoleLabel(r.targetRole) : 'User'
+            label = `${rolePrefix}: ${r.targetName}`
+          } else if (r.targetUserId) {
+            label = r.targetRole ? `${r.targetRole}: ${r.targetUserId}` : `User: ${r.targetUserId}`
+          }
           return (
-            <span style={{ color: 'var(--adm-color-heading)', fontWeight: 500 }}>
+            <span style={{ color: 'var(--adm-color-heading)', fontWeight: 500 }} title={r.targetUserId || undefined}>
               {label}
             </span>
           )
@@ -222,6 +246,27 @@ export default function AuditLogPage() {
                 </span>
               </div>
             )
+          }
+          if (r.fromRole || r.toRole) {
+            return (
+              <div className={styles.bracketPill}>
+                <span className={styles.pillBox}>[{formatRoleLabel(r.fromRole)}]</span>
+                <span className={styles.arrow}>→</span>
+                <span className={styles.pillBoxHighlight}>[{formatRoleLabel(r.toRole)}]</span>
+              </div>
+            )
+          }
+          if (r.action === 'PLATFORM_SETTINGS_UPDATED' && r.reason && r.reason.includes('->')) {
+            const match = r.reason.match(/:\s*([^->]+?)\s*->\s*(.+)$/)
+            if (match) {
+              return (
+                <div className={styles.bracketPill} title={r.reason}>
+                  <span className={styles.pillBox}>[{match[1].trim()}]</span>
+                  <span className={styles.arrow}>→</span>
+                  <span className={styles.pillBoxHighlight}>[{match[2].trim()}]</span>
+                </div>
+              )
+            }
           }
           if (r.action === 'ADMIN_ACCOUNT_CREATED') {
             return (

@@ -15,6 +15,7 @@ import org.springframework.stereotype.Service;
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
 import com.gamagerecruiters.marketplace.common.exception.ResourceConflictException;
 import com.gamagerecruiters.marketplace.common.exception.ResourceNotFoundException;
+import com.gamagerecruiters.marketplace.modules.admin.service.PlatformSettingsService;
 import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.AppealVerdict;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.Dispute;
@@ -54,6 +55,7 @@ public class DisputeResolutionService {
     private final DisputeResolutionStore store;
     private final DisputeSettlementService settlementService;
     private final DisputeAdminQueryService adminQueryService;
+    private final Optional<PlatformSettingsService> platformSettings;
     private final Clock clock;
     private final Duration appealReviewSla;
 
@@ -62,13 +64,30 @@ public class DisputeResolutionService {
                                     DisputeResolutionStore store,
                                     DisputeSettlementService settlementService,
                                     DisputeAdminQueryService adminQueryService,
+                                    Optional<PlatformSettingsService> platformSettings,
                                     @Value("${app.dispute.appeal.review-sla:PT96H}") Duration appealReviewSla) {
-        this(disputeRepository, store, settlementService, adminQueryService, Clock.systemUTC(), appealReviewSla);
+        this(disputeRepository, store, settlementService, adminQueryService, platformSettings,
+                Clock.systemUTC(), appealReviewSla);
+    }
+
+    public DisputeResolutionService(DisputeRepository disputeRepository,
+                                    DisputeResolutionStore store,
+                                    DisputeSettlementService settlementService,
+                                    DisputeAdminQueryService adminQueryService,
+                                    Duration appealReviewSla) {
+        this(disputeRepository, store, settlementService, adminQueryService, Optional.empty(),
+                Clock.systemUTC(), appealReviewSla);
     }
 
     DisputeResolutionService(DisputeRepository disputeRepository, DisputeResolutionStore store,
                              DisputeSettlementService settlementService, DisputeAdminQueryService adminQueryService,
                              Clock clock, Duration appealReviewSla) {
+        this(disputeRepository, store, settlementService, adminQueryService, Optional.empty(), clock, appealReviewSla);
+    }
+
+    DisputeResolutionService(DisputeRepository disputeRepository, DisputeResolutionStore store,
+                             DisputeSettlementService settlementService, DisputeAdminQueryService adminQueryService,
+                             Optional<PlatformSettingsService> platformSettings, Clock clock, Duration appealReviewSla) {
         if (appealReviewSla == null || appealReviewSla.isNegative() || appealReviewSla.isZero()) {
             throw new IllegalArgumentException("app.dispute.appeal.review-sla must be greater than zero");
         }
@@ -76,8 +95,23 @@ public class DisputeResolutionService {
         this.store = store;
         this.settlementService = settlementService;
         this.adminQueryService = adminQueryService;
+        this.platformSettings = platformSettings != null ? platformSettings : Optional.empty();
         this.clock = clock;
         this.appealReviewSla = appealReviewSla;
+    }
+
+    private int configuredPenaltyPercent() {
+        int val = platformSettings
+                .map(s -> s.getInt("provider_penalty_pct", DisputeRules.PROVIDER_PENALTY_PERCENT))
+                .orElse(DisputeRules.PROVIDER_PENALTY_PERCENT);
+        return Math.max(0, Math.min(100, val));
+    }
+
+    private Duration configuredAppealWindow() {
+        int hours = platformSettings
+                .map(s -> s.getInt("dispute_appeal_window_hours", (int) DisputeRules.APPEAL_WINDOW.toHours()))
+                .orElse((int) DisputeRules.APPEAL_WINDOW.toHours());
+        return Duration.ofHours(Math.max(1, hours));
     }
 
     // ---------------------------------------------------------------- admin decision
@@ -90,12 +124,13 @@ public class DisputeResolutionService {
         assertResolvable(current, now);
 
         DisputeDecision decision = DisputeDecision.of(request.action(), request.customerRefundPercent(),
-                Boolean.TRUE.equals(request.applyProviderPenalty()), adminId, adminRole, now, request.note().strip());
+                Boolean.TRUE.equals(request.applyProviderPenalty()), configuredPenaltyPercent(),
+                adminId, adminRole, now, request.note().strip());
         StatusHistoryEntry entry = new StatusHistoryEntry(current.getStatus(), DisputeStatus.RESOLVED, adminId,
                 adminRole, "Decision: " + request.action(), now);
 
         Dispute resolved = store.resolve(disputeId, current.getStatus(), now, decision,
-                        now.plus(DisputeRules.APPEAL_WINDOW), entry)
+                        now.plus(configuredAppealWindow()), entry)
                 // Another admin (or the response) changed it first.
                 .orElseThrow(() -> invalidStatus("This dispute can no longer be resolved"));
         log.info("event=DISPUTE_RESOLVED disputeId={} bookingId={} adminId={} action={}",
@@ -172,7 +207,8 @@ public class DisputeResolutionService {
         DisputeDecision binding = request.verdict() == AppealVerdict.UPHOLD
                 ? current.getDecision()
                 : DisputeDecision.of(request.action(), request.customerRefundPercent(),
-                        Boolean.TRUE.equals(request.applyProviderPenalty()), reviewerId, reviewerRole, now, note);
+                        Boolean.TRUE.equals(request.applyProviderPenalty()), configuredPenaltyPercent(),
+                        reviewerId, reviewerRole, now, note);
         StatusHistoryEntry entry = new StatusHistoryEntry(DisputeStatus.APPEALED, DisputeStatus.RESOLVED_FINAL,
                 reviewerId, reviewerRole, "Appeal " + request.verdict(), now);
 

@@ -8,9 +8,14 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+
+import org.bson.Document;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
@@ -229,7 +234,56 @@ public class AdminAuditLogService {
         List<AdminAuditLog> content = mongoTemplate.find(contentQuery, AdminAuditLog.class);
         Page<AdminAuditLog> result = PageableExecutionUtils.getPage(content, pageable,
                 () -> mongoTemplate.count(countQuery, AdminAuditLog.class));
-        return AdminPageResponse.from(result.map(AdminAuditLogResponse::from));
+        Map<String, String> userNames = resolveUserDisplayNames(content);
+        return AdminPageResponse.from(result.map(logEntry -> AdminAuditLogResponse.from(
+                logEntry,
+                userNames.get(logEntry.getActorId()),
+                userNames.get(logEntry.getTargetUserId())
+        )));
+    }
+
+    private Map<String, String> resolveUserDisplayNames(List<AdminAuditLog> logs) {
+        Map<String, String> names = new HashMap<>();
+        if (logs == null || logs.isEmpty()) {
+            return names;
+        }
+        Set<String> ids = new HashSet<>();
+        for (AdminAuditLog entry : logs) {
+            if (hasText(entry.getActorId()) && !entry.getActorId().startsWith("setting:")) {
+                ids.add(entry.getActorId());
+            }
+            if (hasText(entry.getTargetUserId()) && !entry.getTargetUserId().startsWith("setting:")) {
+                ids.add(entry.getTargetUserId());
+            }
+        }
+        if (ids.isEmpty()) {
+            return names;
+        }
+        try {
+            List<Document> users = mongoTemplate.find(
+                    Query.query(Criteria.where("_id").in(ids)),
+                    Document.class,
+                    "users");
+            if (users != null) {
+                for (Document user : users) {
+                    Object rawId = user.get("_id");
+                    String id = rawId != null ? String.valueOf(rawId) : null;
+                    String fullName = user.getString("fullName");
+                    if (!hasText(fullName)) {
+                        fullName = user.getString("name");
+                    }
+                    if (!hasText(fullName)) {
+                        fullName = user.getString("email");
+                    }
+                    if (hasText(id) && hasText(fullName)) {
+                        names.put(id, fullName);
+                    }
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Best-effort name resolution; fall back to IDs if user lookup fails
+        }
+        return names;
     }
 
     /**

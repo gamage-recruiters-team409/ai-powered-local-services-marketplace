@@ -10,6 +10,7 @@ import com.gamagerecruiters.marketplace.modules.dispute.domain.AppealVerdict;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.Dispute;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.DisputeAppeal;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.DisputeDecision;
+import com.gamagerecruiters.marketplace.modules.dispute.domain.DisputeRules;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.DisputeSettlement;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.DisputeStatus;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.EvidenceFile;
@@ -80,6 +81,12 @@ public final class DisputeMapper {
     /** Admin view; names may be null when they cannot be read. {@code actions} are the signed-in admin's actions. */
     public static AdminDisputeDetailResponse toAdminDetail(Dispute dispute, String customerName, String providerName,
                                                            Instant now, AdminDisputeDetailResponse.Actions actions) {
+        return toAdminDetail(dispute, customerName, providerName, now, actions, DisputeRules.PROVIDER_PENALTY_PERCENT);
+    }
+
+    public static AdminDisputeDetailResponse toAdminDetail(Dispute dispute, String customerName, String providerName,
+                                                           Instant now, AdminDisputeDetailResponse.Actions actions,
+                                                           int configuredPenaltyPercent) {
         List<StatusHistoryView> history = dispute.getStatusHistory().stream()
                 .map(DisputeMapper::toView)
                 .toList();
@@ -109,7 +116,8 @@ public final class DisputeMapper {
                 toView(dispute.getSettlement()),
                 history,
                 evidenceViews(dispute),
-                actions);
+                actions,
+                configuredPenaltyPercent);
     }
 
     public static EvidenceView toView(EvidenceFile file) {

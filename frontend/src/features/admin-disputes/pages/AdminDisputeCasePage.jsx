@@ -8,7 +8,7 @@ import { EvidenceSection } from '../../disputes/components/EvidenceSection'
 import { formatDateTime, shortReference } from '../../disputes/utils/format'
 import disputeStyles from '../../disputes/disputes.module.css'
 import { StatusChip } from '../components/AdminDisputeChips'
-import { Panel, PlaceholderPanel, SettlementPanel } from '../components/CasePanels'
+import { ChatHistoryPanel, Panel, SettlementPanel } from '../components/CasePanels'
 import { DecisionForm } from '../components/DecisionForm'
 import DisputeAiSummaryCard from '../../ai/components/DisputeAiSummaryCard'
 import {
@@ -162,7 +162,7 @@ function CaseView({ dispute, crumbs, onUpdated }) {
                 )}
               </div>
             ) : canResolve ? (
-              <DecisionForm mode="resolve" onSubmit={resolve} />
+              <DecisionForm mode="resolve" onSubmit={resolve} penaltyPercent={dispute.configuredPenaltyPercent} />
             ) : (
               <p className={styles.blockedNote}>{blocked ?? 'No decision yet.'}</p>
             )}
@@ -182,7 +182,7 @@ function CaseView({ dispute, crumbs, onUpdated }) {
 
           <SettlementPanel settlement={dispute.settlement} />
 
-          <PlaceholderPanel title="Chat history" icon="message" text="Chat history will appear when messaging is connected." />
+          <ChatHistoryPanel disputeId={dispute.id} />
           <DisputeAiSummaryCard
             disputeId={dispute.id}
             category={dispute.category}

@@ -10,11 +10,10 @@ import styles from '../adminConsole.module.css'
 export default function AdminProviderAnalyticsPage() {
   const [params, setParams] = useSearchParams()
 
-  const range = params.get('range') || '30d'
+  const range = '30d'
   const category = params.get('category') || ''
   const search = params.get('search') || ''
   const page = parseInt(params.get('page') || '0', 10)
-  const historyPeriod = params.get('historyPeriod') || ''
   const size = 20
 
   const [prevSearch, setPrevSearch] = useState(search)
@@ -44,10 +43,7 @@ export default function AdminProviderAnalyticsPage() {
 
   const loadData = useCallback(
     (signal) => {
-      const req = historyPeriod
-        ? { range, category, search, page, size, historyPeriod }
-        : { range, category, search, page, size }
-      getProviderAnalytics(req, signal)
+      getProviderAnalytics({ range, category, search, page, size }, signal)
         .then((data) => setResult({ loading: false, data, error: null }))
         .catch((err) => {
           if (!isRequestCancelled(err)) {
@@ -56,7 +52,7 @@ export default function AdminProviderAnalyticsPage() {
           }
         })
     },
-    [range, category, search, page, size, historyPeriod],
+    [range, category, search, page, size],
   )
 
   useEffect(() => {
@@ -118,18 +114,6 @@ export default function AdminProviderAnalyticsPage() {
       breadcrumbs={[{ label: 'Management' }, { label: 'Provider analytics' }]}
       actions={
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <select
-            className={styles.filterInput}
-            value={range}
-            onChange={(e) => updateParams({ range: e.target.value, page: 0 })}
-            aria-label="Date range"
-          >
-            <option value="today">Today</option>
-            <option value="7d">Last 7 Days</option>
-            <option value="30d">Last 30 Days</option>
-            <option value="90d">Last 90 Days</option>
-          </select>
-
           <button
             type="button"
             className={`${styles.btn} ${styles.btnSuccess}`}
@@ -226,7 +210,7 @@ export default function AdminProviderAnalyticsPage() {
                 <p className={styles.panelSubtitle}>Top 5 high-volume certified partners ranked by total completed engagements</p>
               </div>
               <span style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 500, whiteSpace: 'nowrap' }}>
-                {range === 'today' ? 'Today' : range === '7d' ? 'Last 7 Days' : range === '90d' ? 'Last 90 Days' : 'Last 30 Days'}
+                Last 30 Days
               </span>
             </div>
 
@@ -269,38 +253,16 @@ export default function AdminProviderAnalyticsPage() {
             )}
           </div>
 
-          {/* Completion Rate (Last 6 Months / Today / Specific Month) */}
+          {/* Completion Rate (Last 30 Days) */}
           <div className={styles.panelCard}>
             <div className={styles.panelHeader}>
               <div>
-                <h2 className={styles.panelTitle}>
-                  {historyPeriod === 'today'
-                    ? 'Completion rate (today)'
-                    : historyPeriod
-                      ? `Completion rate (${historyPeriod})`
-                      : 'Completion rate (last 6 months)'}
-                </h2>
+                <h2 className={styles.panelTitle}>Completion rate (last 30 days)</h2>
                 <p className={styles.panelSubtitle}>Tracking fulfillment consistency against regional SLAs</p>
               </div>
-              <select
-                className={styles.filterInput}
-                value={historyPeriod}
-                onChange={(e) => updateParams({ historyPeriod: e.target.value })}
-                aria-label="Completion rate period"
-              >
-                <option value="">Last 6 months</option>
-                <option value="today">Today</option>
-                {Array.from({ length: 6 }).map((_, idx) => {
-                  const dt = new Date()
-                  dt.setMonth(dt.getMonth() - idx)
-                  const ym = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`
-                  return (
-                    <option key={ym} value={ym}>
-                      {ym}
-                    </option>
-                  )
-                })}
-              </select>
+              <span style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 500, whiteSpace: 'nowrap' }}>
+                Last 30 Days
+              </span>
             </div>
 
             {d?.completionRateHistory?.available ? (() => {

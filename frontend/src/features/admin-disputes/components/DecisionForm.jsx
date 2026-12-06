@@ -25,7 +25,7 @@ function isRefund(action) {
  * mode 'resolve': the case decision. mode 'appeal': UPHOLD (note only) or CHANGE (same decision fields).
  * `onSubmit(body)` returns a promise; its rejection (an API error) is shown here.
  */
-export function DecisionForm({ mode = 'resolve', onSubmit, submitLabel }) {
+export function DecisionForm({ mode = 'resolve', onSubmit, submitLabel, penaltyPercent = LIMITS.PENALTY_PERCENT }) {
   const id = useId()
   const [verdict, setVerdict] = useState(mode === 'appeal' ? '' : 'CHANGE')
   const [action, setAction] = useState('')
@@ -111,7 +111,7 @@ export function DecisionForm({ mode = 'resolve', onSubmit, submitLabel }) {
   const summary = mode === 'appeal' && verdict === 'UPHOLD'
     ? 'Uphold the original decision. The dispute becomes final.'
     : `${decisionText({ action, customerRefundPercent: Number(percent),
-      providerPenaltyApplied: penalty, providerPenaltyPercent: LIMITS.PENALTY_PERCENT })}.${
+      providerPenaltyApplied: penalty, providerPenaltyPercent: penaltyPercent })}.${
       mode === 'appeal' ? ' This replaces the original decision and is final.' : ' The parties can appeal once within 48 hours.'}`
 
   return (
@@ -172,7 +172,7 @@ export function DecisionForm({ mode = 'resolve', onSubmit, submitLabel }) {
           <input type="checkbox" checked={penalty} disabled={submitting || !isRefund(action)}
             onChange={(event) => setPenalty(event.target.checked)} />
           <span>
-            Apply the {LIMITS.PENALTY_PERCENT}% provider penalty
+            Apply the {penaltyPercent}% provider penalty
             <span className={styles.muted}>{isRefund(action) ? ' Only together with a refund.' : ' Available only with a refund.'}</span>
           </span>
         </label>

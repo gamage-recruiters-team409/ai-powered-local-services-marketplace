@@ -69,7 +69,7 @@ class PlatformSettingsServiceTest {
         List<PlatformSetting> saved = captor.getAllValues();
 
         assertThat(saved).anyMatch(s -> "min_booking_notice_hours".equals(s.getKey()) && Integer.valueOf(3).equals(s.getValue()));
-        assertThat(saved).anyMatch(s -> "ai_flag_threshold".equals(s.getKey()) && Double.valueOf(0.60).equals(s.getValue()));
+        assertThat(saved).noneMatch(s -> "ai_flag_threshold".equals(s.getKey()));
         assertThat(saved).anyMatch(s -> "provider_cancellation_refund_pct".equals(s.getKey()) && Integer.valueOf(100).equals(s.getValue()));
     }
 
@@ -191,25 +191,24 @@ class PlatformSettingsServiceTest {
     }
 
     @Test
-    @DisplayName("rejectsNonFiniteDecimal: NaN or Infinity decimal inputs throw 400")
+    @DisplayName("rejectsNonFiniteDecimal: NaN or Infinity inputs throw 400")
     void rejectsNonFiniteDecimal() {
         List<PlatformSetting> settings = List.of(
-                new PlatformSetting("ai_flag_threshold", 0.60, "DECIMAL", "ai_thresholds", "sys", NOW, 1L),
-                new PlatformSetting("ai_high_risk_threshold", 0.85, "DECIMAL", "ai_thresholds", "sys", NOW, 1L)
+                new PlatformSetting("provider_penalty_pct", 30, "PERCENTAGE", "penalty", "sys", NOW, 1L)
         );
-        when(repository.findByGroupOrderByKeyAsc("ai_thresholds")).thenReturn(settings);
+        when(repository.findByGroupOrderByKeyAsc("penalty")).thenReturn(settings);
 
-        UpdatePlatformSettingsRequest nanRequest = new UpdatePlatformSettingsRequest(1L, Map.of("ai_flag_threshold", "NaN"));
+        UpdatePlatformSettingsRequest nanRequest = new UpdatePlatformSettingsRequest(1L, Map.of("provider_penalty_pct", "NaN"));
         ApiException nanEx = catchThrowableOfType(
-                () -> service.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "ai_thresholds", nanRequest),
+                () -> service.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "penalty", nanRequest),
                 ApiException.class
         );
         assertThat(nanEx.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(nanEx.getErrorCode()).isEqualTo("INVALID_SETTING_VALUE");
 
-        UpdatePlatformSettingsRequest infRequest = new UpdatePlatformSettingsRequest(1L, Map.of("ai_flag_threshold", Double.POSITIVE_INFINITY));
+        UpdatePlatformSettingsRequest infRequest = new UpdatePlatformSettingsRequest(1L, Map.of("provider_penalty_pct", Double.POSITIVE_INFINITY));
         ApiException infEx = catchThrowableOfType(
-                () -> service.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "ai_thresholds", infRequest),
+                () -> service.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "penalty", infRequest),
                 ApiException.class
         );
         assertThat(infEx.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
@@ -236,26 +235,17 @@ class PlatformSettingsServiceTest {
     }
 
     @Test
-    @DisplayName("validateAiThresholds: flag threshold >= high risk threshold is rejected with 400")
-    void aiThresholdFlagMustBeLessThanHighRisk() {
-        List<PlatformSetting> settings = List.of(
-                new PlatformSetting("ai_flag_threshold", 0.60, "DECIMAL", "ai_thresholds", "sys", NOW, 1L),
-                new PlatformSetting("ai_high_risk_threshold", 0.85, "DECIMAL", "ai_thresholds", "sys", NOW, 1L)
-        );
-        when(repository.findByGroupOrderByKeyAsc("ai_thresholds")).thenReturn(settings);
-
-        UpdatePlatformSettingsRequest request = new UpdatePlatformSettingsRequest(1L, Map.of(
-                "ai_flag_threshold", 0.90,
-                "ai_high_risk_threshold", 0.80
-        ));
+    @DisplayName("ai_thresholds group is removed and rejected as SETTINGS_GROUP_NOT_FOUND")
+    void aiThresholdsGroupRejected() {
+        UpdatePlatformSettingsRequest request = new UpdatePlatformSettingsRequest(1L, Map.of("ai_flag_threshold", 0.5));
 
         ApiException ex = catchThrowableOfType(
                 () -> service.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "ai_thresholds", request),
                 ApiException.class
         );
 
-        assertThat(ex.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
-        assertThat(ex.getErrorCode()).isEqualTo("INVALID_AI_THRESHOLDS");
+        assertThat(ex.getStatus()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(ex.getErrorCode()).isEqualTo("SETTINGS_GROUP_NOT_FOUND");
     }
 
     @Test
@@ -296,12 +286,11 @@ class PlatformSettingsServiceTest {
     @Test
     @DisplayName("updateGroup: competing update using same version fails atomic group check and receives SETTINGS_VERSION_CONFLICT")
     void competingUpdateWithSameVersionThrowsConflict() {
-        PlatformSetting flag = new PlatformSetting("ai_flag_threshold", 0.60, "DECIMAL", "ai_thresholds", "sys", NOW, 1L);
-        PlatformSetting highRisk = new PlatformSetting("ai_high_risk_threshold", 0.85, "DECIMAL", "ai_thresholds", "sys", NOW, 1L);
-        when(repository.findByGroupOrderByKeyAsc("ai_thresholds")).thenReturn(List.of(flag, highRisk));
+        PlatformSetting responsePeriod = new PlatformSetting("dispute_response_period_hours", 72, "INTEGER", "dispute", "sys", NOW, 1L);
+        when(repository.findByGroupOrderByKeyAsc("dispute")).thenReturn(List.of(responsePeriod));
 
         AdminAuditLog pendingLog = AdminAuditLog.pending("corr-compete", ADMIN_ID, Role.SUPER_ADMIN,
-                AdminAuditAction.PLATFORM_SETTINGS_UPDATED, "setting:ai_thresholds", null, null, null, "diff", NOW);
+                AdminAuditAction.PLATFORM_SETTINGS_UPDATED, "setting:dispute", null, null, null, "diff", NOW);
         org.springframework.test.util.ReflectionTestUtils.setField(pendingLog, "id", "audit-compete");
         when(auditLogService.recordPending(any())).thenReturn(pendingLog);
 
@@ -312,10 +301,10 @@ class PlatformSettingsServiceTest {
                 org.mockito.ArgumentMatchers.eq(PlatformSettingsService.SETTINGS_GROUPS_COLLECTION)))
                 .thenReturn(zeroMatched);
 
-        UpdatePlatformSettingsRequest request = new UpdatePlatformSettingsRequest(1L, Map.of("ai_flag_threshold", 0.80));
+        UpdatePlatformSettingsRequest request = new UpdatePlatformSettingsRequest(1L, Map.of("dispute_response_period_hours", 48));
 
         ApiException ex = catchThrowableOfType(
-                () -> service.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "ai_thresholds", request),
+                () -> service.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "dispute", request),
                 ApiException.class
         );
 
@@ -331,12 +320,12 @@ class PlatformSettingsServiceTest {
     @Test
     @DisplayName("updateGroup: failed multi-setting persistence marks audit FAILED and does not leave partially applied config")
     void failedMultiSettingPersistenceRollsBack() {
-        PlatformSetting flag = new PlatformSetting("ai_flag_threshold", 0.60, "DECIMAL", "ai_thresholds", "sys", NOW, 1L);
-        PlatformSetting highRisk = new PlatformSetting("ai_high_risk_threshold", 0.85, "DECIMAL", "ai_thresholds", "sys", NOW, 1L);
-        when(repository.findByGroupOrderByKeyAsc("ai_thresholds")).thenReturn(List.of(flag, highRisk));
+        PlatformSetting responsePeriod = new PlatformSetting("dispute_response_period_hours", 72, "INTEGER", "dispute", "sys", NOW, 1L);
+        PlatformSetting appealWindow = new PlatformSetting("dispute_appeal_window_hours", 48, "INTEGER", "dispute", "sys", NOW, 1L);
+        when(repository.findByGroupOrderByKeyAsc("dispute")).thenReturn(List.of(responsePeriod, appealWindow));
 
         AdminAuditLog pendingLog = AdminAuditLog.pending("corr-fail", ADMIN_ID, Role.SUPER_ADMIN,
-                AdminAuditAction.PLATFORM_SETTINGS_UPDATED, "setting:ai_thresholds", null, null, null, "diff", NOW);
+                AdminAuditAction.PLATFORM_SETTINGS_UPDATED, "setting:dispute", null, null, null, "diff", NOW);
         org.springframework.test.util.ReflectionTestUtils.setField(pendingLog, "id", "audit-fail");
         when(auditLogService.recordPending(any())).thenReturn(pendingLog);
 
@@ -352,21 +341,21 @@ class PlatformSettingsServiceTest {
         when(repository.saveAll(any())).thenThrow(dbError);
 
         UpdatePlatformSettingsRequest request = new UpdatePlatformSettingsRequest(1L, Map.of(
-                "ai_flag_threshold", 0.70,
-                "ai_high_risk_threshold", 0.90
+                "dispute_response_period_hours", 48,
+                "dispute_appeal_window_hours", 24
         ));
 
-        Throwable thrown = catchThrowable(() -> service.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "ai_thresholds", request));
+        Throwable thrown = catchThrowable(() -> service.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "dispute", request));
 
         assertThat(thrown).isInstanceOf(RuntimeException.class);
         verify(auditLogService).markFailed("audit-fail", "DataIntegrityViolationException");
         verify(auditLogService, org.mockito.Mockito.never()).markSuccess(any());
 
         // Verify values were reverted and not left in partially modified state
-        assertThat(flag.getValue()).isEqualTo(0.60);
-        assertThat(highRisk.getValue()).isEqualTo(0.85);
-        assertThat(flag.getVersion()).isEqualTo(1L);
-        assertThat(highRisk.getVersion()).isEqualTo(1L);
+        assertThat(responsePeriod.getValue()).isEqualTo(72);
+        assertThat(appealWindow.getValue()).isEqualTo(48);
+        assertThat(responsePeriod.getVersion()).isEqualTo(1L);
+        assertThat(appealWindow.getVersion()).isEqualTo(1L);
     }
 
     @Test
@@ -384,12 +373,12 @@ class PlatformSettingsServiceTest {
                 repository, auditLogService, mongoTemplate, txOperations, CLOCK
         );
 
-        PlatformSetting flag = new PlatformSetting("ai_flag_threshold", 0.60, "DECIMAL", "ai_thresholds", "sys", NOW, 1L);
-        PlatformSetting highRisk = new PlatformSetting("ai_high_risk_threshold", 0.85, "DECIMAL", "ai_thresholds", "sys", NOW, 1L);
-        when(repository.findByGroupOrderByKeyAsc("ai_thresholds")).thenReturn(List.of(flag, highRisk));
+        PlatformSetting responsePeriod = new PlatformSetting("dispute_response_period_hours", 72, "INTEGER", "dispute", "sys", NOW, 1L);
+        PlatformSetting appealWindow = new PlatformSetting("dispute_appeal_window_hours", 48, "INTEGER", "dispute", "sys", NOW, 1L);
+        when(repository.findByGroupOrderByKeyAsc("dispute")).thenReturn(List.of(responsePeriod, appealWindow));
 
         AdminAuditLog pendingLog = AdminAuditLog.pending("corr-tx", ADMIN_ID, Role.SUPER_ADMIN,
-                AdminAuditAction.PLATFORM_SETTINGS_UPDATED, "setting:ai_thresholds", null, null, null, "diff", NOW);
+                AdminAuditAction.PLATFORM_SETTINGS_UPDATED, "setting:dispute", null, null, null, "diff", NOW);
         org.springframework.test.util.ReflectionTestUtils.setField(pendingLog, "id", "audit-tx");
         when(auditLogService.recordPending(any())).thenReturn(pendingLog);
 
@@ -400,11 +389,11 @@ class PlatformSettingsServiceTest {
                 .thenReturn(matched);
 
         UpdatePlatformSettingsRequest request = new UpdatePlatformSettingsRequest(1L, Map.of(
-                "ai_flag_threshold", 0.70,
-                "ai_high_risk_threshold", 0.90
+                "dispute_response_period_hours", 48,
+                "dispute_appeal_window_hours", 24
         ));
 
-        PlatformSettingsGroupResponse response = txService.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "ai_thresholds", request);
+        PlatformSettingsGroupResponse response = txService.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "dispute", request);
 
         assertThat(response.version()).isEqualTo(2L);
         verify(repository).saveAll(any());
@@ -457,12 +446,11 @@ class PlatformSettingsServiceTest {
                 repository, auditLogService, mongoTemplate, txOperations, CLOCK
         );
 
-        PlatformSetting flag = new PlatformSetting("ai_flag_threshold", 0.60, "DECIMAL", "ai_thresholds", "sys", NOW, 1L);
-        PlatformSetting highRisk = new PlatformSetting("ai_high_risk_threshold", 0.85, "DECIMAL", "ai_thresholds", "sys", NOW, 1L);
-        when(repository.findByGroupOrderByKeyAsc("ai_thresholds")).thenReturn(List.of(flag, highRisk));
+        PlatformSetting notice = new PlatformSetting("min_booking_notice_hours", 3, "INTEGER", "booking", "sys", NOW, 1L);
+        when(repository.findByGroupOrderByKeyAsc("booking")).thenReturn(List.of(notice));
 
         AdminAuditLog pendingLog = AdminAuditLog.pending("corr-tx-fail", ADMIN_ID, Role.SUPER_ADMIN,
-                AdminAuditAction.PLATFORM_SETTINGS_UPDATED, "setting:ai_thresholds", null, null, null, "diff", NOW);
+                AdminAuditAction.PLATFORM_SETTINGS_UPDATED, "setting:booking", null, null, null, "diff", NOW);
         org.springframework.test.util.ReflectionTestUtils.setField(pendingLog, "id", "audit-tx-fail");
         when(auditLogService.recordPending(any())).thenReturn(pendingLog);
 
@@ -475,12 +463,9 @@ class PlatformSettingsServiceTest {
         // Simulate failure during repository.saveAll inside transaction
         when(repository.saveAll(any())).thenThrow(new org.springframework.dao.DataIntegrityViolationException("DB error inside tx"));
 
-        UpdatePlatformSettingsRequest request = new UpdatePlatformSettingsRequest(1L, Map.of(
-                "ai_flag_threshold", 0.70,
-                "ai_high_risk_threshold", 0.90
-        ));
+        UpdatePlatformSettingsRequest request = new UpdatePlatformSettingsRequest(1L, Map.of("min_booking_notice_hours", 5));
 
-        Throwable thrown = catchThrowable(() -> txService.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "ai_thresholds", request));
+        Throwable thrown = catchThrowable(() -> txService.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "booking", request));
 
         assertThat(thrown).isInstanceOf(RuntimeException.class);
         verify(auditLogService).markFailed("audit-tx-fail", "DataIntegrityViolationException");
@@ -587,5 +572,43 @@ class PlatformSettingsServiceTest {
 
         assertThat(service.getInt("default_buffer_minutes", 30)).isEqualTo(45);
         assertThat(service.getInt("missing_key", 30)).isEqualTo(30);
+    }
+
+    @Test
+    @DisplayName("updateGroup: falls back to non-transactional save on standalone MongoDB and persists penalty")
+    void updateGroupFallsBackWhenTransactionsUnsupportedAndPersistsPenalty() {
+        org.springframework.transaction.support.TransactionOperations txOps =
+                org.mockito.Mockito.mock(org.springframework.transaction.support.TransactionOperations.class);
+        org.mockito.Mockito.doThrow(new org.springframework.transaction.CannotCreateTransactionException(
+                        "Sessions are not supported by the MongoDB cluster to which this client is connected"))
+                .when(txOps).executeWithoutResult(any());
+
+        PlatformSettingsService txService = new PlatformSettingsService(
+                repository, auditLogService, mongoTemplate, txOps, Clock.fixed(NOW, java.time.ZoneOffset.UTC));
+
+        PlatformSetting penalty = new PlatformSetting("provider_penalty_pct", 30, "PERCENTAGE", "penalty", "sys", NOW, 1L);
+        when(repository.findByGroupOrderByKeyAsc("penalty")).thenReturn(List.of(penalty));
+
+        AdminAuditLog pendingAudit = AdminAuditLog.pending("corr-fallback", ADMIN_ID, Role.SUPER_ADMIN,
+                AdminAuditAction.PLATFORM_SETTINGS_UPDATED, "setting:penalty", null, null, null, "diff", NOW);
+        org.springframework.test.util.ReflectionTestUtils.setField(pendingAudit, "id", "audit-tx-fallback");
+        when(auditLogService.recordPending(any())).thenReturn(pendingAudit);
+
+        org.bson.Document groupDoc = new org.bson.Document("_id", "penalty").append("version", 1L);
+        when(mongoTemplate.findById("penalty", org.bson.Document.class, PlatformSettingsService.SETTINGS_GROUPS_COLLECTION))
+                .thenReturn(groupDoc);
+        com.mongodb.client.result.UpdateResult matched = com.mongodb.client.result.UpdateResult.acknowledged(1L, 1L, null);
+        when(mongoTemplate.updateFirst(any(org.springframework.data.mongodb.core.query.Query.class),
+                any(org.springframework.data.mongodb.core.query.Update.class),
+                org.mockito.ArgumentMatchers.eq(PlatformSettingsService.SETTINGS_GROUPS_COLLECTION)))
+                .thenReturn(matched);
+
+        UpdatePlatformSettingsRequest request = new UpdatePlatformSettingsRequest(1L, Map.of("provider_penalty_pct", 20));
+        PlatformSettingsGroupResponse response = txService.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "penalty", request);
+
+        assertThat(response.values()).containsEntry("provider_penalty_pct", 20);
+        assertThat(response.version()).isEqualTo(2L);
+        verify(repository).saveAll(any());
+        verify(auditLogService).markSuccess("audit-tx-fallback");
     }
 }

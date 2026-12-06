@@ -110,7 +110,7 @@ function AppealView({ dispute, crumbs, onUpdated }) {
                   {appeal.reviewNote && <p className={styles.note}><strong>Internal note: </strong>{appeal.reviewNote}</p>}
                 </div>
               ) : canDecide ? (
-                <DecisionForm mode="appeal" onSubmit={decide} />
+                <DecisionForm mode="appeal" onSubmit={decide} penaltyPercent={dispute.configuredPenaltyPercent} />
               ) : (
                 <p className={styles.blockedNote} role="note">
                   {sameAdmin ? ACTION_BLOCKED.SAME_ADMIN_AS_DECISION : (!canEdit ? ACTION_BLOCKED.VIEW_ONLY

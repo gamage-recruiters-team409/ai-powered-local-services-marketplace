@@ -22,6 +22,7 @@ import com.gamagerecruiters.marketplace.modules.dispute.dto.AdminDisputeDetailRe
 import com.gamagerecruiters.marketplace.modules.dispute.dto.AdminDisputeSummaryResponse;
 import com.gamagerecruiters.marketplace.modules.dispute.dto.AppealDecisionRequest;
 import com.gamagerecruiters.marketplace.modules.dispute.dto.DisputeAdminSummaryResponse;
+import com.gamagerecruiters.marketplace.modules.dispute.dto.DisputeChatHistoryResponse;
 import com.gamagerecruiters.marketplace.modules.dispute.dto.DisputePageResponse;
 import com.gamagerecruiters.marketplace.modules.dispute.dto.ResolveDisputeRequest;
 import com.gamagerecruiters.marketplace.modules.dispute.security.DisputeAccess;
@@ -69,6 +70,14 @@ public class AdminDisputeController {
     @GetMapping("/{disputeId}")
     public ResponseEntity<AdminDisputeDetailResponse> getDispute(@PathVariable String disputeId) {
         return ResponseEntity.ok(queryService.getDetail(disputeId));
+    }
+
+    @GetMapping("/{disputeId}/chat-history")
+    public ResponseEntity<DisputeChatHistoryResponse> getChatHistory(
+            @PathVariable String disputeId,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "" + DisputeRules.DEFAULT_PAGE_SIZE) int size) {
+        return ResponseEntity.ok(queryService.getChatHistory(disputeId, page, size));
     }
 
     @PostMapping("/{disputeId}/resolve")

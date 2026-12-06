@@ -4,7 +4,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.Mockito.verifyNoInteractions;
 
+import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Optional;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -18,6 +23,9 @@ import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.http.HttpStatus;
 
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
+import com.gamagerecruiters.marketplace.modules.dispute.domain.Dispute;
+import com.gamagerecruiters.marketplace.modules.dispute.dto.DisputeChatHistoryResponse;
+import com.gamagerecruiters.marketplace.modules.dispute.port.DisputeChatHistoryPort;
 import com.gamagerecruiters.marketplace.modules.dispute.port.UserDirectoryPort;
 
 /** Input checks of the admin list; nothing reaches the database when the input is invalid. */
@@ -77,5 +85,36 @@ class DisputeAdminQueryServiceTest {
         assertBadRequest(search(null, null, null, null, null, null, -1, 20), "INVALID_PAGE_REQUEST");
         assertBadRequest(search(null, null, null, null, null, null, 0, 101), "INVALID_PAGE_REQUEST");
         verifyNoInteractions(mongoTemplate);
+    }
+
+    @Test
+    @DisplayName("getChatHistory returns WP06 messages with resolved customer/provider sender roles")
+    void getChatHistoryMapsParticipantsAndMessages() {
+        Dispute dispute = org.mockito.Mockito.mock(Dispute.class);
+        org.mockito.Mockito.when(dispute.isVisible()).thenReturn(true);
+        org.mockito.Mockito.when(dispute.getBookingId()).thenReturn("bk-1");
+        org.mockito.Mockito.when(dispute.getCustomerId()).thenReturn("cust-1");
+        org.mockito.Mockito.when(dispute.getProviderId()).thenReturn("prov-1");
+        org.mockito.Mockito.when(mongoTemplate.findById("dsp-1", Dispute.class)).thenReturn(dispute);
+        org.mockito.Mockito.when(userDirectory.findDisplayName("cust-1")).thenReturn(Optional.of("Nimal Perera"));
+        org.mockito.Mockito.when(userDirectory.findDisplayName("prov-1")).thenReturn(Optional.of("CleanPro"));
+
+        DisputeChatHistoryPort chatPort = org.mockito.Mockito.mock(DisputeChatHistoryPort.class);
+        Instant msgTime = Instant.parse("2026-12-04T10:00:00Z");
+        org.mockito.Mockito.when(chatPort.getChatHistory("bk-1", 0, 50)).thenReturn(
+                DisputeChatHistoryPort.Result.available(
+                        List.of(new DisputeChatHistoryPort.ChatMessage(
+                                "m-1", "cust-1", "Where are you?", "SENT", false, msgTime)),
+                        0, 50, 1, 1));
+
+        DisputeAdminQueryService service = new DisputeAdminQueryService(
+                mongoTemplate, userDirectory, Optional.of(chatPort), Clock.fixed(msgTime, ZoneOffset.UTC));
+
+        DisputeChatHistoryResponse res = service.getChatHistory("dsp-1", 0, 50);
+        assertThat(res.available()).isTrue();
+        assertThat(res.messages()).hasSize(1);
+        assertThat(res.messages().get(0).senderName()).isEqualTo("Nimal Perera");
+        assertThat(res.messages().get(0).senderRole()).isEqualTo("CUSTOMER");
+        assertThat(res.messages().get(0).body()).isEqualTo("Where are you?");
     }
 }

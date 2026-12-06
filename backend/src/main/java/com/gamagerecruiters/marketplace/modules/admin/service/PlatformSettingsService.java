@@ -55,15 +55,13 @@ public class PlatformSettingsService {
     public static final String GROUP_CUSTOMER = "customer";
     public static final String GROUP_DISPUTE = "dispute";
     public static final String GROUP_PENALTY = "penalty";
-    public static final String GROUP_AI_THRESHOLDS = "ai_thresholds";
 
     public static final Set<String> ALLOWED_GROUPS = Set.of(
             GROUP_BOOKING,
             GROUP_CANCELLATION,
             GROUP_CUSTOMER,
             GROUP_DISPUTE,
-            GROUP_PENALTY,
-            GROUP_AI_THRESHOLDS
+            GROUP_PENALTY
     );
 
     private final PlatformSettingRepository repository;
@@ -142,11 +140,7 @@ public class PlatformSettingsService {
                 new PlatformSetting("dispute_appeal_window_hours", 48, "INTEGER", GROUP_DISPUTE, "system", now, 1L),
 
                 // Penalty
-                new PlatformSetting("provider_penalty_pct", 30, "PERCENTAGE", GROUP_PENALTY, "system", now, 1L),
-
-                // AI thresholds
-                new PlatformSetting("ai_flag_threshold", 0.60, "DECIMAL", GROUP_AI_THRESHOLDS, "system", now, 1L),
-                new PlatformSetting("ai_high_risk_threshold", 0.85, "DECIMAL", GROUP_AI_THRESHOLDS, "system", now, 1L)
+                new PlatformSetting("provider_penalty_pct", 30, "PERCENTAGE", GROUP_PENALTY, "system", now, 1L)
         );
 
         int seeded = 0;
@@ -172,7 +166,7 @@ public class PlatformSettingsService {
 
     public Map<String, PlatformSettingsGroupResponse> getAllGrouped() {
         Map<String, PlatformSettingsGroupResponse> result = new LinkedHashMap<>();
-        for (String group : List.of(GROUP_BOOKING, GROUP_CANCELLATION, GROUP_CUSTOMER, GROUP_DISPUTE, GROUP_PENALTY, GROUP_AI_THRESHOLDS)) {
+        for (String group : List.of(GROUP_BOOKING, GROUP_CANCELLATION, GROUP_CUSTOMER, GROUP_DISPUTE, GROUP_PENALTY)) {
             result.put(group, getGroup(group));
         }
         return result;
@@ -238,6 +232,14 @@ public class PlatformSettingsService {
             org.bson.Document groupDoc = mongoTemplate.findById(normalized, org.bson.Document.class, SETTINGS_GROUPS_COLLECTION);
             if (groupDoc != null && groupDoc.get("version") instanceof Number n) {
                 effectiveCurrentVersion = Math.max(settingsMaxVersion, n.longValue());
+            } else {
+                mongoTemplate.upsert(
+                        Query.query(Criteria.where("_id").is(normalized)),
+                        new Update().setOnInsert("version", effectiveCurrentVersion)
+                                .setOnInsert("updatedAt", clock.instant())
+                                .setOnInsert("updatedBy", "system"),
+                        SETTINGS_GROUPS_COLLECTION
+                );
             }
         }
         final long finalCurrentVersion = effectiveCurrentVersion;
@@ -327,7 +329,7 @@ public class PlatformSettingsService {
             try {
                 transactions.executeWithoutResult(status -> {
                     if (mongoTemplate != null) {
-                        Query versionQuery = Query.query(Criteria.where("_id").is(normalized).and("version").is(finalCurrentVersion));
+                        Query versionQuery = Query.query(Criteria.where("_id").is(normalized).and("version").lte(finalCurrentVersion));
                         Update versionUpdate = new Update()
                                 .set("version", nextVersion)
                                 .set("updatedAt", now)
@@ -345,46 +347,23 @@ public class PlatformSettingsService {
                 auditLogService.markFailed(recordedAudit.getId(), ex.getErrorCode());
                 throw ex;
             } catch (RuntimeException ex) {
-                // Determine if failure is a concurrent write conflict
-                String errorCode = isConcurrentWriteConflict(ex) ? "SETTINGS_VERSION_CONFLICT" : ex.getClass().getSimpleName();
-                auditLogService.markFailed(recordedAudit.getId(), errorCode);
-                if (isConcurrentWriteConflict(ex)) {
-                    throw new ApiException(HttpStatus.CONFLICT, "SETTINGS_VERSION_CONFLICT",
-                            "Settings have been modified by another administrator. Please reload latest settings.");
+                if (isTransactionUnsupported(ex)) {
+                    log.warn("event=PLATFORM_SETTINGS_TX_UNSUPPORTED group={} — falling back to non-transactional save", normalized);
+                    persistGroupNonTransactional(normalized, finalCurrentVersion, nextVersion, now, actorId,
+                            toSave, currentSettings, previousValues, recordedAudit);
+                } else {
+                    String errorCode = isConcurrentWriteConflict(ex) ? "SETTINGS_VERSION_CONFLICT" : ex.getClass().getSimpleName();
+                    auditLogService.markFailed(recordedAudit.getId(), errorCode);
+                    if (isConcurrentWriteConflict(ex)) {
+                        throw new ApiException(HttpStatus.CONFLICT, "SETTINGS_VERSION_CONFLICT",
+                                "Settings have been modified by another administrator. Please reload latest settings.");
+                    }
+                    throw ex;
                 }
-                throw ex;
             }
         } else {
-            // Non-transactional fallback (e.g. unit/integration tests without replica set)
-            try {
-                if (mongoTemplate != null) {
-                    Query versionQuery = Query.query(Criteria.where("_id").is(normalized).and("version").is(finalCurrentVersion));
-                    Update versionUpdate = new Update()
-                            .set("version", nextVersion)
-                            .set("updatedAt", now)
-                            .set("updatedBy", actorId);
-                    com.mongodb.client.result.UpdateResult versionResult =
-                            mongoTemplate.updateFirst(versionQuery, versionUpdate, SETTINGS_GROUPS_COLLECTION);
-                    if (versionResult == null || versionResult.getMatchedCount() == 0) {
-                        throw new ApiException(HttpStatus.CONFLICT, "SETTINGS_VERSION_CONFLICT",
-                                "Settings have been modified by another administrator (version " + finalCurrentVersion + "). Please reload latest settings.");
-                    }
-                }
-                repository.saveAll(toSave);
-            } catch (ApiException ex) {
-                auditLogService.markFailed(recordedAudit.getId(), ex.getErrorCode());
-                throw ex;
-            } catch (RuntimeException ex) {
-                auditLogService.markFailed(recordedAudit.getId(), ex.getClass().getSimpleName());
-                // In non-transactional fallback, restore in-memory entity state so caller doesn't see dirty objects
-                for (PlatformSetting s : currentSettings) {
-                    if (previousValues.containsKey(s.getKey())) {
-                        s.setValue(previousValues.get(s.getKey()));
-                        s.setVersion(finalCurrentVersion);
-                    }
-                }
-                throw ex;
-            }
+            persistGroupNonTransactional(normalized, finalCurrentVersion, nextVersion, now, actorId,
+                    toSave, currentSettings, previousValues, recordedAudit);
         }
 
         // Audit completion failure must never revert successfully committed database writes
@@ -417,6 +396,52 @@ public class PlatformSettingsService {
                 .toList();
     }
 
+    private void persistGroupNonTransactional(String normalized, long finalCurrentVersion, long nextVersion,
+                                              Instant now, String actorId, List<PlatformSetting> toSave,
+                                              List<PlatformSetting> currentSettings, Map<String, Object> previousValues,
+                                              AdminAuditLog recordedAudit) {
+        try {
+            if (mongoTemplate != null) {
+                Query versionQuery = Query.query(Criteria.where("_id").is(normalized).and("version").lte(finalCurrentVersion));
+                Update versionUpdate = new Update()
+                        .set("version", nextVersion)
+                        .set("updatedAt", now)
+                        .set("updatedBy", actorId);
+                com.mongodb.client.result.UpdateResult versionResult =
+                        mongoTemplate.updateFirst(versionQuery, versionUpdate, SETTINGS_GROUPS_COLLECTION);
+                if (versionResult == null || versionResult.getMatchedCount() == 0) {
+                    throw new ApiException(HttpStatus.CONFLICT, "SETTINGS_VERSION_CONFLICT",
+                            "Settings have been modified by another administrator (version " + finalCurrentVersion + "). Please reload latest settings.");
+                }
+            }
+            repository.saveAll(toSave);
+        } catch (ApiException ex) {
+            auditLogService.markFailed(recordedAudit.getId(), ex.getErrorCode());
+            throw ex;
+        } catch (RuntimeException ex) {
+            auditLogService.markFailed(recordedAudit.getId(), ex.getClass().getSimpleName());
+            for (PlatformSetting s : currentSettings) {
+                if (previousValues.containsKey(s.getKey())) {
+                    s.setValue(previousValues.get(s.getKey()));
+                    s.setVersion(finalCurrentVersion);
+                }
+            }
+            throw ex;
+        }
+    }
+
+    private static boolean isTransactionUnsupported(Throwable ex) {
+        for (Throwable t = ex; t != null; t = t.getCause()) {
+            String msg = t.getMessage();
+            if (msg != null && (msg.contains("Sessions are not supported")
+                    || msg.contains("Transaction numbers are only allowed on a replica set")
+                    || msg.contains("replica set"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void validateGroupValues(String group, List<PlatformSetting> current, Map<String, Object> values) {
         switch (group) {
             case GROUP_BOOKING -> validateBooking(values);
@@ -424,7 +449,6 @@ public class PlatformSettingsService {
             case GROUP_CUSTOMER -> validateCustomer(values);
             case GROUP_DISPUTE -> validateDispute(values);
             case GROUP_PENALTY -> validatePenalty(values);
-            case GROUP_AI_THRESHOLDS -> validateAiThresholds(current, values);
             default -> throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_SETTINGS_GROUP", "Unknown group: " + group);
         }
     }
