@@ -74,15 +74,17 @@ export function PlaceholderPanel({ title, icon, text }) {
 
 /** Read-only booking chat history panel for dispute mediation (WP06 Messaging). */
 export function ChatHistoryPanel({ disputeId }) {
-  const [state, setState] = useState({ loading: true, data: null, error: false })
+  const [state, setState] = useState(() => ({
+    loading: Boolean(disputeId) && typeof getAdminDisputeChatHistory === 'function',
+    data: null,
+    error: false,
+  }))
 
   useEffect(() => {
     if (!disputeId || typeof getAdminDisputeChatHistory !== 'function') {
-      setState({ loading: false, data: null, error: false })
       return undefined
     }
     const controller = new AbortController()
-    setState({ loading: true, data: null, error: false })
     getAdminDisputeChatHistory(disputeId, { page: 0, size: 50 }, controller.signal)
       .then((data) => setState({ loading: false, data, error: false }))
       .catch((err) => {

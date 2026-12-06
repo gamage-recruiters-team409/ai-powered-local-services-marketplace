@@ -38,9 +38,10 @@ describe('Overdue bookings page', () => {
 
   it('shows the Overdue-by-days distribution as bars (no line/area chart)', async () => {
     renderOpsPage(OverdueBookingsPage)
-    expect(await screen.findByText('1 Day')).toBeTruthy()
-    expect(screen.getByText('4+ Days')).toBeTruthy()
-    // The distribution is a horizontal bar list (CSS divs) — never an SVG line/area chart.
+    // VBars renders each label twice: a visible axis span and a screen-reader table row header.
+    expect((await screen.findAllByText('1 Day')).length).toBeGreaterThan(0)
+    expect(screen.getAllByText('4+ Days').length).toBeGreaterThan(0)
+    // The distribution is a bar chart built from CSS divs — never an SVG line/area chart.
     const dist = document.querySelector('[aria-labelledby="ovd-dist"]')
     expect(dist.querySelectorAll('svg').length).toBe(0)
   })
@@ -115,10 +116,11 @@ describe('Overdue bookings page', () => {
 
     renderOpsPage(OverdueBookingsPage)
 
-    // The percentage should be 50 / 100 * 100 = 50%, NOT 50 / 5 * 100 = 1000%
-    expect(await screen.findByText('(50%)')).toBeTruthy()
+    // The percentage should be 50 / 100 * 100 = 50%, NOT 50 / 5 * 100 = 1000%.
+    // VBars shows each percentage in the sr-only table (and inside bars tall enough), without parentheses.
+    expect((await screen.findAllByText('50%')).length).toBeGreaterThan(0)
     expect(screen.queryByText(/1000%/)).toBeNull()
-    expect(screen.getByText('(20%)')).toBeTruthy()
-    expect(screen.getAllByText('(15%)').length).toBe(2)
+    expect(screen.getAllByText('20%').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('15%').length).toBe(2)
   })
 })

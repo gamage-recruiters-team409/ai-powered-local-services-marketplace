@@ -270,7 +270,7 @@ class SuperAdminEndpointsAccessTest {
     @Test
     @DisplayName("GET audit logs as SUPER_ADMIN -> 200 page")
     void auditLogsAllowed() throws Exception {
-        when(adminAuditLogService.search(any(), any(), any(), any(), any(), anyInt(), anyInt()))
+        when(adminAuditLogService.search(any(), any(), any(), any(), any(), any(), any(), anyInt(), anyInt()))
                 .thenReturn(new AdminPageResponse<>(List.of(), 0, 20, 0, 0));
 
         mockMvc.perform(get(AUDIT_URL).param("action", "ADMIN_ACCOUNT_CREATED")

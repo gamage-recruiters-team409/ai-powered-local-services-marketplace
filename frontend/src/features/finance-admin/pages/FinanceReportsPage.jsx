@@ -55,7 +55,6 @@ export default function FinanceReportsPage() {
   const fromDate = searchParams.get('from') || ''
   const toDate = searchParams.get('to') || ''
   const categoryFilter = searchParams.get('category') || ''
-  const quickFilter = searchParams.get('quick') || ''
 
   const [reloadKey, setReloadKey] = useState(0)
   const [result, setResult] = useState({ key: null, data: null, error: null })
@@ -71,29 +70,6 @@ export default function FinanceReportsPage() {
       } else {
         next.delete(key)
       }
-      return next
-    })
-  }
-
-  const handleQuickFilter = (q) => {
-    const now = new Date()
-    let from = ''
-    let to = now.toISOString().slice(0, 10)
-
-    if (q === 'MTD') {
-      from = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10)
-    } else if (q === 'Q1') {
-      from = new Date(now.getFullYear(), 0, 1).toISOString().slice(0, 10)
-      to = new Date(now.getFullYear(), 2, 31).toISOString().slice(0, 10)
-    } else if (q === 'YTD') {
-      from = new Date(now.getFullYear(), 0, 1).toISOString().slice(0, 10)
-    }
-
-    setSearchParams((prev) => {
-      const next = new URLSearchParams(prev)
-      next.set('quick', q)
-      next.set('from', from)
-      next.set('to', to)
       return next
     })
   }

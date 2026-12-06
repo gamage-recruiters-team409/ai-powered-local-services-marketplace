@@ -284,7 +284,8 @@ class AdminUsersMongoIntegrationTest {
         assertThat(suspended.listingVisibilitySynced()).as("provider: listings updated after the change").isTrue();
         assertThat(detail.profile().lastActive().available()).isTrue();
         assertThat(detail.disputes().data().lifetime()).isZero();
-        assertThat(detail.bookingStats().available()).as("booking stats are a stub").isFalse();
+        assertThat(detail.bookingStats().available()).as("real booking stats from the bookings collection").isTrue();
+        assertThat(detail.bookingStats().data().total()).as("no bookings for this account").isZero();
     }
 
     // ---------- deterministic order when createdAt ties (pagination and CSV export) ----------

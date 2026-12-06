@@ -173,7 +173,6 @@ export default function AdminAccountsPage() {
   // Fetch summary
   useEffect(() => {
     const controller = new AbortController()
-    setSummaryState((prev) => ({ ...prev, loading: true }))
     getAdminAccountsSummary(controller.signal)
       .then((data) => setSummaryState({ loading: false, data }))
       .catch((err) => {

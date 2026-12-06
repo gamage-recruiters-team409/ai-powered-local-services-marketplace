@@ -182,7 +182,7 @@ class AdminConsoleEndpointsAccessTest {
                 new CompletionRateHistorySection(false, "WP05 Booking System", "No facade", 92.0, List.of()),
                 new ProviderDirectorySection(List.of(), 0, 20, 0, 0)
         );
-        when(providerAnalyticsService.getAnalytics(any(), any(), any(), anyInt(), anyInt())).thenReturn(analyticsRes);
+        when(providerAnalyticsService.getAnalytics(any(), any(), any(), anyInt(), anyInt(), any())).thenReturn(analyticsRes);
 
         mockMvc.perform(get(PROVIDER_ANALYTICS_URL).header("Authorization", auth))
                 .andExpect(status().isOk())

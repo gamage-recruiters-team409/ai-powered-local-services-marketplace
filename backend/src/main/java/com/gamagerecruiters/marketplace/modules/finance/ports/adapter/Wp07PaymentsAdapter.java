@@ -51,6 +51,9 @@ public class Wp07PaymentsAdapter implements FinancePaymentsPort {
     public MetricValue<List<PaymentPoint>> getPaymentsPerDay(String window) {
         String wp07Window = normalizeWindow(window);
         Map<LocalDate, GrossPaymentSummary> perDay = reportingFacade.getPaymentsPerDay(wp07Window);
+        if (perDay == null) {
+            return MetricValue.of(List.of(), SOURCE);
+        }
         List<PaymentPoint> points = perDay.entrySet().stream()
                 .sorted(Map.Entry.comparingByKey(Comparator.naturalOrder()))
                 .map(e -> new PaymentPoint(
@@ -91,6 +94,9 @@ public class Wp07PaymentsAdapter implements FinancePaymentsPort {
     @Override
     public MetricValue<List<TransactionItem>> getRecentTransactions(int limit) {
         List<AdminTransactionResponse> raw = reportingFacade.getRecentTransactions(limit);
+        if (raw == null) {
+            return MetricValue.of(List.of(), SOURCE);
+        }
         List<TransactionItem> items = raw.stream()
                 .map(tx -> new TransactionItem(
                         shortRef(tx.transactionId()),

@@ -182,7 +182,7 @@ function CaseView({ dispute, crumbs, onUpdated }) {
 
           <SettlementPanel settlement={dispute.settlement} />
 
-          <ChatHistoryPanel disputeId={dispute.id} />
+          <ChatHistoryPanel key={dispute.id} disputeId={dispute.id} />
           <DisputeAiSummaryCard
             disputeId={dispute.id}
             category={dispute.category}

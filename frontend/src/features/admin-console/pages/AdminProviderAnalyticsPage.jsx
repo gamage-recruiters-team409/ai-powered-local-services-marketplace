@@ -291,7 +291,7 @@ export default function AdminProviderAnalyticsPage() {
               const yTicks = [0, 25, 50, 75, 100]
               const formatLabel = (m) => {
                 if (!m || !/^\d{4}-\d{2}$/.test(m)) return m
-                const [y, mo] = m.split('-')
+                const [, mo] = m.split('-')
                 const names = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
                 return names[parseInt(mo, 10) - 1] || m
               }
