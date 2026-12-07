@@ -1,3 +1,4 @@
+
 export const REVIEW_STATUSES = Object.freeze([
   'SUBMITTED',
   'UNDER_REVIEW',
@@ -58,16 +59,31 @@ export function buildCategoryNameMap(response) {
   const categories = possibleLists.find(Array.isArray) ?? []
   const names = new Map()
 
-  for (const category of categories) {
-    const id = category?.id ?? category?.categoryId ?? category?._id
-    const name = category?.name
-      ?? category?.categoryName
-      ?? category?.displayName
-      ?? category?.label
+  function addCategory(category) {
+    if (!category || typeof category !== 'object') {
+      return
+    }
+
+    const id = category.id ?? category.categoryId ?? category._id
+    const name = category.name
+      ?? category.categoryName
+      ?? category.displayName
+      ?? category.label
 
     if (id != null && typeof name === 'string' && name.trim()) {
       names.set(String(id), name.trim())
     }
+
+    // Include nested subcategories from the Catalog category tree.
+    if (Array.isArray(category.subcategories)) {
+      for (const subcategory of category.subcategories) {
+        addCategory(subcategory)
+      }
+    }
+  }
+
+  for (const category of categories) {
+    addCategory(category)
   }
 
   return names
