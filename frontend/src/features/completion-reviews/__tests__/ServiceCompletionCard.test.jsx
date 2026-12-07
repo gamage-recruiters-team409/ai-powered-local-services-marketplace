@@ -91,6 +91,20 @@ describe('ServiceCompletionCard (for the WP05 Booking Details pages)', () => {
     expect(findDispute).not.toHaveBeenCalled()
   })
 
+  it('provider, COMPLETED: passes the booking earnings and the customer review; the customer card does not look them up', async () => {
+    const findEarnings = vi.fn().mockResolvedValue({ amountLabel: 'LKR 6,500', payoutStatus: 'PENDING', url: '/provider/earnings' })
+    const findReview = vi.fn().mockResolvedValue({ customerName: 'Nimal Perera', rating: 5, status: 'PUBLISHED' })
+    const findDispute = vi.fn().mockResolvedValue(null)
+    renderCard({ status: 'COMPLETED', role: 'PROVIDER', findEarnings, findReview, findDispute })
+
+    await waitFor(() => expect(calls.provider.at(-1).earnings).toMatchObject({ amountLabel: 'LKR 6,500' }))
+    expect(calls.provider.at(-1).review).toMatchObject({ customerName: 'Nimal Perera' })
+
+    cleanup()
+    renderCard({ status: 'COMPLETED', role: 'CUSTOMER', findEarnings: vi.fn(), findReview: vi.fn(), findDispute })
+    expect(calls.customer.at(-1).earnings).toBeUndefined()
+  })
+
   it('does not look up a dispute when the page passes one or the status has no dispute outcome', () => {
     const findDispute = vi.fn().mockResolvedValue(null)
     renderCard({ status: 'COMPLETED', role: 'CUSTOMER', dispute: { id: 'd-1', status: 'OPEN' }, findDispute })

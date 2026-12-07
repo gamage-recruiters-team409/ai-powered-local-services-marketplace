@@ -6,6 +6,7 @@ import ServiceCompletionSection from './ServiceCompletionSection'
 import { COMPLETION_CARD_STATUSES } from '../utils/completionCard'
 import { DISPUTE_OUTCOME_STATUSES } from '../utils/completionUtils'
 import { findDecidedDispute, findOpenDispute } from '../api/disputeLookup'
+import { findBookingEarnings, findBookingReview } from '../api/providerCompletionLookup'
 
 const DISPUTE_PATH = {
   CUSTOMER: (id) => `/customer/disputes/${encodeURIComponent(id)}`,
@@ -26,6 +27,8 @@ const DISPUTE_PATH = {
  * - dispute: { id, url, status, reason } when the booking page already has the dispute (WP09)
  * - findDispute(bookingId, signal): looks up the booking's decided dispute (tests only; default: dispute API)
  * - findOpen(bookingId, signal): looks up the booking's open dispute (tests only; default: dispute API)
+ * - findEarnings(bookingId) / findReview(bookingId): the provider's earnings and the customer's review of a
+ *   COMPLETED booking (provider only; tests only; default: WP07 earnings API and the provider reviews API)
  *
  * When the page passes no dispute and the booking has a dispute outcome status (COMPLETED, REFUNDED,
  * PARTIALLY_REFUNDED), the card looks up the decided dispute itself, so it can show the decision and, while the
@@ -56,8 +59,24 @@ export default function ServiceCompletionCard({
   dispute = null,
   findDispute = findDecidedDispute,
   findOpen = findOpenDispute,
+  findEarnings = findBookingEarnings,
+  findReview = findBookingReview,
 }) {
   const navigate = useNavigate()
+  // Provider, COMPLETED: the booking's earnings and the customer's review for the completed card
+  const extrasKey = role === 'PROVIDER' && bookingId && status === 'COMPLETED' ? `${bookingId}:${status}` : null
+  const [extras, setExtras] = useState({ key: null, earnings: null, review: null })
+  useEffect(() => {
+    if (!extrasKey) return undefined
+    let active = true
+    Promise.all([findEarnings(bookingId), findReview(bookingId)]).then(([earnings, review]) => {
+      if (active) setExtras({ key: extrasKey, earnings, review })
+    })
+    return () => {
+      active = false
+    }
+  }, [extrasKey, bookingId, findEarnings, findReview])
+  const shownExtras = extras.key === extrasKey ? extras : { earnings: null, review: null }
   // The booking's decided dispute, looked up when the page passes none (key: booking and status it belongs to)
   const lookupKey = !dispute && bookingId && (DISPUTE_OUTCOME_STATUSES.includes(status) || status === 'DISPUTED')
     ? `${bookingId}:${status}`
@@ -109,6 +128,8 @@ export default function ServiceCompletionCard({
         booking={booking}
         dispute={shownDispute ? { url: shownDispute.id ? disputeUrlFor(shownDispute.id) : undefined, ...shownDispute } : null}
         disputeUrlFor={disputeUrlFor}
+        earnings={shownExtras.earnings}
+        review={shownExtras.review}
         onBookingStatusChange={reportStatus}
         onReplyToReview={() => navigate('/provider/reviews')}
       />

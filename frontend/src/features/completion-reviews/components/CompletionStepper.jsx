@@ -1,12 +1,16 @@
 import CompletionIcon from './CompletionIcons'
 import { STEPS, stepState } from '../utils/completionUtils'
 
-/** Four-step progress: Confirmed → Started → Marked done → Completed. */
-export default function CompletionStepper({ status }) {
+/**
+ * Four-step progress: Confirmed → Started → Marked done → Completed.
+ * variant="even" (provider card): the three connecting lines have the same length – the last step is only as
+ * wide as its marker and the labels are placed around their markers.
+ */
+export default function CompletionStepper({ status, variant }) {
   const { done, current, error } = stepState(status)
 
   return (
-    <ol className="sc-stepper" aria-label="Service completion progress">
+    <ol className={variant === 'even' ? 'sc-stepper sc-stepper--even' : 'sc-stepper'} aria-label="Service completion progress">
       {STEPS.map((label, index) => {
         const isError = error === index
         const isDone = !isError && index < done

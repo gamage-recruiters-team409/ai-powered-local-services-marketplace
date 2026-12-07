@@ -15,6 +15,7 @@ const PATHS = {
   star: [<path key="p" d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z" />],
   message: [<path key="p" d="M20 14.5a2 2 0 0 1-2 2H8l-4 3.5V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z" />],
   chevronRight: [<path key="p" d="m9 6 6 6-6 6" />],
+  reply: [<path key="a" d="M9.5 8 5 12.5 9.5 17" />, <path key="b" d="M5 12.5h9a5 5 0 0 1 5 5V19" />],
   chevronLeft: [<path key="p" d="m15 6-6 6 6 6" />],
   trash: [<path key="a" d="M4 7h16" />, <path key="b" d="M9.5 7V4.5h5V7" />, <path key="c" d="M6.5 7 7.5 20h9l1-13" />],
   sparkles: [<path key="a" d="M10 4.5 11.6 9 16 10.5 11.6 12 10 16.5 8.4 12 4 10.5 8.4 9z" />, <path key="b" d="M17.5 14.5 18.3 16.7 20.5 17.5 18.3 18.3 17.5 20.5 16.7 18.3 14.5 17.5 16.7 16.7z" />],
