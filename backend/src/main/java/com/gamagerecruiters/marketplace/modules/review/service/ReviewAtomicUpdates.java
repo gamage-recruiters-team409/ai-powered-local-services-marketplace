@@ -123,12 +123,35 @@ public class ReviewAtomicUpdates {
                 .inc("moderationRevision", 1)
                 .push("moderationHistory", entry);
         if (hide) {
-            update.set("providerReply.hiddenAt", now)
+            // Hiding also settles a reply that was waiting for a moderator
+            update.set("providerReply.awaitingModeration", false)
+                    .set("providerReply.hiddenAt", now)
                     .set("providerReply.hiddenBy", moderatorId)
                     .set("providerReply.hiddenReason", reason);
         } else {
             update.unset("providerReply.hiddenAt").unset("providerReply.hiddenBy").unset("providerReply.hiddenReason");
         }
+        return Optional.ofNullable(mongoTemplate.findAndModify(new Query(criteria), update,
+                FindAndModifyOptions.options().returnNew(true), Review.class));
+    }
+
+    /**
+     * Approves a provider reply held by the automatic checks: it becomes visible. Only while the reply is still
+     * waiting and not hidden, and the review is still at {@code expectedRevision}.
+     *
+     * @return the updated review, or empty when the revision or the reply's state changed meanwhile
+     */
+    public Optional<Review> applyReplyApproval(String reviewId, long expectedRevision, ModerationEntry entry,
+                                               Instant now) {
+        Criteria criteria = Criteria.where("id").is(reviewId)
+                .and("providerReply.awaitingModeration").is(true)
+                .and("providerReply.hidden").ne(true)
+                .and("moderationRevision").is(expectedRevision);
+        Update update = new Update()
+                .set("providerReply.awaitingModeration", false)
+                .set("updatedAt", now)
+                .inc("moderationRevision", 1)
+                .push("moderationHistory", entry);
         return Optional.ofNullable(mongoTemplate.findAndModify(new Query(criteria), update,
                 FindAndModifyOptions.options().returnNew(true), Review.class));
     }

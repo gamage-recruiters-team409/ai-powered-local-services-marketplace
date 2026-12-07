@@ -61,7 +61,7 @@ public final class ReviewMapper {
                 review.getModerationFlags() == null ? List.of() : List.copyOf(review.getModerationFlags()),
                 review.getOpenReportCount(),
                 review.isEdited(),
-                toReplyResponse(review.getProviderReply()),
+                toReplyResponseForOwner(review.getProviderReply()),
                 removalReason(review),
                 review.getCreatedAt(),
                 review.getModerationRevision(),
@@ -76,6 +76,9 @@ public final class ReviewMapper {
      * a review without flags came in through user reports (USER_REPORT).
      */
     public static ModerationSource moderationSource(Review review) {
+        if (review.getProviderReply() != null && review.getProviderReply().isAwaitingModeration()) {
+            return ModerationSource.REPLY_CHECK;
+        }
         List<ModerationFlag> flags = review.getModerationFlags() == null ? List.of() : review.getModerationFlags();
         if (flags.stream().anyMatch(flag -> flag != ModerationFlag.AI_SCORE)) {
             return ModerationSource.RULE_CHECK;
@@ -124,11 +127,35 @@ public final class ReviewMapper {
         return review.getStatusReason();
     }
 
-    /** A hidden reply is left out everywhere replies are shown (customers, public pages, provider list). */
+    /** Customers and public pages: a hidden reply or one waiting for a moderator is left out. */
     private static ProviderReplyResponse toReplyResponse(ProviderReply reply) {
-        if (reply == null || reply.isHidden()) {
+        if (reply == null || !reply.isPublic()) {
             return null;
         }
         return new ProviderReplyResponse(reply.getText(), reply.getRepliedAt());
+    }
+
+    /**
+     * The provider (their own reviews) and moderators: a reply waiting for a moderator is included and marked; a
+     * hidden reply is still left out (moderators manage hidden replies in the WP09 Admin Console).
+     */
+    private static ProviderReplyResponse toReplyResponseForOwner(ProviderReply reply) {
+        if (reply == null || reply.isHidden()) {
+            return null;
+        }
+        return new ProviderReplyResponse(reply.getText(), reply.getRepliedAt(), reply.isAwaitingModeration(),
+                reply.getFlags() == null ? List.of() : List.copyOf(reply.getFlags()));
+    }
+
+    /** S11 – the provider's own review, with their reply even while it waits for a moderator. */
+    public static ReviewResponse toProviderResponse(Review review, String customerName) {
+        ReviewResponse response = toResponse(review, customerName);
+        if (response == null) {
+            return null;
+        }
+        return new ReviewResponse(response.id(), response.bookingId(), response.listingId(), response.providerId(),
+                response.rating(), response.comment(), response.status(),
+                toReplyResponseForOwner(review.getProviderReply()), response.edited(), response.editedAt(),
+                response.createdAt(), response.customerName(), response.removalReason());
     }
 }

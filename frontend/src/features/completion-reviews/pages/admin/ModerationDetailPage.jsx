@@ -19,6 +19,7 @@ import {
   formatScore,
   highlightSegments,
   isConflict,
+  isReplyHeld,
   MODERATION_CHANGED_EVENT,
   moderationErrorMessage,
   publishReasonLabel,
@@ -48,6 +49,10 @@ function decisionToast(kind, providerName) {
       return { variant: 'error', title: 'Review removed', message: `It is no longer visible on ${page}. The customer and the provider have been notified.` }
     case 'KEEP':
       return { variant: 'success', title: 'Review kept', message: `It stays visible on ${page}. The user reports were closed.` }
+    case 'APPROVE_REPLY':
+      return { variant: 'success', title: 'Reply approved', message: `The provider’s reply is now visible on ${page}. The customer has been notified.` }
+    case 'HIDE_REPLY':
+      return { variant: 'error', title: 'Reply hidden', message: `The provider’s reply is not shown on ${page}. The review stays as it is.` }
     case 'RESTORE':
       return { variant: 'success', title: 'Review restored', message: `It is visible again on ${page}. The customer and the provider have been notified.` }
     default:
@@ -155,6 +160,10 @@ export default function ModerationDetailPage({ api = moderationApi }) {
       let decided
       if (kind === 'REMOVE') {
         decided = await api.removeReview(reviewId, { reasonCode, note, revision })
+      } else if (kind === 'APPROVE_REPLY') {
+        await api.approveReply(reviewId, { note, revision })
+      } else if (kind === 'HIDE_REPLY') {
+        await api.hideReply(reviewId, { reasonCode, note, revision })
       } else if (kind === 'RESTORE') {
         decided = await api.restoreReview(reviewId, { note, revision })
       } else {
@@ -165,6 +174,7 @@ export default function ModerationDetailPage({ api = moderationApi }) {
       toast.show(variant, message, {
         title,
         duration: UNDO_TOAST_MS,
+        // Reply decisions have no undo (decided stays empty for them)
         action: decided ? { label: 'Undo', onClick: () => undo(decided) } : undefined,
       })
       window.dispatchEvent(new Event(MODERATION_CHANGED_EVENT))
@@ -276,7 +286,37 @@ export default function ModerationDetailPage({ api = moderationApi }) {
             )}
             {review.removalReason && <p className="rm-muted">Removed: {review.removalReason}</p>}
             {review.providerReply?.text && (
-              <blockquote className="rm-reply"><strong>Provider reply:</strong> {review.providerReply.text}</blockquote>
+              <div className={isReplyHeld(review) ? 'rm-reply rm-reply--held' : 'rm-reply'}>
+                <p className="rm-reply-head">
+                  <strong>Provider reply</strong>
+                  {isReplyHeld(review) && <Badge variant="warning" size="small">Awaiting moderation</Badge>}
+                </p>
+                {isReplyHeld(review)
+                  ? <HighlightedText text={review.providerReply.text} />
+                  : <p className="rm-text">{review.providerReply.text}</p>}
+                {isReplyHeld(review) && (
+                  <>
+                    <ul className="rm-checks" aria-label="Automatic check results for the reply">
+                      {(review.providerReply.flags ?? []).map((flag) => (
+                        <li key={flag} className="rm-check">
+                          <CompletionIcon name={flag === 'CONTACT_DETAILS' ? 'phone' : flag === 'AI_SCORE' ? 'sparkles' : 'alert'} size={18} />
+                          <span>
+                            <strong>{flag === 'AI_SCORE' ? 'AI check' : 'Rule check'}:</strong>{' '}
+                            {(RULE_CHECK_TEXT[flag] ?? `${flagLabel(flag)}.`).replace('review text', 'reply')}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="rm-muted">Customers do not see this reply until a moderator approves it.</p>
+                    {canEdit && (
+                      <div className="rm-reply-actions">
+                        <Button variant="destructive" size="small" onClick={() => openDialog('HIDE_REPLY')}>Hide reply</Button>
+                        <Button variant="primary" size="small" onClick={() => openDialog('APPROVE_REPLY')}>Approve reply</Button>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
             )}
           </section>
 

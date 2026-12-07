@@ -116,6 +116,24 @@ public class ReviewModerationController {
         return ResponseEntity.ok(moderationService.restore(CurrentUser.getUserId(), reviewId, request));
     }
 
+    /** S15 – approve a provider reply held by the automatic checks (it is shown to customers from now on). */
+    @PostMapping("/{reviewId}/reply/approve")
+    @PreAuthorize(ReviewModerationAccess.AREA_EDIT)
+    public ResponseEntity<ModerationReviewResponse> approveReply(@PathVariable String reviewId,
+                                                                 @Valid @RequestBody RestoreReviewRequest request) {
+        return ResponseEntity.ok(moderationService.approveReply(CurrentUser.getUserId(), reviewId,
+                request.note(), request.revision()));
+    }
+
+    /** S15 – hide a provider reply (also one held by the automatic checks); a reason is required. */
+    @PostMapping("/{reviewId}/reply/hide")
+    @PreAuthorize(ReviewModerationAccess.AREA_EDIT)
+    public ResponseEntity<ModerationReviewResponse> hideReply(@PathVariable String reviewId,
+                                                              @Valid @RequestBody RemoveReviewRequest request) {
+        return ResponseEntity.ok(moderationService.hideReplyFromQueue(CurrentUser.getUserId(), reviewId,
+                request.reasonCode(), request.note(), request.revision()));
+    }
+
     /** Undo the moderator's own last decision (toast "Undo"), within a few minutes. */
     @PostMapping("/{reviewId}/undo")
     @PreAuthorize(ReviewModerationAccess.AREA_EDIT)
@@ -138,7 +156,7 @@ public class ReviewModerationController {
         return new ModerationQueueQuery(
                 parse(tab, ModerationQueueTab::valueOf, "tab must be PENDING, REMOVED or RESOLVED"),
                 source == null ? null
-                        : parse(source, ModerationSource::valueOf, "source must be ALL, RULE_CHECK, AI_SCORE or USER_REPORT"),
+                        : parse(source, ModerationSource::valueOf, "source must be ALL, RULE_CHECK, AI_SCORE, USER_REPORT or REPLY_CHECK"),
                 rating, from, to, q, page, size);
     }
 

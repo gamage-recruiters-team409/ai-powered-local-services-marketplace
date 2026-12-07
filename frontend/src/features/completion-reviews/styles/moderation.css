@@ -84,3 +84,10 @@
 .rm-side .rm-dl dt, .rm-side .rm-dl dd { padding: 10px 0; border-bottom: 1px solid #f1f5f9; }
 .rm-side .rm-dl dd { text-align: right; font-weight: 600; color: #0f172a; }
 .rm-side .rm-dl dt:last-of-type, .rm-side .rm-dl dd:last-of-type { border-bottom: 0; }
+
+/* Provider reply held by the automatic checks (S15) */
+.rm-reply { margin-top: 14px; border-left: 3px solid #cbd5e1; padding: 10px 14px; background: #f8fafc; border-radius: 0 10px 10px 0; }
+.rm-reply--held { border-left-color: #f59e0b; background: #fffbeb; }
+.rm-reply-head { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; }
+.rm-reply .rm-quote { font-size: 15px; }
+.rm-reply-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 10px; flex-wrap: wrap; }

@@ -10,6 +10,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.domain.PageRequest;
@@ -61,6 +63,8 @@ import com.gamagerecruiters.marketplace.modules.review.repository.ReviewReposito
  */
 @Service
 public class ReviewServiceImpl implements ReviewService {
+
+    private static final Logger log = LoggerFactory.getLogger(ReviewServiceImpl.class);
 
     static final Duration REVIEW_WINDOW = Duration.ofDays(7);
     static final Duration EDIT_WINDOW = Duration.ofHours(48);
@@ -268,7 +272,7 @@ public class ReviewServiceImpl implements ReviewService {
                 reviewRepository.findByProviderIdAndStatus(providerId, ReviewStatus.PUBLISHED, pageable(page, size));
         // S11 shows who wrote each review
         Map<String, String> names = people.namesOf(reviews.getContent().stream().map(Review::getCustomerId).toList());
-        return ReviewPageResponse.from(reviews.map(r -> ReviewMapper.toResponse(r, names.get(r.getCustomerId()))));
+        return ReviewPageResponse.from(reviews.map(r -> ReviewMapper.toProviderResponse(r, names.get(r.getCustomerId()))));
     }
 
     @Override
@@ -287,12 +291,23 @@ public class ReviewServiceImpl implements ReviewService {
         ProviderReply reply = new ProviderReply();
         reply.setText(request.text().trim());
         reply.setRepliedAt(now);
+        // Same automatic checks as a review: a reply with contact details, a link, blocked words or a high AI
+        // score waits for a moderator and is not shown to customers until it is approved (BR-016)
+        List<ModerationFlag> flags = contentChecker.check(reply.getText());
+        if (flags != null && !flags.isEmpty()) {
+            reply.setAwaitingModeration(true);
+            reply.setFlags(new ArrayList<>(flags));
+        }
 
         // Writes only the reply fields, and only while the review is still PUBLISHED
         Review replied = reviewUpdates.applyProviderReply(reviewId, providerId, reply, now)
                 .orElseThrow(() -> replyRejectedByConcurrentChange(reviewId));
-        notifier.replyPosted(replied);
-        return ReviewMapper.toResponse(replied);
+        if (reply.isAwaitingModeration()) {
+            log.info("event=REVIEW_REPLY_HELD reviewId={} flags={}", reviewId, flags);
+        } else {
+            notifier.replyPosted(replied);
+        }
+        return ReviewMapper.toProviderResponse(replied, null);
     }
 
     @Override

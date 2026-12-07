@@ -163,6 +163,23 @@ class ReviewNotificationsTest {
     }
 
     @Test
+    @DisplayName("A reply held by the automatic checks is not announced to the customer (only after approval)")
+    void heldReplyNotAnnounced() {
+        when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review()));
+        when(contentChecker.check("Call me on 0771234567")).thenReturn(List.of(ModerationFlag.CONTACT_DETAILS));
+        when(reviewUpdates.applyProviderReply(eq("rev-1"), eq(PROVIDER), any(ProviderReply.class), eq(NOW)))
+                .thenAnswer(inv -> {
+                    Review replied = review();
+                    replied.setProviderReply(inv.getArgument(2));
+                    return Optional.of(replied);
+                });
+
+        service.replyToReview(PROVIDER, "rev-1", new ProviderReplyRequest("Call me on 0771234567"));
+
+        assertTrue(sent.isEmpty());
+    }
+
+    @Test
     @DisplayName("Moderation results go to the author and the provider; REVIEW_REMOVED carries reason=POLICY_VIOLATION; never the text")
     void moderationNotifications() {
         notifier.published(review());

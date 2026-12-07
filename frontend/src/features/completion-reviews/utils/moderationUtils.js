@@ -22,6 +22,7 @@ export const SOURCE_OPTIONS = Object.freeze([
   { value: 'RULE_CHECK', label: 'Rule check' },
   { value: 'AI_SCORE', label: 'AI score' },
   { value: 'USER_REPORT', label: 'User report' },
+  { value: 'REPLY_CHECK', label: 'Provider reply' },
 ])
 
 export const RATING_OPTIONS = Object.freeze([
@@ -53,11 +54,11 @@ export const PUBLISH_REASONS = Object.freeze([
   { value: 'OTHER', label: 'Other – see the details' },
 ])
 
-const SOURCE_LABELS = { RULE_CHECK: 'RULE_CHECK', AI_SCORE: 'AI_SCORE', USER_REPORT: 'USER_REPORT' }
+const SOURCE_LABELS = { RULE_CHECK: 'RULE_CHECK', AI_SCORE: 'AI_SCORE', USER_REPORT: 'USER_REPORT', REPLY_CHECK: 'REPLY_CHECK' }
 export const sourceLabel = (source) => SOURCE_LABELS[source] ?? 'USER_REPORT'
 
 /** Badge colour of the source chip: rule checks red, AI score blue, user reports amber. */
-export const sourceVariant = (source) => ({ RULE_CHECK: 'error', AI_SCORE: 'info' })[source] ?? 'warning'
+export const sourceVariant = (source) => ({ RULE_CHECK: 'error', AI_SCORE: 'info', REPLY_CHECK: 'neutral' })[source] ?? 'warning'
 
 const AI_CATEGORY_TEXT = {
   CONTACT_SHARING: 'Likely contains contact details.',
@@ -126,6 +127,7 @@ const ACTION_LABELS = {
   REPLY_HIDDEN: "Provider's reply hidden by a moderator",
   REPLY_RESTORED: "Provider's reply shown again by a moderator",
   UNDONE: 'Decision undone by the moderator',
+  REPLY_APPROVED: "Provider's reply approved by a moderator",
 }
 
 export const flagLabel = (flag) => FLAG_LABELS[flag] ?? flag
@@ -160,10 +162,16 @@ export function availableActions(review) {
   }
 }
 
+/** A provider reply held by the automatic checks: the moderator approves (shows) or hides it. */
+export const isReplyHeld = (review) => Boolean(review?.providerReply?.awaitingModeration)
+
 /** Clear message for an API error (409 conflicts and 403 get a specific text). */
 export function moderationErrorMessage(error) {
   const status = error?.response?.status ?? error?.status
   const code = error?.response?.data?.error ?? error?.code
+  if (status === 409 && code === 'REPLY_NOT_AWAITING_MODERATION') {
+    return 'This reply is no longer waiting for a moderator. Reload the review to see its current state.'
+  }
   if (status === 409 && code === 'REVIEW_UNDO_NOT_AVAILABLE') {
     return 'This decision can no longer be undone.'
   }

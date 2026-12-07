@@ -7,6 +7,8 @@
  *   POST /admin/reviews/{id}/remove   { reasonCode, note?, revision } → ModerationReviewResponse
  *   POST /admin/reviews/{id}/restore  { note?, revision }          → ModerationReviewResponse
  *   POST /admin/reviews/{id}/undo     { revision }                 → ModerationReviewResponse (own last decision)
+ *   POST /admin/reviews/{id}/reply/approve { note?, revision }     → ModerationReviewResponse (held reply shown)
+ *   POST /admin/reviews/{id}/reply/hide    { reasonCode, note?, revision } → ModerationReviewResponse
  * `revision` is the review's moderationRevision the moderator saw; an outdated one returns 409.
  */
 import axios from 'axios'
@@ -82,5 +84,17 @@ export async function restoreReview(reviewId, { note, revision }) {
 /** Undoes the moderator's own last decision; revision = the one that decision returned. */
 export async function undoDecision(reviewId, { revision }) {
   const { data } = await http.post(`${item(reviewId)}/undo`, { revision })
+  return data
+}
+
+/** Approves a provider reply held by the automatic checks: customers see it from now on. */
+export async function approveReply(reviewId, { note, revision }) {
+  const { data } = await http.post(`${item(reviewId)}/reply/approve`, { note: note || null, revision })
+  return data
+}
+
+/** Hides a provider reply (also one held by the automatic checks); a reason is required. */
+export async function hideReply(reviewId, { reasonCode, note, revision }) {
+  const { data } = await http.post(`${item(reviewId)}/reply/hide`, { reasonCode, note: note || null, revision })
   return data
 }

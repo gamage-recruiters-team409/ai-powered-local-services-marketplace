@@ -38,6 +38,7 @@ import com.gamagerecruiters.marketplace.modules.auth.security.JwtAuthenticationF
 import com.gamagerecruiters.marketplace.modules.auth.service.TokenService;
 import com.gamagerecruiters.marketplace.modules.auth.service.UserInternalService;
 import com.gamagerecruiters.marketplace.modules.review.domain.PublishReason;
+import com.gamagerecruiters.marketplace.modules.review.domain.RemovalReason;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReportReason;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReportStatus;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReviewStatus;
@@ -250,6 +251,29 @@ class ReviewModerationControllerTest {
         mockMvc.perform(get(QUEUE).header("Authorization", auth).param("tab", "PENDING").param("rating", "6"))
                 .andExpect(status().isBadRequest());
         mockMvc.perform(get(QUEUE + "/counts").header("Authorization", bearer(Role.CUSTOMER)))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    @DisplayName("Held provider reply: MODERATOR approves or hides it (hide needs a reason); SUPER_ADMIN gets 403")
+    void replyDecisions() throws Exception {
+        when(moderationService.approveReply("user-MODERATOR", "rev-1", null, 4L)).thenReturn(review(ReviewStatus.PUBLISHED));
+        when(moderationService.hideReplyFromQueue("user-MODERATOR", "rev-1", RemovalReason.CONTACT_DETAILS, null, 4L))
+                .thenReturn(review(ReviewStatus.PUBLISHED));
+        String auth = bearer(Role.MODERATOR);
+
+        mockMvc.perform(post(QUEUE + "/rev-1/reply/approve").header("Authorization", auth)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"revision\":4}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(post(QUEUE + "/rev-1/reply/hide").header("Authorization", auth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reasonCode\":\"CONTACT_DETAILS\",\"revision\":4}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(post(QUEUE + "/rev-1/reply/hide").header("Authorization", auth)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"revision\":4}"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(post(QUEUE + "/rev-1/reply/approve").header("Authorization", bearer(Role.SUPER_ADMIN))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"revision\":4}"))
                 .andExpect(status().isForbidden());
     }
 

@@ -37,6 +37,10 @@ const reported = {
   ...held, id: 'r2', customerName: 'Nimali F', rating: 1, comment: 'Bad service', status: 'PUBLISHED',
   moderationFlags: [], openReportCount: 2, moderationRevision: 5, source: 'USER_REPORT', aiRiskScore: null,
 }
+const replyHeld = {
+  ...reported, id: 'r4', openReportCount: 0, moderationRevision: 9, source: 'REPLY_CHECK',
+  providerReply: { text: 'Thanks! Call me on 071 555 1234', repliedAt: '2026-11-18T06:00:00Z', awaitingModeration: true, flags: ['CONTACT_DETAILS'] },
+}
 const removed = {
   ...held, id: 'r3', status: 'REMOVED', removalReason: 'Contains contact details', moderationRevision: 7,
 }
@@ -46,7 +50,7 @@ function fakeApi(overrides = {}) {
     getQueue: vi.fn().mockResolvedValue({ content: [held, reported], page: 0, size: 10, totalElements: 2, totalPages: 1 }),
     getQueueCounts: vi.fn().mockResolvedValue({ pending: 8, removed: 5, resolved: 42 }),
     getReview: vi.fn().mockImplementation(async (id) => ({
-      review: { r1: held, r2: reported, r3: removed }[id],
+      review: { r1: held, r2: reported, r3: removed, r4: replyHeld }[id],
       openReports: id === 'r2' ? [{ id: 'rp1', reviewId: 'r2', reporterRole: 'PROVIDER', reason: 'OFFENSIVE', details: 'Rude', status: 'OPEN', createdAt: '2026-11-18T05:00:00Z' }] : [],
       history: [],
     })),
@@ -54,6 +58,8 @@ function fakeApi(overrides = {}) {
     removeReview: vi.fn().mockResolvedValue({ ...held, status: 'REMOVED', moderationRevision: 6 }),
     restoreReview: vi.fn().mockResolvedValue({ ...removed, status: 'PUBLISHED', moderationRevision: 8 }),
     undoDecision: vi.fn().mockResolvedValue({ ...held }),
+    approveReply: vi.fn().mockResolvedValue({ ...replyHeld, providerReply: { ...replyHeld.providerReply, awaitingModeration: false } }),
+    hideReply: vi.fn().mockResolvedValue({ ...replyHeld, providerReply: null }),
     ...overrides,
   }
 }
@@ -217,5 +223,38 @@ describe('S15/S16 Review moderation detail', () => {
     expect(screen.queryByRole('button', { name: 'Publish' })).toBeNull()
     expect(screen.queryByRole('button', { name: /Remove/ })).toBeNull()
     expect(screen.getByText(/View only/)).toBeTruthy()
+  })
+})
+
+describe('S15 – provider reply held by the automatic checks', () => {
+  it('shows the held reply with its check and approves it with the revision', async () => {
+    const api = fakeApi()
+    const user = userEvent.setup()
+    renderAt(`${BASE}/r4`, api)
+
+    expect(await screen.findByText('Awaiting moderation')).toBeTruthy()
+    expect(screen.getByText('071 555 1234').tagName).toBe('MARK')
+    expect(screen.getByText(/phone number or e-mail address found in the reply/)).toBeTruthy()
+
+    await user.click(screen.getByRole('button', { name: 'Approve reply' }))
+    const dialog = await screen.findByRole('dialog', { name: /Approve this reply/ })
+    await user.click(within(dialog).getByRole('button', { name: 'Approve reply' }))
+
+    await waitFor(() => expect(api.approveReply).toHaveBeenCalledWith('r4', { note: '', revision: 9 }))
+    expect(await screen.findByText('Reply approved')).toBeTruthy()
+  })
+
+  it('hides a held reply with a reason', async () => {
+    const api = fakeApi()
+    const user = userEvent.setup()
+    renderAt(`${BASE}/r4`, api)
+
+    await user.click(await screen.findByRole('button', { name: 'Hide reply' }))
+    const dialog = await screen.findByRole('dialog', { name: /Hide this reply/ })
+    await user.selectOptions(within(dialog).getByLabelText(/Reason/), 'CONTACT_DETAILS')
+    await user.click(within(dialog).getByRole('button', { name: 'Hide reply' }))
+
+    await waitFor(() => expect(api.hideReply).toHaveBeenCalledWith('r4', { reasonCode: 'CONTACT_DETAILS', note: '', revision: 9 }))
+    expect(await screen.findByText('Reply hidden')).toBeTruthy()
   })
 })

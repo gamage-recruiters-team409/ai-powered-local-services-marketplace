@@ -38,6 +38,26 @@ const COPY = {
     confirm: 'Keep review',
     variant: 'primary',
   },
+  APPROVE_REPLY: {
+    title: 'Approve this reply?',
+    subtitle: "The provider's reply will be visible under the review.",
+    icon: 'checkCircle',
+    tone: 'success',
+    reasons: null,
+    info: 'The customer will be notified about the reply.',
+    confirm: 'Approve reply',
+    variant: 'primary',
+  },
+  HIDE_REPLY: {
+    title: 'Hide this reply?',
+    subtitle: "The provider's reply will not be shown to customers.",
+    icon: 'trash',
+    tone: 'danger',
+    reasons: REMOVAL_REASONS,
+    info: 'The review itself stays as it is. The reply is kept in the history.',
+    confirm: 'Hide reply',
+    variant: 'destructive',
+  },
   RESTORE: {
     title: 'Restore this review?',
     subtitle: 'The review will be visible on the provider page again.',
@@ -51,7 +71,7 @@ const COPY = {
 }
 
 /**
- * S16 – confirm a moderation decision. kind: 'REMOVE' | 'PUBLISH' | 'KEEP' | 'RESTORE'.
+ * S16 – confirm a moderation decision. kind: 'REMOVE' | 'PUBLISH' | 'KEEP' | 'RESTORE' | 'APPROVE_REPLY' | 'HIDE_REPLY'.
  * Remove, publish and keep need a reason (saved in the audit log; a removal reason is also shown to the customer);
  * the details note is internal and optional. The parent mounts it only while open (with key={kind}), so every
  * opening starts with an empty form.

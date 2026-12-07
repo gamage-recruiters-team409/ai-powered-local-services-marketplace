@@ -72,7 +72,11 @@ export default function ProviderReviewsPage({ api = reviewApi }) {
         reviews: prev.reviews.map((r) => (r.id === review.id ? { ...r, ...updated } : r)),
       }))
       setReplyingTo(null)
-      setFlash('Your reply has been posted.')
+      setFlash(
+        updated?.providerReply?.awaitingModeration
+          ? 'Your reply is waiting for a moderator because it may contain contact details, a link or other blocked content. Customers will see it once it is approved.'
+          : 'Your reply has been posted.',
+      )
     } catch (error) {
       setReplyError(reviewErrorMessage(error))
     }
@@ -295,8 +299,14 @@ function ProviderReviewCard({ review, replying, replyError, onReply, onCancelRep
           <div className="rv-reply">
             <p className="rv-reply-title">
               <CompletionIcon name="message" size={16} /> Your reply
+              {review.providerReply.awaitingModeration && (
+                <Badge variant="warning" size="small">Waiting for a moderator</Badge>
+              )}
             </p>
             <p>{review.providerReply.text}</p>
+            {review.providerReply.awaitingModeration && (
+              <p className="rv-muted">Customers will see this reply after a moderator approves it.</p>
+            )}
           </div>
         )}
 

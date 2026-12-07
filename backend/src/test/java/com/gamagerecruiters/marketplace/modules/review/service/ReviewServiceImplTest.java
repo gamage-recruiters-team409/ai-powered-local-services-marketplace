@@ -53,6 +53,7 @@ import com.gamagerecruiters.marketplace.modules.review.domain.ReviewStatus;
 import com.gamagerecruiters.marketplace.modules.review.dto.CreateReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewAiScore;
 import com.gamagerecruiters.marketplace.modules.review.dto.ProviderReplyRequest;
+import com.gamagerecruiters.marketplace.modules.review.mapper.ReviewMapper;
 import com.gamagerecruiters.marketplace.modules.review.dto.RatingSummaryResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewableBookingResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewPageResponse;
@@ -477,6 +478,35 @@ class ReviewServiceImplTest {
             assertEquals("Thanks again", edited.providerReply().text());
             assertEquals(NOW, edited.providerReply().repliedAt());
             verify(reviewRepository, never()).save(any());
+        }
+
+        @Test
+        @DisplayName("A reply with contact details waits for a moderator; the provider still sees it, marked")
+        void replyWithContactDetailsIsHeld() {
+            when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review(NOW.minus(Duration.ofDays(1)))));
+            when(contentChecker.check("Call me on 0771234567")).thenReturn(List.of(ModerationFlag.CONTACT_DETAILS));
+            ArgumentCaptor<ProviderReply> written = ArgumentCaptor.forClass(ProviderReply.class);
+            when(reviewUpdates.applyProviderReply(eq("rev-1"), eq(PROVIDER), written.capture(), eq(NOW)))
+                    .thenAnswer(inv -> {
+                        Review stored = review(NOW.minus(Duration.ofDays(1)));
+                        stored.setProviderReply(inv.getArgument(2));
+                        return Optional.of(stored);
+                    });
+
+            ReviewResponse response = service.replyToReview(PROVIDER, "rev-1",
+                    new ProviderReplyRequest("Call me on 0771234567"));
+
+            assertTrue(written.getValue().isAwaitingModeration());
+            assertEquals(List.of(ModerationFlag.CONTACT_DETAILS), written.getValue().getFlags());
+            assertTrue(response.providerReply().awaitingModeration());
+            // Customers and public pages do not get it until a moderator approves it
+            assertNull(ReviewMapper.toResponse(stored(written.getValue())).providerReply());
+        }
+
+        private Review stored(ProviderReply reply) {
+            Review review = review(NOW);
+            review.setProviderReply(reply);
+            return review;
         }
 
         @Test

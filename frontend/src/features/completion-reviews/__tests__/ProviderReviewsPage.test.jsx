@@ -89,6 +89,25 @@ describe('S11 Provider My Reviews', () => {
     expect(screen.queryByRole('button', { name: 'Reply to Amaya Rathnayake' })).toBeNull()
   })
 
+  it('S12: a reply held by the automatic checks is shown to the provider as waiting for a moderator', async () => {
+    const user = userEvent.setup()
+    const api = fakeApi({
+      replyToReview: vi.fn().mockImplementation(async (id, { text }) => ({
+        ...reviews.find((r) => r.id === id),
+        providerReply: { text, repliedAt: '2026-11-18T09:00:00Z', awaitingModeration: true, flags: ['CONTACT_DETAILS'] },
+      })),
+    })
+    renderPage(api)
+
+    await user.click(await screen.findByRole('button', { name: 'Reply to Amaya Rathnayake' }))
+    await user.type(screen.getByRole('textbox', { name: /Your public reply/ }), 'Call me on 0771234567')
+    await user.click(screen.getByRole('button', { name: 'Post reply' }))
+
+    expect(await screen.findByText(/Your reply is waiting for a moderator/)).toBeTruthy()
+    expect(screen.getByText('Waiting for a moderator')).toBeTruthy()
+    expect(screen.getByText('Customers will see this reply after a moderator approves it.')).toBeTruthy()
+  })
+
   it('S12: keeps the form open with the backend message when the reply fails', async () => {
     const user = userEvent.setup()
     const api = fakeApi({

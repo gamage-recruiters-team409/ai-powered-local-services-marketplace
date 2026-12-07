@@ -478,6 +478,39 @@ public class ReviewModerationService implements ReviewModerationFacade {
         return toReplyModerationResponse(decided);
     }
 
+    /**
+     * Approves a provider reply held by the automatic checks (S15): it is shown to customers from now on and the
+     * customer is told about the reply. Needs the revision the moderator saw (409 when it changed meanwhile).
+     */
+    public ModerationReviewResponse approveReply(String moderatorId, String reviewId, String note, Long revision) {
+        long expectedRevision = requireRevision(revision);
+        Review review = findReview(reviewId);
+        ProviderReply reply = requireReply(review);
+        if (!reply.isAwaitingModeration() || reply.isHidden()) {
+            throw new ResourceConflictException("REPLY_NOT_AWAITING_MODERATION",
+                    "This reply is not waiting for a moderator");
+        }
+        if (review.getModerationRevision() != expectedRevision) {
+            throw staleRevision();
+        }
+        Instant now = clock.instant();
+        ModerationEntry entry = ModerationEntry.of(ModerationAction.REPLY_APPROVED, review.getStatus(),
+                review.getStatus(), moderatorId, now);
+        entry.setNote(trimToNull(requireNoteLength(note)));
+        Review approved = reviewUpdates.applyReplyApproval(reviewId, expectedRevision, entry, now)
+                .orElseThrow(ReviewModerationService::staleRevision);
+        log.info("event=REVIEW_REPLY_APPROVED reviewId={} moderatorId={}", reviewId, moderatorId);
+        notifier.replyPosted(approved);
+        return toModerationResponses(List.of(approved)).get(0);
+    }
+
+    /** Hides a provider reply (also one waiting for a moderator) – the same rules as {@link #hideReply}. */
+    public ModerationReviewResponse hideReplyFromQueue(String moderatorId, String reviewId, RemovalReason reasonCode,
+                                                       String note, Long revision) {
+        hideReply(moderatorId, reviewId, reasonCode, note, revision);
+        return toModerationResponses(List.of(findReview(reviewId))).get(0);
+    }
+
     private static ProviderReply requireReply(Review review) {
         ProviderReply reply = review.getProviderReply();
         if (reply == null) {
@@ -560,20 +593,27 @@ public class ReviewModerationService implements ReviewModerationFacade {
         List<Criteria> parts = new ArrayList<>();
         if (tab != null) {
             parts.add(switch (tab) {
-                case PENDING -> queueCriteria(ModerationQueueFilter.ALL);
+                // Held / reported reviews, and published reviews whose provider reply waits for a moderator
+                case PENDING -> new Criteria().orOperator(queueCriteria(ModerationQueueFilter.ALL),
+                        Criteria.where("providerReply.awaitingModeration").is(true));
                 case REMOVED -> Criteria.where("status").is(ReviewStatus.REMOVED.name());
                 case RESOLVED -> Criteria.where("status").is(ReviewStatus.PUBLISHED.name())
                         .and("openReportCount").not().gt(0)
+                        .and("providerReply.awaitingModeration").ne(true)
                         .and("moderationHistory.action").in(RESOLVING_ACTIONS);
             });
         }
+        // The same order as ReviewMapper.moderationSource: a held provider reply comes first
+        Criteria replyNotHeld = Criteria.where("providerReply.awaitingModeration").ne(true);
         switch (request.source()) {
-            case RULE_CHECK -> parts.add(Criteria.where("moderationFlags").in(RULE_FLAGS));
-            case AI_SCORE -> parts.add(Criteria.where("moderationFlags").all(List.of(ModerationFlag.AI_SCORE.name()))
-                    .nin(RULE_FLAGS));
-            case USER_REPORT -> parts.add(new Criteria().orOperator(
+            case REPLY_CHECK -> parts.add(Criteria.where("providerReply.awaitingModeration").is(true));
+            case RULE_CHECK -> parts.add(new Criteria().andOperator(replyNotHeld,
+                    Criteria.where("moderationFlags").in(RULE_FLAGS)));
+            case AI_SCORE -> parts.add(new Criteria().andOperator(replyNotHeld,
+                    Criteria.where("moderationFlags").all(List.of(ModerationFlag.AI_SCORE.name())).nin(RULE_FLAGS)));
+            case USER_REPORT -> parts.add(new Criteria().andOperator(replyNotHeld, new Criteria().orOperator(
                     Criteria.where("moderationFlags").is(null),
-                    Criteria.where("moderationFlags").size(0)));
+                    Criteria.where("moderationFlags").size(0))));
             case ALL -> {
                 // any source
             }

@@ -1,6 +1,8 @@
 package com.gamagerecruiters.marketplace.modules.review.integration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -49,6 +51,7 @@ import com.gamagerecruiters.marketplace.modules.review.domain.ReviewStatus;
 import com.gamagerecruiters.marketplace.modules.review.dto.ModerationPageResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ModerationQueueCounts;
 import com.gamagerecruiters.marketplace.modules.review.dto.ModerationReviewResponse;
+import com.gamagerecruiters.marketplace.modules.review.dto.ProviderReplyRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.PublishReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.RemoveReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReportReviewRequest;
@@ -61,6 +64,7 @@ import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewModerati
 import com.gamagerecruiters.marketplace.modules.review.repository.ReviewRepository;
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewPeople;
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewRatingFacade;
+import com.gamagerecruiters.marketplace.modules.review.service.ReviewService;
 
 /**
  * Real MongoDB (replica set, transactions): the S14 tabs and filters with their counts, the required publish
@@ -118,6 +122,9 @@ class ReviewModerationQueueIntegrationTest {
 
     @MockitoBean
     private ReviewPeople people;
+
+    @Autowired
+    private ReviewService reviewService;
 
     @BeforeEach
     void clean() {
@@ -329,5 +336,57 @@ class ReviewModerationQueueIntegrationTest {
         assertCode(assertThrows(ApiException.class, () -> moderationService.undo(MODERATOR, old.getId(),
                 new UndoDecisionRequest(rev(old.getId())))), "REVIEW_UNDO_NOT_AVAILABLE");
         assertEquals(ReviewStatus.REMOVED, stored(old.getId()).getStatus());
+    }
+
+    // ------------------------------------------------------------------ held provider replies
+
+    @Test
+    @DisplayName("Provider reply with contact details is held: hidden from customers, in Pending as REPLY_CHECK; approve shows it")
+    void heldReplyApproved() {
+        Review review = published("b1");
+
+        reviewService.replyToReview(PROVIDER, review.getId(), new ProviderReplyRequest("Call me on 0771234567"));
+
+        Review stored = stored(review.getId());
+        assertTrue(stored.getProviderReply().isAwaitingModeration());
+        assertTrue(stored.getProviderReply().getFlags().contains(ModerationFlag.CONTACT_DETAILS));
+        assertNull(reviewService.getPublishedReviews(PROVIDER, 0, 10).content().get(0).providerReply());
+        assertTrue(reviewService.getProviderOwnReviews(PROVIDER, 0, 10).content().get(0).providerReply().awaitingModeration());
+        ModerationPageResponse pending = moderationService.getQueue(tab(ModerationQueueTab.PENDING));
+        assertEquals(List.of(review.getId()), ids(pending));
+        assertEquals("REPLY_CHECK", pending.content().get(0).source());
+        assertEquals(List.of(review.getId()), ids(moderationService.getQueue(
+                with(tab(ModerationQueueTab.PENDING), ModerationSource.REPLY_CHECK, null, null, null))));
+
+        ModerationReviewResponse approved = moderationService.approveReply(MODERATOR, review.getId(), "Office number",
+                rev(review.getId()));
+
+        assertFalse(approved.providerReply().awaitingModeration());
+        assertEquals("Call me on 0771234567",
+                reviewService.getPublishedReviews(PROVIDER, 0, 10).content().get(0).providerReply().text());
+        Review after = stored(review.getId());
+        assertEquals(ModerationAction.REPLY_APPROVED,
+                after.getModerationHistory().get(after.getModerationHistory().size() - 1).getAction());
+        assertEquals(List.of(), ids(moderationService.getQueue(tab(ModerationQueueTab.PENDING))));
+        // Approving again is refused
+        assertCode(assertThrows(ApiException.class, () -> moderationService.approveReply(MODERATOR, review.getId(),
+                null, rev(review.getId()))), "REPLY_NOT_AWAITING_MODERATION");
+    }
+
+    @Test
+    @DisplayName("A held reply can be hidden instead; a clean reply is shown at once")
+    void heldReplyHiddenAndCleanReplyShown() {
+        Review held = published("b1");
+        reviewService.replyToReview(PROVIDER, held.getId(), new ProviderReplyRequest("Visit www.cheapfix.lk"));
+        moderationService.hideReplyFromQueue(MODERATOR, held.getId(), RemovalReason.CONTACT_DETAILS, null, rev(held.getId()));
+
+        Review hidden = stored(held.getId());
+        assertTrue(hidden.getProviderReply().isHidden());
+        assertFalse(hidden.getProviderReply().isAwaitingModeration());
+        assertEquals(List.of(), ids(moderationService.getQueue(tab(ModerationQueueTab.PENDING))));
+
+        Review clean = published("b2");
+        reviewService.replyToReview(PROVIDER, clean.getId(), new ProviderReplyRequest("Thank you for the kind words"));
+        assertFalse(stored(clean.getId()).getProviderReply().isAwaitingModeration());
     }
 }

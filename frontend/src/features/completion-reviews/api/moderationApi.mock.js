@@ -23,6 +23,7 @@ function apiError(status, error, message) {
 const hoursAgo = (h) => new Date(Date.now() - h * 3600_000).toISOString()
 
 function sourceOf(review) {
+  if (review.providerReply?.awaitingModeration) return 'REPLY_CHECK'
   const flags = review.moderationFlags ?? []
   if (flags.some((flag) => RULE_FLAGS.includes(flag))) return 'RULE_CHECK'
   if (flags.includes('AI_SCORE')) return 'AI_SCORE'
@@ -76,6 +77,12 @@ export function seedDemoModeration() {
       moderationRevision: 1,
       history: [{ action: 'PUBLISHED', fromStatus: 'AWAITING_MODERATION', toStatus: 'PUBLISHED', publishReason: 'AUTOMATIC_CHECK_WRONG', actorId: 'mod-x', at: hoursAgo(180) }],
     }),
+    demoReview('mrv-7', {
+      bookingId: 'BK-2050', providerId: 'p-2', providerName: 'Kamal Fixers', customerId: 'c-7', customerName: 'Sanduni W.',
+      rating: 4, comment: 'Good work, came on time.', status: 'PUBLISHED', aiRiskScore: 0.05, aiRiskCategory: 'CLEAN',
+      createdAt: hoursAgo(20), moderationRevision: 1,
+      providerReply: { text: 'Thanks! Call me on 071 555 1234 for your next job.', repliedAt: hoursAgo(10), awaitingModeration: true, flags: ['CONTACT_DETAILS'] },
+    }),
   ]
   reports = [
     { id: 'rp-1', reviewId: 'mrv-4', reporterRole: 'PROVIDER', reason: 'OFFENSIVE', details: 'Calls us cheats.', status: 'OPEN', createdAt: hoursAgo(40) },
@@ -86,10 +93,11 @@ export function seedDemoModeration() {
 function inTab(review, tab) {
   if (tab === 'REMOVED') return review.status === 'REMOVED'
   if (tab === 'RESOLVED') {
-    return review.status === 'PUBLISHED' && !(review.openReportCount > 0)
+    return review.status === 'PUBLISHED' && !(review.openReportCount > 0) && !review.providerReply?.awaitingModeration
       && (review.history ?? []).some((entry) => ['PUBLISHED', 'REPORTS_DISMISSED', 'RESTORED'].includes(entry.action))
   }
   return review.status === 'AWAITING_MODERATION' || (review.status === 'PUBLISHED' && review.openReportCount > 0)
+    || Boolean(review.providerReply?.awaitingModeration)
 }
 
 function matchesFilters(review, { source, rating, from, q } = {}) {
@@ -195,4 +203,28 @@ export async function undoDecision(reviewId, { revision }) {
   review.moderationRevision += 1
   review.updatedAt = at
   return wait(toResponse(review))
+}
+
+function decideReply(reviewId, revision, action, change, extra = {}) {
+  const review = reviews.find((r) => r.id === reviewId)
+  if (!review) throw apiError(404, 'REVIEW_NOT_FOUND', 'Review not found')
+  if (!review.providerReply?.awaitingModeration) {
+    throw apiError(409, 'REPLY_NOT_AWAITING_MODERATION', 'This reply is not waiting for a moderator')
+  }
+  find(reviewId, revision)
+  const at = new Date().toISOString()
+  review.history = [...(review.history ?? []), { action, fromStatus: review.status, toStatus: review.status, actorId: MOCK_MODERATOR, at, ...extra }]
+  review.providerReply = change(review.providerReply)
+  review.moderationRevision += 1
+  review.updatedAt = at
+  return wait(toResponse(review))
+}
+
+export async function approveReply(reviewId, { note, revision }) {
+  return decideReply(reviewId, revision, 'REPLY_APPROVED', (reply) => ({ ...reply, awaitingModeration: false }), { note: note || null })
+}
+
+export async function hideReply(reviewId, { reasonCode, note, revision }) {
+  // A hidden reply is left out of the moderation view, as in the backend
+  return decideReply(reviewId, revision, 'REPLY_HIDDEN', () => null, { reasonCode, note: note || null })
 }
