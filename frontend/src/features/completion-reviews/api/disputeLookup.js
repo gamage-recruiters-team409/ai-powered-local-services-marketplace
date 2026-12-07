@@ -15,13 +15,33 @@ export const DECIDED_DISPUTE_STATUSES = Object.freeze(['RESOLVED', 'APPEALED', '
 
 const LOOKUP_PAGE_SIZE = 100
 
+/** Loop guard only (LOOKUP_PAGE_SIZE × this many disputes); the lookup normally stops at the server's totalPages. */
+export const MAX_LOOKUP_PAGES = 200
+
+/**
+ * The booking's newest dispute with one of `statuses`, read page by page from GET /disputes/my until the server's
+ * last page (TL F4): a matching dispute on any page is found, also when the server uses a smaller page size than
+ * requested. WP09 has no booking-specific lookup yet, so the party's own list is used (same authorization).
+ * `signal` cancels the lookup; a lookup that cannot finish throws instead of returning a partial answer.
+ */
+async function latestBookingDispute(statuses, bookingId, signal) {
+  const matches = []
+  for (let page = 0; page < MAX_LOOKUP_PAGES; page += 1) {
+    const result = await fetchMyDisputes({ statuses: [...statuses], page, size: LOOKUP_PAGE_SIZE }, signal)
+    const content = result?.content ?? []
+    matches.push(...content.filter((item) => item.bookingId === bookingId))
+    const totalPages = Number(result?.totalPages ?? 0)
+    if (content.length === 0 || page + 1 >= totalPages) {
+      return matches.sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')))[0] ?? null
+    }
+  }
+  throw new Error('The dispute list is too long to search completely')
+}
+
 export async function findDecidedDispute(bookingId, signal) {
   if (!bookingId) return null
   try {
-    const page = await fetchMyDisputes({ statuses: [...DECIDED_DISPUTE_STATUSES], page: 0, size: LOOKUP_PAGE_SIZE }, signal)
-    const summary = (page?.content ?? [])
-      .filter((item) => item.bookingId === bookingId)
-      .sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')))[0]
+    const summary = await latestBookingDispute(DECIDED_DISPUTE_STATUSES, bookingId, signal)
     if (!summary) return null
     const detail = await fetchDispute(summary.id, signal)
     return {
@@ -50,10 +70,7 @@ export const OPEN_DISPUTE_STATUSES = Object.freeze(['OPEN', 'AWAITING_RESPONSE',
 export async function findOpenDispute(bookingId, signal) {
   if (!bookingId) return null
   try {
-    const page = await fetchMyDisputes({ statuses: [...OPEN_DISPUTE_STATUSES], page: 0, size: LOOKUP_PAGE_SIZE }, signal)
-    const summary = (page?.content ?? [])
-      .filter((item) => item.bookingId === bookingId)
-      .sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')))[0]
+    const summary = await latestBookingDispute(OPEN_DISPUTE_STATUSES, bookingId, signal)
     return summary ? { id: summary.id, status: 'OPEN', disputeStatus: summary.status } : null
   } catch {
     return null
