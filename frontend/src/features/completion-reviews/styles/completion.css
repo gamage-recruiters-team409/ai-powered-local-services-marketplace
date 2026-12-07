@@ -327,3 +327,4 @@
 @media (max-width: 720px) { .sc-footer-row--provider { flex-wrap: wrap; } }
 .sc-panels--provider .sc-panel { display: flex; flex-direction: column; }
 .sc-panels--provider .sc-panel .shared-btn { align-self: flex-start; width: auto; margin-top: auto; }
+.sc-actions--center { justify-content: center; }

@@ -7,6 +7,7 @@ import { ProviderPage } from '../../../shared/layouts/provider'
 import CompletionIcon from '../components/CompletionIcons'
 import ReplyForm from '../components/ReplyForm'
 import ReportReviewDialog from '../components/ReportReviewDialog'
+import ReviewListPagination from '../components/ReviewListPagination'
 import { StarRatingDisplay } from '../components/StarRating'
 import { reviewApi, reviewErrorMessage } from '../api'
 import { formatShortDate } from '../utils/completionUtils'
@@ -22,6 +23,7 @@ import {
   ratingDistribution,
   reviewStatusBadge,
 } from '../utils/reviewUtils'
+import { usePagedList } from '../utils/usePagedList'
 import '../styles/completion.css'
 import '../styles/reviews.css'
 
@@ -62,6 +64,11 @@ export default function ProviderReviewsPage({ api = reviewApi }) {
   }, [load])
 
   const visible = useMemo(() => filterProviderReviews(state.reviews, filters), [state.reviews, filters])
+  // 5 reviews per page; back to page 1 when a filter or the sort changes.
+  const { page, totalPages, pageItems, setPage } = usePagedList(
+    visible,
+    `${filters.rating}|${filters.sort}|${filters.notReplied}`,
+  )
 
   const submitReply = async (review, text) => {
     setReplyError(null)
@@ -175,28 +182,31 @@ export default function ProviderReviewsPage({ api = reviewApi }) {
             ) : visible.length === 0 ? (
               <EmptyState variant="search" title="No matching reviews" message="Try a different filter." compact />
             ) : (
-              <ul className="rv-list rv-list--panel">
-                {visible.map((review) => (
-                  <ProviderReviewCard
-                    key={review.id}
-                    review={review}
-                    replying={replyingTo === review.id}
-                    replyError={replyingTo === review.id ? replyError : null}
-                    onReply={() => {
-                      setFlash(null)
-                      setReplyError(null)
-                      setReplyingTo(review.id)
-                    }}
-                    onCancelReply={() => setReplyingTo(null)}
-                    onSubmitReply={(text) => submitReply(review, text)}
-                    reported={reportedIds.has(review.id)}
-                    onReport={() => {
-                      setFlash(null)
-                      setReporting(review)
-                    }}
-                  />
-                ))}
-              </ul>
+              <>
+                <ul className="rv-list rv-list--panel">
+                  {pageItems.map((review) => (
+                    <ProviderReviewCard
+                      key={review.id}
+                      review={review}
+                      replying={replyingTo === review.id}
+                      replyError={replyingTo === review.id ? replyError : null}
+                      onReply={() => {
+                        setFlash(null)
+                        setReplyError(null)
+                        setReplyingTo(review.id)
+                      }}
+                      onCancelReply={() => setReplyingTo(null)}
+                      onSubmitReply={(text) => submitReply(review, text)}
+                      reported={reportedIds.has(review.id)}
+                      onReport={() => {
+                        setFlash(null)
+                        setReporting(review)
+                      }}
+                    />
+                  ))}
+                </ul>
+                <ReviewListPagination page={page} totalPages={totalPages} onPageChange={setPage} />
+              </>
             )}
           </>
         )}
