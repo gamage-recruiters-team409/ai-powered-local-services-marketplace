@@ -101,6 +101,17 @@ class ServiceCompletionServiceImplTest {
         return new BookingParticipants(BOOKING, null, "listing-1", CUSTOMER, PROVIDER, status, slotStart, SLOT_END);
     }
 
+    /** A CONFIRMED booking whose slot is running now (Start Service is only allowed during the slot). */
+    private static BookingParticipants inSlot(BookingStatus status) {
+        return new BookingParticipants(BOOKING, null, "listing-1", CUSTOMER, PROVIDER, status,
+                NOW.minusSeconds(1800), NOW.plusSeconds(3600));
+    }
+
+    private static BookingParticipants slot(Instant slotStart, Instant slotEnd) {
+        return new BookingParticipants(BOOKING, null, "listing-1", CUSTOMER, PROVIDER, BookingStatus.CONFIRMED,
+                slotStart, slotEnd);
+    }
+
     private static ServiceCompletion started() {
         ServiceCompletion completion = new ServiceCompletion();
         completion.setId("comp-1");
@@ -147,7 +158,7 @@ class ServiceCompletionServiceImplTest {
         @Test
         @DisplayName("Provider starts a CONFIRMED booking: record inserted, then booking moved to IN_PROGRESS, in one transaction")
         void startsConfirmedBooking() {
-            when(bookingFacade.getBookingParticipants(BOOKING)).thenReturn(booking(BookingStatus.CONFIRMED));
+            when(bookingFacade.getBookingParticipants(BOOKING)).thenReturn(inSlot(BookingStatus.CONFIRMED));
             when(repository.existsByBookingId(BOOKING)).thenReturn(false);
             when(repository.insert(any(ServiceCompletion.class))).thenAnswer(inv -> inv.getArgument(0));
 
@@ -164,7 +175,7 @@ class ServiceCompletionServiceImplTest {
         @Test
         @DisplayName("Another provider gets 403 ACCESS_DENIED and nothing is written")
         void rejectsOtherProvider() {
-            when(bookingFacade.getBookingParticipants(BOOKING)).thenReturn(booking(BookingStatus.CONFIRMED));
+            when(bookingFacade.getBookingParticipants(BOOKING)).thenReturn(inSlot(BookingStatus.CONFIRMED));
 
             assertThrows(AccessDeniedException.class, () -> service.startService(BOOKING, "prov-2"));
 
@@ -185,7 +196,7 @@ class ServiceCompletionServiceImplTest {
         @Test
         @DisplayName("Already started gets 409 SERVICE_ALREADY_STARTED")
         void rejectsAlreadyStarted() {
-            when(bookingFacade.getBookingParticipants(BOOKING)).thenReturn(booking(BookingStatus.CONFIRMED));
+            when(bookingFacade.getBookingParticipants(BOOKING)).thenReturn(inSlot(BookingStatus.CONFIRMED));
             when(repository.existsByBookingId(BOOKING)).thenReturn(true);
 
             ApiException ex = assertThrows(ApiException.class, () -> service.startService(BOOKING, PROVIDER));
@@ -197,7 +208,7 @@ class ServiceCompletionServiceImplTest {
         @Test
         @DisplayName("Concurrent start (duplicate bookingId) gets 409 SERVICE_ALREADY_STARTED")
         void concurrentStartHitsUniqueIndex() {
-            when(bookingFacade.getBookingParticipants(BOOKING)).thenReturn(booking(BookingStatus.CONFIRMED));
+            when(bookingFacade.getBookingParticipants(BOOKING)).thenReturn(inSlot(BookingStatus.CONFIRMED));
             when(repository.existsByBookingId(BOOKING)).thenReturn(false);
             when(repository.insert(any(ServiceCompletion.class))).thenThrow(new DuplicateKeyException("dup"));
 
@@ -210,7 +221,7 @@ class ServiceCompletionServiceImplTest {
         @Test
         @DisplayName("Booking rejects the transition: the error ends the transaction (no manual delete)")
         void bookingErrorEndsTheTransaction() {
-            when(bookingFacade.getBookingParticipants(BOOKING)).thenReturn(booking(BookingStatus.CONFIRMED));
+            when(bookingFacade.getBookingParticipants(BOOKING)).thenReturn(inSlot(BookingStatus.CONFIRMED));
             when(repository.existsByBookingId(BOOKING)).thenReturn(false);
             when(repository.insert(any(ServiceCompletion.class))).thenAnswer(inv -> inv.getArgument(0));
             ResourceConflictException bookingError = new ResourceConflictException("BOOKING_UPDATE_CONFLICT", "changed");
@@ -220,6 +231,41 @@ class ServiceCompletionServiceImplTest {
 
             assertSame(bookingError, ex);
             verify(repository, never()).delete(any(ServiceCompletion.class));
+        }
+
+        @Test
+        @DisplayName("Future booking (slot not started yet) gets 409 SERVICE_OUTSIDE_SLOT and nothing is written")
+        void rejectsBeforeSlot() {
+            when(bookingFacade.getBookingParticipants(BOOKING)).thenReturn(slot(NOW.plusSeconds(60), NOW.plusSeconds(5400)));
+            when(repository.existsByBookingId(BOOKING)).thenReturn(false);
+
+            ApiException ex = assertThrows(ApiException.class, () -> service.startService(BOOKING, PROVIDER));
+
+            assertApiError(ex, HttpStatus.CONFLICT, "SERVICE_OUTSIDE_SLOT");
+            verify(repository, never()).insert(any(ServiceCompletion.class));
+            verify(bookingFacade, never()).markInProgress(anyString(), anyString());
+        }
+
+        @Test
+        @DisplayName("Slot already over gets 409 SERVICE_OUTSIDE_SLOT (slot end is exclusive)")
+        void rejectsAfterSlot() {
+            when(bookingFacade.getBookingParticipants(BOOKING)).thenReturn(slot(NOW.minusSeconds(5400), NOW));
+            when(repository.existsByBookingId(BOOKING)).thenReturn(false);
+
+            ApiException ex = assertThrows(ApiException.class, () -> service.startService(BOOKING, PROVIDER));
+
+            assertApiError(ex, HttpStatus.CONFLICT, "SERVICE_OUTSIDE_SLOT");
+            verify(repository, never()).insert(any(ServiceCompletion.class));
+        }
+
+        @Test
+        @DisplayName("Starting exactly at the slot start is allowed")
+        void startsAtSlotStart() {
+            when(bookingFacade.getBookingParticipants(BOOKING)).thenReturn(slot(NOW, NOW.plusSeconds(5400)));
+            when(repository.existsByBookingId(BOOKING)).thenReturn(false);
+            when(repository.insert(any(ServiceCompletion.class))).thenAnswer(inv -> inv.getArgument(0));
+
+            assertEquals(NOW, service.startService(BOOKING, PROVIDER).startedAt());
         }
     }
 

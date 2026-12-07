@@ -137,6 +137,22 @@ export function hoursSinceSlotEnded(slotEnd, now = new Date()) {
   return diff > 0 ? Math.floor(diff / HOUR_MS) : 0
 }
 
+/**
+ * Whether the provider may start the service now: only inside the booked slot (start inclusive, end exclusive).
+ * 'OPEN' | 'TOO_EARLY' (slot not started yet) | 'ENDED' (slot is over) | 'UNKNOWN' (no slot on the booking).
+ * The backend applies the same rule (409 SERVICE_OUTSIDE_SLOT).
+ */
+export function startServiceWindow(slotStart, slotEnd, now = new Date()) {
+  if (!slotStart || !slotEnd) {
+    return 'UNKNOWN'
+  }
+  const time = toDate(now).getTime()
+  if (time < toDate(slotStart).getTime()) {
+    return 'TOO_EARLY'
+  }
+  return time < toDate(slotEnd).getTime() ? 'OPEN' : 'ENDED'
+}
+
 /** Time from which a no-show can be reported (slot start + 120 minutes), or null. */
 export function noShowAllowedFrom(slotStart) {
   return slotStart ? new Date(toDate(slotStart).getTime() + NO_SHOW_GRACE_MINUTES * 60 * 1000) : null

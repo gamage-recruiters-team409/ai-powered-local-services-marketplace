@@ -130,6 +130,7 @@ public class ServiceCompletionServiceImpl implements ServiceCompletionService {
             }
 
             Instant now = clock.instant();
+            requireWithinSlot(booking, now);
             ServiceCompletion completion = new ServiceCompletion();
             completion.setBookingId(booking.bookingId());
             completion.setCustomerId(booking.customerId());
@@ -480,6 +481,25 @@ public class ServiceCompletionServiceImpl implements ServiceCompletionService {
     private static ResourceConflictException confirmationWindowClosed() {
         return new ResourceConflictException("CONFIRMATION_WINDOW_CLOSED",
                 "Issues can be raised within 48 hours of the service being marked as completed");
+    }
+
+    /**
+     * The provider can start the service only during the booked slot: from slotStart (inclusive) to
+     * slotEnd (exclusive). A future booking or a slot that is already over gets 409 SERVICE_OUTSIDE_SLOT.
+     */
+    private static void requireWithinSlot(BookingParticipants booking, Instant now) {
+        if (booking.slotStart() == null || booking.slotEnd() == null) {
+            throw new ResourceConflictException("SERVICE_OUTSIDE_SLOT",
+                    "The service cannot be started because the booking has no scheduled time");
+        }
+        if (now.isBefore(booking.slotStart())) {
+            throw new ResourceConflictException("SERVICE_OUTSIDE_SLOT",
+                    "The service can be started when the booked time begins");
+        }
+        if (!now.isBefore(booking.slotEnd())) {
+            throw new ResourceConflictException("SERVICE_OUTSIDE_SLOT",
+                    "The booked time has passed, so the service can no longer be started");
+        }
     }
 
     private static ResourceConflictException serviceAlreadyStarted() {

@@ -27,7 +27,11 @@ beforeAll(() => {
   }
 })
 
-const SLOT = { slotStart: '2026-11-11T04:30:00Z', slotEnd: '2026-11-11T06:30:00Z' }
+// Start Service is only enabled during the booked slot, so the slot is around the real current time
+const SLOT = {
+  slotStart: new Date(Date.now() - 30 * 60 * 1000).toISOString(),
+  slotEnd: new Date(Date.now() + 90 * 60 * 1000).toISOString(),
+}
 const pendingOf = (bookingId, note) => ({
   id: `c-${bookingId}`, bookingId, startedAt: '2026-11-11T04:35:00Z', photoUrls: [],
   completionNote: note, markedCompletedAt: new Date().toISOString(),

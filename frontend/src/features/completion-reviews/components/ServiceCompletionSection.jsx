@@ -23,11 +23,19 @@ import {
   hoursSinceSlotEnded,
   payoutReleaseDate,
   shortName,
+  startServiceWindow,
   uploadSelectedPhotos,
 } from '../utils/completionUtils'
 import '../styles/completion.css'
 
 const MINUTE_MS = 60 * 1000
+
+/** Why Start Service is disabled outside the booked slot (provider view). */
+const START_HINTS = {
+  TOO_EARLY: 'You can start the service when the booked time begins.',
+  ENDED: 'The booked time has passed, so this service can no longer be started. If the customer was not available, report a no-show.',
+  UNKNOWN: 'This booking has no scheduled time, so the service cannot be started.',
+}
 
 /**
  * Provider view of the "Service Completion" card on the booking details page (WP08).
@@ -112,6 +120,8 @@ export default function ServiceCompletionSection({
   const activeDisputeId = dispute?.id ?? newDisputeId ?? completion?.disputeId ?? null
   const activeDisputeUrl = dispute?.url ?? (activeDisputeId && disputeUrlFor ? disputeUrlFor(activeDisputeId) : null)
   const customer = shortName(booking.customerName)
+  // Start Service is only available during the booked time slot (re-checked every minute by `tick`)
+  const startWindow = startServiceWindow(booking.slotStart, booking.slotEnd, now)
 
   const changeStatus = (next) => {
     if (!mounted.current) {
@@ -213,10 +223,23 @@ export default function ServiceCompletionSection({
             <>
               <p className="sc-text">
                 The service is scheduled for <strong>{formatSlot(booking.slotStart, booking.slotEnd, now)}</strong>.
-                {' '}Start the service when you arrive at the location.
+                {startWindow === 'OPEN' && ' Start the service when you arrive at the location.'}
               </p>
+              {startWindow !== 'OPEN' && (
+                <p className="sc-callout sc-callout--info" id="sc-start-hint" role="note">
+                  <CompletionIcon name="clock" />
+                  <span>{START_HINTS[startWindow]}</span>
+                </p>
+              )}
               <div className="sc-actions">
-                <Button icon={<CompletionIcon name="play" />} onClick={() => openModal('start')}>Start Service</Button>
+                <Button
+                  icon={<CompletionIcon name="play" />}
+                  onClick={() => openModal('start')}
+                  disabled={startWindow !== 'OPEN'}
+                  aria-describedby={startWindow !== 'OPEN' ? 'sc-start-hint' : undefined}
+                >
+                  Start Service
+                </Button>
                 <Button variant="outline" icon={<CompletionIcon name="flag" />} onClick={() => openModal('noShow')}>
                   Report No-Show
                 </Button>

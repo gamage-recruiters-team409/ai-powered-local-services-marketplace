@@ -202,7 +202,11 @@ class CompletionConsistencyIntegrationTest {
     @Test
     @DisplayName("Start: booking rejects the transition -> no completion record is left behind")
     void startRollsBack() {
-        Booking booking = saveBooking(BookingStatus.CONFIRMED, null);
+        Booking saved = saveBooking(BookingStatus.CONFIRMED, null);
+        // Start Service is only allowed during the booked slot: move the slot around "now"
+        saved.setSlotStart(Instant.now().minus(Duration.ofMinutes(30)));
+        saved.setSlotEnd(Instant.now().plus(Duration.ofMinutes(60)));
+        Booking booking = bookingRepository.save(saved);
         doThrow(new ResourceConflictException("BOOKING_UPDATE_CONFLICT", "simulated"))
                 .when(bookingFacade).markInProgress(anyString(), anyString());
         signIn(PROVIDER, Role.PROVIDER);
