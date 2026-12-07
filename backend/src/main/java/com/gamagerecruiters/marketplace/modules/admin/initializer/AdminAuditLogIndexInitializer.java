@@ -1,5 +1,6 @@
 package com.gamagerecruiters.marketplace.modules.admin.initializer;
 
+import org.bson.BsonType;
 import org.bson.Document;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -10,6 +11,7 @@ import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.stereotype.Component;
 
 import com.mongodb.client.MongoCollection;
+import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.Indexes;
 
@@ -42,6 +44,12 @@ public class AdminAuditLogIndexInitializer {
                     new IndexOptions().name("targetUserId_1_createdAt_-1"));
             logs.createIndex(Indexes.compoundIndex(Indexes.ascending("action"), Indexes.descending("createdAt")),
                     new IndexOptions().name("action_1_createdAt_-1"));
+            logs.createIndex(
+                    Indexes.compoundIndex(Indexes.ascending("correlationId"), Indexes.ascending("action")),
+                    new IndexOptions()
+                            .name("ux_admin_audit_correlation_action")
+                            .unique(true)
+                            .partialFilterExpression(Filters.type("correlationId", BsonType.STRING)));
             log.info("Admin audit log indexes verified on collection {}", COLLECTION);
         } catch (RuntimeException e) {
             throw new IllegalStateException("Startup failed: unable to create or verify the indexes of the "
