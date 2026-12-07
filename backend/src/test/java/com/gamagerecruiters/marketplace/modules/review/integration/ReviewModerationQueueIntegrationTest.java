@@ -389,4 +389,111 @@ class ReviewModerationQueueIntegrationTest {
         reviewService.replyToReview(PROVIDER, clean.getId(), new ProviderReplyRequest("Thank you for the kind words"));
         assertFalse(stored(clean.getId()).getProviderReply().isAwaitingModeration());
     }
+
+    // ------------------------------------------------------------------ TL F3: one lifecycle for reviews and replies
+
+    private ModerationQueueCounts counts() {
+        return moderationService.getQueueCounts(tab(ModerationQueueTab.PENDING));
+    }
+
+    /** Every tab lists exactly what its count says, and no review is in two tabs. */
+    private void assertTabs(List<String> pending, List<String> removed, List<String> resolved) {
+        assertEquals(pending, ids(moderationService.getQueue(tab(ModerationQueueTab.PENDING))));
+        assertEquals(removed, ids(moderationService.getQueue(tab(ModerationQueueTab.REMOVED))));
+        assertEquals(resolved, ids(moderationService.getQueue(tab(ModerationQueueTab.RESOLVED))));
+        assertEquals(new ModerationQueueCounts(pending.size(), removed.size(), resolved.size()), counts());
+    }
+
+    private String withHeldReply(String bookingId) {
+        Review review = published(bookingId);
+        reviewService.replyToReview(PROVIDER, review.getId(), new ProviderReplyRequest("Call me on 0771234567"));
+        assertTrue(stored(review.getId()).getProviderReply().isAwaitingModeration());
+        return review.getId();
+    }
+
+    @Test
+    @DisplayName("TL F3: reply-only moderation, then approval -> Pending to Resolved, counts follow")
+    void replyOnlyApproved() {
+        String id = withHeldReply("b1");
+        assertTabs(List.of(id), List.of(), List.of());
+
+        moderationService.approveReply(MODERATOR, id, null, rev(id));
+
+        assertTabs(List.of(), List.of(), List.of(id));
+    }
+
+    @Test
+    @DisplayName("TL F3: reply-only moderation, then hiding the reply -> Pending to Resolved, counts follow")
+    void replyOnlyHidden() {
+        String id = withHeldReply("b1");
+
+        moderationService.hideReplyFromQueue(MODERATOR, id, RemovalReason.CONTACT_DETAILS, null, rev(id));
+
+        assertTabs(List.of(), List.of(), List.of(id));
+    }
+
+    @Test
+    @DisplayName("TL F3: removing a review whose reply is waiting -> only in Removed (not Pending); restore -> Pending again")
+    void removedWhileReplyWaiting() {
+        String id = withHeldReply("b1");
+
+        moderationService.remove(MODERATOR, id, new RemoveReviewRequest(RemovalReason.OFFENSIVE, null, rev(id)));
+
+        assertTabs(List.of(), List.of(id), List.of());
+        // The reply source no longer applies to a removed review, in the filter and in the response
+        assertEquals(List.of(), ids(moderationService.getQueue(
+                with(tab(ModerationQueueTab.REMOVED), ModerationSource.REPLY_CHECK, null, null, null))));
+        assertEquals(List.of(id), ids(moderationService.getQueue(
+                with(tab(ModerationQueueTab.REMOVED), ModerationSource.USER_REPORT, null, null, null))));
+        assertEquals("USER_REPORT", moderationService.getQueue(tab(ModerationQueueTab.REMOVED)).content().get(0).source());
+        assertEquals(new ModerationQueueCounts(0, 0, 0), moderationService.getQueueCounts(
+                with(tab(ModerationQueueTab.PENDING), ModerationSource.REPLY_CHECK, null, null, null)));
+
+        // Restored: the reply is still not approved, so it waits for a moderator again
+        moderationService.restore(MODERATOR, id, new RestoreReviewRequest(null, rev(id)));
+        assertTabs(List.of(id), List.of(), List.of());
+        assertEquals("REPLY_CHECK", moderationService.getQueue(tab(ModerationQueueTab.PENDING)).content().get(0).source());
+    }
+
+    @Test
+    @DisplayName("TL F3: open reports and a waiting reply -> Pending once; approve reply -> still Pending; dismiss -> Resolved")
+    void reportsAndWaitingReply() {
+        String id = withHeldReply("b1");
+        moderationService.reportReview("cust-x", Role.CUSTOMER, id, new ReportReviewRequest(ReportReason.SPAM, null));
+
+        assertTabs(List.of(id), List.of(), List.of());
+        assertEquals(List.of(id), ids(moderationService.getQueue(
+                with(tab(ModerationQueueTab.PENDING), ModerationSource.REPLY_CHECK, null, null, null))));
+        assertEquals(List.of(), ids(moderationService.getQueue(
+                with(tab(ModerationQueueTab.PENDING), ModerationSource.USER_REPORT, null, null, null))));
+
+        moderationService.approveReply(MODERATOR, id, null, rev(id));
+        // The open report still waits for a decision
+        assertTabs(List.of(id), List.of(), List.of());
+        assertEquals("USER_REPORT", moderationService.getQueue(tab(ModerationQueueTab.PENDING)).content().get(0).source());
+
+        moderationService.publish(MODERATOR, id, new PublishReviewRequest(PublishReason.NO_POLICY_VIOLATION, null, rev(id)));
+        assertTabs(List.of(), List.of(), List.of(id));
+    }
+
+    @Test
+    @DisplayName("TL F3: a mixed queue keeps every review in exactly one tab with matching counts")
+    void mixedQueueIsMutuallyExclusive() {
+        Review heldReview = held("b1", ModerationFlag.LINK);
+        String waitingReply = withHeldReply("b2");
+        String removedWithReply = withHeldReply("b3");
+        moderationService.remove(MODERATOR, removedWithReply,
+                new RemoveReviewRequest(RemovalReason.SPAM, null, rev(removedWithReply)));
+        String approvedReply = withHeldReply("b4");
+        moderationService.approveReply(MODERATOR, approvedReply, null, rev(approvedReply));
+        published("b5"); // never moderated: in no tab
+
+        List<String> pending = ids(moderationService.getQueue(tab(ModerationQueueTab.PENDING)));
+        List<String> removed = ids(moderationService.getQueue(tab(ModerationQueueTab.REMOVED)));
+        List<String> resolved = ids(moderationService.getQueue(tab(ModerationQueueTab.RESOLVED)));
+        assertEquals(Set.of(heldReview.getId(), waitingReply), Set.copyOf(pending));
+        assertEquals(List.of(removedWithReply), removed);
+        assertEquals(List.of(approvedReply), resolved);
+        assertEquals(new ModerationQueueCounts(2, 1, 1), counts());
+    }
 }

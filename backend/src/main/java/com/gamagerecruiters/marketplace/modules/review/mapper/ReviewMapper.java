@@ -76,7 +76,9 @@ public final class ReviewMapper {
      * a review without flags came in through user reports (USER_REPORT).
      */
     public static ModerationSource moderationSource(Review review) {
-        if (review.getProviderReply() != null && review.getProviderReply().isAwaitingModeration()) {
+        // A waiting reply only counts while the review is published (same rule as the queue criteria, TL F3)
+        if (review.getStatus() == ReviewStatus.PUBLISHED
+                && review.getProviderReply() != null && review.getProviderReply().isAwaitingModeration()) {
             return ModerationSource.REPLY_CHECK;
         }
         List<ModerationFlag> flags = review.getModerationFlags() == null ? List.of() : review.getModerationFlags();

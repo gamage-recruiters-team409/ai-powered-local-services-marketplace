@@ -95,9 +95,14 @@ public class ReviewModerationService implements ReviewModerationFacade {
     private static final Set<ModerationAction> UNDOABLE = EnumSet.of(ModerationAction.PUBLISHED,
             ModerationAction.REPORTS_DISMISSED, ModerationAction.REMOVED, ModerationAction.RESTORED);
 
-    /** Decisions after which a published review counts as resolved (S14 "Resolved" tab). */
+    /**
+     * Decisions after which a published review counts as resolved (S14 "Resolved" tab): review decisions and,
+     * since provider replies are moderated too, reply decisions (TL F3).
+     */
     private static final List<String> RESOLVING_ACTIONS = List.of(ModerationAction.PUBLISHED.name(),
-            ModerationAction.REPORTS_DISMISSED.name(), ModerationAction.RESTORED.name());
+            ModerationAction.REPORTS_DISMISSED.name(), ModerationAction.RESTORED.name(),
+            ModerationAction.REPLY_APPROVED.name(), ModerationAction.REPLY_HIDDEN.name(),
+            ModerationAction.REPLY_RESTORED.name());
 
     private static final List<String> RULE_FLAGS = List.of(ModerationFlag.CONTACT_DETAILS.name(),
             ModerationFlag.LINK.name(), ModerationFlag.BLOCKED_WORDS.name());
@@ -582,6 +587,14 @@ public class ReviewModerationService implements ReviewModerationFacade {
         };
     }
 
+    /**
+     * A provider reply waiting for a moderator. It only counts while the review is PUBLISHED: a removed review is
+     * in the Removed tab only, even if its reply was still waiting (if the review is restored, the reply waits again).
+     */
+    static Criteria replyPending() {
+        return Criteria.where("status").is(ReviewStatus.PUBLISHED.name()).and("providerReply.awaitingModeration").is(true);
+    }
+
     /** S14: tab + filters (all conditions must hold). {@code nameMatches}: users whose name matched the search. */
     static Criteria queueCriteria(ModerationQueueQuery request, Collection<String> nameMatches) {
         return criteria(request.tab(), request, nameMatches, true);
@@ -592,26 +605,27 @@ public class ReviewModerationService implements ReviewModerationFacade {
                                      Collection<String> nameMatches, boolean withSearch) {
         List<Criteria> parts = new ArrayList<>();
         if (tab != null) {
+            // Mutually exclusive (TL F3): REMOVED by status; PENDING = waiting for a moderator; RESOLVED = published,
+            // nothing waiting, and decided at least once. A reply only waits while its review is PUBLISHED.
             parts.add(switch (tab) {
-                // Held / reported reviews, and published reviews whose provider reply waits for a moderator
-                case PENDING -> new Criteria().orOperator(queueCriteria(ModerationQueueFilter.ALL),
-                        Criteria.where("providerReply.awaitingModeration").is(true));
+                case PENDING -> new Criteria().orOperator(queueCriteria(ModerationQueueFilter.ALL), replyPending());
                 case REMOVED -> Criteria.where("status").is(ReviewStatus.REMOVED.name());
-                case RESOLVED -> Criteria.where("status").is(ReviewStatus.PUBLISHED.name())
-                        .and("openReportCount").not().gt(0)
-                        .and("providerReply.awaitingModeration").ne(true)
-                        .and("moderationHistory.action").in(RESOLVING_ACTIONS);
+                case RESOLVED -> new Criteria().andOperator(
+                        Criteria.where("status").is(ReviewStatus.PUBLISHED.name()),
+                        Criteria.where("openReportCount").not().gt(0),
+                        Criteria.where("providerReply.awaitingModeration").ne(true),
+                        Criteria.where("moderationHistory.action").in(RESOLVING_ACTIONS));
             });
         }
-        // The same order as ReviewMapper.moderationSource: a held provider reply comes first
-        Criteria replyNotHeld = Criteria.where("providerReply.awaitingModeration").ne(true);
+        // The same rules as ReviewMapper.moderationSource: a reply waiting on a published review comes first
+        Criteria replyNotPending = new Criteria().norOperator(replyPending());
         switch (request.source()) {
-            case REPLY_CHECK -> parts.add(Criteria.where("providerReply.awaitingModeration").is(true));
-            case RULE_CHECK -> parts.add(new Criteria().andOperator(replyNotHeld,
+            case REPLY_CHECK -> parts.add(replyPending());
+            case RULE_CHECK -> parts.add(new Criteria().andOperator(replyNotPending,
                     Criteria.where("moderationFlags").in(RULE_FLAGS)));
-            case AI_SCORE -> parts.add(new Criteria().andOperator(replyNotHeld,
+            case AI_SCORE -> parts.add(new Criteria().andOperator(replyNotPending,
                     Criteria.where("moderationFlags").all(List.of(ModerationFlag.AI_SCORE.name())).nin(RULE_FLAGS)));
-            case USER_REPORT -> parts.add(new Criteria().andOperator(replyNotHeld, new Criteria().orOperator(
+            case USER_REPORT -> parts.add(new Criteria().andOperator(replyNotPending, new Criteria().orOperator(
                     Criteria.where("moderationFlags").is(null),
                     Criteria.where("moderationFlags").size(0))));
             case ALL -> {
