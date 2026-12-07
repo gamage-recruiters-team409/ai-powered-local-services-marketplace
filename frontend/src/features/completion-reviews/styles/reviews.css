@@ -726,3 +726,109 @@ button.rv-chip:focus-visible {
     align-items: stretch;
   }
 }
+
+/* My Reviews lists: 5 per page with the shared Pagination (‹ Previous · 1 2 3 · Next ›) */
+.rv-pagination {
+  margin-top: 20px;
+}
+
+/* ---------- S09 My Reviews (customer): full-width page like My Disputes, larger readable text ---------- */
+.rv-page--wide {
+  max-width: none;
+  margin: 0;
+  padding: 0 0 40px;
+}
+
+.rv-page--wide .rv-title {
+  font-size: 1.75rem;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  margin-bottom: 6px;
+}
+
+.rv-page--wide .rv-subtitle {
+  font-size: 15px;
+  margin-bottom: 24px;
+}
+
+.rv-page--wide .rv-tabs {
+  margin-bottom: 24px;
+}
+
+.rv-page--wide .rv-tab {
+  font-size: 15px;
+  font-weight: 600;
+  padding: 12px 18px;
+}
+
+.rv-page--wide .rv-tab-count {
+  font-size: 13px;
+}
+
+.rv-page--wide .rv-flash,
+.rv-page--wide .rv-note {
+  font-size: 14px;
+  padding: 14px 18px;
+  margin-bottom: 20px;
+}
+
+.rv-page--wide .rv-list {
+  gap: 16px;
+}
+
+.rv-page--wide .rv-card {
+  padding: 22px 24px;
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.04), 0 1px 8px rgb(15 23 42 / 0.03);
+}
+
+.rv-page--wide .rv-card--row,
+.rv-page--wide .rv-card-head {
+  gap: 18px;
+}
+
+.rv-page--wide .rv-booking-thumb {
+  width: 52px;
+  height: 52px;
+}
+
+.rv-page--wide .rv-booking-title {
+  font-size: 16px;
+}
+
+.rv-page--wide .rv-booking-meta,
+.rv-page--wide .rv-muted,
+.rv-page--wide .rv-removed {
+  font-size: 14px;
+}
+
+.rv-page--wide .rv-card-body,
+.rv-page--wide .rv-card-foot {
+  margin-left: 70px;
+}
+
+.rv-page--wide .rv-comment {
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+.rv-page--wide .rv-reply {
+  font-size: 14px;
+  padding: 12px 16px;
+}
+
+.rv-page--wide .rv-edited {
+  font-size: 13px;
+}
+
+@media (max-width: 640px) {
+  .rv-page--wide .rv-card {
+    padding: 18px;
+  }
+
+  .rv-page--wide .rv-card-body,
+  .rv-page--wide .rv-card-foot {
+    margin-left: 0;
+  }
+}

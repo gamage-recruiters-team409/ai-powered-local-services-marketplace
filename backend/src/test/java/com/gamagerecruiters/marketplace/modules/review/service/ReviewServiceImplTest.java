@@ -12,7 +12,9 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.Clock;
@@ -51,11 +53,15 @@ import com.gamagerecruiters.marketplace.modules.review.domain.ProviderReply;
 import com.gamagerecruiters.marketplace.modules.review.domain.Review;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReviewStatus;
 import com.gamagerecruiters.marketplace.modules.review.dto.CreateReviewRequest;
+import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewAiScore;
 import com.gamagerecruiters.marketplace.modules.review.dto.ProviderReplyRequest;
+import com.gamagerecruiters.marketplace.modules.review.mapper.ReviewMapper;
 import com.gamagerecruiters.marketplace.modules.review.dto.RatingSummaryResponse;
+import com.gamagerecruiters.marketplace.modules.review.dto.ReviewableBookingResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewPageResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.UpdateReviewRequest;
+import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewContentAssessment;
 import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewContentChecker;
 import com.gamagerecruiters.marketplace.modules.review.repository.ReviewRepository;
 
@@ -98,6 +104,9 @@ class ReviewServiceImplTest {
     void setUp() {
         service = new ReviewServiceImpl(reviewRepository, bookingFacade, completionLookup, ratingQuery,
                 reviewUpdates, contentChecker, ratingStats, people, Clock.fixed(NOW, ZoneOffset.UTC));
+        // One assess() per review operation (TL F1); the rule-based flags come from the check() stubs of each test
+        lenient().when(contentChecker.assess(any()))
+                .thenAnswer(inv -> new ReviewContentAssessment(contentChecker.check(inv.getArgument(0)), null));
     }
 
     /**
@@ -188,6 +197,26 @@ class ReviewServiceImplTest {
             assertEquals(ModerationAction.AUTO_FLAGGED, entry.getAction());
             assertEquals(ModerationEntry.SYSTEM, entry.getActorId());
             verify(ratingStats).recompute(PROVIDER, "listing-1");
+        }
+
+        @Test
+        @DisplayName("The advisory AI-004 score of the text is stored for moderators (S14/S15)")
+        void storesAiScore() {
+            doReturn(booking(BookingStatus.COMPLETED)).when(bookingFacade).getBookingParticipants(BOOKING);
+            when(completionLookup.findConfirmedAt(BOOKING)).thenReturn(Optional.of(NOW.minus(Duration.ofDays(1))));
+            when(reviewRepository.existsByBookingId(BOOKING)).thenReturn(false);
+            // doReturn: when(...) would run the default assess() answer, which calls check() (TL F1 test setup)
+            doReturn(new ReviewContentAssessment(List.of(), new ReviewAiScore(0.78, "FRAUD")))
+                    .when(contentChecker).assess("Total scam");
+            ArgumentCaptor<Review> saved = ArgumentCaptor.forClass(Review.class);
+            when(reviewRepository.save(saved.capture())).thenAnswer(inv -> inv.getArgument(0));
+
+            service.createReview(CUSTOMER, new CreateReviewRequest(BOOKING, 1, "Total scam"));
+
+            assertEquals(0.78, saved.getValue().getAiRiskScore());
+            assertEquals("FRAUD", saved.getValue().getAiRiskCategory());
+            // One assessment for the whole operation: the hold decision and the stored score come from the same call
+            verify(contentChecker, times(1)).assess("Total scam");
         }
 
         @Test
@@ -288,7 +317,7 @@ class ReviewServiceImplTest {
             Instant createdAt = NOW.minus(Duration.ofHours(47));
             when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review(createdAt)));
             when(reviewUpdates.applyCustomerEdit("rev-1", CUSTOMER, 3, "Okay", NOW.minus(Duration.ofHours(48)), NOW,
-                    ReviewStatus.PUBLISHED, List.of(), null))
+                    ReviewStatus.PUBLISHED, List.of(), null, null))
                     .thenReturn(editedReview(createdAt, 3, "Okay"));
 
             ReviewResponse response = service.updateReview(CUSTOMER, "rev-1", new UpdateReviewRequest(3, "  Okay "));
@@ -311,7 +340,7 @@ class ReviewServiceImplTest {
             Review held = editedReview(createdAt, 4, "See www.example.com").orElseThrow();
             held.setStatus(ReviewStatus.AWAITING_MODERATION);
             when(reviewUpdates.applyCustomerEdit(eq("rev-1"), eq(CUSTOMER), eq(4), eq("See www.example.com"), any(), eq(NOW),
-                    eq(ReviewStatus.AWAITING_MODERATION), eq(List.of(ModerationFlag.LINK)), entry.capture()))
+                    eq(ReviewStatus.AWAITING_MODERATION), eq(List.of(ModerationFlag.LINK)), entry.capture(), any()))
                     .thenReturn(Optional.of(held));
 
             ReviewResponse response = service.updateReview(CUSTOMER, "rev-1", new UpdateReviewRequest(4, "See www.example.com"));
@@ -319,6 +348,26 @@ class ReviewServiceImplTest {
             assertEquals(ReviewStatus.AWAITING_MODERATION, response.status());
             assertEquals(ModerationAction.AUTO_FLAGGED, entry.getValue().getAction());
             assertEquals(ReviewStatus.PUBLISHED, entry.getValue().getFromStatus());
+            // TL F1: the edited text is assessed once for the whole operation
+            verify(contentChecker, times(1)).assess("See www.example.com");
+        }
+
+        @Test
+        @DisplayName("TL F2: the AI-004 score of the edited text is written in the same atomic update as the text")
+        void aiScoreWrittenWithTheEdit() {
+            Instant createdAt = NOW.minus(Duration.ofHours(2));
+            when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review(createdAt)));
+            ReviewAiScore score = new ReviewAiScore(0.42, "SPAM");
+            doReturn(new ReviewContentAssessment(List.of(), score)).when(contentChecker).assess("Fine");
+            when(reviewUpdates.applyCustomerEdit(eq("rev-1"), eq(CUSTOMER), eq(3), eq("Fine"), any(), eq(NOW),
+                    eq(ReviewStatus.PUBLISHED), eq(List.of()), eq(null), eq(score)))
+                    .thenReturn(editedReview(createdAt, 3, "Fine"));
+
+            service.updateReview(CUSTOMER, "rev-1", new UpdateReviewRequest(3, "Fine"));
+
+            verify(reviewUpdates).applyCustomerEdit(eq("rev-1"), eq(CUSTOMER), eq(3), eq("Fine"), any(), eq(NOW),
+                    eq(ReviewStatus.PUBLISHED), eq(List.of()), eq(null), eq(score));
+            verifyNoMoreInteractions(reviewUpdates);
         }
 
         @Test
@@ -326,7 +375,7 @@ class ReviewServiceImplTest {
         void allowsOnLastMoment() {
             Instant createdAt = NOW.minus(Duration.ofHours(48));
             when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review(createdAt)));
-            when(reviewUpdates.applyCustomerEdit("rev-1", CUSTOMER, 2, null, createdAt, NOW, ReviewStatus.PUBLISHED, List.of(), null))
+            when(reviewUpdates.applyCustomerEdit("rev-1", CUSTOMER, 2, null, createdAt, NOW, ReviewStatus.PUBLISHED, List.of(), null, null))
                     .thenReturn(editedReview(createdAt, 2, null));
 
             assertEquals(2, service.updateReview(CUSTOMER, "rev-1", new UpdateReviewRequest(2, null)).rating());
@@ -342,7 +391,7 @@ class ReviewServiceImplTest {
                     () -> service.updateReview(CUSTOMER, "rev-1", new UpdateReviewRequest(3, null)));
 
             assertConflict(ex, "REVIEW_EDIT_WINDOW_CLOSED");
-            verify(reviewUpdates, never()).applyCustomerEdit(any(), any(), anyInt(), any(), any(), any(), any(), any(), any());
+            verify(reviewUpdates, never()).applyCustomerEdit(any(), any(), anyInt(), any(), any(), any(), any(), any(), any(), any());
         }
 
         @Test
@@ -354,7 +403,7 @@ class ReviewServiceImplTest {
                     () -> service.updateReview(CUSTOMER, "rev-1", new UpdateReviewRequest(3, null)));
 
             assertConflict(ex, "REVIEW_EDIT_WINDOW_UNAVAILABLE");
-            verify(reviewUpdates, never()).applyCustomerEdit(any(), any(), anyInt(), any(), any(), any(), any(), any(), any());
+            verify(reviewUpdates, never()).applyCustomerEdit(any(), any(), anyInt(), any(), any(), any(), any(), any(), any(), any());
         }
 
         @Test
@@ -364,7 +413,7 @@ class ReviewServiceImplTest {
             Review afterReply = review(NOW.minus(Duration.ofHours(1)));
             afterReply.setProviderReply(new ProviderReply());
             when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(beforeReply), Optional.of(afterReply));
-            when(reviewUpdates.applyCustomerEdit(eq("rev-1"), eq(CUSTOMER), eq(3), any(), any(), any(), any(), any(), any()))
+            when(reviewUpdates.applyCustomerEdit(eq("rev-1"), eq(CUSTOMER), eq(3), any(), any(), any(), any(), any(), any(), any()))
                     .thenReturn(Optional.empty());
 
             ApiException ex = assertThrows(ApiException.class,
@@ -378,7 +427,7 @@ class ReviewServiceImplTest {
         @DisplayName("Other change at the same moment gets 409 REVIEW_UPDATE_CONFLICT, nothing overwritten")
         void raceLostToOtherChange() {
             when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review(NOW.minus(Duration.ofHours(1)))));
-            when(reviewUpdates.applyCustomerEdit(eq("rev-1"), eq(CUSTOMER), eq(3), any(), any(), any(), any(), any(), any()))
+            when(reviewUpdates.applyCustomerEdit(eq("rev-1"), eq(CUSTOMER), eq(3), any(), any(), any(), any(), any(), any(), any()))
                     .thenReturn(Optional.empty());
 
             ApiException ex = assertThrows(ApiException.class,
@@ -459,6 +508,35 @@ class ReviewServiceImplTest {
             assertEquals("Thanks again", edited.providerReply().text());
             assertEquals(NOW, edited.providerReply().repliedAt());
             verify(reviewRepository, never()).save(any());
+        }
+
+        @Test
+        @DisplayName("A reply with contact details waits for a moderator; the provider still sees it, marked")
+        void replyWithContactDetailsIsHeld() {
+            when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review(NOW.minus(Duration.ofDays(1)))));
+            when(contentChecker.check("Call me on 0771234567")).thenReturn(List.of(ModerationFlag.CONTACT_DETAILS));
+            ArgumentCaptor<ProviderReply> written = ArgumentCaptor.forClass(ProviderReply.class);
+            when(reviewUpdates.applyProviderReply(eq("rev-1"), eq(PROVIDER), written.capture(), eq(NOW)))
+                    .thenAnswer(inv -> {
+                        Review stored = review(NOW.minus(Duration.ofDays(1)));
+                        stored.setProviderReply(inv.getArgument(2));
+                        return Optional.of(stored);
+                    });
+
+            ReviewResponse response = service.replyToReview(PROVIDER, "rev-1",
+                    new ProviderReplyRequest("Call me on 0771234567"));
+
+            assertTrue(written.getValue().isAwaitingModeration());
+            assertEquals(List.of(ModerationFlag.CONTACT_DETAILS), written.getValue().getFlags());
+            assertTrue(response.providerReply().awaitingModeration());
+            // Customers and public pages do not get it until a moderator approves it
+            assertNull(ReviewMapper.toResponse(stored(written.getValue())).providerReply());
+        }
+
+        private Review stored(ProviderReply reply) {
+            Review review = review(NOW);
+            review.setProviderReply(reply);
+            return review;
         }
 
         @Test
@@ -571,5 +649,28 @@ class ReviewServiceImplTest {
             assertEquals(expected, actual);
             verify(ratingQuery).getRatingSummaries(List.of(PROVIDER, "prov-2"));
         }
+    }
+
+    @Test
+    @DisplayName("S09 To review: confirmed in the last 7 days, COMPLETED, own booking, not reviewed yet – newest first")
+    void bookingsToReview() {
+        Instant since = NOW.minus(ReviewServiceImpl.REVIEW_WINDOW);
+        Instant confirmed = NOW.minus(Duration.ofDays(1));
+        when(completionLookup.findConfirmedSince(CUSTOMER, since)).thenReturn(List.of(
+                new CompletionLookup.ConfirmedCompletion(BOOKING, PROVIDER, confirmed),
+                new CompletionLookup.ConfirmedCompletion("booking-reviewed", PROVIDER, confirmed),
+                new CompletionLookup.ConfirmedCompletion("booking-disputed", PROVIDER, confirmed)));
+        when(reviewRepository.existsByBookingId(BOOKING)).thenReturn(false);
+        when(reviewRepository.existsByBookingId("booking-reviewed")).thenReturn(true);
+        when(reviewRepository.existsByBookingId("booking-disputed")).thenReturn(false);
+        doReturn(booking(BookingStatus.COMPLETED)).when(bookingFacade).getBookingParticipants(BOOKING);
+        doReturn(booking(BookingStatus.DISPUTED)).when(bookingFacade).getBookingParticipants("booking-disputed");
+        when(people.namesOf(any())).thenReturn(Map.of(PROVIDER, "Bright Home Cleaning"));
+
+        List<ReviewableBookingResponse> result = service.getBookingsToReview(CUSTOMER);
+
+        assertEquals(List.of(new ReviewableBookingResponse(BOOKING, "listing-1", PROVIDER, "Bright Home Cleaning",
+                confirmed, confirmed.plus(ReviewServiceImpl.REVIEW_WINDOW))), result);
+        verify(bookingFacade, never()).getBookingParticipants("booking-reviewed");
     }
 }

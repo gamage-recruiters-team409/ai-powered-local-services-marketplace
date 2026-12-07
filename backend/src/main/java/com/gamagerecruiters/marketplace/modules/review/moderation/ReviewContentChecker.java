@@ -28,8 +28,8 @@ import com.gamagerecruiters.marketplace.modules.review.domain.ModerationFlag;
  * <p>Blocked words: a small default list of off-platform contact phrases, plus anything configured in
  * {@code app.review.moderation.blocked-words} (comma-separated, matched as whole words, case-insensitive).
  *
- * <p>AI-004 (moderation score, WP09): when a {@link ReviewModerationScorer} bean exists it is asked as well, and a
- * {@code true} result adds the {@code AI_SCORE} flag (hold only). If it fails, the rule-based result is used.
+ * <p>AI-004 (moderation score, WP09): when a {@link ReviewModerationScorer} bean exists it is asked once per text, and
+ * a hold adds the {@code AI_SCORE} flag (hold only). If it fails, the rule-based result is used.
  */
 @Component
 public class ReviewContentChecker {
@@ -79,10 +79,14 @@ public class ReviewContentChecker {
         this.blockedPatterns = List.copyOf(patterns);
     }
 
-    /** Flags found in the review text, in a fixed order; empty when the text is clean or blank. */
-    public List<ModerationFlag> check(String text) {
+    /**
+     * All checks of one text in one pass (TL F1): rule-based flags, then one AI-004 assessment whose hold adds
+     * {@code AI_SCORE} and whose score is returned for moderators. Call it once per review operation and pass the
+     * result on; nothing is cached here. A failing scorer never blocks posting: the rule-based result is used.
+     */
+    public ReviewContentAssessment assess(String text) {
         if (text == null || text.isBlank()) {
-            return List.of();
+            return ReviewContentAssessment.clean();
         }
         List<ModerationFlag> flags = new ArrayList<>();
         if (EMAIL.matcher(text).find() || containsPhoneNumber(text)) {
@@ -95,22 +99,29 @@ public class ReviewContentChecker {
         if (blockedPatterns.stream().anyMatch(pattern -> pattern.matcher(text).find())) {
             flags.add(ModerationFlag.BLOCKED_WORDS);
         }
-        if (scorerHolds(text)) {
+        ReviewAiResult ai = aiAssessment(text);
+        if (ai.hold()) {
             flags.add(ModerationFlag.AI_SCORE);
         }
-        return List.copyOf(flags);
+        return new ReviewContentAssessment(flags, ai.score());
     }
 
-    /** AI-004 hold decision; a failing scorer never blocks posting (the rule-based result is used). */
-    private boolean scorerHolds(String text) {
+    /** Flags found in the text, in a fixed order; empty when the text is clean or blank (e.g. provider replies). */
+    public List<ModerationFlag> check(String text) {
+        return assess(text).flags();
+    }
+
+    /** One AI-004 call; no scorer or a failing scorer = not scored (the rule-based result is used). */
+    private ReviewAiResult aiAssessment(String text) {
         if (scorer == null) {
-            return false;
+            return ReviewAiResult.none();
         }
         try {
-            return scorer.shouldHold(text);
+            ReviewAiResult result = scorer.assess(text);
+            return result == null ? ReviewAiResult.none() : result;
         } catch (RuntimeException ex) {
             log.warn("event=REVIEW_SCORER_FAILED cause={}", ex.getClass().getSimpleName());
-            return false;
+            return ReviewAiResult.none();
         }
     }
 

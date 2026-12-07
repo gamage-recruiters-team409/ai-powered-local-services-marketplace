@@ -16,6 +16,10 @@ import org.springframework.data.mongodb.core.mapping.Document;
  * {@code moderationRevision} goes up by one on every change a moderator decides on (a decision, a new user report,
  * a customer edit); a decision is accepted only for the revision the moderator saw (optimistic concurrency).
  * Reviews stored before this field existed read as revision 0.
+ *
+ * <p>{@code aiRiskScore} / {@code aiRiskCategory}: the advisory AI-004 assessment of the text (0–1 and the dominant
+ * risk category, e.g. CONTACT_SHARING), stored when the text is posted or edited; null when it was not scored.
+ * It is shown to the moderator only and never decides anything by itself (BR-016).
  */
 @Document(collection = "reviews")
 public class Review {
@@ -40,6 +44,8 @@ public class Review {
     private RemovalReason removalReason;
     private List<ModerationEntry> moderationHistory = new ArrayList<>();
     private long moderationRevision;
+    private Double aiRiskScore;
+    private String aiRiskCategory;
 
     public Review() {
     }
@@ -194,5 +200,21 @@ public class Review {
 
     public void setModerationRevision(long moderationRevision) {
         this.moderationRevision = moderationRevision;
+    }
+
+    public Double getAiRiskScore() {
+        return aiRiskScore;
+    }
+
+    public void setAiRiskScore(Double aiRiskScore) {
+        this.aiRiskScore = aiRiskScore;
+    }
+
+    public String getAiRiskCategory() {
+        return aiRiskCategory;
+    }
+
+    public void setAiRiskCategory(String aiRiskCategory) {
+        this.aiRiskCategory = aiRiskCategory;
     }
 }

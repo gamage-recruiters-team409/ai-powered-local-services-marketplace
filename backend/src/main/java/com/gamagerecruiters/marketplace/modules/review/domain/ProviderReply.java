@@ -1,11 +1,17 @@
 package com.gamagerecruiters.marketplace.modules.review.domain;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * The provider's single public reply to a review (FR-REV-005).
  * A moderator can hide it (kept for the history, never deleted) and restore it; a hidden reply is not shown to
  * customers or on public pages, and the provider cannot change it.
+ *
+ * <p>A reply with contact details, a link, blocked words or a high AI-004 score is held when it is posted
+ * ({@code awaitingModeration}, with the {@code flags} found): only the provider and moderators see it until a
+ * moderator approves it (shown) or hides it. A flag never decides by itself (BR-016).
  */
 public class ProviderReply {
 
@@ -15,8 +21,31 @@ public class ProviderReply {
     private Instant hiddenAt;
     private String hiddenBy;
     private RemovalReason hiddenReason;
+    private boolean awaitingModeration;
+    private List<ModerationFlag> flags = new ArrayList<>();
 
     public ProviderReply() {
+    }
+
+    public boolean isAwaitingModeration() {
+        return awaitingModeration;
+    }
+
+    public void setAwaitingModeration(boolean awaitingModeration) {
+        this.awaitingModeration = awaitingModeration;
+    }
+
+    public List<ModerationFlag> getFlags() {
+        return flags;
+    }
+
+    public void setFlags(List<ModerationFlag> flags) {
+        this.flags = flags;
+    }
+
+    /** Shown to customers and on public pages: not hidden and not waiting for a moderator. */
+    public boolean isPublic() {
+        return !hidden && !awaitingModeration;
     }
 
     public String getText() {

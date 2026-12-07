@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { Button } from '../../../shared/components/forms'
 import { completionApi, completionErrorMessage } from '../api'
+import CompletionDetailsModal from './CompletionDetailsModal'
 import CompletionIcon from './CompletionIcons'
 import CompletionStatusBadge from './CompletionStatusBadge'
 import CompletionStepper from './CompletionStepper'
@@ -56,7 +57,7 @@ export default function CustomerCompletionSection({
   const needsCompletion = initialStatus !== 'CONFIRMED'
 
   const [load, setLoad] = useState({ loading: needsCompletion, completion: null, error: null })
-  const [modal, setModal] = useState(null) // 'confirm' | 'issue' | 'issueDone' | 'noShow' | null
+  const [modal, setModal] = useState(null) // 'confirm' | 'issue' | 'issueDone' | 'noShow' | 'details' | null
   const [action, setAction] = useState({ loading: false, error: null })
   const [newDispute, setNewDispute] = useState(null) // { id, kind: 'ISSUE' | 'NO_SHOW' }
   const [tick, setTick] = useState(() => new Date())
@@ -188,7 +189,7 @@ export default function CustomerCompletionSection({
         <CompletionStatusBadge status={status} />
       </header>
 
-      <CompletionStepper status={status} />
+      <CompletionStepper status={status} variant="even" />
 
       {load.loading && <p className="sc-muted" role="status">Loading completion details…</p>}
       {load.error && (
@@ -283,23 +284,31 @@ export default function CustomerCompletionSection({
               {completion?.confirmationType === 'AUTO' && (
                 <p className="sc-muted">It was confirmed automatically 48 hours after the provider marked it completed.</p>
               )}
-              {hasReview ? (
-                onViewReview && (
-                  <Button variant="outline" icon={<CompletionIcon name="star" />} onClick={onViewReview}>View your review</Button>
-                )
-              ) : (
-                <>
-                  <p className="sc-muted">Tell others how it went – it helps the provider and other customers.</p>
-                  {onLeaveReview && (
+              {!hasReview && (
+                <p className="sc-muted">Tell others how it went – it helps the provider and other customers.</p>
+              )}
+              <div className="sc-actions sc-actions--center">
+                {completion && (
+                  <Button variant="outline" icon={<CompletionIcon name="image" />} onClick={() => openModal('details')}>
+                    View completion details
+                  </Button>
+                )}
+                {hasReview
+                  ? onViewReview && (
+                    <Button variant="outline" icon={<CompletionIcon name="star" />} onClick={onViewReview}>View your review</Button>
+                  )
+                  : onLeaveReview && (
                     <Button icon={<CompletionIcon name="star" />} onClick={onLeaveReview}>Leave a review</Button>
                   )}
-                </>
-              )}
+              </div>
             </div>
           )}
         </div>
       )}
 
+      {modal === 'details' && completion && (
+        <CompletionDetailsModal isOpen booking={booking} completion={completion} onClose={closeModal} />
+      )}
       {modal === 'confirm' && (
         <ConfirmCompletionModal
           isOpen

@@ -3,12 +3,15 @@ package com.gamagerecruiters.marketplace.modules.review.service;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.domain.PageRequest;
@@ -33,9 +36,12 @@ import com.gamagerecruiters.marketplace.modules.review.dto.CreateReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.ProviderReplyRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.RatingSummaryResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewPageResponse;
+import com.gamagerecruiters.marketplace.modules.review.dto.ReviewableBookingResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.UpdateReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.mapper.ReviewMapper;
+import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewAiScore;
+import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewContentAssessment;
 import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewContentChecker;
 import com.gamagerecruiters.marketplace.modules.review.repository.ReviewRepository;
 
@@ -58,6 +64,8 @@ import com.gamagerecruiters.marketplace.modules.review.repository.ReviewReposito
  */
 @Service
 public class ReviewServiceImpl implements ReviewService {
+
+    private static final Logger log = LoggerFactory.getLogger(ReviewServiceImpl.class);
 
     static final Duration REVIEW_WINDOW = Duration.ofDays(7);
     static final Duration EDIT_WINDOW = Duration.ofHours(48);
@@ -146,9 +154,16 @@ public class ReviewServiceImpl implements ReviewService {
         review.setCreatedAt(now);
         review.setUpdatedAt(now);
 
-        // Automated checks before publishing (FR-REV-003)
-        List<ModerationFlag> flags = contentChecker.check(review.getComment());
+        // Automated checks before publishing (FR-REV-003), once per operation (TL F1)
+        ReviewContentAssessment assessment = contentChecker.assess(review.getComment());
+        List<ModerationFlag> flags = assessment.flags();
         review.setModerationFlags(flags);
+        // Advisory AI-004 score for moderators (S14/S15); never decides anything by itself
+        ReviewAiScore aiScore = assessment.aiScore();
+        if (aiScore != null) {
+            review.setAiRiskScore(aiScore.score());
+            review.setAiRiskCategory(aiScore.category());
+        }
         if (flags.isEmpty()) {
             review.setStatus(ReviewStatus.PUBLISHED);
         } else {
@@ -196,13 +211,16 @@ public class ReviewServiceImpl implements ReviewService {
 
         // The edited text is checked again (FR-REV-003): clean -> PUBLISHED, flagged -> AWAITING_MODERATION
         String comment = trimToNull(request.comment());
-        List<ModerationFlag> flags = contentChecker.check(comment);
+        // Rules and AI-004 run once for this edit; the same result is used for the hold and the advisory score (TL F1)
+        ReviewContentAssessment assessment = contentChecker.assess(comment);
+        List<ModerationFlag> flags = assessment.flags();
         ReviewStatus newStatus = flags.isEmpty() ? ReviewStatus.PUBLISHED : ReviewStatus.AWAITING_MODERATION;
         ModerationEntry flagEntry = flags.isEmpty() ? null : autoFlagEntry(review.getStatus(), flags, now);
 
-        // The same rules are checked again inside one atomic MongoDB update
+        // The same rules are checked again inside one atomic MongoDB update, which also stores the advisory AI-004
+        // score of exactly this text, so the score always belongs to the stored text and revision (TL F2)
         Review updated = reviewUpdates.applyCustomerEdit(reviewId, customerId, request.rating(), comment,
-                        now.minus(EDIT_WINDOW), now, newStatus, flags, flagEntry)
+                        now.minus(EDIT_WINDOW), now, newStatus, flags, flagEntry, assessment.aiScore())
                 .orElseThrow(() -> editRejectedByConcurrentChange(reviewId));
         ratingStats.recompute(updated.getProviderId(), updated.getListingId());
         return ReviewMapper.toResponse(updated);
@@ -211,6 +229,39 @@ public class ReviewServiceImpl implements ReviewService {
     @Override
     public ReviewPageResponse getMyReviews(String customerId, int page, int size) {
         return toPage(reviewRepository.findByCustomerId(customerId, pageable(page, size)));
+    }
+
+    /**
+     * S09 "To review": the same rules as {@link #createReview} – the customer's booking, COMPLETED, confirmed less
+     * than 7 days ago and not reviewed yet. Only completions inside the window are read, so the list stays short.
+     * A booking that cannot be read is left out (it could not be reviewed either).
+     */
+    @Override
+    public List<ReviewableBookingResponse> getBookingsToReview(String customerId) {
+        Instant now = clock.instant();
+        List<CompletionLookup.ConfirmedCompletion> candidates =
+                completionLookup.findConfirmedSince(customerId, now.minus(REVIEW_WINDOW)).stream()
+                        .filter(completion -> !reviewRepository.existsByBookingId(completion.bookingId()))
+                        .toList();
+        List<ReviewableBookingResponse> result = new ArrayList<>();
+        Map<String, String> names = people.namesOf(candidates.stream()
+                .map(CompletionLookup.ConfirmedCompletion::providerId).toList());
+        for (CompletionLookup.ConfirmedCompletion completion : candidates) {
+            BookingParticipants booking;
+            try {
+                booking = bookingFacade.getBookingParticipants(completion.bookingId());
+            } catch (RuntimeException notAvailable) {
+                continue;
+            }
+            if (booking == null || booking.status() != BookingStatus.COMPLETED
+                    || !customerId.equals(booking.customerId())) {
+                continue;
+            }
+            result.add(new ReviewableBookingResponse(booking.bookingId(), booking.listingId(), booking.providerId(),
+                    names.get(booking.providerId()), completion.confirmedAt(),
+                    completion.confirmedAt().plus(REVIEW_WINDOW)));
+        }
+        return result;
     }
 
     @Override
@@ -223,7 +274,7 @@ public class ReviewServiceImpl implements ReviewService {
                 reviewRepository.findByProviderIdAndStatus(providerId, ReviewStatus.PUBLISHED, pageable(page, size));
         // S11 shows who wrote each review
         Map<String, String> names = people.namesOf(reviews.getContent().stream().map(Review::getCustomerId).toList());
-        return ReviewPageResponse.from(reviews.map(r -> ReviewMapper.toResponse(r, names.get(r.getCustomerId()))));
+        return ReviewPageResponse.from(reviews.map(r -> ReviewMapper.toProviderResponse(r, names.get(r.getCustomerId()))));
     }
 
     @Override
@@ -242,12 +293,23 @@ public class ReviewServiceImpl implements ReviewService {
         ProviderReply reply = new ProviderReply();
         reply.setText(request.text().trim());
         reply.setRepliedAt(now);
+        // Same automatic checks as a review: a reply with contact details, a link, blocked words or a high AI
+        // score waits for a moderator and is not shown to customers until it is approved (BR-016)
+        List<ModerationFlag> flags = contentChecker.check(reply.getText());
+        if (flags != null && !flags.isEmpty()) {
+            reply.setAwaitingModeration(true);
+            reply.setFlags(new ArrayList<>(flags));
+        }
 
         // Writes only the reply fields, and only while the review is still PUBLISHED
         Review replied = reviewUpdates.applyProviderReply(reviewId, providerId, reply, now)
                 .orElseThrow(() -> replyRejectedByConcurrentChange(reviewId));
-        notifier.replyPosted(replied);
-        return ReviewMapper.toResponse(replied);
+        if (reply.isAwaitingModeration()) {
+            log.info("event=REVIEW_REPLY_HELD reviewId={} flags={}", reviewId, flags);
+        } else {
+            notifier.replyPosted(replied);
+        }
+        return ReviewMapper.toProviderResponse(replied, null);
     }
 
     @Override

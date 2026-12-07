@@ -37,6 +37,7 @@ import com.gamagerecruiters.marketplace.modules.review.domain.Review;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReviewStatus;
 import com.gamagerecruiters.marketplace.modules.review.dto.CreateReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.ProviderReplyRequest;
+import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewContentAssessment;
 import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewContentChecker;
 import com.gamagerecruiters.marketplace.modules.review.repository.ReviewRepository;
 
@@ -82,6 +83,9 @@ class ReviewNotificationsTest {
         notifier = new ReviewNotifier(sent::add);
         service = new ReviewServiceImpl(reviewRepository, bookingFacade, completionLookup, ratingQuery,
                 reviewUpdates, contentChecker, ratingStats, people, notifier, Clock.fixed(NOW, ZoneOffset.UTC));
+        // One assess() per review operation (TL F1); the rule-based flags come from the check() stubs of each test
+        lenient().when(contentChecker.assess(any()))
+                .thenAnswer(inv -> new ReviewContentAssessment(contentChecker.check(inv.getArgument(0)), null));
     }
 
     private static BookingParticipants completedBooking() {
@@ -160,6 +164,23 @@ class ReviewNotificationsTest {
         assertEquals(1, sent.size());
         assertEquals(NotificationType.REVIEW_REPLY_POSTED, sent.get(0).type());
         assertEquals(CUSTOMER, sent.get(0).recipientUserId());
+    }
+
+    @Test
+    @DisplayName("A reply held by the automatic checks is not announced to the customer (only after approval)")
+    void heldReplyNotAnnounced() {
+        when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review()));
+        when(contentChecker.check("Call me on 0771234567")).thenReturn(List.of(ModerationFlag.CONTACT_DETAILS));
+        when(reviewUpdates.applyProviderReply(eq("rev-1"), eq(PROVIDER), any(ProviderReply.class), eq(NOW)))
+                .thenAnswer(inv -> {
+                    Review replied = review();
+                    replied.setProviderReply(inv.getArgument(2));
+                    return Optional.of(replied);
+                });
+
+        service.replyToReview(PROVIDER, "rev-1", new ProviderReplyRequest("Call me on 0771234567"));
+
+        assertTrue(sent.isEmpty());
     }
 
     @Test

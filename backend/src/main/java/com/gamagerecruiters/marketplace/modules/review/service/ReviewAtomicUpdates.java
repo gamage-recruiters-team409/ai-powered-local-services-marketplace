@@ -17,6 +17,7 @@ import com.gamagerecruiters.marketplace.modules.review.domain.ProviderReply;
 import com.gamagerecruiters.marketplace.modules.review.domain.RemovalReason;
 import com.gamagerecruiters.marketplace.modules.review.domain.Review;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReviewStatus;
+import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewAiScore;
 
 /**
  * Atomic conditional updates for reviews (concurrency protection).
@@ -43,11 +44,17 @@ public class ReviewAtomicUpdates {
      * and an AUTO_FLAGGED history entry when {@code autoFlagEntry} is not null. The moderation revision goes up,
      * so a moderator decision based on the old text is rejected.
      *
+     * <p>The advisory AI-004 assessment of exactly this text ({@code aiScore}, computed before the update) is
+     * written in the same atomic update (TL F2): the stored score and category always belong to the stored comment
+     * and revision, and a slower assessment of an earlier edit can never overwrite a newer one. A null
+     * {@code aiScore} (not scored) clears the metadata of the previous text.
+     *
      * @return the updated review, or empty when any condition no longer holds
      */
     public Optional<Review> applyCustomerEdit(String reviewId, String customerId, int rating, String comment,
                                               Instant editableFrom, Instant now, ReviewStatus newStatus,
-                                              List<ModerationFlag> flags, ModerationEntry autoFlagEntry) {
+                                              List<ModerationFlag> flags, ModerationEntry autoFlagEntry,
+                                              ReviewAiScore aiScore) {
         Query query = new Query(Criteria.where("id").is(reviewId)
                 .and("customerId").is(customerId)
                 .and("status").ne(ReviewStatus.REMOVED.name())
@@ -69,6 +76,11 @@ public class ReviewAtomicUpdates {
             update.unset("comment");
         } else {
             update.set("comment", comment);
+        }
+        if (aiScore == null) {
+            update.unset("aiRiskScore").unset("aiRiskCategory");
+        } else {
+            update.set("aiRiskScore", aiScore.score()).set("aiRiskCategory", aiScore.category());
         }
 
         return Optional.ofNullable(mongoTemplate.findAndModify(query, update,
@@ -122,12 +134,35 @@ public class ReviewAtomicUpdates {
                 .inc("moderationRevision", 1)
                 .push("moderationHistory", entry);
         if (hide) {
-            update.set("providerReply.hiddenAt", now)
+            // Hiding also settles a reply that was waiting for a moderator
+            update.set("providerReply.awaitingModeration", false)
+                    .set("providerReply.hiddenAt", now)
                     .set("providerReply.hiddenBy", moderatorId)
                     .set("providerReply.hiddenReason", reason);
         } else {
             update.unset("providerReply.hiddenAt").unset("providerReply.hiddenBy").unset("providerReply.hiddenReason");
         }
+        return Optional.ofNullable(mongoTemplate.findAndModify(new Query(criteria), update,
+                FindAndModifyOptions.options().returnNew(true), Review.class));
+    }
+
+    /**
+     * Approves a provider reply held by the automatic checks: it becomes visible. Only while the reply is still
+     * waiting and not hidden, and the review is still at {@code expectedRevision}.
+     *
+     * @return the updated review, or empty when the revision or the reply's state changed meanwhile
+     */
+    public Optional<Review> applyReplyApproval(String reviewId, long expectedRevision, ModerationEntry entry,
+                                               Instant now) {
+        Criteria criteria = Criteria.where("id").is(reviewId)
+                .and("providerReply.awaitingModeration").is(true)
+                .and("providerReply.hidden").ne(true)
+                .and("moderationRevision").is(expectedRevision);
+        Update update = new Update()
+                .set("providerReply.awaitingModeration", false)
+                .set("updatedAt", now)
+                .inc("moderationRevision", 1)
+                .push("moderationHistory", entry);
         return Optional.ofNullable(mongoTemplate.findAndModify(new Query(criteria), update,
                 FindAndModifyOptions.options().returnNew(true), Review.class));
     }
@@ -177,6 +212,34 @@ public class ReviewAtomicUpdates {
             update.set("removalReason", removalReason).set("statusReason", removalReason.getLabel());
         } else if (expectedStatus == ReviewStatus.REMOVED) {
             // Restore: the removal reason no longer applies
+            update.unset("removalReason").unset("statusReason");
+        }
+        return Optional.ofNullable(mongoTemplate.findAndModify(new Query(criteria), update,
+                FindAndModifyOptions.options().returnNew(true), Review.class));
+    }
+
+    /**
+     * Undoes a moderator's last decision in one conditional update: only if the review still has the revision and
+     * status that decision produced. Sets the earlier status, the removal reason that applies to it (null clears
+     * it), the number of re-opened reports, and appends the UNDONE history entry.
+     *
+     * @return the updated review, or empty when it changed meanwhile
+     */
+    public Optional<Review> applyUndo(String reviewId, long expectedRevision, ReviewStatus expectedStatus,
+                                      ReviewStatus newStatus, RemovalReason removalReason, int reopenedReports,
+                                      ModerationEntry entry, Instant now) {
+        Criteria criteria = Criteria.where("id").is(reviewId)
+                .and("status").is(expectedStatus.name())
+                .and("moderationRevision").is(expectedRevision);
+        Update update = new Update()
+                .set("status", newStatus)
+                .set("openReportCount", reopenedReports)
+                .set("updatedAt", now)
+                .inc("moderationRevision", 1)
+                .push("moderationHistory", entry);
+        if (removalReason != null) {
+            update.set("removalReason", removalReason).set("statusReason", removalReason.getLabel());
+        } else {
             update.unset("removalReason").unset("statusReason");
         }
         return Optional.ofNullable(mongoTemplate.findAndModify(new Query(criteria), update,

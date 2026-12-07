@@ -16,6 +16,8 @@ public class ModerationEntry {
     private ReviewStatus toStatus;
     private List<ModerationFlag> flags;
     private RemovalReason reasonCode;
+    private PublishReason publishReason;
+    private ModerationAction undoneAction;
     private String note;
     private String actorId;
     private Instant at;
@@ -96,5 +98,23 @@ public class ModerationEntry {
 
     public void setAt(Instant at) {
         this.at = at;
+    }
+
+    /** Reason for publishing a held review or keeping a reported one (required for those decisions). */
+    public PublishReason getPublishReason() {
+        return publishReason;
+    }
+
+    public void setPublishReason(PublishReason publishReason) {
+        this.publishReason = publishReason;
+    }
+
+    /** For an UNDONE entry: the decision that was undone. */
+    public ModerationAction getUndoneAction() {
+        return undoneAction;
+    }
+
+    public void setUndoneAction(ModerationAction undoneAction) {
+        this.undoneAction = undoneAction;
     }
 }

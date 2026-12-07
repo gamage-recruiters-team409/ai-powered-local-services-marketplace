@@ -197,6 +197,15 @@ describe('CustomerCompletionSection (S04–S06)', () => {
     expect(screen.getByRole('button', { name: /View your review/ })).toBeTruthy()
     expect(screen.queryByRole('button', { name: /Leave a review/ })).toBeNull()
   })
+
+  it("COMPLETED: opens the provider's completion details (note and photos)", async () => {
+    const user = userEvent.setup()
+    const api = fakeApi({ getCompletion: vi.fn().mockResolvedValue({ ...marked, confirmedAt: NOW.toISOString() }) })
+    render(<CustomerCompletionSection booking={booking('COMPLETED')} api={api} now={NOW} onLeaveReview={vi.fn()} />)
+
+    await user.click(await screen.findByRole('button', { name: /View completion details/ }))
+    expect(await screen.findByText('“Cleaned 3 rooms.”')).toBeTruthy()
+  })
 })
 
 describe('ServiceCompletionSection – provider no-show (S06)', () => {

@@ -23,11 +23,19 @@ import {
   hoursSinceSlotEnded,
   payoutReleaseDate,
   shortName,
+  startServiceWindow,
   uploadSelectedPhotos,
 } from '../utils/completionUtils'
 import '../styles/completion.css'
 
 const MINUTE_MS = 60 * 1000
+
+/** Why Start Service is disabled outside the booked slot (provider view). */
+const START_HINTS = {
+  TOO_EARLY: 'You can start the service when the booked time begins.',
+  ENDED: 'The booked time has passed, so this service can no longer be started. If the customer was not available, report a no-show.',
+  UNKNOWN: 'This booking has no scheduled time, so the service cannot be started.',
+}
 
 /**
  * Provider view of the "Service Completion" card on the booking details page (WP08).
@@ -43,6 +51,8 @@ const MINUTE_MS = 60 * 1000
  *     open:     { id, reason, url }
  *     resolved: { id, status: 'RESOLVED', resolvedAt, outcome, canAppeal, url }
  *     `url` is the Dispute Details screen; "Open appeal" links there (appeal reviewed by a different admin).
+ * - disputeUrlFor(disputeId): builds the Dispute Details link when only the dispute id is known (from the
+ *   completion record or a no-show report), so the provider gets "View dispute" like the customer
  * - earnings: { amountLabel, payoutStatus: 'PENDING' | 'RELEASED' | 'ON_HOLD', url } (WP07)
  * - review: { customerName, rating, comment, status } shown when the booking is COMPLETED
  * - onBookingStatusChange(status), onReplyToReview()
@@ -52,6 +62,7 @@ export default function ServiceCompletionSection({
   booking,
   api = completionApi,
   dispute = null,
+  disputeUrlFor,
   earnings = null,
   review = null,
   onBookingStatusChange,
@@ -65,6 +76,7 @@ export default function ServiceCompletionSection({
   const [load, setLoad] = useState({ loading: needsCompletion, completion: null, error: null })
   const [modal, setModal] = useState(null) // 'start' | 'mark' | 'details' | 'noShow' | null
   const [noShowReported, setNoShowReported] = useState(false)
+  const [newDisputeId, setNewDisputeId] = useState(null)
   const [action, setAction] = useState({ loading: false, error: null })
   const [justStarted, setJustStarted] = useState(false)
   const [tick, setTick] = useState(() => new Date())
@@ -104,7 +116,12 @@ export default function ServiceCompletionSection({
   }, [fixedNow])
 
   const completion = load.completion
+  // The same rule as the customer card: the page's dispute, else the one just reported, else the completion's
+  const activeDisputeId = dispute?.id ?? newDisputeId ?? completion?.disputeId ?? null
+  const activeDisputeUrl = dispute?.url ?? (activeDisputeId && disputeUrlFor ? disputeUrlFor(activeDisputeId) : null)
   const customer = shortName(booking.customerName)
+  // Start Service is only available during the booked time slot (re-checked every minute by `tick`)
+  const startWindow = startServiceWindow(booking.slotStart, booking.slotEnd, now)
 
   const changeStatus = (next) => {
     if (!mounted.current) {
@@ -171,8 +188,9 @@ export default function ServiceCompletionSection({
           evidenceUrls.push(await api.uploadEvidence(file))
         }
       }
-      await api.reportNoShow(booking.id, { note, evidenceUrls })
+      const reported = await api.reportNoShow(booking.id, { note, evidenceUrls })
       setNoShowReported(true)
+      setNewDisputeId(reported?.disputeId ?? null)
       setAction({ loading: false, error: null })
       setModal(null)
       changeStatus('DISPUTED')
@@ -189,7 +207,7 @@ export default function ServiceCompletionSection({
         <CompletionStatusBadge status={status} />
       </header>
 
-      <CompletionStepper status={status} />
+      <CompletionStepper status={status} variant="even" />
 
       {load.loading && <p className="sc-muted" role="status">Loading completion details…</p>}
       {load.error && (
@@ -205,10 +223,23 @@ export default function ServiceCompletionSection({
             <>
               <p className="sc-text">
                 The service is scheduled for <strong>{formatSlot(booking.slotStart, booking.slotEnd, now)}</strong>.
-                {' '}Start the service when you arrive at the location.
+                {startWindow === 'OPEN' && ' Start the service when you arrive at the location.'}
               </p>
+              {startWindow !== 'OPEN' && (
+                <p className="sc-callout sc-callout--info" id="sc-start-hint" role="note">
+                  <CompletionIcon name="clock" />
+                  <span>{START_HINTS[startWindow]}</span>
+                </p>
+              )}
               <div className="sc-actions">
-                <Button icon={<CompletionIcon name="play" />} onClick={() => openModal('start')}>Start Service</Button>
+                <Button
+                  icon={<CompletionIcon name="play" />}
+                  onClick={() => openModal('start')}
+                  disabled={startWindow !== 'OPEN'}
+                  aria-describedby={startWindow !== 'OPEN' ? 'sc-start-hint' : undefined}
+                >
+                  Start Service
+                </Button>
                 <Button variant="outline" icon={<CompletionIcon name="flag" />} onClick={() => openModal('noShow')}>
                   Report No-Show
                 </Button>
@@ -254,7 +285,7 @@ export default function ServiceCompletionSection({
                 <span>
                   <strong>
                     {noShowReported ? 'Your no-show report was submitted' : 'A dispute is open for this booking'}
-                    {dispute?.id ? ` (${dispute.id})` : ''}.
+                    {activeDisputeId ? ` (${activeDisputeId})` : ''}.
                   </strong>
                   {' '}Your payout is on hold until it is resolved.
                 </span>
@@ -264,9 +295,9 @@ export default function ServiceCompletionSection({
                   Reason given by the customer: “{dispute.reason}” Respond within 72 hours.
                 </p>
               )}
-              {dispute?.url && (
+              {activeDisputeUrl && (
                 <div className="sc-actions">
-                  <a className="shared-btn shared-btn--primary shared-btn--medium sc-link-btn" href={dispute.url}>
+                  <a className="shared-btn shared-btn--primary shared-btn--medium sc-link-btn" href={activeDisputeUrl}>
                     View dispute <CompletionIcon name="chevronRight" size={16} />
                   </a>
                 </div>
@@ -389,6 +420,11 @@ const PAYOUT_LABELS = {
   RELEASED: { badge: 'Paid out', value: 'Released', tone: 'green' },
 }
 
+/** "Nimal Perera" -> "NP" (at most two letters). */
+function initials(name) {
+  return (name ?? 'C').split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0].toUpperCase()).join('') || 'C'
+}
+
 function CompletedBody({ completion, booking, earnings, review, onReplyToReview, onViewDetails }) {
   const auto = completion.confirmationType === 'AUTO'
   const release = payoutReleaseDate(completion.confirmedAt)
@@ -403,14 +439,14 @@ function CompletedBody({ completion, booking, earnings, review, onReplyToReview,
           <strong>
             {auto
               ? `Confirmed automatically on ${date} at ${time}`
-              : `${booking.customerName ?? 'The customer'} confirmed the service on ${date} at ${time}`}.
+              : `${booking.customerName ?? review?.customerName ?? 'The customer'} confirmed the service on ${date} at ${time}`}.
           </strong>
           {' '}This booking is completed.
         </span>
       </p>
 
       {(earnings || review) && (
-        <div className="sc-panels">
+        <div className="sc-panels sc-panels--provider">
           {earnings && (
             <div className="sc-panel">
               <div className="sc-panel__header">
@@ -438,20 +474,27 @@ function CompletedBody({ completion, booking, earnings, review, onReplyToReview,
                   <span className="sc-badge sc-badge--green"><span className="sc-badge__dot" aria-hidden="true" />Published</span>
                 )}
               </div>
-              <p className="sc-review__name">{review.customerName}</p>
-              <p className="sc-review__stars" aria-label={`${review.rating} out of 5 stars`}>
-                {'★'.repeat(review.rating)}<span className="sc-review__stars--empty">{'★'.repeat(5 - review.rating)}</span>
-              </p>
+              <div className="sc-review__author">
+                <span className="sc-review__avatar" aria-hidden="true">{initials(review.customerName)}</span>
+                <div>
+                  <p className="sc-review__name">{review.customerName ?? 'Customer'}</p>
+                  <p className="sc-review__stars" aria-label={`${review.rating} out of 5 stars`}>
+                    {'★'.repeat(review.rating)}<span className="sc-review__stars--empty">{'★'.repeat(5 - review.rating)}</span>
+                  </p>
+                </div>
+              </div>
               {review.comment && <p className="sc-text">“{review.comment}”</p>}
               {onReplyToReview && (
-                <Button variant="outline" size="small" onClick={onReplyToReview}>Reply to review</Button>
+                <Button variant="outline" size="small" icon={<CompletionIcon name="reply" size={16} />} onClick={onReplyToReview}>
+                  Reply to review
+                </Button>
               )}
             </div>
           )}
         </div>
       )}
 
-      <div className="sc-footer-row">
+      <div className="sc-footer-row sc-footer-row--provider">
         <p className="sc-muted">Completion note and photos are kept with this booking.</p>
         <div className="sc-actions">
           <Button variant="outline" icon={<CompletionIcon name="image" />} onClick={onViewDetails}>

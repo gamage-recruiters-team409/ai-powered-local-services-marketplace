@@ -1,12 +1,14 @@
 package com.gamagerecruiters.marketplace.modules.review.service;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 
 import com.gamagerecruiters.marketplace.modules.review.dto.CreateReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.ProviderReplyRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.RatingSummaryResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewPageResponse;
+import com.gamagerecruiters.marketplace.modules.review.dto.ReviewableBookingResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.UpdateReviewRequest;
 
@@ -20,6 +22,9 @@ public interface ReviewService {
     ReviewResponse updateReview(String customerId, String reviewId, UpdateReviewRequest request);
 
     ReviewPageResponse getMyReviews(String customerId, int page, int size);
+
+    /** S09 "To review": the customer's completed bookings without a review, inside the 7-day window, newest first. */
+    List<ReviewableBookingResponse> getBookingsToReview(String customerId);
 
     /** Provider's own reviews (S11): PUBLISHED only, so held or removed content is never exposed to the provider. */
     ReviewPageResponse getProviderOwnReviews(String providerId, int page, int size);

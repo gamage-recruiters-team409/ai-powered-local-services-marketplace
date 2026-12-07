@@ -15,5 +15,9 @@ public enum ModerationAction {
     /** A moderator hid the provider's reply (the review itself is unchanged). */
     REPLY_HIDDEN,
     /** A moderator showed a hidden provider reply again. */
-    REPLY_RESTORED
+    REPLY_RESTORED,
+    /** A moderator approved a provider reply held by the automatic checks (it is shown now). */
+    REPLY_APPROVED,
+    /** A moderator undid their own last decision shortly after making it (the review is back in its earlier state). */
+    UNDONE
 }

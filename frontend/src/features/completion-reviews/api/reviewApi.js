@@ -1,6 +1,6 @@
 /**
  * WP08 – Review API (real backend, PR #17).
- * Customer: POST /reviews, PUT /reviews/{id}, GET /reviews/me
+ * Customer: POST /reviews, PUT /reviews/{id}, GET /reviews/me, GET /reviews/me/to-review
  * Provider: GET /providers/me/reviews, PUT /reviews/{id}/reply, GET /providers/{providerId}/rating-summary
  * Report (customer or provider): POST /reports (WP09 moderation — opens a PENDING moderation case)
  * Response shape: ReviewResponse { id, bookingId, listingId, providerId, rating, comment, status,
@@ -51,22 +51,48 @@ export async function updateReview(reviewId, { rating, comment }) {
 }
 
 /**
- * S09 "To review" needs the customer's completed bookings that have no review yet.
- * That list comes from the booking module (WP05 My Bookings), which is not available yet,
- * so the real API reports it as unsupported and the page shows a short notice instead.
+ * Booking title and reference from Booking Details (WP05, GET /bookings/{id}; the customer may read their own
+ * bookings). Cached per booking for this page session; null when it cannot be read (the card then shows the
+ * booking reference only).
  */
-export const supportsToReview = false
+const summaryCache = new Map()
 
-export async function getBookingsToReview() {
-  return []
+export async function getBookingSummary(bookingId) {
+  if (!bookingId) return null
+  if (!summaryCache.has(bookingId)) {
+    const request = http
+      .get(`/bookings/${encodeURIComponent(bookingId)}`)
+      .then(({ data }) => ({ id: data.id ?? bookingId, ref: data.ref ?? null, title: data.serviceTitle ?? null }))
+      .catch(() => {
+        summaryCache.delete(bookingId) // try again next time
+        return null
+      })
+    summaryCache.set(bookingId, request)
+  }
+  return summaryCache.get(bookingId)
 }
 
 /**
- * Booking title, provider name and completion date shown on the review cards.
- * Also comes from WP05; until then the cards show the booking reference only.
+ * S09 "To review": GET /reviews/me/to-review – completed bookings without a review, still inside the 7-day
+ * window, newest first ({ bookingId, listingId, providerId, providerName, completedAt, reviewableUntil }).
+ * Each item gets the booking title and reference from Booking Details.
  */
-export async function getBookingSummary() {
-  return null
+export const supportsToReview = true
+
+export async function getBookingsToReview() {
+  const { data } = await http.get('/reviews/me/to-review')
+  const items = Array.isArray(data) ? data : []
+  const summaries = await Promise.all(items.map((item) => getBookingSummary(item.bookingId)))
+  return items.map((item, i) => ({
+    id: item.bookingId,
+    ref: summaries[i]?.ref ?? null,
+    title: summaries[i]?.title ?? null,
+    listingId: item.listingId,
+    providerId: item.providerId,
+    providerName: item.providerName ?? null,
+    completedAt: item.completedAt,
+    reviewableUntil: item.reviewableUntil,
+  }))
 }
 
 // ---------------------------------------------------------------- provider (S11–S12)

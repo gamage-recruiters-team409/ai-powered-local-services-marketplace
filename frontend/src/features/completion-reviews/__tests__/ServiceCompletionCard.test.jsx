@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 
 // These screen tests open dialogs and type text; slower PCs need more than the 5 s default.
@@ -71,5 +71,44 @@ describe('ServiceCompletionCard (for the WP05 Booking Details pages)', () => {
     expect(renderCard({ bookingId: '', status: 'COMPLETED', role: 'CUSTOMER' }).container.textContent).toBe('')
     cleanup()
     expect(renderCard({ status: 'COMPLETED', role: 'ADMIN' }).container.textContent).toBe('')
+  })
+
+  it('looks up the decided dispute itself for a dispute outcome status and passes it with the Dispute Details link', async () => {
+    const decided = { id: 'd-7', status: 'RESOLVED', disputeStatus: 'RESOLVED', outcome: 'Full refund to the customer', canAppeal: true }
+    const findDispute = vi.fn().mockResolvedValue(decided)
+    renderCard({ status: 'REFUNDED', role: 'PROVIDER', findDispute })
+
+    await waitFor(() => expect(calls.provider.at(-1).dispute).toEqual({ url: '/provider/disputes/d-7', ...decided }))
+    expect(findDispute).toHaveBeenCalledWith('bk-1', expect.anything())
+  })
+
+  it('DISPUTED: looks up the open dispute, so the provider and the customer get the Dispute Details link', async () => {
+    const findOpen = vi.fn().mockResolvedValue({ id: 'd-3', status: 'OPEN', disputeStatus: 'AWAITING_RESPONSE' })
+    const findDispute = vi.fn()
+    renderCard({ status: 'DISPUTED', role: 'PROVIDER', findOpen, findDispute })
+
+    await waitFor(() => expect(calls.provider.at(-1).dispute).toMatchObject({ id: 'd-3', url: '/provider/disputes/d-3' }))
+    expect(findDispute).not.toHaveBeenCalled()
+  })
+
+  it('provider, COMPLETED: passes the booking earnings and the customer review; the customer card does not look them up', async () => {
+    const findEarnings = vi.fn().mockResolvedValue({ amountLabel: 'LKR 6,500', payoutStatus: 'PENDING', url: '/provider/earnings' })
+    const findReview = vi.fn().mockResolvedValue({ customerName: 'Nimal Perera', rating: 5, status: 'PUBLISHED' })
+    const findDispute = vi.fn().mockResolvedValue(null)
+    renderCard({ status: 'COMPLETED', role: 'PROVIDER', findEarnings, findReview, findDispute })
+
+    await waitFor(() => expect(calls.provider.at(-1).earnings).toMatchObject({ amountLabel: 'LKR 6,500' }))
+    expect(calls.provider.at(-1).review).toMatchObject({ customerName: 'Nimal Perera' })
+
+    cleanup()
+    renderCard({ status: 'COMPLETED', role: 'CUSTOMER', findEarnings: vi.fn(), findReview: vi.fn(), findDispute })
+    expect(calls.customer.at(-1).earnings).toBeUndefined()
+  })
+
+  it('does not look up a dispute when the page passes one or the status has no dispute outcome', () => {
+    const findDispute = vi.fn().mockResolvedValue(null)
+    renderCard({ status: 'COMPLETED', role: 'CUSTOMER', dispute: { id: 'd-1', status: 'OPEN' }, findDispute })
+    renderCard({ status: 'IN_PROGRESS', role: 'PROVIDER', findDispute })
+    expect(findDispute).not.toHaveBeenCalled()
   })
 })

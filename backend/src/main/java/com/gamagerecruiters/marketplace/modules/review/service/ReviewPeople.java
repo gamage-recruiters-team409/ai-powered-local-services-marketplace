@@ -2,8 +2,11 @@ package com.gamagerecruiters.marketplace.modules.review.service;
 
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 import org.springframework.stereotype.Component;
 
@@ -34,6 +37,31 @@ public class ReviewPeople {
             }
         });
         return names;
+    }
+
+    /**
+     * The IDs (of those given) whose name contains {@code text}, case-insensitive; read in one call. Empty when the
+     * names cannot be read (the search then matches the review text only).
+     */
+    public Set<String> idsWithNameContaining(Collection<String> userIds, String text) {
+        Set<String> matches = new LinkedHashSet<>();
+        if (userIds == null || userIds.isEmpty() || text == null || text.isBlank()) {
+            return matches;
+        }
+        String needle = text.trim().toLowerCase(Locale.ROOT);
+        try {
+            Set<String> ids = new LinkedHashSet<>();
+            userIds.stream().filter(Objects::nonNull).forEach(ids::add);
+            userInternalService.getContactsByIds(ids).forEach((id, contact) -> {
+                if (contact != null && contact.fullName() != null
+                        && contact.fullName().toLowerCase(Locale.ROOT).contains(needle)) {
+                    matches.add(id);
+                }
+            });
+        } catch (RuntimeException notAvailable) {
+            return Set.of();
+        }
+        return matches;
     }
 
     public String nameOf(String userId) {

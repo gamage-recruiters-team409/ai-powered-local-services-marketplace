@@ -5,6 +5,7 @@ import { Badge, Button } from '../../../shared/components/forms'
 import { EmptyState } from '../../../shared/components/feedback'
 
 import CompletionIcon from '../components/CompletionIcons'
+import ReviewListPagination from '../components/ReviewListPagination'
 import ReviewsPageShell from '../components/ReviewsPageShell'
 import { StarRatingDisplay } from '../components/StarRating'
 import { reviewApi, reviewErrorMessage } from '../api'
@@ -17,6 +18,7 @@ import {
   reviewStatusBadge,
   tabCounts,
 } from '../utils/reviewUtils'
+import { usePagedList } from '../utils/usePagedList'
 
 const TABS = [
   { id: 'to-review', label: 'To review' },
@@ -73,7 +75,11 @@ export default function MyReviewsPage({ api = reviewApi, now: fixedNow }) {
   }
 
   return (
-    <ReviewsPageShell title="My Reviews" subtitle="Review completed bookings and manage the reviews you've written.">
+    <ReviewsPageShell
+      className="rv-page--wide"
+      title="My Reviews"
+      subtitle="Review completed bookings and manage the reviews you've written."
+    >
       {flash && (
         <p className="rv-flash" role="status">
           <CompletionIcon name="checkCircle" size={18} />
@@ -165,6 +171,11 @@ function ToReviewList({ bookings, supported, onLeaveReview }) {
       />
     )
   }
+  return <ToReviewItems bookings={bookings} onLeaveReview={onLeaveReview} />
+}
+
+function ToReviewItems({ bookings, onLeaveReview }) {
+  const { page, totalPages, pageItems, setPage } = usePagedList(bookings)
   return (
     <>
       <div className="rv-note rv-note--success">
@@ -172,7 +183,7 @@ function ToReviewList({ bookings, supported, onLeaveReview }) {
         <p>Your review helps other customers and gives the provider useful feedback.</p>
       </div>
       <ul className="rv-list">
-        {bookings.map((booking) => (
+        {pageItems.map((booking) => (
           <li key={booking.id} className="rv-card rv-card--row">
             <span className="rv-booking-thumb" aria-hidden="true">
               <CompletionIcon name="image" size={20} />
@@ -191,11 +202,14 @@ function ToReviewList({ bookings, supported, onLeaveReview }) {
           </li>
         ))}
       </ul>
+      <ReviewListPagination page={page} totalPages={totalPages} onPageChange={setPage} />
     </>
   )
 }
 
 function ReviewList({ reviews, bookings, now, onEdit, onBrowse }) {
+  const { page, totalPages, pageItems, setPage } = usePagedList(reviews)
+
   if (reviews.length === 0) {
     return (
       <EmptyState
@@ -208,17 +222,20 @@ function ReviewList({ reviews, bookings, now, onEdit, onBrowse }) {
     )
   }
   return (
-    <ul className="rv-list">
-      {reviews.map((review) => (
-        <ReviewCard
-          key={review.id}
-          review={review}
-          booking={bookings[review.bookingId]}
-          now={now}
-          onEdit={() => onEdit(review)}
-        />
-      ))}
-    </ul>
+    <>
+      <ul className="rv-list">
+        {pageItems.map((review) => (
+          <ReviewCard
+            key={review.id}
+            review={review}
+            booking={bookings[review.bookingId]}
+            now={now}
+            onEdit={() => onEdit(review)}
+          />
+        ))}
+      </ul>
+      <ReviewListPagination page={page} totalPages={totalPages} onPageChange={setPage} />
+    </>
   )
 }
 

@@ -7,6 +7,7 @@ import { ProviderPage } from '../../../shared/layouts/provider'
 import CompletionIcon from '../components/CompletionIcons'
 import ReplyForm from '../components/ReplyForm'
 import ReportReviewDialog from '../components/ReportReviewDialog'
+import ReviewListPagination from '../components/ReviewListPagination'
 import { StarRatingDisplay } from '../components/StarRating'
 import { reviewApi, reviewErrorMessage } from '../api'
 import { formatShortDate } from '../utils/completionUtils'
@@ -22,6 +23,7 @@ import {
   ratingDistribution,
   reviewStatusBadge,
 } from '../utils/reviewUtils'
+import { usePagedList } from '../utils/usePagedList'
 import '../styles/completion.css'
 import '../styles/reviews.css'
 
@@ -62,6 +64,11 @@ export default function ProviderReviewsPage({ api = reviewApi }) {
   }, [load])
 
   const visible = useMemo(() => filterProviderReviews(state.reviews, filters), [state.reviews, filters])
+  // 5 reviews per page; back to page 1 when a filter or the sort changes.
+  const { page, totalPages, pageItems, setPage } = usePagedList(
+    visible,
+    `${filters.rating}|${filters.sort}|${filters.notReplied}`,
+  )
 
   const submitReply = async (review, text) => {
     setReplyError(null)
@@ -72,7 +79,11 @@ export default function ProviderReviewsPage({ api = reviewApi }) {
         reviews: prev.reviews.map((r) => (r.id === review.id ? { ...r, ...updated } : r)),
       }))
       setReplyingTo(null)
-      setFlash('Your reply has been posted.')
+      setFlash(
+        updated?.providerReply?.awaitingModeration
+          ? 'Your reply is waiting for a moderator because it may contain contact details, a link or other blocked content. Customers will see it once it is approved.'
+          : 'Your reply has been posted.',
+      )
     } catch (error) {
       setReplyError(reviewErrorMessage(error))
     }
@@ -171,28 +182,31 @@ export default function ProviderReviewsPage({ api = reviewApi }) {
             ) : visible.length === 0 ? (
               <EmptyState variant="search" title="No matching reviews" message="Try a different filter." compact />
             ) : (
-              <ul className="rv-list rv-list--panel">
-                {visible.map((review) => (
-                  <ProviderReviewCard
-                    key={review.id}
-                    review={review}
-                    replying={replyingTo === review.id}
-                    replyError={replyingTo === review.id ? replyError : null}
-                    onReply={() => {
-                      setFlash(null)
-                      setReplyError(null)
-                      setReplyingTo(review.id)
-                    }}
-                    onCancelReply={() => setReplyingTo(null)}
-                    onSubmitReply={(text) => submitReply(review, text)}
-                    reported={reportedIds.has(review.id)}
-                    onReport={() => {
-                      setFlash(null)
-                      setReporting(review)
-                    }}
-                  />
-                ))}
-              </ul>
+              <>
+                <ul className="rv-list rv-list--panel">
+                  {pageItems.map((review) => (
+                    <ProviderReviewCard
+                      key={review.id}
+                      review={review}
+                      replying={replyingTo === review.id}
+                      replyError={replyingTo === review.id ? replyError : null}
+                      onReply={() => {
+                        setFlash(null)
+                        setReplyError(null)
+                        setReplyingTo(review.id)
+                      }}
+                      onCancelReply={() => setReplyingTo(null)}
+                      onSubmitReply={(text) => submitReply(review, text)}
+                      reported={reportedIds.has(review.id)}
+                      onReport={() => {
+                        setFlash(null)
+                        setReporting(review)
+                      }}
+                    />
+                  ))}
+                </ul>
+                <ReviewListPagination page={page} totalPages={totalPages} onPageChange={setPage} />
+              </>
             )}
           </>
         )}
@@ -295,8 +309,14 @@ function ProviderReviewCard({ review, replying, replyError, onReply, onCancelRep
           <div className="rv-reply">
             <p className="rv-reply-title">
               <CompletionIcon name="message" size={16} /> Your reply
+              {review.providerReply.awaitingModeration && (
+                <Badge variant="warning" size="small">Waiting for a moderator</Badge>
+              )}
             </p>
             <p>{review.providerReply.text}</p>
+            {review.providerReply.awaitingModeration && (
+              <p className="rv-muted">Customers will see this reply after a moderator approves it.</p>
+            )}
           </div>
         )}
 
