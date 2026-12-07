@@ -137,8 +137,9 @@ function StatusPanel({ booking, providerName, now }) {
       // Paid bookings never expire; a visit whose start passed without "Start service" is followed up instead.
       return startTimePassed(booking, now) ? (
         <Alert variant="warning" title="The start time has passed">
-          {providerName} has not started this service yet. If the provider did not come, send them a message from this
-          page. Bookings that were not started are followed up by our support team.
+          {providerName} has not started this service yet. If the provider is late, send them a message from this page.
+          A new time can only be requested before the visit starts. If the provider did not come, please don&apos;t
+          cancel – cancelling now gives no refund. Our support team follows up every paid booking that was not started.
         </Alert>
       ) : null
     default:
@@ -352,28 +353,38 @@ export function BookingDetailsPage() {
             )}
           </section>
 
-          <section className={styles.card} aria-labelledby="bk-actions-title">
-            <h2 id="bk-actions-title" className={styles.cardTitle}>
-              Actions
-            </h2>
-            <div className={styles.stack}>
-              {canMove && (
-                <Button variant="outline" className={styles.fullWidth} onClick={() => setRescheduleOpen(true)}>
-                  Request new time
-                </Button>
-              )}
-              {withdrawable && (
-                <Button variant="outline" className={`${styles.fullWidth} ${styles.dangerOutline}`} onClick={() => setCancelOpen(true)}>
-                  Withdraw request
-                </Button>
-              )}
-              {cancellable && (
-                <Button variant="outline" className={`${styles.fullWidth} ${styles.dangerOutline}`} onClick={() => setCancelOpen(true)}>
-                  Cancel booking
-                </Button>
-              )}
-            </div>
-          </section>
+          {(canMove || withdrawable || cancellable) && (
+            <section className={styles.card} aria-labelledby="bk-actions-title">
+              <h2 id="bk-actions-title" className={styles.cardTitle}>
+                Actions
+              </h2>
+              <div className={styles.stack}>
+                {canMove && (
+                  <Button variant="outline" className={styles.fullWidth} onClick={() => setRescheduleOpen(true)}>
+                    Request new time
+                  </Button>
+                )}
+                {withdrawable && (
+                  <Button
+                    variant="outline"
+                    className={`${styles.fullWidth} ${styles.dangerOutline}`}
+                    onClick={() => setCancelOpen(true)}
+                  >
+                    Withdraw request
+                  </Button>
+                )}
+                {cancellable && (
+                  <Button
+                    variant="outline"
+                    className={`${styles.fullWidth} ${styles.dangerOutline}`}
+                    onClick={() => setCancelOpen(true)}
+                  >
+                    Cancel booking
+                  </Button>
+                )}
+              </div>
+            </section>
+          )}
         </div>
       </div>
 

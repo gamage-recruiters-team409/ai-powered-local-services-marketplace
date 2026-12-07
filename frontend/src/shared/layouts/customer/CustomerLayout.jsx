@@ -15,6 +15,15 @@ import {
 } from './customerNavConfig'
 import { cx } from './customerLayoutUtils'
 
+/**
+ * Footer links lead to pages outside this layout (home, categories, search). The browser would keep the scroll
+ * position of this page, so the new page is opened at the top.
+ */
+function openAtTop() {
+  const root = document.scrollingElement ?? document.documentElement
+  if (root) root.scrollTop = 0
+}
+
 const MAIN_ID = 'customer-main'
 
 const FALLBACK_USER = Object.freeze({
@@ -93,7 +102,9 @@ export function CustomerLayout({
               <ul className={styles.footerLinks}>
                 {brand.footerLinks.map((link) => (
                   <li key={link.label}>
-                    <Link to={link.href}>{link.label}</Link>
+                    <Link to={link.href} onClick={openAtTop}>
+                      {link.label}
+                    </Link>
                   </li>
                 ))}
               </ul>

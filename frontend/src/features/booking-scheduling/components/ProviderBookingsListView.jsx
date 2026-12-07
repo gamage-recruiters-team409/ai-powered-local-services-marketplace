@@ -144,12 +144,12 @@ export function ProviderBookingsListView({ filterId, subId = null, filters, page
                           <img src={iconFor(b.categoryId)} alt="" className={styles.tableIcon} />
                         )}
                         <strong>{b.serviceTitle ?? 'Service'}</strong>
+                        {b.seriesId && (
+                          <span className={styles.rowTag}>
+                            <BookingIcon name="repeat" size={14} /> Recurring
+                          </span>
+                        )}
                       </span>
-                      {b.seriesId && (
-                        <span className={styles.rowTag} style={{ marginTop: 6 }}>
-                          <BookingIcon name="repeat" size={14} /> Recurring
-                        </span>
-                      )}
                     </td>
                     <td data-label="Customer">
                       <span className={styles.customerCell}>

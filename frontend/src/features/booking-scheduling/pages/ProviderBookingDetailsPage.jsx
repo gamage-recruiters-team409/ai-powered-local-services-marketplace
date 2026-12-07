@@ -208,6 +208,9 @@ export function ProviderBookingDetailsPage() {
   }, [status, bookingId])
 
   const seriesId = status === 'ready' ? booking?.seriesId : null
+  // Reloaded whenever this visit changes (new time approved, accepted, cancelled …) so the visit list matches it.
+  const visitVersion =
+    status === 'ready' ? `${booking.slotStart}#${booking.status}#${booking.pendingReschedule?.id ?? ''}` : null
   useEffect(() => {
     if (!seriesId) return undefined
     const controller = new AbortController()
@@ -215,7 +218,7 @@ export function ProviderBookingDetailsPage() {
       .then((data) => setSeries({ key: seriesId, data }))
       .catch(() => {})
     return () => controller.abort()
-  }, [seriesId])
+  }, [seriesId, visitVersion])
 
   if (status === 'loading') {
     return <PageLoader label="Loading booking" />
@@ -475,35 +478,37 @@ export function ProviderBookingDetailsPage() {
                     See earnings
                   </Link>
                 </section>
-                <section className={styles.card} aria-labelledby="bk-pactions-title">
-                  <h2 id="bk-pactions-title" className={styles.cardTitle}>
-                    Actions
-                  </h2>
-                  <div className={styles.stack}>
-                    {canRequestNewTime(booking) && (
-                      <Button variant="outline" className={styles.fullWidth} onClick={() => setRescheduleOpen(true)}>
-                        Request new time
-                      </Button>
-                    )}
-                    {cancellable && (
-                      <>
-                        <Button
-                          variant="outline"
-                          className={`${styles.fullWidth} ${styles.dangerOutline}`}
-                          onClick={() => setCancelOpen(true)}
-                        >
-                          Cancel booking
+                {(canRequestNewTime(booking) || cancellable) && (
+                  <section className={styles.card} aria-labelledby="bk-pactions-title">
+                    <h2 id="bk-pactions-title" className={styles.cardTitle}>
+                      Actions
+                    </h2>
+                    <div className={styles.stack}>
+                      {canRequestNewTime(booking) && (
+                        <Button variant="outline" className={styles.fullWidth} onClick={() => setRescheduleOpen(true)}>
+                          Request new time
                         </Button>
-                        {booking.status !== S.AWAITING_PAYMENT && (
-                          <p className={`${styles.hint} ${styles.noteWarn}`} style={{ justifyContent: 'center', marginTop: 0 }}>
-                            <BookingIcon name="warning" size={16} />
-                            <span>A penalty applies – shown before you confirm</span>
-                          </p>
-                        )}
-                      </>
-                    )}
-                  </div>
-                </section>
+                      )}
+                      {cancellable && (
+                        <>
+                          <Button
+                            variant="outline"
+                            className={`${styles.fullWidth} ${styles.dangerOutline}`}
+                            onClick={() => setCancelOpen(true)}
+                          >
+                            Cancel booking
+                          </Button>
+                          {booking.status !== S.AWAITING_PAYMENT && (
+                            <p className={`${styles.hint} ${styles.noteWarn}`} style={{ justifyContent: 'center', marginTop: 0 }}>
+                              <BookingIcon name="warning" size={16} />
+                              <span>A penalty applies – shown before you confirm</span>
+                            </p>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </section>
+                )}
               </>
             )}
           </div>

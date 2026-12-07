@@ -292,12 +292,8 @@ export function BlockedDatesPanel() {
             onMonthChange={changeMonth}
             closedDays={daysOff}
             markedDays={blockedMarks}
+            markedLegend="Blocked"
           />
-          <div className={styles.legend} aria-hidden="true">
-            <span>
-              <i className={`${styles.legendDot} ${styles.legendBlocked}`} /> Blocked
-            </span>
-          </div>
           {selected && !alreadyBlocked && (
             <section className={styles.card} aria-label="Reason">
               <div className={styles.stack}>

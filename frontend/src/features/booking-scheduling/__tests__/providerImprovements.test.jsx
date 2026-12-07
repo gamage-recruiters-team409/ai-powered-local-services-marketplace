@@ -42,6 +42,7 @@ vi.mock('../../completion-reviews', () => ({
 vi.mock('../services/schedulingApi', async (importOriginal) => ({
   ...(await importOriginal()),
   getCalendarSubscription: vi.fn(async () => ({ active: false })),
+  approveReschedule: vi.fn(),
 }))
 
 import { ProviderAvailabilityPage } from '../pages/ProviderAvailabilityPage'
@@ -49,6 +50,7 @@ import { ProviderBookingDetailsPage } from '../pages/ProviderBookingDetailsPage'
 import { ProviderBookingsPage } from '../pages/ProviderBookingsPage'
 import * as api from '../services/providerBookingApi'
 import * as bookingApi from '../services/bookingApi'
+import * as schedulingApi from '../services/schedulingApi'
 import { renderRoutes } from './testUtils'
 
 // Tue 1 Dec 2026, 10:00 in Sri Lanka.
@@ -130,6 +132,44 @@ describe('Provider – recurring request shows every visit', () => {
     expect(within(visits[2]).getByText('Visit 3 · Wed, 16 Dec · 10:00 AM')).toBeTruthy()
     expect(within(visits[2]).getByRole('link', { name: 'View' }).getAttribute('href')).toBe('/provider/bookings/v3')
     expect(screen.getByRole('button', { name: 'Accept all visits' })).toBeTruthy()
+  })
+})
+
+describe('Provider – visit list stays current', () => {
+  it('reloads the visit list after the provider approves a new time', async () => {
+    const visit = {
+      ...item('v1', { seriesId: 's1', status: 'CONFIRMED', slotStart: '2026-12-09T04:30:00Z', localDate: '2026-12-09' }),
+      viewerRole: 'PROVIDER',
+      durationMinutes: 180,
+      addressVisible: true,
+      address: { district: 'Colombo' },
+      price: { totalPrice: 6500, currency: 'LKR' },
+      timeline: [],
+      remainingReschedules: 1,
+    }
+    bookingApi.getBooking
+      .mockResolvedValueOnce({
+        ...visit,
+        pendingReschedule: {
+          id: 'r1',
+          requestedBy: 'CUSTOMER',
+          newSlotStart: '2026-12-10T04:30:00Z',
+          newLocalDate: '2026-12-10',
+          newLocalStart: '10:00',
+          newLocalEnd: '13:00',
+          expiresAt: '2026-12-02T04:30:00Z',
+        },
+      })
+      .mockResolvedValue({ ...visit, slotStart: '2026-12-10T04:30:00Z', localDate: '2026-12-10' })
+    api.getSeries.mockResolvedValue({ seriesId: 's1', ref: 'SR-1', totalVisits: 1, visits: [] })
+    schedulingApi.approveReschedule.mockResolvedValue({ slotStart: '2026-12-10T04:30:00Z' })
+
+    renderRoutes(ROUTES, '/provider/bookings/v1')
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve new time' }))
+
+    await waitFor(() => expect(schedulingApi.approveReschedule).toHaveBeenCalledWith('v1', 'r1'))
+    await waitFor(() => expect(api.getSeries).toHaveBeenCalledTimes(2))
   })
 })
 

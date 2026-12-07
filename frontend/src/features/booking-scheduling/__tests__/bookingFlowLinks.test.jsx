@@ -202,6 +202,15 @@ describe('Booking details – one place for each action', () => {
     expect(screen.queryByText('Get help')).toBeNull()
   })
 
+  it('hides the Actions card when there is nothing to do', async () => {
+    api.getBooking.mockResolvedValue({ ...pending, status: 'COMPLETED' })
+
+    renderRoutes(BOOKING_ACCOUNT_ROUTES, '/customer/bookings/b1')
+
+    expect(await screen.findByRole('heading', { name: 'Booking information' })).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Actions' })).toBeNull()
+  })
+
   it('a paid booking whose start time passed says so instead of looking upcoming', async () => {
     api.getBooking.mockResolvedValue({
       ...pending,
@@ -213,6 +222,8 @@ describe('Booking details – one place for each action', () => {
     renderRoutes(BOOKING_ACCOUNT_ROUTES, '/customer/bookings/b1')
 
     expect(await screen.findByText('The start time has passed')).toBeTruthy()
+    expect(screen.getByText(/A new time can only be requested before the visit starts/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Request new time' })).toBeNull()
   })
 
   it('"Request a new time" picks the date in a calendar and explains a day without times', async () => {

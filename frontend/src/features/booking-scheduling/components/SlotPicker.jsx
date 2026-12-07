@@ -15,7 +15,7 @@ const CLOSED_TEXT = {
  * Month calendar (Monday first). Dates before {@code minDate} or after {@code maxDate} cannot be picked, nor
  * days in {@code closedDays} (Map "yyyy-MM-dd" → 'off' | 'blocked'); free times are loaded for the picked date only.
  * {@code markedDays} (Map "yyyy-MM-dd" → label) highlights days that can still be picked (e.g. the provider's own
- * blocked dates, which they can open to unblock).
+ * blocked dates, which they can open to unblock); {@code markedLegend} names them in the legend.
  */
 export function MonthCalendar({
   year,
@@ -27,6 +27,7 @@ export function MonthCalendar({
   onMonthChange,
   closedDays = null,
   markedDays = null,
+  markedLegend = null,
   label = 'Choose a date',
   bare = false,
 }) {
@@ -114,6 +115,11 @@ export function MonthCalendar({
         <span>
           <i className={`${styles.legendDot} ${styles.legendUnavailable}`} /> Unavailable
         </span>
+        {markedLegend && (
+          <span>
+            <i className={`${styles.legendDot} ${styles.legendMarked}`} /> {markedLegend}
+          </span>
+        )}
       </div>
     </section>
   )
