@@ -146,7 +146,8 @@ class ModerationReportIntegrationTest {
         var reviewView = new com.gamagerecruiters.marketplace.modules.review.dto.ModerationReviewResponse(
                 reviewId, "book-9", "list-9", "prov-9", "Pat Provider", "author-9", "Chris Customer",
                 2, "terrible, call me on 0771234567", com.gamagerecruiters.marketplace.modules.review.domain.ReviewStatus.PUBLISHED,
-                List.of(), 0, false, null, null, clock.instant(), 3L);
+                List.of(), 0, false, null, null, clock.instant(), 3L,
+                "USER_REPORT", null, null);
         var reviewDetail = new com.gamagerecruiters.marketplace.modules.review.dto.ModerationReviewDetailResponse(
                 reviewView, List.of(), List.of());
         // Eligibility gate + excerpt both resolve the review through the WP08 read facade.
