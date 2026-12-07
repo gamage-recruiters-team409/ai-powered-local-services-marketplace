@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -75,60 +76,90 @@ class ReviewContentCheckerTest {
 
     // ------------------------------------------------------------------ AI-004 hook (WP09 ReviewModerationScorer)
 
+    private static final ReviewAiResult HOLD = new ReviewAiResult(new ReviewAiScore(0.78, "FRAUD"), true);
+    private static final ReviewAiResult NO_HOLD = new ReviewAiResult(new ReviewAiScore(0.10, "CLEAN"), false);
+
     @Test
-    @DisplayName("AI-004 scorer says hold -> AI_SCORE is added after the rule-based flags")
+    @DisplayName("AI-004 hold -> AI_SCORE is added after the rule-based flags; the score is returned with them")
     void scorerHoldsReview() {
         ReviewModerationScorer scorer = mock(ReviewModerationScorer.class);
-        when(scorer.shouldHold(anyString())).thenReturn(true);
+        when(scorer.assess(anyString())).thenReturn(HOLD);
         ReviewContentChecker withScorer = new ReviewContentChecker("", scorer);
 
-        assertEquals(List.of(ModerationFlag.AI_SCORE), withScorer.check("Polite but suspicious text"));
+        ReviewContentAssessment assessment = withScorer.assess("Polite but suspicious text");
+        assertEquals(List.of(ModerationFlag.AI_SCORE), assessment.flags());
+        assertEquals(new ReviewAiScore(0.78, "FRAUD"), assessment.aiScore());
         assertEquals(List.of(ModerationFlag.CONTACT_DETAILS, ModerationFlag.AI_SCORE),
                 withScorer.check("Call me on 0771234567"));
     }
 
     @Test
-    @DisplayName("AI-004 scorer says no -> only the rule-based result; blank text is never sent to the scorer")
+    @DisplayName("TL F1: one review operation asks the scorer exactly once (hold and score come from the same call)")
+    void scoresOncePerOperation() {
+        ReviewModerationScorer scorer = mock(ReviewModerationScorer.class);
+        when(scorer.assess("Total scam")).thenReturn(HOLD);
+        ReviewContentChecker withScorer = new ReviewContentChecker("", scorer);
+
+        ReviewContentAssessment assessment = withScorer.assess("Total scam");
+
+        assertEquals(List.of(ModerationFlag.AI_SCORE), assessment.flags());
+        assertEquals(0.78, assessment.aiScore().score());
+        verify(scorer, times(1)).assess("Total scam");
+    }
+
+    @Test
+    @DisplayName("TL F1: separate operations with identical text get independent assessments (nothing is reused)")
+    void identicalTextIsScoredAgain() {
+        ReviewModerationScorer scorer = mock(ReviewModerationScorer.class);
+        when(scorer.assess("Same text")).thenReturn(NO_HOLD, HOLD);
+        ReviewContentChecker withScorer = new ReviewContentChecker("", scorer);
+
+        ReviewContentAssessment first = withScorer.assess("Same text");
+        ReviewContentAssessment second = withScorer.assess("Same text");
+
+        assertTrue(first.flags().isEmpty());
+        assertEquals(List.of(ModerationFlag.AI_SCORE), second.flags());
+        assertEquals(new ReviewAiScore(0.78, "FRAUD"), second.aiScore());
+        verify(scorer, times(2)).assess("Same text");
+    }
+
+    @Test
+    @DisplayName("AI-004 says no -> only the rule-based result; blank text is never sent to the scorer")
     void scorerDoesNotHold() {
         ReviewModerationScorer scorer = mock(ReviewModerationScorer.class);
-        when(scorer.shouldHold(anyString())).thenReturn(false);
+        when(scorer.assess(anyString())).thenReturn(NO_HOLD);
         ReviewContentChecker withScorer = new ReviewContentChecker("", scorer);
 
         assertTrue(withScorer.check("Great job, very careful.").isEmpty());
         assertTrue(withScorer.check("   ").isEmpty());
-        verify(scorer, never()).shouldHold("   ");
+        assertNull(withScorer.assess("   ").aiScore());
+        verify(scorer, never()).assess("   ");
     }
 
     @Test
-    @DisplayName("A failing AI-004 scorer never blocks posting: the rule-based result is used")
-    void failingScorerIsIgnored() {
+    @DisplayName("TL F1: a failing scorer falls back to the rule-based result, and the next operation is scored again")
+    void failingScorerFallsBackAndRecovers() {
         ReviewModerationScorer scorer = mock(ReviewModerationScorer.class);
-        when(scorer.shouldHold(anyString())).thenThrow(new IllegalStateException("AI service down"));
+        when(scorer.assess("See www.example.com"))
+                .thenThrow(new IllegalStateException("AI service down"))
+                .thenReturn(HOLD);
         ReviewContentChecker withScorer = new ReviewContentChecker("", scorer);
 
-        assertTrue(withScorer.check("Great job, very careful.").isEmpty());
-        assertEquals(List.of(ModerationFlag.LINK), withScorer.check("See www.example.com"));
+        ReviewContentAssessment duringOutage = withScorer.assess("See www.example.com");
+        assertEquals(List.of(ModerationFlag.LINK), duringOutage.flags());
+        assertNull(duringOutage.aiScore());
+
+        ReviewContentAssessment afterRecovery = withScorer.assess("See www.example.com");
+        assertEquals(List.of(ModerationFlag.LINK, ModerationFlag.AI_SCORE), afterRecovery.flags());
+        assertEquals(new ReviewAiScore(0.78, "FRAUD"), afterRecovery.aiScore());
     }
 
     @Test
-    @DisplayName("Without a scorer the checks are rule-based only (no AI_SCORE)")
+    @DisplayName("Without a scorer the checks are rule-based only (no AI_SCORE, no score)")
     void noScorer() {
         ReviewContentChecker rulesOnly = new ReviewContentChecker("", (ReviewModerationScorer) null);
-        assertTrue(rulesOnly.check("Polite but suspicious text").isEmpty());
-    }
-
-    @Test
-    @DisplayName("AI score for moderators: the scorer's score; none without a scorer, for blank text or when it fails")
-    void aiScoreForModerators() {
-        ReviewModerationScorer scorer = mock(ReviewModerationScorer.class);
-        when(scorer.score("Total scam")).thenReturn(new ReviewAiScore(0.78, "FRAUD"));
-        ReviewContentChecker withScorer = new ReviewContentChecker("", scorer);
-
-        assertEquals(new ReviewAiScore(0.78, "FRAUD"), withScorer.aiScore("Total scam"));
-        assertNull(withScorer.aiScore("  "));
-        assertNull(new ReviewContentChecker("", (ReviewModerationScorer) null).aiScore("Total scam"));
-
-        when(scorer.score("Broken")).thenThrow(new IllegalStateException("AI service down"));
-        assertNull(withScorer.aiScore("Broken"));
+        ReviewContentAssessment assessment = rulesOnly.assess("Polite but suspicious text");
+        assertTrue(assessment.flags().isEmpty());
+        assertNull(assessment.aiScore());
     }
 }

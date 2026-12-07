@@ -41,6 +41,7 @@ import com.gamagerecruiters.marketplace.modules.review.dto.ReviewResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.UpdateReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.mapper.ReviewMapper;
 import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewAiScore;
+import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewContentAssessment;
 import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewContentChecker;
 import com.gamagerecruiters.marketplace.modules.review.repository.ReviewRepository;
 
@@ -153,11 +154,12 @@ public class ReviewServiceImpl implements ReviewService {
         review.setCreatedAt(now);
         review.setUpdatedAt(now);
 
-        // Automated checks before publishing (FR-REV-003)
-        List<ModerationFlag> flags = contentChecker.check(review.getComment());
+        // Automated checks before publishing (FR-REV-003), once per operation (TL F1)
+        ReviewContentAssessment assessment = contentChecker.assess(review.getComment());
+        List<ModerationFlag> flags = assessment.flags();
         review.setModerationFlags(flags);
         // Advisory AI-004 score for moderators (S14/S15); never decides anything by itself
-        ReviewAiScore aiScore = contentChecker.aiScore(review.getComment());
+        ReviewAiScore aiScore = assessment.aiScore();
         if (aiScore != null) {
             review.setAiRiskScore(aiScore.score());
             review.setAiRiskCategory(aiScore.category());
@@ -209,7 +211,9 @@ public class ReviewServiceImpl implements ReviewService {
 
         // The edited text is checked again (FR-REV-003): clean -> PUBLISHED, flagged -> AWAITING_MODERATION
         String comment = trimToNull(request.comment());
-        List<ModerationFlag> flags = contentChecker.check(comment);
+        // Rules and AI-004 run once for this edit; the same result is used for the hold and the advisory score (TL F1)
+        ReviewContentAssessment assessment = contentChecker.assess(comment);
+        List<ModerationFlag> flags = assessment.flags();
         ReviewStatus newStatus = flags.isEmpty() ? ReviewStatus.PUBLISHED : ReviewStatus.AWAITING_MODERATION;
         ModerationEntry flagEntry = flags.isEmpty() ? null : autoFlagEntry(review.getStatus(), flags, now);
 
@@ -218,8 +222,7 @@ public class ReviewServiceImpl implements ReviewService {
                         now.minus(EDIT_WINDOW), now, newStatus, flags, flagEntry)
                 .orElseThrow(() -> editRejectedByConcurrentChange(reviewId));
         // Advisory AI-004 score of the new text (S14/S15); not part of the edit rules, so written separately
-        ReviewAiScore aiScore = contentChecker.aiScore(comment);
-        reviewUpdates.setAiScore(reviewId, aiScore);
+        reviewUpdates.setAiScore(reviewId, assessment.aiScore());
         ratingStats.recompute(updated.getProviderId(), updated.getListingId());
         return ReviewMapper.toResponse(updated);
     }

@@ -12,6 +12,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -59,6 +60,7 @@ import com.gamagerecruiters.marketplace.modules.review.dto.ReviewableBookingResp
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewPageResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.UpdateReviewRequest;
+import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewContentAssessment;
 import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewContentChecker;
 import com.gamagerecruiters.marketplace.modules.review.repository.ReviewRepository;
 
@@ -101,6 +103,9 @@ class ReviewServiceImplTest {
     void setUp() {
         service = new ReviewServiceImpl(reviewRepository, bookingFacade, completionLookup, ratingQuery,
                 reviewUpdates, contentChecker, ratingStats, people, Clock.fixed(NOW, ZoneOffset.UTC));
+        // One assess() per review operation (TL F1); the rule-based flags come from the check() stubs of each test
+        lenient().when(contentChecker.assess(any()))
+                .thenAnswer(inv -> new ReviewContentAssessment(contentChecker.check(inv.getArgument(0)), null));
     }
 
     /**
@@ -199,7 +204,8 @@ class ReviewServiceImplTest {
             doReturn(booking(BookingStatus.COMPLETED)).when(bookingFacade).getBookingParticipants(BOOKING);
             when(completionLookup.findConfirmedAt(BOOKING)).thenReturn(Optional.of(NOW.minus(Duration.ofDays(1))));
             when(reviewRepository.existsByBookingId(BOOKING)).thenReturn(false);
-            when(contentChecker.aiScore("Total scam")).thenReturn(new ReviewAiScore(0.78, "FRAUD"));
+            when(contentChecker.assess("Total scam"))
+                    .thenReturn(new ReviewContentAssessment(List.of(), new ReviewAiScore(0.78, "FRAUD")));
             ArgumentCaptor<Review> saved = ArgumentCaptor.forClass(Review.class);
             when(reviewRepository.save(saved.capture())).thenAnswer(inv -> inv.getArgument(0));
 
@@ -207,6 +213,8 @@ class ReviewServiceImplTest {
 
             assertEquals(0.78, saved.getValue().getAiRiskScore());
             assertEquals("FRAUD", saved.getValue().getAiRiskCategory());
+            // One assessment for the whole operation: the hold decision and the stored score come from the same call
+            verify(contentChecker, times(1)).assess("Total scam");
         }
 
         @Test
@@ -338,6 +346,8 @@ class ReviewServiceImplTest {
             assertEquals(ReviewStatus.AWAITING_MODERATION, response.status());
             assertEquals(ModerationAction.AUTO_FLAGGED, entry.getValue().getAction());
             assertEquals(ReviewStatus.PUBLISHED, entry.getValue().getFromStatus());
+            // TL F1: the edited text is assessed once for the whole operation
+            verify(contentChecker, times(1)).assess("See www.example.com");
         }
 
         @Test

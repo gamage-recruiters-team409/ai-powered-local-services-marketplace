@@ -37,6 +37,7 @@ import com.gamagerecruiters.marketplace.modules.review.domain.Review;
 import com.gamagerecruiters.marketplace.modules.review.domain.ReviewStatus;
 import com.gamagerecruiters.marketplace.modules.review.dto.CreateReviewRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.ProviderReplyRequest;
+import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewContentAssessment;
 import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewContentChecker;
 import com.gamagerecruiters.marketplace.modules.review.repository.ReviewRepository;
 
@@ -82,6 +83,9 @@ class ReviewNotificationsTest {
         notifier = new ReviewNotifier(sent::add);
         service = new ReviewServiceImpl(reviewRepository, bookingFacade, completionLookup, ratingQuery,
                 reviewUpdates, contentChecker, ratingStats, people, notifier, Clock.fixed(NOW, ZoneOffset.UTC));
+        // One assess() per review operation (TL F1); the rule-based flags come from the check() stubs of each test
+        lenient().when(contentChecker.assess(any()))
+                .thenAnswer(inv -> new ReviewContentAssessment(contentChecker.check(inv.getArgument(0)), null));
     }
 
     private static BookingParticipants completedBooking() {

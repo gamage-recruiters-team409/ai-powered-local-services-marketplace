@@ -2,7 +2,6 @@ package com.gamagerecruiters.marketplace.modules.review.moderation;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -38,7 +37,7 @@ class AiReviewModerationScorerTest {
     }
 
     @Test
-    @DisplayName("Scores a review with the WP09 AI-004 scorer; holds at or above the flag threshold; scored once per text")
+    @DisplayName("Scores a review with the WP09 AI-004 scorer; holds at or above the flag threshold")
     void scoresAndHolds() {
         AiModerationScorer ai = mock(AiModerationScorer.class);
         when(ai.score("Total scam, send money first", ContentType.REVIEW)).thenReturn(assessed(0.75, "FRAUD"));
@@ -46,12 +45,36 @@ class AiReviewModerationScorerTest {
         when(ai.thresholds()).thenReturn(new ModerationThresholds(0.60, 0.85));
         AiReviewModerationScorer scorer = scorerWith(ai);
 
-        assertTrue(scorer.shouldHold("Total scam, send money first"));
-        assertEquals(new ReviewAiScore(0.75, "FRAUD"), scorer.score("Total scam, send money first"));
+        assertEquals(new ReviewAiResult(new ReviewAiScore(0.75, "FRAUD"), true), scorer.assess("Total scam, send money first"));
         verify(ai, times(1)).score("Total scam, send money first", ContentType.REVIEW);
+        assertEquals(new ReviewAiResult(new ReviewAiScore(0.0, "CLEAN"), false), scorer.assess("Great job"));
+    }
 
-        assertFalse(scorer.shouldHold("Great job"));
-        assertEquals(new ReviewAiScore(0.0, "CLEAN"), scorer.score("Great job"));
+    @Test
+    @DisplayName("TL F1: no cache between operations – identical text runs the current WP09 pipeline every time")
+    void identicalTextIsScoredEveryTime() {
+        AiModerationScorer ai = mock(AiModerationScorer.class);
+        when(ai.score("Same text", ContentType.REVIEW)).thenReturn(assessed(0.10, "CLEAN"), assessed(0.90, "FRAUD"));
+        when(ai.thresholds()).thenReturn(new ModerationThresholds(0.60, 0.85));
+        AiReviewModerationScorer scorer = scorerWith(ai);
+
+        assertFalse(scorer.assess("Same text").hold());
+        ReviewAiResult second = scorer.assess("Same text");
+        assertTrue(second.hold());
+        assertEquals(new ReviewAiScore(0.90, "FRAUD"), second.score());
+        verify(ai, times(2)).score("Same text", ContentType.REVIEW);
+    }
+
+    @Test
+    @DisplayName("TL F1: an earlier unavailable result does not block a later successful assessment of the same text")
+    void unavailableThenScored() {
+        AiModerationScorer ai = mock(AiModerationScorer.class);
+        when(ai.score("Same text", ContentType.REVIEW)).thenReturn(AiAssessment.notScored(), assessed(0.70, "SPAM"));
+        when(ai.thresholds()).thenReturn(new ModerationThresholds(0.60, 0.85));
+        AiReviewModerationScorer scorer = scorerWith(ai);
+
+        assertEquals(ReviewAiResult.none(), scorer.assess("Same text"));
+        assertEquals(new ReviewAiResult(new ReviewAiScore(0.70, "SPAM"), true), scorer.assess("Same text"));
     }
 
     @Test
@@ -59,16 +82,12 @@ class AiReviewModerationScorerTest {
     void noScore() {
         AiModerationScorer ai = mock(AiModerationScorer.class);
         when(ai.score(anyString(), eq(ContentType.REVIEW))).thenReturn(AiAssessment.notScored());
-        when(ai.thresholds()).thenReturn(new ModerationThresholds(0.60, 0.85));
         AiReviewModerationScorer scorer = scorerWith(ai);
 
-        assertNull(scorer.score("Anything"));
-        assertFalse(scorer.shouldHold("Anything"));
-        assertNull(scorer.score("   "));
+        assertEquals(ReviewAiResult.none(), scorer.assess("Anything"));
+        assertEquals(ReviewAiResult.none(), scorer.assess("   "));
         verify(ai, never()).score("   ", ContentType.REVIEW);
 
-        AiReviewModerationScorer withoutWp09 = scorerWith(null);
-        assertNull(withoutWp09.score("Anything"));
-        assertFalse(withoutWp09.shouldHold("Anything"));
+        assertEquals(ReviewAiResult.none(), scorerWith(null).assess("Anything"));
     }
 }
