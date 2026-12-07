@@ -1170,6 +1170,8 @@ public class AdminReportsService {
         }
     }
 
+    private static final int REPORT_SOURCE_PAGE_SIZE = 500;
+
     private AdminReportResponse generateTransactionsReport(LocalDate from, LocalDate to, int page, int size) {
         if (financialReportingFacade.isEmpty()) {
             return getUnavailableReportResponse("transactions");
@@ -1185,54 +1187,96 @@ public class AdminReportsService {
         Instant toInst = effectiveTo.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC);
 
         Map<String, TransactionDayAggregator> byDate = new TreeMap<>(Comparator.reverseOrder());
-        AdminTransactionReportResponse report = null;
+        AdminTransactionReportResponse firstPage;
         try {
-            report = financialReportingFacade.get().getTransactionReport(fromInst, toInst, 0, 500);
+            firstPage = financialReportingFacade.get().getTransactionReport(fromInst, toInst, 0, REPORT_SOURCE_PAGE_SIZE);
         } catch (RuntimeException ex) {
-            log.warn("event=ADMIN_TRANSACTIONS_REPORT_FAILED cause={} — falling back to recent transactions",
-                    ex.getMessage());
+            log.warn("event=ADMIN_TRANSACTIONS_REPORT_FAILED cause={}", ex.getMessage());
+            return AdminReportResponse.unavailable(
+                    "transactions",
+                    "WP07 Payment Gateway",
+                    "Transactions report data is temporarily unavailable");
         }
 
-        if (report != null && report.rows() != null) {
-            for (AdminTransactionReportRow row : report.rows()) {
-                if (row.createdAt() != null) {
+        if (firstPage == null || firstPage.rows() == null) {
+            log.warn("event=ADMIN_TRANSACTIONS_REPORT_NULL_RESPONSE");
+            return AdminReportResponse.unavailable(
+                    "transactions",
+                    "WP07 Payment Gateway",
+                    "Transactions report returned an empty/invalid response from WP07");
+        }
+
+        long fetchedCount = 0;
+        for (AdminTransactionReportRow row : firstPage.rows()) {
+            fetchedCount++;
+            if (row != null && row.createdAt() != null) {
+                String dateStr = DateTimeFormatter.ISO_LOCAL_DATE.format(LocalDate.ofInstant(row.createdAt(), ZoneOffset.UTC));
+                byDate.computeIfAbsent(dateStr, TransactionDayAggregator::new).addRow(row);
+            }
+        }
+
+        long totalSourcePages = firstPage.totalPages();
+        for (int p = 1; p < totalSourcePages; p++) {
+            AdminTransactionReportResponse nextPage;
+            try {
+                nextPage = financialReportingFacade.get().getTransactionReport(fromInst, toInst, p, REPORT_SOURCE_PAGE_SIZE);
+            } catch (RuntimeException ex) {
+                log.warn("event=ADMIN_TRANSACTIONS_REPORT_PAGE_FAILED page={} cause={}", p, ex.getMessage());
+                return AdminReportResponse.unavailable(
+                        "transactions",
+                        "WP07 Payment Gateway",
+                        "Transactions report retrieval was incomplete");
+            }
+            if (nextPage == null || nextPage.rows() == null) {
+                log.warn("event=ADMIN_TRANSACTIONS_REPORT_PAGE_NULL page={}", p);
+                return AdminReportResponse.unavailable(
+                        "transactions",
+                        "WP07 Payment Gateway",
+                        "Transactions report retrieval was incomplete");
+            }
+            for (AdminTransactionReportRow row : nextPage.rows()) {
+                fetchedCount++;
+                if (row != null && row.createdAt() != null) {
                     String dateStr = DateTimeFormatter.ISO_LOCAL_DATE.format(LocalDate.ofInstant(row.createdAt(), ZoneOffset.UTC));
                     byDate.computeIfAbsent(dateStr, TransactionDayAggregator::new).addRow(row);
                 }
             }
-        } else if (report == null) {
-            try {
-                List<AdminTransactionResponse> recent = financialReportingFacade.get().getRecentTransactions(500);
-                if (recent != null) {
-                    for (AdminTransactionResponse tx : recent) {
-                        if (tx.timestamp() != null && !tx.timestamp().isBefore(fromInst) && tx.timestamp().isBefore(toInst)) {
-                            String dateStr = DateTimeFormatter.ISO_LOCAL_DATE.format(LocalDate.ofInstant(tx.timestamp(), ZoneOffset.UTC));
-                            byDate.computeIfAbsent(dateStr, TransactionDayAggregator::new).addFallbackTx(tx);
-                        }
-                    }
-                }
-            } catch (RuntimeException ex) {
-                log.warn("event=ADMIN_TRANSACTIONS_FALLBACK_FAILED cause={}", ex.getMessage());
-            }
+        }
+
+        if (fetchedCount < firstPage.totalElements()) {
+            log.warn("event=ADMIN_TRANSACTIONS_REPORT_INCOMPLETE fetched={} expected={}", fetchedCount, firstPage.totalElements());
+            return AdminReportResponse.unavailable(
+                    "transactions",
+                    "WP07 Payment Gateway",
+                    "Transactions report retrieval was incomplete");
         }
 
         List<Map<String, Object>> allRows = new ArrayList<>();
-        long totalTransactions = 0;
+        long summedTransactions = 0;
         long totalPaid = 0;
         long totalRefunded = 0;
-        BigDecimal totalGrossAmount = BigDecimal.ZERO;
-        BigDecimal totalCommission = BigDecimal.ZERO;
-        BigDecimal totalRefundedAmount = BigDecimal.ZERO;
+        BigDecimal summedGrossAmount = BigDecimal.ZERO;
+        BigDecimal summedCommission = BigDecimal.ZERO;
+        BigDecimal summedRefundedAmount = BigDecimal.ZERO;
 
         for (TransactionDayAggregator agg : byDate.values()) {
             allRows.add(agg.toMap());
-            totalTransactions += agg.transactions;
+            summedTransactions += agg.transactions;
             totalPaid += agg.paid;
             totalRefunded += agg.refunded;
-            totalGrossAmount = totalGrossAmount.add(agg.grossAmount);
-            totalCommission = totalCommission.add(agg.commission);
-            totalRefundedAmount = totalRefundedAmount.add(agg.refundedAmount);
+            summedGrossAmount = summedGrossAmount.add(agg.grossAmount);
+            summedCommission = summedCommission.add(agg.commission);
+            summedRefundedAmount = summedRefundedAmount.add(agg.refundedAmount);
         }
+
+        com.gamagerecruiters.marketplace.modules.payment.dto.AdminTransactionReportSummary summary = firstPage.summary();
+        long totalTransactions = summary != null ? summary.totalTransactions() : summedTransactions;
+        BigDecimal totalGrossAmount = (summary != null && summary.grossVolume() != null)
+                ? summary.grossVolume() : summedGrossAmount;
+        BigDecimal totalCommission = (summary != null && summary.totalPlatformCommissionCaptured() != null)
+                ? summary.totalPlatformCommissionCaptured() : summedCommission;
+        BigDecimal totalRefundedAmount = (summary != null && summary.refundVolume() != null)
+                ? summary.refundVolume() : summedRefundedAmount;
 
         Map<String, Object> totals = new LinkedHashMap<>();
         totals.put("totalTransactions", totalTransactions);
@@ -1302,25 +1346,85 @@ public class AdminReportsService {
         Instant toInst = effectiveTo.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC);
 
         Map<String, PayoutDayAggregator> byDate = new TreeMap<>(Comparator.reverseOrder());
-        AdminPayoutReportResponse report = null;
+        AdminPayoutReportResponse firstPage = null;
+        boolean primaryThrew = false;
         try {
-            report = financialReportingFacade.get().getPayoutReport(fromInst, toInst, 0, 500);
+            firstPage = financialReportingFacade.get().getPayoutReport(fromInst, toInst, 0, REPORT_SOURCE_PAGE_SIZE);
         } catch (RuntimeException ex) {
+            primaryThrew = true;
             log.warn("event=ADMIN_PAYOUTS_REPORT_FAILED cause={} — falling back to mongo payouts query",
                     ex.getMessage());
         }
 
-        if (report != null && report.content() != null) {
-            for (AdminPayoutReportRow row : report.content()) {
-                if (row.createdAt() != null) {
+        if (!primaryThrew) {
+            if (firstPage == null || firstPage.content() == null) {
+                log.warn("event=ADMIN_PAYOUTS_REPORT_NULL_RESPONSE");
+                return AdminReportResponse.unavailable(
+                        "payouts",
+                        "WP07 Payment Gateway",
+                        "Payouts report returned an empty/invalid response from WP07");
+            }
+
+            long fetchedCount = 0;
+            for (AdminPayoutReportRow row : firstPage.content()) {
+                fetchedCount++;
+                if (row != null && row.createdAt() != null) {
                     String dateStr = DateTimeFormatter.ISO_LOCAL_DATE.format(LocalDate.ofInstant(row.createdAt(), ZoneOffset.UTC));
                     byDate.computeIfAbsent(dateStr, PayoutDayAggregator::new).addRow(row);
                 }
             }
-        } else if (report == null) {
+
+            long totalSourcePages = firstPage.totalPages();
+            for (int p = 1; p < totalSourcePages; p++) {
+                AdminPayoutReportResponse nextPage;
+                try {
+                    nextPage = financialReportingFacade.get().getPayoutReport(fromInst, toInst, p, REPORT_SOURCE_PAGE_SIZE);
+                } catch (RuntimeException ex) {
+                    log.warn("event=ADMIN_PAYOUTS_REPORT_PAGE_FAILED page={} cause={}", p, ex.getMessage());
+                    return AdminReportResponse.unavailable(
+                            "payouts",
+                            "WP07 Payment Gateway",
+                            "Payouts report retrieval was incomplete");
+                }
+                if (nextPage == null || nextPage.content() == null) {
+                    log.warn("event=ADMIN_PAYOUTS_REPORT_PAGE_NULL page={}", p);
+                    return AdminReportResponse.unavailable(
+                            "payouts",
+                            "WP07 Payment Gateway",
+                            "Payouts report retrieval was incomplete");
+                }
+                for (AdminPayoutReportRow row : nextPage.content()) {
+                    fetchedCount++;
+                    if (row != null && row.createdAt() != null) {
+                        String dateStr = DateTimeFormatter.ISO_LOCAL_DATE.format(LocalDate.ofInstant(row.createdAt(), ZoneOffset.UTC));
+                        byDate.computeIfAbsent(dateStr, PayoutDayAggregator::new).addRow(row);
+                    }
+                }
+            }
+
+            if (fetchedCount < firstPage.totalElements()) {
+                log.warn("event=ADMIN_PAYOUTS_REPORT_INCOMPLETE fetched={} expected={}", fetchedCount, firstPage.totalElements());
+                return AdminReportResponse.unavailable(
+                        "payouts",
+                        "WP07 Payment Gateway",
+                        "Payouts report retrieval was incomplete");
+            }
+        } else {
+            if (mongoTemplate == null) {
+                return AdminReportResponse.unavailable(
+                        "payouts",
+                        "WP07 Payment Gateway",
+                        "Payouts report data is temporarily unavailable");
+            }
             try {
                 Criteria dateCrit = Criteria.where("createdAt").gte(fromInst).lt(toInst);
                 List<Document> docs = mongoTemplate.find(Query.query(dateCrit), Document.class, "payouts");
+                if (docs == null) {
+                    return AdminReportResponse.unavailable(
+                            "payouts",
+                            "WP07 Payment Gateway",
+                            "Payouts report data is temporarily unavailable");
+                }
                 for (Document doc : docs) {
                     Instant createdAt = extractInstant(doc.get("createdAt"));
                     if (createdAt != null) {
@@ -1330,6 +1434,10 @@ public class AdminReportsService {
                 }
             } catch (RuntimeException ex) {
                 log.warn("event=ADMIN_PAYOUTS_FALLBACK_FAILED cause={}", ex.getMessage());
+                return AdminReportResponse.unavailable(
+                        "payouts",
+                        "WP07 Payment Gateway",
+                        "Payouts report data is temporarily unavailable");
             }
         }
 

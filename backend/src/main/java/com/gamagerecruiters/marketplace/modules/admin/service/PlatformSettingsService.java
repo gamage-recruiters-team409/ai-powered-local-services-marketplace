@@ -17,6 +17,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.MongoTransactionManager;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
@@ -151,10 +152,19 @@ public class PlatformSettingsService {
             }
         }
         if (mongoTemplate != null) {
+            Map<String, Map<String, Object>> defaultsByGroup = new LinkedHashMap<>();
+            for (PlatformSetting def : defaults) {
+                defaultsByGroup.computeIfAbsent(def.getGroup(), k -> new LinkedHashMap<>())
+                        .put(def.getKey(), def.getValue());
+            }
             for (String grp : ALLOWED_GROUPS) {
                 mongoTemplate.upsert(
                         Query.query(Criteria.where("_id").is(grp)),
-                        new Update().setOnInsert("version", 1L).setOnInsert("updatedAt", now).setOnInsert("updatedBy", "system"),
+                        new Update()
+                                .setOnInsert("version", 1L)
+                                .setOnInsert("updatedAt", now)
+                                .setOnInsert("updatedBy", "system")
+                                .setOnInsert("values", defaultsByGroup.getOrDefault(grp, Map.of())),
                         SETTINGS_GROUPS_COLLECTION
                 );
             }
@@ -183,26 +193,55 @@ public class PlatformSettingsService {
 
         long maxVersion = settings.stream().mapToLong(PlatformSetting::getVersion).max().orElse(1L);
         long groupVersion = maxVersion;
+        Map<String, Object> docValues = null;
+        Instant docUpdatedAt = null;
+        String docUpdatedBy = null;
         if (mongoTemplate != null) {
             org.bson.Document groupDoc = mongoTemplate.findById(normalized, org.bson.Document.class, SETTINGS_GROUPS_COLLECTION);
-            if (groupDoc != null && groupDoc.get("version") instanceof Number n) {
-                groupVersion = Math.max(maxVersion, n.longValue());
+            if (groupDoc != null) {
+                if (groupDoc.get("version") instanceof Number n) {
+                    groupVersion = Math.max(maxVersion, n.longValue());
+                }
+                if (groupDoc.get("values") instanceof Map<?, ?> rawMap) {
+                    docValues = new LinkedHashMap<>();
+                    for (Map.Entry<?, ?> entry : rawMap.entrySet()) {
+                        if (entry.getKey() != null) {
+                            docValues.put(String.valueOf(entry.getKey()), entry.getValue());
+                        }
+                    }
+                }
+                if (groupDoc.get("updatedAt") instanceof Instant inst) {
+                    docUpdatedAt = inst;
+                } else if (groupDoc.get("updatedAt") instanceof java.util.Date d) {
+                    docUpdatedAt = d.toInstant();
+                }
+                if (groupDoc.get("updatedBy") instanceof String s && !s.isBlank()) {
+                    docUpdatedBy = s;
+                }
             } else {
+                Map<String, Object> initialValues = new LinkedHashMap<>();
+                for (PlatformSetting s : settings) {
+                    initialValues.put(s.getKey(), s.getValue());
+                }
                 mongoTemplate.upsert(
                         Query.query(Criteria.where("_id").is(normalized)),
-                        new Update().setOnInsert("version", maxVersion).setOnInsert("updatedAt", clock.instant()).setOnInsert("updatedBy", "system"),
+                        new Update()
+                                .setOnInsert("version", maxVersion)
+                                .setOnInsert("updatedAt", clock.instant())
+                                .setOnInsert("updatedBy", "system")
+                                .setOnInsert("values", initialValues),
                         SETTINGS_GROUPS_COLLECTION
                 );
             }
         }
         long effectiveVersion = groupVersion;
 
-        Instant latestUpdated = settings.stream()
+        Instant latestUpdated = docUpdatedAt != null ? docUpdatedAt : settings.stream()
                 .map(PlatformSetting::getUpdatedAt)
                 .filter(t -> t != null)
                 .max(Instant::compareTo)
                 .orElse(clock.instant());
-        String lastUpdatedBy = settings.stream()
+        String lastUpdatedBy = docUpdatedBy != null ? docUpdatedBy : settings.stream()
                 .filter(s -> s.getUpdatedAt() != null && s.getUpdatedAt().equals(latestUpdated))
                 .map(PlatformSetting::getUpdatedBy)
                 .findFirst()
@@ -211,8 +250,19 @@ public class PlatformSettingsService {
         Map<String, Object> values = new LinkedHashMap<>();
         List<PlatformSettingDto> dtos = new ArrayList<>();
         for (PlatformSetting s : settings) {
-            values.put(s.getKey(), s.getValue());
-            dtos.add(PlatformSettingDto.from(s));
+            Object effectiveVal = (docValues != null && docValues.containsKey(s.getKey()))
+                    ? docValues.get(s.getKey())
+                    : s.getValue();
+            values.put(s.getKey(), effectiveVal);
+            dtos.add(new PlatformSettingDto(
+                    s.getKey(),
+                    effectiveVal,
+                    s.getValueType(),
+                    s.getGroup(),
+                    lastUpdatedBy,
+                    latestUpdated,
+                    effectiveVersion
+            ));
         }
 
         return new PlatformSettingsGroupResponse(normalized, effectiveVersion, lastUpdatedBy, latestUpdated, values, dtos);
@@ -226,18 +276,32 @@ public class PlatformSettingsService {
         }
 
         long settingsMaxVersion = currentSettings.stream().mapToLong(PlatformSetting::getVersion).max().orElse(1L);
-        long currentVersion = settingsMaxVersion;
-        long effectiveCurrentVersion = currentVersion;
+        long effectiveCurrentVersion = settingsMaxVersion;
+        Map<String, Object> currentValues = new LinkedHashMap<>();
+        for (PlatformSetting s : currentSettings) {
+            currentValues.put(s.getKey(), s.getValue());
+        }
+
         if (mongoTemplate != null) {
             org.bson.Document groupDoc = mongoTemplate.findById(normalized, org.bson.Document.class, SETTINGS_GROUPS_COLLECTION);
-            if (groupDoc != null && groupDoc.get("version") instanceof Number n) {
-                effectiveCurrentVersion = Math.max(settingsMaxVersion, n.longValue());
+            if (groupDoc != null) {
+                if (groupDoc.get("version") instanceof Number n) {
+                    effectiveCurrentVersion = Math.max(settingsMaxVersion, n.longValue());
+                }
+                if (groupDoc.get("values") instanceof Map<?, ?> rawMap) {
+                    for (Map.Entry<?, ?> entry : rawMap.entrySet()) {
+                        if (entry.getKey() != null && currentValues.containsKey(String.valueOf(entry.getKey()))) {
+                            currentValues.put(String.valueOf(entry.getKey()), entry.getValue());
+                        }
+                    }
+                }
             } else {
                 mongoTemplate.upsert(
                         Query.query(Criteria.where("_id").is(normalized)),
                         new Update().setOnInsert("version", effectiveCurrentVersion)
                                 .setOnInsert("updatedAt", clock.instant())
-                                .setOnInsert("updatedBy", "system"),
+                                .setOnInsert("updatedBy", "system")
+                                .setOnInsert("values", new LinkedHashMap<>(currentValues)),
                         SETTINGS_GROUPS_COLLECTION
                 );
             }
@@ -267,26 +331,22 @@ public class PlatformSettingsService {
 
         validateGroupValues(normalized, currentSettings, newValues);
 
-        // Snapshot previous values to guarantee atomicity and avoid partially applied configuration
-        Map<String, Object> previousValues = new LinkedHashMap<>();
-        for (PlatformSetting s : currentSettings) {
-            previousValues.put(s.getKey(), s.getValue());
-        }
-
         StringBuilder diff = new StringBuilder("[").append(normalized).append("] ");
         boolean hasChanges = false;
         long nextVersion = finalCurrentVersion + 1;
         Instant now = clock.instant();
 
+        Map<String, Object> updatedValuesMap = new LinkedHashMap<>(currentValues);
         List<PlatformSetting> toSave = new ArrayList<>();
         for (PlatformSetting setting : currentSettings) {
             if (newValues.containsKey(setting.getKey())) {
                 Object rawNewVal = newValues.get(setting.getKey());
                 Object normalizedNewVal = normalizeValue(setting.getKey(), setting.getValueType(), rawNewVal);
-                Object currentVal = setting.getValue();
+                Object currentVal = currentValues.get(setting.getKey());
                 if (!valuesEqual(currentVal, normalizedNewVal)) {
                     if (hasChanges) diff.append("; ");
                     diff.append(setting.getKey()).append(": ").append(currentVal).append(" -> ").append(normalizedNewVal);
+                    updatedValuesMap.put(setting.getKey(), normalizedNewVal);
                     setting.setValue(normalizedNewVal);
                     setting.setUpdatedBy(actorId);
                     setting.setUpdatedAt(now);
@@ -301,81 +361,90 @@ public class PlatformSettingsService {
             return getGroup(normalized);
         }
 
-        // ONE critical audit entry per save capturing before->after
-        String correlationId = UUID.randomUUID().toString();
-        AdminAuditLog pending = AdminAuditLog.pending(
-                correlationId,
-                actorId,
-                actorRole,
-                AdminAuditAction.PLATFORM_SETTINGS_UPDATED,
-                "setting:" + normalized,
-                null,
-                null,
-                null,
-                diff.toString(),
-                now
-        );
-
-        AdminAuditLog recordedAudit = auditLogService.recordPending(pending);
-
-        // Atomic group-level version check and settings persistence:
-        // When MongoDB transaction support is available, executes both group-version update
-        // and setting document persistence within a single atomic ACID transaction.
-        // In the event of a transaction failure, uncommitted writes are automatically aborted by MongoDB;
-        // no manual database compensation is performed to avoid corrupting concurrent updates.
-        // When transactions are unavailable (e.g. standalone test environments), a safe isolated update
-        // with failure audit marking is executed.
-        if (transactions != null) {
+        // Single-document atomic optimistic-lock update on settings_groups:
+        // MongoDB guarantees single-document atomicity on both standalone and replica-set deployments.
+        // The group version and all group values are updated together ONLY when version == finalCurrentVersion;
+        // on any failure or concurrent modification, nothing is applied and the version is NOT advanced.
+        if (mongoTemplate != null) {
             try {
-                transactions.executeWithoutResult(status -> {
-                    if (mongoTemplate != null) {
-                        Query versionQuery = Query.query(Criteria.where("_id").is(normalized).and("version").lte(finalCurrentVersion));
-                        Update versionUpdate = new Update()
-                                .set("version", nextVersion)
-                                .set("updatedAt", now)
-                                .set("updatedBy", actorId);
-                        com.mongodb.client.result.UpdateResult versionResult =
-                                mongoTemplate.updateFirst(versionQuery, versionUpdate, SETTINGS_GROUPS_COLLECTION);
-                        if (versionResult == null || versionResult.getMatchedCount() == 0) {
-                            throw new ApiException(HttpStatus.CONFLICT, "SETTINGS_VERSION_CONFLICT",
-                                    "Settings have been modified by another administrator (version " + finalCurrentVersion + "). Please reload latest settings.");
-                        }
-                    }
-                    repository.saveAll(toSave);
-                });
+                Query versionQuery = Query.query(
+                        Criteria.where("_id").is(normalized).and("version").is(finalCurrentVersion)
+                );
+                Update versionUpdate = new Update()
+                        .set("version", nextVersion)
+                        .set("values", updatedValuesMap)
+                        .set("updatedAt", now)
+                        .set("updatedBy", actorId);
+                org.bson.Document updatedDoc = mongoTemplate.findAndModify(
+                        versionQuery,
+                        versionUpdate,
+                        FindAndModifyOptions.options().returnNew(true),
+                        org.bson.Document.class,
+                        SETTINGS_GROUPS_COLLECTION
+                );
+                if (updatedDoc == null) {
+                    throw new ApiException(HttpStatus.CONFLICT, "SETTINGS_VERSION_CONFLICT",
+                            "Settings have been modified by another administrator (version " + finalCurrentVersion + "). Please reload latest settings.");
+                }
             } catch (ApiException ex) {
-                auditLogService.markFailed(recordedAudit.getId(), ex.getErrorCode());
                 throw ex;
             } catch (RuntimeException ex) {
-                if (isTransactionUnsupported(ex)) {
-                    log.warn("event=PLATFORM_SETTINGS_TX_UNSUPPORTED group={} — falling back to non-transactional save", normalized);
-                    persistGroupNonTransactional(normalized, finalCurrentVersion, nextVersion, now, actorId,
-                            toSave, currentSettings, previousValues, recordedAudit);
-                } else {
-                    String errorCode = isConcurrentWriteConflict(ex) ? "SETTINGS_VERSION_CONFLICT" : ex.getClass().getSimpleName();
-                    auditLogService.markFailed(recordedAudit.getId(), errorCode);
-                    if (isConcurrentWriteConflict(ex)) {
-                        throw new ApiException(HttpStatus.CONFLICT, "SETTINGS_VERSION_CONFLICT",
-                                "Settings have been modified by another administrator. Please reload latest settings.");
-                    }
-                    throw ex;
+                if (isConcurrentWriteConflict(ex)) {
+                    throw new ApiException(HttpStatus.CONFLICT, "SETTINGS_VERSION_CONFLICT",
+                            "Settings have been modified by another administrator. Please reload latest settings.");
                 }
+                throw ex;
+            }
+
+            // Best-effort sync to legacy per-key platform_settings documents after atomic commit
+            try {
+                repository.saveAll(toSave);
+            } catch (RuntimeException syncEx) {
+                log.warn("event=PLATFORM_SETTINGS_LEGACY_SYNC_WARN group={} version={} cause={}",
+                        normalized, nextVersion, syncEx.getMessage());
             }
         } else {
-            persistGroupNonTransactional(normalized, finalCurrentVersion, nextVersion, now, actorId,
-                    toSave, currentSettings, previousValues, recordedAudit);
+            repository.saveAll(toSave);
         }
 
-        // Audit completion failure must never revert successfully committed database writes
+        // Write audit entry ONLY after the atomic persist has succeeded.
+        // Audit completion failure must never revert or fail successfully committed settings.
         try {
-            auditLogService.markSuccess(recordedAudit.getId());
+            AdminAuditLog pending = AdminAuditLog.pending(
+                    UUID.randomUUID().toString(),
+                    actorId,
+                    actorRole,
+                    AdminAuditAction.PLATFORM_SETTINGS_UPDATED,
+                    "setting:" + normalized,
+                    null,
+                    null,
+                    null,
+                    diff.toString(),
+                    now
+            );
+            AdminAuditLog recordedAudit = auditLogService.recordPending(pending);
+            if (recordedAudit != null && recordedAudit.getId() != null) {
+                auditLogService.markSuccess(recordedAudit.getId());
+            }
         } catch (Exception auditEx) {
-            log.error("event=PLATFORM_SETTINGS_AUDIT_COMPLETION_FAILED group={} auditId={} cause={}",
-                    normalized, recordedAudit.getId(), auditEx.getMessage());
+            log.error("event=PLATFORM_SETTINGS_AUDIT_COMPLETION_FAILED group={} cause={}",
+                    normalized, auditEx.getMessage());
         }
         log.info("event=PLATFORM_SETTINGS_SAVED group={} actorId={} version={}", normalized, actorId, nextVersion);
 
-        return getGroup(normalized);
+        List<PlatformSettingDto> resultDtos = new ArrayList<>();
+        for (PlatformSetting s : currentSettings) {
+            resultDtos.add(new PlatformSettingDto(
+                    s.getKey(),
+                    updatedValuesMap.get(s.getKey()),
+                    s.getValueType(),
+                    s.getGroup(),
+                    actorId,
+                    now,
+                    nextVersion
+            ));
+        }
+        return new PlatformSettingsGroupResponse(normalized, nextVersion, actorId, now, updatedValuesMap, resultDtos);
     }
 
     public List<PlatformSettingAuditHistoryResponse> getHistory(String group) {
@@ -394,52 +463,6 @@ public class PlatformSettingsService {
                         l.getReason()
                 ))
                 .toList();
-    }
-
-    private void persistGroupNonTransactional(String normalized, long finalCurrentVersion, long nextVersion,
-                                              Instant now, String actorId, List<PlatformSetting> toSave,
-                                              List<PlatformSetting> currentSettings, Map<String, Object> previousValues,
-                                              AdminAuditLog recordedAudit) {
-        try {
-            if (mongoTemplate != null) {
-                Query versionQuery = Query.query(Criteria.where("_id").is(normalized).and("version").lte(finalCurrentVersion));
-                Update versionUpdate = new Update()
-                        .set("version", nextVersion)
-                        .set("updatedAt", now)
-                        .set("updatedBy", actorId);
-                com.mongodb.client.result.UpdateResult versionResult =
-                        mongoTemplate.updateFirst(versionQuery, versionUpdate, SETTINGS_GROUPS_COLLECTION);
-                if (versionResult == null || versionResult.getMatchedCount() == 0) {
-                    throw new ApiException(HttpStatus.CONFLICT, "SETTINGS_VERSION_CONFLICT",
-                            "Settings have been modified by another administrator (version " + finalCurrentVersion + "). Please reload latest settings.");
-                }
-            }
-            repository.saveAll(toSave);
-        } catch (ApiException ex) {
-            auditLogService.markFailed(recordedAudit.getId(), ex.getErrorCode());
-            throw ex;
-        } catch (RuntimeException ex) {
-            auditLogService.markFailed(recordedAudit.getId(), ex.getClass().getSimpleName());
-            for (PlatformSetting s : currentSettings) {
-                if (previousValues.containsKey(s.getKey())) {
-                    s.setValue(previousValues.get(s.getKey()));
-                    s.setVersion(finalCurrentVersion);
-                }
-            }
-            throw ex;
-        }
-    }
-
-    private static boolean isTransactionUnsupported(Throwable ex) {
-        for (Throwable t = ex; t != null; t = t.getCause()) {
-            String msg = t.getMessage();
-            if (msg != null && (msg.contains("Sessions are not supported")
-                    || msg.contains("Transaction numbers are only allowed on a replica set")
-                    || msg.contains("replica set"))) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private void validateGroupValues(String group, List<PlatformSetting> current, Map<String, Object> values) {
@@ -672,8 +695,7 @@ public class PlatformSettingsService {
     // ---------------------------------------------------------------- internal read accessors
 
     public int getInt(String key, int defaultValue) {
-        return repository.findByKey(key)
-                .map(PlatformSetting::getValue)
+        return readEffectiveValue(key)
                 .filter(Number.class::isInstance)
                 .map(Number.class::cast)
                 .map(Number::intValue)
@@ -681,8 +703,7 @@ public class PlatformSettingsService {
     }
 
     public double getDouble(String key, double defaultValue) {
-        return repository.findByKey(key)
-                .map(PlatformSetting::getValue)
+        return readEffectiveValue(key)
                 .filter(Number.class::isInstance)
                 .map(Number.class::cast)
                 .map(Number::doubleValue)
@@ -690,9 +711,25 @@ public class PlatformSettingsService {
     }
 
     public <T> Optional<T> getSetting(String key, Class<T> targetType) {
-        return repository.findByKey(key)
-                .map(PlatformSetting::getValue)
+        return readEffectiveValue(key)
                 .filter(targetType::isInstance)
                 .map(targetType::cast);
+    }
+
+    private Optional<Object> readEffectiveValue(String key) {
+        Optional<PlatformSetting> settingOpt = repository.findByKey(key);
+        if (settingOpt.isEmpty()) {
+            return Optional.empty();
+        }
+        PlatformSetting setting = settingOpt.get();
+        if (mongoTemplate != null && setting.getGroup() != null) {
+            org.bson.Document groupDoc = mongoTemplate.findById(
+                    setting.getGroup(), org.bson.Document.class, SETTINGS_GROUPS_COLLECTION);
+            if (groupDoc != null && groupDoc.get("values") instanceof Map<?, ?> valuesMap
+                    && valuesMap.containsKey(key)) {
+                return Optional.ofNullable(valuesMap.get(key));
+            }
+        }
+        return Optional.ofNullable(setting.getValue());
     }
 }

@@ -625,26 +625,134 @@ class AdminReportsServiceTest {
     }
 
     @Test
-    @DisplayName("transactions report falls back to recent transactions when WP07 throws IllegalStateException")
-    void transactionsReportFallsBackOnLegacyRecords() {
+    @DisplayName("transactions report returns unavailable and blocks CSV when primary WP07 call fails")
+    void transactionsReportPrimaryFailureIsUnavailableAndBlocksCsv() {
         FinancialReportingFacade finance = Mockito.mock(FinancialReportingFacade.class);
         AdminReportsService svc = new AdminReportsService(
                 mongoTemplate, Optional.empty(), Optional.empty(), Optional.of(finance), CLOCK);
 
         when(finance.getTransactionReport(any(), any(), eq(0), eq(500)))
-                .thenThrow(new IllegalStateException("Missing snapshot"));
-        when(finance.getRecentTransactions(500)).thenReturn(List.of(
-                new AdminTransactionResponse("tx-1", "bk-1", new BigDecimal("4000"), "LKR",
-                        PaymentStatus.CAPTURED, Instant.parse("2026-11-22T10:00:00Z"))
-        ));
+                .thenThrow(new IllegalStateException("WP07 unavailable"));
 
         AdminReportResponse report = svc.generateReport("transactions",
                 LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 27), 0, 20);
 
+        assertThat(report.available()).isFalse();
+        assertThat(report.source()).isEqualTo("WP07 Payment Gateway");
+        ApiException csvEx = catchThrowableOfType(
+                () -> svc.exportReportCsv("admin-1", "transactions",
+                        LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 27)),
+                ApiException.class
+        );
+        assertThat(csvEx.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+    }
+
+    @Test
+    @DisplayName("transactions report pages through all source pages (>500) and matches complete-period totals in JSON and CSV")
+    void transactionsReportPagesAllSourcePagesAndComputesCompleteTotals() {
+        FinancialReportingFacade finance = Mockito.mock(FinancialReportingFacade.class);
+        AdminReportsService svc = new AdminReportsService(
+                mongoTemplate, Optional.empty(), Optional.empty(), Optional.of(finance), CLOCK);
+
+        Instant fromInst = Instant.parse("2026-11-20T00:00:00Z");
+        Instant toInst = Instant.parse("2026-11-28T00:00:00Z");
+
+        List<AdminTransactionReportRow> page0Rows = new java.util.ArrayList<>();
+        for (int i = 0; i < 500; i++) {
+            page0Rows.add(new AdminTransactionReportRow(
+                    "tx-" + i, "bk-" + i, "cust-1", "prov-1",
+                    new BigDecimal("100"), BigDecimal.ZERO, "LKR", "CARD",
+                    new BigDecimal("15"), PaymentStatus.CAPTURED,
+                    Instant.parse("2026-11-20T09:00:00Z"), Instant.parse("2026-11-20T09:01:00Z")));
+        }
+        List<AdminTransactionReportRow> page1Rows = List.of(
+                new AdminTransactionReportRow(
+                        "tx-500", "bk-500", "cust-2", "prov-1",
+                        new BigDecimal("200"), BigDecimal.ZERO, "LKR", "CARD",
+                        new BigDecimal("30"), PaymentStatus.CAPTURED,
+                        Instant.parse("2026-11-21T10:00:00Z"), Instant.parse("2026-11-21T10:01:00Z")),
+                new AdminTransactionReportRow(
+                        "tx-501", "bk-501", "cust-3", "prov-1",
+                        new BigDecimal("300"), new BigDecimal("300"), "LKR", "CARD",
+                        new BigDecimal("45"), PaymentStatus.REFUNDED,
+                        Instant.parse("2026-11-21T11:00:00Z"), Instant.parse("2026-11-21T11:01:00Z"))
+        );
+
+        AdminTransactionReportSummary summary = new AdminTransactionReportSummary(
+                502L, 501L, new BigDecimal("50500"), new BigDecimal("300"),
+                new BigDecimal("50200"), new BigDecimal("7575"), "LKR");
+
+        when(finance.getTransactionReport(any(), any(), eq(0), eq(500)))
+                .thenReturn(new AdminTransactionReportResponse(fromInst, toInst, summary, page0Rows, 0, 500, 502, 2));
+        when(finance.getTransactionReport(any(), any(), eq(1), eq(500)))
+                .thenReturn(new AdminTransactionReportResponse(fromInst, toInst, summary, page1Rows, 1, 500, 502, 2));
+
+        // Request preview page size 1 (preview pagination must be independent of complete-period totals)
+        AdminReportResponse report = svc.generateReport("transactions",
+                LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 27), 0, 1);
+
         assertThat(report.available()).isTrue();
         assertThat(report.rows()).hasSize(1);
-        assertThat(report.rows().get(0)).containsEntry("transactions", 1L);
-        assertThat(report.rows().get(0)).containsEntry("grossAmount", new BigDecimal("4000"));
+        assertThat(report.totalElements()).isEqualTo(2);
+        assertThat(report.totals()).containsEntry("totalTransactions", 502L);
+        assertThat(report.totals()).containsEntry("totalPaid", 501L);
+        assertThat(report.totals()).containsEntry("totalRefunded", 1L);
+        assertThat(report.totals()).containsEntry("totalGrossAmount", new BigDecimal("50500"));
+        assertThat(report.totals()).containsEntry("totalCommission", new BigDecimal("7575"));
+        assertThat(report.totals()).containsEntry("totalRefundedAmount", new BigDecimal("300"));
+
+        AdminReportsService.CsvExport csv = svc.exportReportCsv("admin-1", "transactions",
+                LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 27));
+        assertThat(new String(csv.bytes(), StandardCharsets.UTF_8))
+                .contains("2026-11-21,2,1,1,500,75,300")
+                .contains("2026-11-20,500,500,0,50000,7500,0");
+    }
+
+    @Test
+    @DisplayName("transactions report distinguishes empty period, null response, and partial page failure")
+    void transactionsReportEmptyNullAndPartialStates() {
+        FinancialReportingFacade finance = Mockito.mock(FinancialReportingFacade.class);
+        AdminReportsService svc = new AdminReportsService(
+                mongoTemplate, Optional.empty(), Optional.empty(), Optional.of(finance), CLOCK);
+
+        Instant fromInst = Instant.parse("2026-11-20T00:00:00Z");
+        Instant toInst = Instant.parse("2026-11-28T00:00:00Z");
+
+        // 1. Genuinely empty period -> available:true, zero totals
+        AdminTransactionReportSummary zeroSummary = new AdminTransactionReportSummary(
+                0L, 0L, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, "LKR");
+        when(finance.getTransactionReport(any(), any(), eq(0), eq(500)))
+                .thenReturn(new AdminTransactionReportResponse(fromInst, toInst, zeroSummary, List.of(), 0, 500, 0, 0));
+
+        AdminReportResponse emptyReport = svc.generateReport("transactions",
+                LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 27), 0, 20);
+        assertThat(emptyReport.available()).isTrue();
+        assertThat(emptyReport.rows()).isEmpty();
+        assertThat(emptyReport.totals()).containsEntry("totalTransactions", 0L);
+
+        // 2. Null response -> available:false, CSV blocked
+        when(finance.getTransactionReport(any(), any(), eq(0), eq(500))).thenReturn(null);
+        AdminReportResponse nullReport = svc.generateReport("transactions",
+                LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 27), 0, 20);
+        assertThat(nullReport.available()).isFalse();
+        assertThat(catchThrowableOfType(() -> svc.exportReportCsv("admin-1", "transactions",
+                LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 27)), ApiException.class).getStatus())
+                .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+
+        // 3. Partial retrieval (page 1 throws) -> available:false
+        AdminTransactionReportRow r1 = new AdminTransactionReportRow(
+                "tx-1", "bk-1", "cust-1", "prov-1",
+                new BigDecimal("100"), BigDecimal.ZERO, "LKR", "CARD",
+                new BigDecimal("15"), PaymentStatus.CAPTURED,
+                Instant.parse("2026-11-20T09:00:00Z"), Instant.parse("2026-11-20T09:01:00Z"));
+        when(finance.getTransactionReport(any(), any(), eq(0), eq(500)))
+                .thenReturn(new AdminTransactionReportResponse(fromInst, toInst, zeroSummary, List.of(r1), 0, 500, 501, 2));
+        when(finance.getTransactionReport(any(), any(), eq(1), eq(500)))
+                .thenThrow(new RuntimeException("Timeout on page 1"));
+
+        AdminReportResponse partialReport = svc.generateReport("transactions",
+                LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 27), 0, 20);
+        assertThat(partialReport.available()).isFalse();
     }
 
     @Test
@@ -684,5 +792,86 @@ class AdminReportsServiceTest {
         assertThat(new String(csv.bytes(), StandardCharsets.UTF_8))
                 .contains("Date,Payouts,Paid,Pending,Failed,Total Amount,Paid Amount")
                 .contains("2026-11-21,2,1,1,0,18000,12000");
+    }
+
+    @Test
+    @DisplayName("payouts report pages through all source pages (>500) and matches complete-period totals in JSON and CSV")
+    void payoutsReportPagesAllSourcePagesAndComputesCompleteTotals() {
+        FinancialReportingFacade finance = Mockito.mock(FinancialReportingFacade.class);
+        AdminReportsService svc = new AdminReportsService(
+                mongoTemplate, Optional.empty(), Optional.empty(), Optional.of(finance), CLOCK);
+
+        List<AdminPayoutReportRow> page0 = new java.util.ArrayList<>();
+        for (int i = 0; i < 500; i++) {
+            page0.add(new AdminPayoutReportRow(
+                    "po-" + i, "prov-1", new BigDecimal("100"), "LKR", PayoutStatus.PAID,
+                    "TRF-" + i, Instant.parse("2026-11-21T08:00:00Z"),
+                    Instant.parse("2026-11-21T09:00:00Z"), Instant.parse("2026-11-21T09:00:00Z")));
+        }
+        List<AdminPayoutReportRow> page1 = List.of(
+                new AdminPayoutReportRow(
+                        "po-500", "prov-2", new BigDecimal("500"), "LKR", PayoutStatus.PENDING,
+                        null, Instant.parse("2026-11-22T10:00:00Z"),
+                        Instant.parse("2026-11-22T10:00:00Z"), null)
+        );
+
+        when(finance.getPayoutReport(any(), any(), eq(0), eq(500)))
+                .thenReturn(new AdminPayoutReportResponse(page0, 0, 500, 501, 2));
+        when(finance.getPayoutReport(any(), any(), eq(1), eq(500)))
+                .thenReturn(new AdminPayoutReportResponse(page1, 1, 500, 501, 2));
+
+        AdminReportResponse report = svc.generateReport("payouts",
+                LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 27), 0, 1);
+
+        assertThat(report.available()).isTrue();
+        assertThat(report.rows()).hasSize(1);
+        assertThat(report.totalElements()).isEqualTo(2);
+        assertThat(report.totals()).containsEntry("totalPayouts", 501L);
+        assertThat(report.totals()).containsEntry("totalPaid", 500L);
+        assertThat(report.totals()).containsEntry("totalPending", 1L);
+        assertThat(report.totals()).containsEntry("totalAmount", new BigDecimal("50500"));
+        assertThat(report.totals()).containsEntry("totalPaidAmount", new BigDecimal("50000"));
+
+        AdminReportsService.CsvExport csv = svc.exportReportCsv("admin-1", "payouts",
+                LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 27));
+        assertThat(new String(csv.bytes(), StandardCharsets.UTF_8))
+                .contains("2026-11-22,1,0,1,0,500,0")
+                .contains("2026-11-21,500,500,0,0,50000,50000");
+    }
+
+    @Test
+    @DisplayName("payouts report distinguishes empty period, null response, and primary+fallback failure")
+    void payoutsReportEmptyNullAndFallbackFailureStates() {
+        FinancialReportingFacade finance = Mockito.mock(FinancialReportingFacade.class);
+        AdminReportsService svc = new AdminReportsService(
+                mongoTemplate, Optional.empty(), Optional.empty(), Optional.of(finance), CLOCK);
+
+        // 1. Genuinely empty period -> available:true, zero totals
+        when(finance.getPayoutReport(any(), any(), eq(0), eq(500)))
+                .thenReturn(new AdminPayoutReportResponse(List.of(), 0, 500, 0, 0));
+        AdminReportResponse emptyReport = svc.generateReport("payouts",
+                LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 27), 0, 20);
+        assertThat(emptyReport.available()).isTrue();
+        assertThat(emptyReport.rows()).isEmpty();
+        assertThat(emptyReport.totals()).containsEntry("totalPayouts", 0L);
+
+        // 2. Null response -> available:false
+        when(finance.getPayoutReport(any(), any(), eq(0), eq(500))).thenReturn(null);
+        AdminReportResponse nullReport = svc.generateReport("payouts",
+                LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 27), 0, 20);
+        assertThat(nullReport.available()).isFalse();
+
+        // 3. Primary + fallback both fail -> available:false and CSV blocked
+        when(finance.getPayoutReport(any(), any(), eq(0), eq(500)))
+                .thenThrow(new IllegalStateException("WP07 down"));
+        when(mongoTemplate.find(any(), eq(org.bson.Document.class), eq("payouts")))
+                .thenThrow(new RuntimeException("Mongo fallback failed"));
+
+        AdminReportResponse failedReport = svc.generateReport("payouts",
+                LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 27), 0, 20);
+        assertThat(failedReport.available()).isFalse();
+        assertThat(catchThrowableOfType(() -> svc.exportReportCsv("admin-1", "payouts",
+                LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 27)), ApiException.class).getStatus())
+                .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
     }
 }
