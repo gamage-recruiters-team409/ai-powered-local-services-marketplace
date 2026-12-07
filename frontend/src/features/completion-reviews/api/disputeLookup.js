@@ -38,3 +38,25 @@ export async function findDecidedDispute(bookingId, signal) {
     return null
   }
 }
+
+/** Dispute statuses before an admin decision. */
+export const OPEN_DISPUTE_STATUSES = Object.freeze(['OPEN', 'AWAITING_RESPONSE', 'UNDER_REVIEW'])
+
+/**
+ * The booking's open dispute (before a decision), for the "View dispute" link while the booking is DISPUTED.
+ * Needed when the completion record has no dispute id – for example a dispute raised from the dispute pages
+ * (WP09) instead of the completion card. Returns { id, status: 'OPEN', disputeStatus } or null.
+ */
+export async function findOpenDispute(bookingId, signal) {
+  if (!bookingId) return null
+  try {
+    const page = await fetchMyDisputes({ statuses: [...OPEN_DISPUTE_STATUSES], page: 0, size: LOOKUP_PAGE_SIZE }, signal)
+    const summary = (page?.content ?? [])
+      .filter((item) => item.bookingId === bookingId)
+      .sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')))[0]
+    return summary ? { id: summary.id, status: 'OPEN', disputeStatus: summary.status } : null
+  } catch {
+    return null
+  }
+}
+

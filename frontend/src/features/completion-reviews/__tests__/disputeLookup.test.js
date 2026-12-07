@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 const disputes = vi.hoisted(() => ({ fetchMyDisputes: vi.fn(), fetchDispute: vi.fn() }))
 vi.mock('../../disputes/services/disputesApi', () => disputes)
 
-import { findDecidedDispute } from '../api/disputeLookup'
+import { findDecidedDispute, findOpenDispute } from '../api/disputeLookup'
 
 describe('findDecidedDispute', () => {
   it('returns the latest decided dispute of the booking with the decision and whether an appeal is possible', async () => {
@@ -38,5 +38,15 @@ describe('findDecidedDispute', () => {
 
     disputes.fetchMyDisputes.mockRejectedValue(new Error('offline'))
     expect(await findDecidedDispute('bk-1')).toBeNull()
+  })
+
+  it('findOpenDispute returns the booking\'s open dispute (before a decision) or null', async () => {
+    disputes.fetchMyDisputes.mockResolvedValue({
+      content: [{ id: 'd-9', bookingId: 'bk-1', status: 'AWAITING_RESPONSE', updatedAt: '2026-12-06T00:00:00Z' }],
+    })
+    expect(await findOpenDispute('bk-1')).toEqual({ id: 'd-9', status: 'OPEN', disputeStatus: 'AWAITING_RESPONSE' })
+    expect(disputes.fetchMyDisputes).toHaveBeenLastCalledWith(
+      { statuses: ['OPEN', 'AWAITING_RESPONSE', 'UNDER_REVIEW'], page: 0, size: 100 }, undefined)
+    expect(await findOpenDispute('bk-2')).toBeNull()
   })
 })

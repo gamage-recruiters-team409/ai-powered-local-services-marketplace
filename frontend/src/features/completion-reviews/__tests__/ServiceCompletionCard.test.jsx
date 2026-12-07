@@ -82,6 +82,15 @@ describe('ServiceCompletionCard (for the WP05 Booking Details pages)', () => {
     expect(findDispute).toHaveBeenCalledWith('bk-1', expect.anything())
   })
 
+  it('DISPUTED: looks up the open dispute, so the provider and the customer get the Dispute Details link', async () => {
+    const findOpen = vi.fn().mockResolvedValue({ id: 'd-3', status: 'OPEN', disputeStatus: 'AWAITING_RESPONSE' })
+    const findDispute = vi.fn()
+    renderCard({ status: 'DISPUTED', role: 'PROVIDER', findOpen, findDispute })
+
+    await waitFor(() => expect(calls.provider.at(-1).dispute).toMatchObject({ id: 'd-3', url: '/provider/disputes/d-3' }))
+    expect(findDispute).not.toHaveBeenCalled()
+  })
+
   it('does not look up a dispute when the page passes one or the status has no dispute outcome', () => {
     const findDispute = vi.fn().mockResolvedValue(null)
     renderCard({ status: 'COMPLETED', role: 'CUSTOMER', dispute: { id: 'd-1', status: 'OPEN' }, findDispute })
