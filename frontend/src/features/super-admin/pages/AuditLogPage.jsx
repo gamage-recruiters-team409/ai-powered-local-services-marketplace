@@ -308,9 +308,16 @@ export default function AuditLogPage() {
   const criticalMutations = result.summary?.criticalMutations
   const criticalCount = criticalMutations?.available ? criticalMutations.count : 0
   const ledgerHealth = result.summary?.ledgerHealth
-  const ledgerStatus = ledgerHealth?.status || 'Healthy'
+  const ledgerSummaryAvailable = Boolean(ledgerHealth?.available)
   const ledgerTotal = ledgerHealth?.totalEvents ?? totalEvents ?? 0
-  const isLedgerHealthy = ledgerStatus === 'Healthy'
+  const reconciliationCount = ledgerHealth?.reconciliationEvents ?? 0
+  const hasReconciliationConcern = ledgerSummaryAvailable && reconciliationCount > 0
+  const ledgerDisplayStatus = !ledgerSummaryAvailable
+    ? 'Unavailable'
+    : hasReconciliationConcern
+      ? 'Reconciliation Required'
+      : ledgerHealth?.status || 'Append-only (write-only collection)'
+  const isLedgerConcern = !ledgerSummaryAvailable || hasReconciliationConcern
 
   return (
     <AdminPage
@@ -348,7 +355,7 @@ export default function AuditLogPage() {
           ) : (
             <p className={styles.summaryValue}>{totalEvents !== undefined ? fmt(totalEvents) : '—'}</p>
           )}
-          <p className={styles.summaryFoot}>Recorded in immutable ledger</p>
+          <p className={styles.summaryFoot}>Recorded in append-only audit log</p>
         </article>
 
         <article className={styles.summaryCard}>
@@ -385,10 +392,10 @@ export default function AuditLogPage() {
 
         <article className={styles.summaryCard}>
           <div className={styles.summaryTop}>
-            <p className={styles.summaryLabel}>LEDGER HEALTH</p>
+            <p className={styles.summaryLabel}>LEDGER POLICY</p>
             <span
               className={`${styles.summaryIcon} ${
-                !isLedgerHealthy ? styles.summaryIcon_danger : ''
+                isLedgerConcern ? styles.summaryIcon_danger : ''
               }`}
             >
               <Icon name="shield" size={18} />
@@ -399,17 +406,24 @@ export default function AuditLogPage() {
           ) : (
             <p
               className={styles.summaryValue}
-              style={{ color: isLedgerHealthy ? '#15803d' : undefined }}
+              style={{
+                color: isLedgerConcern ? '#b91c1c' : '#15803d',
+                fontSize: ledgerDisplayStatus.length > 18 ? '1.05rem' : undefined,
+              }}
             >
-              {isLedgerHealthy ? '100% Immutable' : ledgerStatus}
+              {ledgerDisplayStatus}
             </p>
           )}
           <p className={styles.summaryFoot}>
             {result.loading
-              ? 'Checking append-only ledger...'
-              : ledgerTotal === 0
-                ? 'Append-only · No events in range'
-                : 'Append-only'}
+              ? 'Checking ledger policy...'
+              : !ledgerSummaryAvailable
+                ? 'Ledger summary unavailable'
+                : hasReconciliationConcern
+                  ? `${fmt(reconciliationCount)} unresolved reconciliation event${reconciliationCount === 1 ? '' : 's'}`
+                  : ledgerTotal === 0
+                    ? 'Write-only collection · No events in range'
+                    : 'Write-only collection · Not tamper-verified'}
           </p>
         </article>
       </div>
@@ -537,19 +551,19 @@ export default function AuditLogPage() {
         </section>
       )}
 
-      {/* Bottom Immutable Audit Banner */}
+      {/* Bottom Append-Only Policy Banner */}
       <div className={styles.bottomPolicyBar}>
         <div className={styles.bottomPolicyText}>
           <Icon name="shield" size={18} />
           <div>
-            <strong>Immutable audit log.</strong>
+            <strong>Append-only audit log.</strong>
             <span style={{ marginLeft: 6, color: 'var(--adm-color-text-muted)' }}>
-              Cryptographically recorded and tamper-evident. Strictly read-only.
+              Write-only collection policy. Strictly read-only in this portal (historical tamper-resistance is not cryptographically verified).
             </span>
           </div>
         </div>
         <span className={styles.subtle}>
-          Verified
+          Policy: Append-only
         </span>
       </div>
     </AdminPage>

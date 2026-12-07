@@ -399,13 +399,16 @@ public class ModerationService {
                 new Query(Criteria.where("aiScore").gte(thresholds.flag())), ModerationCase.class);
 
         // Flagged WP06 messages (all sources/statuses) via the messaging facade. Best-effort: a WP06 outage must not
-        // blank the whole moderation dashboard, so a failure degrades this one tile to 0 rather than failing the call.
+        // blank the whole moderation dashboard, so a failure degrades this one tile with flaggedMessagesAvailable=false.
         long flaggedMessages;
+        boolean flaggedMessagesAvailable;
         try {
             flaggedMessages = contentGateway.countFlaggedMessages();
+            flaggedMessagesAvailable = true;
         } catch (RuntimeException ex) {
             log.warn("event=MODERATION_FLAGGED_MESSAGE_COUNT_UNAVAILABLE cause={}", ex.getClass().getSimpleName());
             flaggedMessages = 0;
+            flaggedMessagesAvailable = false;
         }
 
         Instant weekStart = startOfWeek(now);
@@ -422,8 +425,8 @@ public class ModerationService {
         List<ModerationCaseResponse> latestPending = mongoTemplate.find(latest, ModerationCase.class).stream()
                 .map(this::toRow).toList();
 
-        return new ModerationDashboardResponse(pendingCount, flaggedByAi, flaggedMessages, hiddenThisWeek,
-                rejectedThisWeek,
+        return new ModerationDashboardResponse(pendingCount, flaggedByAi, flaggedMessages, flaggedMessagesAvailable,
+                hiddenThisWeek, rejectedThisWeek,
                 reportsPerDay, reportsByReason, latestPending,
                 new ModerationThresholdsView(thresholds.flag(), thresholds.highRisk()));
     }

@@ -676,9 +676,11 @@ public class AdminReportsService {
 
         Map<String, Object> totals = new LinkedHashMap<>();
         totals.put("providers", totalElements);
+        totals.put("providersOnPage", rows.size());
         totals.put("currentPeriod", effectiveFrom + " to " + effectiveTo);
         totals.put("previousPeriod", effectiveFrom.minusDays(days) + " to " + effectiveFrom.minusDays(1));
-        totals.put("averageRatingShift", shiftCount > 0 ? Math.round((sumShift / shiftCount) * 10.0) / 10.0 : null);
+        totals.put("currentPageAverageRatingShift", shiftCount > 0 ? Math.round((sumShift / shiftCount) * 10.0) / 10.0 : null);
+        totals.put("averageRatingShiftScope", "CURRENT_PAGE");
 
         int totalPages = Math.max(1, (int) Math.ceil((double) totalElements / validSize));
         return AdminReportResponse.available("provider-performance", "ReviewRatingFacade", rows, totals,

@@ -506,7 +506,7 @@ class AdminAuditLogServiceTest {
                 "ADMIN_ROLE_CHANGED", "PLATFORM_SETTINGS_UPDATED");
 
         assertThat(summary.ledgerHealth().available()).isTrue();
-        assertThat(summary.ledgerHealth().status()).isEqualTo("Healthy");
+        assertThat(summary.ledgerHealth().status()).isEqualTo("Append-only (write-only collection)");
         assertThat(summary.ledgerHealth().appendOnly()).isTrue();
         assertThat(summary.ledgerHealth().totalEvents()).isEqualTo(93L);
         assertThat(summary.ledgerHealth().oldestEventAt()).isEqualTo(oldestTime);
@@ -516,7 +516,7 @@ class AdminAuditLogServiceTest {
     }
 
     @Test
-    @DisplayName("getSummary returns 0 and Healthy with null timestamps when range is empty")
+    @DisplayName("getSummary returns 0 and Append-only policy with null timestamps when range is empty")
     void getSummaryHandlesEmptyRangeCleanly() {
         authenticateAs(Role.SUPER_ADMIN);
         when(mongoTemplate.count(any(Query.class), eq(AdminAuditLog.class)))
@@ -528,9 +528,30 @@ class AdminAuditLogServiceTest {
         assertThat(summary.criticalMutations().available()).isTrue();
         assertThat(summary.criticalMutations().count()).isZero();
         assertThat(summary.ledgerHealth().available()).isTrue();
-        assertThat(summary.ledgerHealth().status()).isEqualTo("Healthy");
+        assertThat(summary.ledgerHealth().status()).isEqualTo("Append-only (write-only collection)");
         assertThat(summary.ledgerHealth().totalEvents()).isZero();
         assertThat(summary.ledgerHealth().oldestEventAt()).isNull();
         assertThat(summary.ledgerHealth().newestEventAt()).isNull();
+    }
+
+    @Test
+    @DisplayName("getSummary surfaces reconciliation events as an open concern")
+    void getSummarySurfacesReconciliationEvents() {
+        authenticateAs(Role.SUPER_ADMIN);
+        Instant t = Instant.parse("2026-11-10T08:00:00Z");
+        AdminAuditLog log = mock(AdminAuditLog.class);
+        when(log.getCreatedAt()).thenReturn(t);
+
+        when(mongoTemplate.count(any(Query.class), eq(AdminAuditLog.class)))
+                .thenReturn(15L, 4L, 2L);
+        when(mongoTemplate.findOne(any(Query.class), eq(AdminAuditLog.class)))
+                .thenReturn(log, log);
+
+        AdminAuditLogSummaryResponse summary = service.getSummary(
+                null, null, null, null, null, null);
+
+        assertThat(summary.ledgerHealth().available()).isTrue();
+        assertThat(summary.ledgerHealth().status()).isEqualTo("Reconciliation Required");
+        assertThat(summary.ledgerHealth().reconciliationEvents()).isEqualTo(2L);
     }
 }

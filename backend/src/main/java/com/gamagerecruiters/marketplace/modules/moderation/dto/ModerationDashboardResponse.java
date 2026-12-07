@@ -13,6 +13,7 @@ public record ModerationDashboardResponse(
         long pendingCount,
         long flaggedByAi,
         long flaggedMessages,
+        boolean flaggedMessagesAvailable,
         long hiddenThisWeek,
         long rejectedThisWeek,
         List<DayCount> reportsPerDay,

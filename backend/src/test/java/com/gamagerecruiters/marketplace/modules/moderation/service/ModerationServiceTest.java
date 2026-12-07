@@ -579,4 +579,44 @@ class ModerationServiceTest {
         assertThat(insights.perDay()).hasSize(14);
         assertThat(insights.perDay()).allSatisfy(d -> assertThat(d.count()).isZero());
     }
+
+    @Test
+    void dashboardMarksFlaggedMessagesUnavailableOnGatewayFailure() {
+        when(scorer.thresholds()).thenReturn(new ModerationThresholds(0.60, 0.85));
+        when(mongoTemplate.count(any(org.springframework.data.mongodb.core.query.Query.class), eq(ModerationCase.class)))
+                .thenReturn(0L);
+        var emptyAgg = new org.springframework.data.mongodb.core.aggregation.AggregationResults<>(
+                List.<org.bson.Document>of(), new org.bson.Document());
+        when(mongoTemplate.aggregate(any(org.springframework.data.mongodb.core.aggregation.Aggregation.class),
+                eq(ModerationCase.COLLECTION), eq(org.bson.Document.class)))
+                .thenReturn(emptyAgg);
+        when(mongoTemplate.find(any(org.springframework.data.mongodb.core.query.Query.class), eq(ModerationCase.class)))
+                .thenReturn(List.of());
+        when(gateway.countFlaggedMessages()).thenThrow(new RuntimeException("WP06 timeout"));
+
+        var dashboard = service.dashboard();
+
+        assertThat(dashboard.flaggedMessages()).isZero();
+        assertThat(dashboard.flaggedMessagesAvailable()).isFalse();
+    }
+
+    @Test
+    void dashboardDistinguishesGenuineZeroFlaggedMessages() {
+        when(scorer.thresholds()).thenReturn(new ModerationThresholds(0.60, 0.85));
+        when(mongoTemplate.count(any(org.springframework.data.mongodb.core.query.Query.class), eq(ModerationCase.class)))
+                .thenReturn(0L);
+        var emptyAgg = new org.springframework.data.mongodb.core.aggregation.AggregationResults<>(
+                List.<org.bson.Document>of(), new org.bson.Document());
+        when(mongoTemplate.aggregate(any(org.springframework.data.mongodb.core.aggregation.Aggregation.class),
+                eq(ModerationCase.COLLECTION), eq(org.bson.Document.class)))
+                .thenReturn(emptyAgg);
+        when(mongoTemplate.find(any(org.springframework.data.mongodb.core.query.Query.class), eq(ModerationCase.class)))
+                .thenReturn(List.of());
+        when(gateway.countFlaggedMessages()).thenReturn(0L);
+
+        var dashboard = service.dashboard();
+
+        assertThat(dashboard.flaggedMessages()).isZero();
+        assertThat(dashboard.flaggedMessagesAvailable()).isTrue();
+    }
 }

@@ -396,7 +396,8 @@ class AdminReportsServiceTest {
         assertThat(report.rows().get(0)).containsEntry("currentRating", 4.5);
         assertThat(report.rows().get(0)).containsEntry("previousRating", 4.0);
         assertThat(report.rows().get(0)).containsEntry("ratingShift", 0.5);
-        assertThat(report.totals()).containsEntry("averageRatingShift", 0.5);
+        assertThat(report.totals()).containsEntry("currentPageAverageRatingShift", 0.5);
+        assertThat(report.totals()).containsEntry("averageRatingShiftScope", "CURRENT_PAGE");
     }
 
     @Test
@@ -873,5 +874,47 @@ class AdminReportsServiceTest {
         assertThat(catchThrowableOfType(() -> svc.exportReportCsv("admin-1", "payouts",
                 LocalDate.of(2026, 11, 20), LocalDate.of(2026, 11, 27)), ApiException.class).getStatus())
                 .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+    }
+
+    @Test
+    @DisplayName("provider-performance labels currentPageAverageRatingShift and scope across multiple pages")
+    void providerPerformanceLabelsCurrentPageAverageRatingShiftAcrossPages() {
+        ReviewRatingFacade reviews = Mockito.mock(ReviewRatingFacade.class);
+        AdminReportsService svc = new AdminReportsService(mongoTemplate, Optional.of(reviews), CLOCK);
+
+        ProviderProfile p1 = Mockito.mock(ProviderProfile.class);
+        when(p1.getUserId()).thenReturn("prov-1");
+        when(p1.getDisplayName()).thenReturn("Provider One");
+        ProviderProfile p2 = Mockito.mock(ProviderProfile.class);
+        when(p2.getUserId()).thenReturn("prov-2");
+        when(p2.getDisplayName()).thenReturn("Provider Two");
+
+        when(mongoTemplate.count(any(), eq(ProviderProfile.class))).thenReturn(2L);
+        when(mongoTemplate.find(any(), eq(ProviderProfile.class)))
+                .thenReturn(List.of(p1))
+                .thenReturn(List.of(p2));
+
+        // Page 0 (prov-1): 4.5 -> 4.8 (+0.3)
+        // Page 1 (prov-2): 4.0 -> 3.6 (-0.4)
+        when(reviews.getProviderRatingsBetween(eq(List.of("prov-1")), any(), any()))
+                .thenReturn(Map.of("prov-1", new RatingAggregate("prov-1", 4.8, 10)))
+                .thenReturn(Map.of("prov-1", new RatingAggregate("prov-1", 4.5, 5)));
+        when(reviews.getProviderRatingsBetween(eq(List.of("prov-2")), any(), any()))
+                .thenReturn(Map.of("prov-2", new RatingAggregate("prov-2", 3.6, 8)))
+                .thenReturn(Map.of("prov-2", new RatingAggregate("prov-2", 4.0, 4)));
+
+        AdminReportResponse page0 = svc.generateReport("provider-performance",
+                LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 20), 0, 1);
+        assertThat(page0.totals()).containsEntry("providers", 2L);
+        assertThat(page0.totals()).containsEntry("providersOnPage", 1);
+        assertThat(page0.totals()).containsEntry("currentPageAverageRatingShift", 0.3);
+        assertThat(page0.totals()).containsEntry("averageRatingShiftScope", "CURRENT_PAGE");
+
+        AdminReportResponse page1 = svc.generateReport("provider-performance",
+                LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 20), 1, 1);
+        assertThat(page1.totals()).containsEntry("providers", 2L);
+        assertThat(page1.totals()).containsEntry("providersOnPage", 1);
+        assertThat(page1.totals()).containsEntry("currentPageAverageRatingShift", -0.4);
+        assertThat(page1.totals()).containsEntry("averageRatingShiftScope", "CURRENT_PAGE");
     }
 }

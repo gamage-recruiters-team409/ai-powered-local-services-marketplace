@@ -330,12 +330,16 @@ public class AdminAuditLogService {
         }
 
         boolean timestampsOrdered = oldestAt == null || newestAt == null || !oldestAt.isAfter(newestAt);
-        String healthStatus = timestampsOrdered ? "Healthy" : "Check Ordering";
+        // Report configured collection policy factually without claiming verified historical immutability,
+        // and surface any reconciliation events as an open concern.
+        String policyStatus = reconciliationEvents > 0
+                ? "Reconciliation Required"
+                : "Append-only (write-only collection)";
 
         return new AdminAuditLogSummaryResponse(
                 new AdminAuditLogSummaryResponse.CriticalMutationsSummary(true, criticalCount, CRITICAL_ACTION_NAMES),
                 new AdminAuditLogSummaryResponse.LedgerHealthSummary(
-                        true, healthStatus, true, totalEvents, oldestAt, newestAt, timestampsOrdered, reconciliationEvents)
+                        true, policyStatus, true, totalEvents, oldestAt, newestAt, timestampsOrdered, reconciliationEvents)
         );
     }
 
