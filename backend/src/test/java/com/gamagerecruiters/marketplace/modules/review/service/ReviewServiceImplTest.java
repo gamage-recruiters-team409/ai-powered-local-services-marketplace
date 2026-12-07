@@ -205,8 +205,9 @@ class ReviewServiceImplTest {
             doReturn(booking(BookingStatus.COMPLETED)).when(bookingFacade).getBookingParticipants(BOOKING);
             when(completionLookup.findConfirmedAt(BOOKING)).thenReturn(Optional.of(NOW.minus(Duration.ofDays(1))));
             when(reviewRepository.existsByBookingId(BOOKING)).thenReturn(false);
-            when(contentChecker.assess("Total scam"))
-                    .thenReturn(new ReviewContentAssessment(List.of(), new ReviewAiScore(0.78, "FRAUD")));
+            // doReturn: when(...) would run the default assess() answer, which calls check() (TL F1 test setup)
+            doReturn(new ReviewContentAssessment(List.of(), new ReviewAiScore(0.78, "FRAUD")))
+                    .when(contentChecker).assess("Total scam");
             ArgumentCaptor<Review> saved = ArgumentCaptor.forClass(Review.class);
             when(reviewRepository.save(saved.capture())).thenAnswer(inv -> inv.getArgument(0));
 
@@ -357,7 +358,7 @@ class ReviewServiceImplTest {
             Instant createdAt = NOW.minus(Duration.ofHours(2));
             when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review(createdAt)));
             ReviewAiScore score = new ReviewAiScore(0.42, "SPAM");
-            when(contentChecker.assess("Fine")).thenReturn(new ReviewContentAssessment(List.of(), score));
+            doReturn(new ReviewContentAssessment(List.of(), score)).when(contentChecker).assess("Fine");
             when(reviewUpdates.applyCustomerEdit(eq("rev-1"), eq(CUSTOMER), eq(3), eq("Fine"), any(), eq(NOW),
                     eq(ReviewStatus.PUBLISHED), eq(List.of()), eq(null), eq(score)))
                     .thenReturn(editedReview(createdAt, 3, "Fine"));
