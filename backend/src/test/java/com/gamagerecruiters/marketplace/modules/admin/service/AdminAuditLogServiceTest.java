@@ -554,4 +554,57 @@ class AdminAuditLogServiceTest {
         assertThat(summary.ledgerHealth().status()).isEqualTo("Reconciliation Required");
         assertThat(summary.ledgerHealth().reconciliationEvents()).isEqualTo(2L);
     }
+
+    @Test
+    @DisplayName("recordSettingsIntentIdempotently uses atomic upsert keyed by intentId so retries never duplicate")
+    void recordSettingsIntentIdempotentlyPreventsDuplicatesOnRetry() {
+        Instant t = Instant.parse("2026-11-10T08:00:00Z");
+        AdminAuditLog existing = AdminAuditLog.pending("booking:v2", "admin-1", Role.SUPER_ADMIN,
+                AdminAuditAction.PLATFORM_SETTINGS_UPDATED, "setting:booking", null, null, null, "diff", t);
+        when(mongoTemplate.findAndModify(
+                any(Query.class),
+                any(org.springframework.data.mongodb.core.query.Update.class),
+                any(org.springframework.data.mongodb.core.FindAndModifyOptions.class),
+                eq(AdminAuditLog.class)))
+                .thenReturn(existing);
+
+        AdminAuditLog first = service.recordSettingsIntentIdempotently(
+                "booking:v2", "admin-1", Role.SUPER_ADMIN, "setting:booking", "diff", t);
+        AdminAuditLog retry = service.recordSettingsIntentIdempotently(
+                "booking:v2", "admin-1", Role.SUPER_ADMIN, "setting:booking", "diff", t);
+
+        assertThat(first).isSameAs(existing);
+        assertThat(retry).isSameAs(existing);
+        // Never calls repository.insert() directly; uses atomic $setOnInsert upsert keyed by correlationId = intentId
+        verify(repository, org.mockito.Mockito.never()).insert(any(AdminAuditLog.class));
+        verify(mongoTemplate, org.mockito.Mockito.times(2)).findAndModify(
+                any(Query.class),
+                any(org.springframework.data.mongodb.core.query.Update.class),
+                any(org.springframework.data.mongodb.core.FindAndModifyOptions.class),
+                eq(AdminAuditLog.class));
+    }
+
+    @Test
+    @DisplayName("getSummary surfaces pending settings audit intents as a reconciliation concern")
+    void getSummarySurfacesPendingSettingsAuditIntents() {
+        authenticateAs(Role.SUPER_ADMIN);
+        Instant t = Instant.parse("2026-11-10T08:00:00Z");
+        AdminAuditLog log = mock(AdminAuditLog.class);
+        when(log.getCreatedAt()).thenReturn(t);
+
+        when(mongoTemplate.count(any(Query.class), eq(AdminAuditLog.class)))
+                .thenReturn(10L, 2L, 0L);
+        when(mongoTemplate.findOne(any(Query.class), eq(AdminAuditLog.class)))
+                .thenReturn(log, log);
+        when(mongoTemplate.find(any(Query.class), eq(org.bson.Document.class),
+                eq(PlatformSettingsService.SETTINGS_GROUPS_COLLECTION)))
+                .thenReturn(List.of(new org.bson.Document("_id", "booking")
+                        .append("pendingAuditIntents", List.of(new org.bson.Document("intentId", "booking:v2")))));
+
+        AdminAuditLogSummaryResponse summary = service.getSummary(
+                null, null, null, null, null, null);
+
+        assertThat(summary.ledgerHealth().status()).isEqualTo("Reconciliation Required");
+        assertThat(summary.ledgerHealth().reconciliationEvents()).isEqualTo(1L);
+    }
 }

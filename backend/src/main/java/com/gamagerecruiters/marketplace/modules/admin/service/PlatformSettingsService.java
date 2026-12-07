@@ -361,9 +361,23 @@ public class PlatformSettingsService {
             return getGroup(normalized);
         }
 
+        // Build durable audit intent embedded in the exact same single-document atomic write.
+        // If findAndModify fails or hits 409 conflict, neither settings nor intent is persisted.
+        // If findAndModify succeeds, the durable intent guarantees eventual idempotent audit delivery.
+        String intentId = normalized + ":v" + nextVersion;
+        org.bson.Document auditIntent = new org.bson.Document()
+                .append("intentId", intentId)
+                .append("group", normalized)
+                .append("version", nextVersion)
+                .append("actorId", actorId)
+                .append("actorRole", actorRole != null ? actorRole.name() : Role.SUPER_ADMIN.name())
+                .append("targetUserId", "setting:" + normalized)
+                .append("reason", diff.toString())
+                .append("createdAt", now);
+
         // Single-document atomic optimistic-lock update on settings_groups:
         // MongoDB guarantees single-document atomicity on both standalone and replica-set deployments.
-        // The group version and all group values are updated together ONLY when version == finalCurrentVersion;
+        // The group version, values, and durable audit intent are updated together ONLY when version == finalCurrentVersion;
         // on any failure or concurrent modification, nothing is applied and the version is NOT advanced.
         if (mongoTemplate != null) {
             try {
@@ -374,7 +388,8 @@ public class PlatformSettingsService {
                         .set("version", nextVersion)
                         .set("values", updatedValuesMap)
                         .set("updatedAt", now)
-                        .set("updatedBy", actorId);
+                        .set("updatedBy", actorId)
+                        .push("pendingAuditIntents", auditIntent);
                 org.bson.Document updatedDoc = mongoTemplate.findAndModify(
                         versionQuery,
                         versionUpdate,
@@ -407,29 +422,8 @@ public class PlatformSettingsService {
             repository.saveAll(toSave);
         }
 
-        // Write audit entry ONLY after the atomic persist has succeeded.
-        // Audit completion failure must never revert or fail successfully committed settings.
-        try {
-            AdminAuditLog pending = AdminAuditLog.pending(
-                    UUID.randomUUID().toString(),
-                    actorId,
-                    actorRole,
-                    AdminAuditAction.PLATFORM_SETTINGS_UPDATED,
-                    "setting:" + normalized,
-                    null,
-                    null,
-                    null,
-                    diff.toString(),
-                    now
-            );
-            AdminAuditLog recordedAudit = auditLogService.recordPending(pending);
-            if (recordedAudit != null && recordedAudit.getId() != null) {
-                auditLogService.markSuccess(recordedAudit.getId());
-            }
-        } catch (Exception auditEx) {
-            log.error("event=PLATFORM_SETTINGS_AUDIT_COMPLETION_FAILED group={} cause={}",
-                    normalized, auditEx.getMessage());
-        }
+        // Deliver audit idempotently from the durable intent; never revert committed settings on delivery failure.
+        deliverAuditIntent(normalized, auditIntent);
         log.info("event=PLATFORM_SETTINGS_SAVED group={} actorId={} version={}", normalized, actorId, nextVersion);
 
         List<PlatformSettingDto> resultDtos = new ArrayList<>();
@@ -445,6 +439,71 @@ public class PlatformSettingsService {
             ));
         }
         return new PlatformSettingsGroupResponse(normalized, nextVersion, actorId, now, updatedValuesMap, resultDtos);
+    }
+
+    /**
+     * Reconciles any durable settings audit intents whose audit record delivery was interrupted or deferred.
+     * Safe to invoke concurrently or repeatedly because audit delivery is idempotent by {@code intentId}.
+     *
+     * @return number of pending intents reconciled in this pass
+     */
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelayString = "${platform.settings.audit-reconcile-ms:60000}")
+    public int reconcilePendingAuditIntents() {
+        if (mongoTemplate == null) {
+            return 0;
+        }
+        List<org.bson.Document> groupsWithIntents = mongoTemplate.find(
+                Query.query(Criteria.where("pendingAuditIntents.0").exists(true)),
+                org.bson.Document.class,
+                SETTINGS_GROUPS_COLLECTION
+        );
+        if (groupsWithIntents == null || groupsWithIntents.isEmpty()) {
+            return 0;
+        }
+        int reconciled = 0;
+        for (org.bson.Document groupDoc : groupsWithIntents) {
+            String grp = groupDoc.getString("_id");
+            Object rawIntents = groupDoc.get("pendingAuditIntents");
+            if (!(rawIntents instanceof List<?> intents)) {
+                continue;
+            }
+            for (Object item : intents) {
+                if (item instanceof org.bson.Document intentDoc && deliverAuditIntent(grp, intentDoc)) {
+                    reconciled++;
+                }
+            }
+        }
+        return reconciled;
+    }
+
+    private boolean deliverAuditIntent(String group, org.bson.Document intentDoc) {
+        String intentId = intentDoc.getString("intentId");
+        String actorId = intentDoc.getString("actorId");
+        String actorRoleStr = intentDoc.getString("actorRole");
+        Role actorRole = actorRoleStr != null ? Role.valueOf(actorRoleStr) : Role.SUPER_ADMIN;
+        String targetUserId = intentDoc.getString("targetUserId");
+        String reason = intentDoc.getString("reason");
+        Object rawCreatedAt = intentDoc.get("createdAt");
+        Instant createdAt = rawCreatedAt instanceof Instant inst
+                ? inst
+                : (rawCreatedAt instanceof java.util.Date d ? d.toInstant() : clock.instant());
+
+        try {
+            auditLogService.recordSettingsIntentIdempotently(
+                    intentId, actorId, actorRole, targetUserId, reason, createdAt);
+            if (mongoTemplate != null && group != null && intentId != null) {
+                mongoTemplate.updateFirst(
+                        Query.query(Criteria.where("_id").is(group)),
+                        new Update().pull("pendingAuditIntents", new org.bson.Document("intentId", intentId)),
+                        SETTINGS_GROUPS_COLLECTION
+                );
+            }
+            return true;
+        } catch (Exception auditEx) {
+            log.error("event=PLATFORM_SETTINGS_AUDIT_DELIVERY_DEFERRED group={} intentId={} cause={}",
+                    group, intentId, auditEx.getMessage());
+            return false;
+        }
     }
 
     public List<PlatformSettingAuditHistoryResponse> getHistory(String group) {

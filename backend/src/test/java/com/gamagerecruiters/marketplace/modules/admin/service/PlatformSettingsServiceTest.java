@@ -249,17 +249,12 @@ class PlatformSettingsServiceTest {
     }
 
     @Test
-    @DisplayName("updateGroup: records critical audit entry and increments version atomically via findAndModify")
+    @DisplayName("updateGroup: embeds durable audit intent in atomic findAndModify, delivers idempotently, and pulls intent")
     void updateGroupRecordsAuditAndSaves() {
         PlatformSetting notice = new PlatformSetting("min_booking_notice_hours", 3, "INTEGER", "booking", "sys", NOW, 1L);
         PlatformSetting buffer = new PlatformSetting("default_buffer_minutes", 30, "INTEGER", "booking", "sys", NOW, 1L);
         List<PlatformSetting> settings = List.of(notice, buffer);
         when(repository.findByGroupOrderByKeyAsc("booking")).thenReturn(settings);
-
-        AdminAuditLog pendingLog = AdminAuditLog.pending("corr-1", ADMIN_ID, Role.SUPER_ADMIN,
-                AdminAuditAction.PLATFORM_SETTINGS_UPDATED, "setting:booking", null, null, null, "diff", NOW);
-        org.springframework.test.util.ReflectionTestUtils.setField(pendingLog, "id", "audit-123");
-        when(auditLogService.recordPending(any())).thenReturn(pendingLog);
 
         org.bson.Document updatedDoc = new org.bson.Document("_id", "booking")
                 .append("version", 2L)
@@ -276,14 +271,23 @@ class PlatformSettingsServiceTest {
 
         PlatformSettingsGroupResponse response = service.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "booking", request);
 
-        ArgumentCaptor<AdminAuditLog> auditCaptor = ArgumentCaptor.forClass(AdminAuditLog.class);
-        verify(auditLogService).recordPending(auditCaptor.capture());
-        AdminAuditLog capturedAudit = auditCaptor.getValue();
-        assertThat(capturedAudit.getAction()).isEqualTo(AdminAuditAction.PLATFORM_SETTINGS_UPDATED);
-        assertThat(capturedAudit.getTargetUserId()).isEqualTo("setting:booking");
-        assertThat(capturedAudit.getReason()).contains("min_booking_notice_hours: 3 -> 4");
+        ArgumentCaptor<String> reasonCaptor = ArgumentCaptor.forClass(String.class);
+        verify(auditLogService).recordSettingsIntentIdempotently(
+                org.mockito.ArgumentMatchers.eq("booking:v2"),
+                org.mockito.ArgumentMatchers.eq(ADMIN_ID),
+                org.mockito.ArgumentMatchers.eq(Role.SUPER_ADMIN),
+                org.mockito.ArgumentMatchers.eq("setting:booking"),
+                reasonCaptor.capture(),
+                org.mockito.ArgumentMatchers.eq(NOW)
+        );
+        assertThat(reasonCaptor.getValue()).contains("min_booking_notice_hours: 3 -> 4");
 
-        verify(auditLogService).markSuccess("audit-123");
+        // Intent is pulled from pendingAuditIntents after successful delivery
+        verify(mongoTemplate).updateFirst(
+                any(org.springframework.data.mongodb.core.query.Query.class),
+                any(org.springframework.data.mongodb.core.query.Update.class),
+                org.mockito.ArgumentMatchers.eq(PlatformSettingsService.SETTINGS_GROUPS_COLLECTION)
+        );
         assertThat(response.version()).isEqualTo(2L);
         assertThat(response.values()).containsEntry("min_booking_notice_hours", 4);
     }
@@ -297,10 +301,6 @@ class PlatformSettingsServiceTest {
         org.bson.Document firstCommitted = new org.bson.Document("_id", "dispute")
                 .append("version", 2L)
                 .append("values", Map.of("dispute_response_period_hours", 24));
-        AdminAuditLog pendingLog = AdminAuditLog.pending("corr-first", ADMIN_ID, Role.SUPER_ADMIN,
-                AdminAuditAction.PLATFORM_SETTINGS_UPDATED, "setting:dispute", null, null, null, "diff", NOW);
-        org.springframework.test.util.ReflectionTestUtils.setField(pendingLog, "id", "audit-first");
-        when(auditLogService.recordPending(any())).thenReturn(pendingLog);
 
         // Admin 1 succeeds (findAndModify returns updated doc); Admin 2 with stale version 1 gets null
         when(mongoTemplate.findAndModify(
@@ -330,10 +330,9 @@ class PlatformSettingsServiceTest {
         assertThat(ex.getStatus()).isEqualTo(HttpStatus.CONFLICT);
         assertThat(ex.getErrorCode()).isEqualTo("SETTINGS_VERSION_CONFLICT");
 
-        // Audit entry was written ONLY once (for Admin 1), never for the rejected Admin 2
-        verify(auditLogService, org.mockito.Mockito.times(1)).recordPending(any());
-        verify(auditLogService, org.mockito.Mockito.times(1)).markSuccess("audit-first");
-        verify(auditLogService, org.mockito.Mockito.never()).markFailed(any(), any());
+        // Audit intent was delivered ONLY once (for Admin 1), never for the rejected Admin 2
+        verify(auditLogService, org.mockito.Mockito.times(1))
+                .recordSettingsIntentIdempotently(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -359,9 +358,8 @@ class PlatformSettingsServiceTest {
         Throwable thrown = catchThrowable(() -> service.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "dispute", request));
 
         assertThat(thrown).isInstanceOf(org.springframework.dao.DataAccessResourceFailureException.class);
-        verify(auditLogService, org.mockito.Mockito.never()).recordPending(any());
-        verify(auditLogService, org.mockito.Mockito.never()).markSuccess(any());
-        verify(auditLogService, org.mockito.Mockito.never()).markFailed(any(), any());
+        verify(auditLogService, org.mockito.Mockito.never())
+                .recordSettingsIntentIdempotently(any(), any(), any(), any(), any(), any());
         verify(repository, org.mockito.Mockito.never()).saveAll(any());
     }
 
@@ -392,23 +390,30 @@ class PlatformSettingsServiceTest {
 
         assertThat(ex.getStatus()).isEqualTo(HttpStatus.CONFLICT);
         assertThat(ex.getErrorCode()).isEqualTo("SETTINGS_VERSION_CONFLICT");
-        verify(auditLogService, org.mockito.Mockito.never()).recordPending(any());
+        verify(auditLogService, org.mockito.Mockito.never())
+                .recordSettingsIntentIdempotently(any(), any(), any(), any(), any(), any());
     }
 
     @Test
-    @DisplayName("updateGroup: audit completion failure does not fail successfully committed settings")
-    void auditCompletionFailureDoesNotFailCommittedSettings() {
+    @DisplayName("updateGroup + reconcile: audit failure keeps committed settings and durable intent, then reconciler recovers idempotently")
+    void auditFailureKeepsSettingsAndIntentThenReconcilerRecovers() {
         PlatformSetting notice = new PlatformSetting("min_booking_notice_hours", 3, "INTEGER", "booking", "sys", NOW, 1L);
         when(repository.findByGroupOrderByKeyAsc("booking")).thenReturn(List.of(notice));
 
-        AdminAuditLog pendingLog = AdminAuditLog.pending("corr-audit-fail", ADMIN_ID, Role.SUPER_ADMIN,
-                AdminAuditAction.PLATFORM_SETTINGS_UPDATED, "setting:booking", null, null, null, "diff", NOW);
-        org.springframework.test.util.ReflectionTestUtils.setField(pendingLog, "id", "audit-fail-id");
-        when(auditLogService.recordPending(any())).thenReturn(pendingLog);
+        org.bson.Document durableIntent = new org.bson.Document()
+                .append("intentId", "booking:v2")
+                .append("group", "booking")
+                .append("version", 2L)
+                .append("actorId", ADMIN_ID)
+                .append("actorRole", "SUPER_ADMIN")
+                .append("targetUserId", "setting:booking")
+                .append("reason", "[booking] min_booking_notice_hours: 3 -> 4")
+                .append("createdAt", NOW);
 
         org.bson.Document updatedDoc = new org.bson.Document("_id", "booking")
                 .append("version", 2L)
-                .append("values", Map.of("min_booking_notice_hours", 4));
+                .append("values", Map.of("min_booking_notice_hours", 4))
+                .append("pendingAuditIntents", List.of(durableIntent));
         when(mongoTemplate.findAndModify(
                 any(org.springframework.data.mongodb.core.query.Query.class),
                 any(org.springframework.data.mongodb.core.query.Update.class),
@@ -417,17 +422,50 @@ class PlatformSettingsServiceTest {
                 org.mockito.ArgumentMatchers.eq(PlatformSettingsService.SETTINGS_GROUPS_COLLECTION)))
                 .thenReturn(updatedDoc);
 
-        // Simulate auditLogService.markSuccess throwing an error after persistence succeeded
+        // First delivery fails (e.g., audit DB timeout), second succeeds when reconciler runs
         org.mockito.Mockito.doThrow(new RuntimeException("Audit DB transient timeout"))
-                .when(auditLogService).markSuccess("audit-fail-id");
+                .doReturn(AdminAuditLog.pending("booking:v2", ADMIN_ID, Role.SUPER_ADMIN,
+                        AdminAuditAction.PLATFORM_SETTINGS_UPDATED, "setting:booking", null, null, null,
+                        "[booking] min_booking_notice_hours: 3 -> 4", NOW))
+                .when(auditLogService)
+                .recordSettingsIntentIdempotently(any(), any(), any(), any(), any(), any());
 
         UpdatePlatformSettingsRequest request = new UpdatePlatformSettingsRequest(1L, Map.of("min_booking_notice_hours", 4));
 
+        // Settings commit must NOT be reverted on audit delivery failure
         PlatformSettingsGroupResponse response = service.updateGroup(ADMIN_ID, Role.SUPER_ADMIN, "booking", request);
-
         assertThat(response).isNotNull();
         assertThat(response.version()).isEqualTo(2L);
         assertThat(response.values()).containsEntry("min_booking_notice_hours", 4);
+        // Intent was NOT pulled on failure
+        verify(mongoTemplate, org.mockito.Mockito.never()).updateFirst(
+                any(org.springframework.data.mongodb.core.query.Query.class),
+                any(org.springframework.data.mongodb.core.query.Update.class),
+                org.mockito.ArgumentMatchers.eq(PlatformSettingsService.SETTINGS_GROUPS_COLLECTION)
+        );
+
+        // Deferred reconciler picks up the durable intent, delivers idempotently, and pulls it
+        when(mongoTemplate.find(
+                any(org.springframework.data.mongodb.core.query.Query.class),
+                org.mockito.ArgumentMatchers.eq(org.bson.Document.class),
+                org.mockito.ArgumentMatchers.eq(PlatformSettingsService.SETTINGS_GROUPS_COLLECTION)))
+                .thenReturn(List.of(updatedDoc));
+
+        int reconciled = service.reconcilePendingAuditIntents();
+        assertThat(reconciled).isEqualTo(1);
+        verify(auditLogService, org.mockito.Mockito.times(2)).recordSettingsIntentIdempotently(
+                org.mockito.ArgumentMatchers.eq("booking:v2"),
+                org.mockito.ArgumentMatchers.eq(ADMIN_ID),
+                org.mockito.ArgumentMatchers.eq(Role.SUPER_ADMIN),
+                org.mockito.ArgumentMatchers.eq("setting:booking"),
+                org.mockito.ArgumentMatchers.contains("min_booking_notice_hours: 3 -> 4"),
+                org.mockito.ArgumentMatchers.eq(NOW)
+        );
+        verify(mongoTemplate, org.mockito.Mockito.times(1)).updateFirst(
+                any(org.springframework.data.mongodb.core.query.Query.class),
+                any(org.springframework.data.mongodb.core.query.Update.class),
+                org.mockito.ArgumentMatchers.eq(PlatformSettingsService.SETTINGS_GROUPS_COLLECTION)
+        );
     }
 
     @Test
@@ -448,11 +486,6 @@ class PlatformSettingsServiceTest {
     void updateGroupPersistsPenaltyAtomicallyOnStandaloneMongo() {
         PlatformSetting penalty = new PlatformSetting("provider_penalty_pct", 30, "PERCENTAGE", "penalty", "sys", NOW, 1L);
         when(repository.findByGroupOrderByKeyAsc("penalty")).thenReturn(List.of(penalty));
-
-        AdminAuditLog pendingAudit = AdminAuditLog.pending("corr-penalty", ADMIN_ID, Role.SUPER_ADMIN,
-                AdminAuditAction.PLATFORM_SETTINGS_UPDATED, "setting:penalty", null, null, null, "diff", NOW);
-        org.springframework.test.util.ReflectionTestUtils.setField(pendingAudit, "id", "audit-penalty");
-        when(auditLogService.recordPending(any())).thenReturn(pendingAudit);
 
         org.bson.Document groupDoc = new org.bson.Document("_id", "penalty")
                 .append("version", 1L)
@@ -476,6 +509,13 @@ class PlatformSettingsServiceTest {
 
         assertThat(response.values()).containsEntry("provider_penalty_pct", 20);
         assertThat(response.version()).isEqualTo(2L);
-        verify(auditLogService).markSuccess("audit-penalty");
+        verify(auditLogService).recordSettingsIntentIdempotently(
+                org.mockito.ArgumentMatchers.eq("penalty:v2"),
+                org.mockito.ArgumentMatchers.eq(ADMIN_ID),
+                org.mockito.ArgumentMatchers.eq(Role.SUPER_ADMIN),
+                org.mockito.ArgumentMatchers.eq("setting:penalty"),
+                org.mockito.ArgumentMatchers.contains("provider_penalty_pct: 30 -> 20"),
+                org.mockito.ArgumentMatchers.eq(NOW)
+        );
     }
 }

@@ -72,6 +72,36 @@ public class AdminAuditLogService {
         this.clock = clock;
     }
 
+    /**
+     * Idempotently records a completed PLATFORM_SETTINGS_UPDATED audit entry for a durable settings
+     * audit intent. Uses an atomic upsert keyed by {@code intentId} (stored as {@code correlationId})
+     * with {@code $setOnInsert} so retries or concurrent reconcilers never create duplicate audit rows.
+     */
+    public AdminAuditLog recordSettingsIntentIdempotently(String intentId, String actorId, Role actorRole,
+                                                          String targetUserId, String reason, Instant createdAt) {
+        if (intentId == null || intentId.isBlank()) {
+            throw new IllegalArgumentException("intentId is required");
+        }
+        Query query = Query.query(Criteria.where("correlationId").is(intentId)
+                .and(AdminAuditLog.FIELD_ACTION).is(AdminAuditAction.PLATFORM_SETTINGS_UPDATED));
+        Update update = new Update()
+                .setOnInsert("correlationId", intentId)
+                .setOnInsert(AdminAuditLog.FIELD_ACTOR_ID, actorId)
+                .setOnInsert("actorRole", actorRole)
+                .setOnInsert(AdminAuditLog.FIELD_ACTION, AdminAuditAction.PLATFORM_SETTINGS_UPDATED)
+                .setOnInsert(AdminAuditLog.FIELD_TARGET_USER_ID, targetUserId)
+                .setOnInsert("reason", reason)
+                .setOnInsert(AdminAuditLog.FIELD_OUTCOME, AuditOutcome.SUCCESS)
+                .setOnInsert(AdminAuditLog.FIELD_CREATED_AT, createdAt)
+                .setOnInsert(AdminAuditLog.FIELD_COMPLETED_AT, createdAt);
+        return mongoTemplate.findAndModify(
+                query,
+                update,
+                org.springframework.data.mongodb.core.FindAndModifyOptions.options().upsert(true).returnNew(true),
+                AdminAuditLog.class
+        );
+    }
+
     /** Inserts a new PENDING record. Fails (and the action must not run) if it cannot be written. */
     public AdminAuditLog recordPending(AdminAuditLog pending) {
         if (pending.getOutcome() != AuditOutcome.PENDING) {
@@ -329,18 +359,39 @@ public class AdminAuditLogService {
             newestAt = newest != null ? newest.getCreatedAt() : null;
         }
 
+        // Include any undelivered settings audit intents so the dashboard surfaces pending/missing audits
+        long pendingSettingsIntents = countPendingSettingsAuditIntents();
+        long totalReconciliationConcerns = reconciliationEvents + pendingSettingsIntents;
+
         boolean timestampsOrdered = oldestAt == null || newestAt == null || !oldestAt.isAfter(newestAt);
         // Report configured collection policy factually without claiming verified historical immutability,
-        // and surface any reconciliation events as an open concern.
-        String policyStatus = reconciliationEvents > 0
+        // and surface any reconciliation events or pending audit intents as an open concern.
+        String policyStatus = totalReconciliationConcerns > 0
                 ? "Reconciliation Required"
                 : "Append-only (write-only collection)";
 
         return new AdminAuditLogSummaryResponse(
                 new AdminAuditLogSummaryResponse.CriticalMutationsSummary(true, criticalCount, CRITICAL_ACTION_NAMES),
                 new AdminAuditLogSummaryResponse.LedgerHealthSummary(
-                        true, policyStatus, true, totalEvents, oldestAt, newestAt, timestampsOrdered, reconciliationEvents)
+                        true, policyStatus, true, totalEvents, oldestAt, newestAt, timestampsOrdered, totalReconciliationConcerns)
         );
+    }
+
+    private long countPendingSettingsAuditIntents() {
+        List<org.bson.Document> docs = mongoTemplate.find(
+                Query.query(Criteria.where("pendingAuditIntents.0").exists(true)),
+                org.bson.Document.class,
+                PlatformSettingsService.SETTINGS_GROUPS_COLLECTION);
+        if (docs == null || docs.isEmpty()) {
+            return 0L;
+        }
+        long count = 0L;
+        for (org.bson.Document doc : docs) {
+            if (doc.get("pendingAuditIntents") instanceof List<?> intents) {
+                count += intents.size();
+            }
+        }
+        return count;
     }
 
     /**
