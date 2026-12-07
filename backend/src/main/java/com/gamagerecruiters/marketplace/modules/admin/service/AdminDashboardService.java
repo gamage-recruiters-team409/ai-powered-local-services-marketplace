@@ -40,6 +40,9 @@ import com.gamagerecruiters.marketplace.modules.dispute.domain.DisputeCategory;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.DisputeStatus;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.SettlementState;
 import com.gamagerecruiters.marketplace.modules.dispute.port.UserDirectoryPort;
+import com.gamagerecruiters.marketplace.modules.messaging.service.MessageService;
+import com.gamagerecruiters.marketplace.modules.moderation.domain.CaseStatus;
+import com.gamagerecruiters.marketplace.modules.moderation.domain.ModerationCase;
 import com.gamagerecruiters.marketplace.modules.operations.dto.OperationsDashboard;
 import com.gamagerecruiters.marketplace.modules.operations.service.OperationsDashboardService;
 
@@ -55,22 +58,33 @@ public class AdminDashboardService {
     private final MongoTemplate mongoTemplate;
     private final Optional<OperationsDashboardService> operationsDashboardService;
     private final Optional<UserDirectoryPort> userDirectory;
+    private final Optional<MessageService> messageService;
     private final Clock clock;
 
     @Autowired
     public AdminDashboardService(MongoTemplate mongoTemplate,
             Optional<OperationsDashboardService> operationsDashboardService,
-            Optional<UserDirectoryPort> userDirectory) {
-        this(mongoTemplate, operationsDashboardService, userDirectory, Clock.system(COLOMBO_ZONE));
+            Optional<UserDirectoryPort> userDirectory,
+            Optional<MessageService> messageService) {
+        this(mongoTemplate, operationsDashboardService, userDirectory, messageService, Clock.system(COLOMBO_ZONE));
     }
 
     public AdminDashboardService(MongoTemplate mongoTemplate,
             Optional<OperationsDashboardService> operationsDashboardService,
             Optional<UserDirectoryPort> userDirectory,
             Clock clock) {
+        this(mongoTemplate, operationsDashboardService, userDirectory, Optional.empty(), clock);
+    }
+
+    public AdminDashboardService(MongoTemplate mongoTemplate,
+            Optional<OperationsDashboardService> operationsDashboardService,
+            Optional<UserDirectoryPort> userDirectory,
+            Optional<MessageService> messageService,
+            Clock clock) {
         this.mongoTemplate = mongoTemplate;
         this.operationsDashboardService = operationsDashboardService;
         this.userDirectory = userDirectory;
+        this.messageService = messageService;
         this.clock = clock;
     }
 
@@ -120,10 +134,26 @@ public class AdminDashboardService {
         appealsMeta.put("oldestAge", oldestAppealAge);
         MetricItem appealsWaitingMetric = MetricItem.available(appealsCount, "DisputeService", appealsMeta);
 
-        // 3. Reported content (WP06/WP08 flag facade not exposed -> available: false)
-        MetricItem reportedContentMetric = MetricItem.unavailable(
-                "WP06 Messaging / WP08 Reviews",
-                "Flagged content aggregates connect once WP06/WP08 moderation facades are available");
+        // 3. Reported content — pending moderation cases + WP06 count-only flagged messages.
+        long pendingCases = mongoTemplate.count(
+                Query.query(Criteria.where("status").is(CaseStatus.PENDING)),
+                ModerationCase.class);
+        long flaggedMessages = 0L;
+        if (messageService.isPresent()) {
+            try {
+                flaggedMessages = messageService.get().countFlaggedMessages();
+            } catch (RuntimeException e) {
+                log.warn("event=ADMIN_DASHBOARD_FLAGGED_MESSAGES_FAILED cause={}", e.getClass().getSimpleName());
+            }
+        }
+        long reportedTotal = Math.max(pendingCases, flaggedMessages);
+        Map<String, Object> reportedMeta = new LinkedHashMap<>();
+        reportedMeta.put("pendingCases", pendingCases);
+        reportedMeta.put("flaggedMessages", flaggedMessages);
+        MetricItem reportedContentMetric = MetricItem.available(
+                reportedTotal,
+                "ModerationCase / WP06 Messaging",
+                reportedMeta);
 
         // 4. Overdue bookings (from operations dashboard)
         long overdueCount = 0;

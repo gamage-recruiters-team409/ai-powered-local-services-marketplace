@@ -25,7 +25,9 @@ public record ModerationScore(
         List<String> matchedPatterns,
         String path,
         boolean fallbackUsed,
-        String modelVersion
+        String modelVersion,
+        Double modelScore,
+        Double regexScore
 ) {
 
     public static final String PATH_MODEL = "model";
@@ -35,18 +37,33 @@ public record ModerationScore(
         matchedPatterns = matchedPatterns == null ? List.of() : List.copyOf(matchedPatterns);
     }
 
+    public ModerationScore(double score, String category, boolean regexMatched, List<String> matchedPatterns,
+                           String path, boolean fallbackUsed, String modelVersion) {
+        this(score, category, regexMatched, matchedPatterns, path, fallbackUsed, modelVersion,
+                null, PATH_RULE_BASED.equals(path) ? score : null);
+    }
+
     /**
      * Rule-based result (the phase-1 default path): {@code path=rule-based}, {@code fallbackUsed=false},
      * {@code modelVersion=null}.
      */
     public ModerationScore(double score, String category, boolean regexMatched, List<String> matchedPatterns) {
-        this(score, category, regexMatched, matchedPatterns, PATH_RULE_BASED, false, null);
+        this(score, category, regexMatched, matchedPatterns, PATH_RULE_BASED, false, null, null, score);
     }
 
     /** The external-model result: {@code path=model}, {@code fallbackUsed=false}, carrying the model id. */
     public static ModerationScore fromModel(double score, String category, boolean regexMatched,
                                             List<String> matchedPatterns, String modelVersion) {
-        return new ModerationScore(score, category, regexMatched, matchedPatterns, PATH_MODEL, false, modelVersion);
+        return new ModerationScore(score, category, regexMatched, matchedPatterns, PATH_MODEL, false, modelVersion,
+                score, null);
+    }
+
+    /** The external-model result with sub-scores: {@code path=model}, {@code fallbackUsed=false}. */
+    public static ModerationScore fromModel(double score, String category, boolean regexMatched,
+                                            List<String> matchedPatterns, String modelVersion,
+                                            Double modelScore, Double regexScore) {
+        return new ModerationScore(score, category, regexMatched, matchedPatterns, PATH_MODEL, false, modelVersion,
+                modelScore, regexScore);
     }
 
     /**
@@ -55,7 +72,7 @@ public record ModerationScore(
      */
     public static ModerationScore ruleBasedFallback(ModerationScore base) {
         return new ModerationScore(base.score(), base.category(), base.regexMatched(), base.matchedPatterns(),
-                PATH_RULE_BASED, true, null);
+                PATH_RULE_BASED, true, null, null, base.score());
     }
 
     /** True when the output passes the AI-004 schema (score in range, category present). */

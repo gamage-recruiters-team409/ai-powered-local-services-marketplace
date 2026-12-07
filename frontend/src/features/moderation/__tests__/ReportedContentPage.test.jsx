@@ -5,21 +5,34 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import ReportedContentPage from '../pages/ReportedContentPage'
-import { exportCsv, getQueue, getStatusCount } from '../services/moderationService'
+import { exportCsv, getInsights, getQueue, getStatusCount } from '../services/moderationService'
 import { caseRow, excerptUnavailable, queuePage, renderModeration } from '../testing/renderModeration'
 
 vi.mock('../services/moderationService', () => ({
   getQueue: vi.fn(),
   getStatusCount: vi.fn(),
+  getInsights: vi.fn(),
   exportCsv: vi.fn(),
   isRequestCancelled: () => false,
 }))
 
 const COUNTS = { PENDING: 14, HIDDEN: 8, REJECTED: 32 }
 
+/** Real-shaped insights payload for a tab: a by-reason breakdown + a 14-day zero-filled trend. */
+const insightsFor = (status) => ({
+  status,
+  total: COUNTS[status] ?? 0,
+  byReason: [
+    { reason: 'HARASSMENT', count: 3 },
+    { reason: 'SPAM', count: 1 },
+  ],
+  perDay: Array.from({ length: 14 }, (_, i) => ({ day: `2026-11-${String(i + 1).padStart(2, '0')}`, count: i % 3 })),
+})
+
 beforeEach(() => {
   getQueue.mockReset().mockResolvedValue(queuePage([caseRow()], { totalElements: 14 }))
   getStatusCount.mockReset().mockImplementation((status) => Promise.resolve(COUNTS[status] ?? 0))
+  getInsights.mockReset().mockImplementation(({ status }) => Promise.resolve(insightsFor(status)))
   exportCsv.mockReset().mockResolvedValue({ blob: new Blob(['x']), filename: 'moderation-cases.csv', truncated: false })
 })
 
@@ -81,6 +94,32 @@ describe('Reported content tabs', () => {
     )
     renderModeration(ReportedContentPage, { path: BASE })
     expect(await screen.findByText('Content unavailable')).toBeTruthy()
+  })
+
+  it('renders real per-tab insight charts for Pending (reports by reason + per day)', async () => {
+    renderModeration(ReportedContentPage, { path: BASE })
+    // Chart card headings for the Pending tab.
+    expect(await screen.findByRole('heading', { name: 'Reports by reason' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Reports per day' })).toBeTruthy()
+    // Insights fetched for the active status with the same filter shape as the queue.
+    await waitFor(() =>
+      expect(getInsights).toHaveBeenCalledWith(expect.objectContaining({ status: 'PENDING' }), expect.anything()),
+    )
+    // The donut shows the real by-reason labels from the payload (visible legend + the screen-reader table).
+    expect((await screen.findAllByText('Harassment')).length).toBeGreaterThan(0)
+  })
+
+  it('refetches the insight charts for the active tab and relabels them (Hidden)', async () => {
+    renderModeration(ReportedContentPage, { path: BASE })
+    await screen.findByRole('tablist')
+    const before = getInsights.mock.calls.length
+
+    await userEvent.click(screen.getByRole('tab', { name: /Hidden/ }))
+
+    await waitFor(() => expect(getInsights.mock.calls.length).toBeGreaterThan(before))
+    expect(getInsights).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'HIDDEN' }), expect.anything())
+    expect(await screen.findByRole('heading', { name: 'Hidden by reason' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Hidden per day' })).toBeTruthy()
   })
 
   it('keeps the advisory banner', async () => {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 
-import { PageError } from '../../../shared/components/feedback'
+import { PageError, Skeleton, SkeletonTable } from '../../../shared/components/feedback'
 import { Button, DataTable } from '../../../shared/components/forms'
 import { AdminPage, Icon } from '../../../shared/layouts/admin'
 import { getReport, exportReportCsv, isRequestCancelled } from '../services/superAdminService'
@@ -13,8 +13,6 @@ const REPORT_OPTIONS = [
   { value: 'disputes', label: 'Disputes' },
   { value: 'transactions', label: 'Transactions' },
   { value: 'payouts', label: 'Payouts' },
-  { value: 'categories', label: 'Categories' },
-  { value: 'provider-performance', label: 'Provider performance' },
 ]
 
 const numberFmt = new Intl.NumberFormat('en-US')
@@ -107,6 +105,66 @@ const BOOKING_COLUMNS = [
     render: (v, r) => {
       const formatted = v != null ? `LKR ${numberFmt.format(Number(v))}` : '—'
       return <span style={{ color: '#16a34a', fontWeight: r?._isTotal ? 700 : 600 }}>{formatted}</span>
+    },
+  },
+]
+
+const TRANSACTION_COLUMNS = [
+  { key: 'date', header: 'Date' },
+  { key: 'transactions', header: 'Transactions', render: (v) => fmt(v) },
+  { key: 'paid', header: 'Paid', render: (v) => fmt(v) },
+  {
+    key: 'refunded',
+    header: 'Refunded',
+    render: (v) => {
+      const isDanger = Number(v) > 0
+      return <span style={{ color: isDanger ? '#ef4444' : 'inherit', fontWeight: isDanger ? 600 : 400 }}>{fmt(v)}</span>
+    },
+  },
+  {
+    key: 'grossAmount',
+    header: 'Gross Volume',
+    render: (v) => (v != null ? `LKR ${numberFmt.format(Number(v))}` : '—'),
+  },
+  {
+    key: 'commission',
+    header: 'Commission',
+    render: (v) => {
+      const formatted = v != null ? `LKR ${numberFmt.format(Number(v))}` : '—'
+      return <span style={{ color: '#16a34a', fontWeight: 600 }}>{formatted}</span>
+    },
+  },
+  {
+    key: 'refundedAmount',
+    header: 'Refunded Amount',
+    render: (v) => (v != null ? `LKR ${numberFmt.format(Number(v))}` : '—'),
+  },
+]
+
+const PAYOUT_COLUMNS = [
+  { key: 'date', header: 'Date' },
+  { key: 'payouts', header: 'Payouts', render: (v) => fmt(v) },
+  { key: 'paid', header: 'Paid', render: (v) => fmt(v) },
+  { key: 'pending', header: 'Pending', render: (v) => fmt(v) },
+  {
+    key: 'failed',
+    header: 'Failed',
+    render: (v) => {
+      const isDanger = Number(v) > 0
+      return <span style={{ color: isDanger ? '#ef4444' : 'inherit', fontWeight: isDanger ? 600 : 400 }}>{fmt(v)}</span>
+    },
+  },
+  {
+    key: 'totalAmount',
+    header: 'Total Amount',
+    render: (v) => (v != null ? `LKR ${numberFmt.format(Number(v))}` : '—'),
+  },
+  {
+    key: 'paidAmount',
+    header: 'Paid Amount',
+    render: (v) => {
+      const formatted = v != null ? `LKR ${numberFmt.format(Number(v))}` : '—'
+      return <span style={{ color: '#16a34a', fontWeight: 600 }}>{formatted}</span>
     },
   },
 ]
@@ -258,7 +316,15 @@ export default function ReportsExportPage() {
 
   // Determine active columns
   const isBookings = reportType === 'bookings' || reportType === 'bookings-summary' || reportType === 'bookings_summary'
-  const activeColumns = isBookings ? BOOKING_COLUMNS : DISPUTE_COLUMNS
+  const isTransactions = reportType === 'transactions'
+  const isPayouts = reportType === 'payouts'
+  const activeColumns = isBookings
+    ? BOOKING_COLUMNS
+    : isTransactions
+      ? TRANSACTION_COLUMNS
+      : isPayouts
+        ? PAYOUT_COLUMNS
+        : DISPUTE_COLUMNS
 
   // Prepare table rows
   const displayRows = useMemo(() => {
@@ -272,8 +338,14 @@ export default function ReportsExportPage() {
     if (isBookings) {
       return Number(data.totals?.totalBookings ?? data.totals?.bookings ?? 0)
     }
+    if (isTransactions) {
+      return Number(data.totals?.totalTransactions ?? data.totals?.transactions ?? 0)
+    }
+    if (isPayouts) {
+      return Number(data.totals?.totalPayouts ?? data.totals?.payouts ?? 0)
+    }
     return Number(data.totals?.opened ?? 0)
-  }, [data, isBookings])
+  }, [data, isBookings, isTransactions, isPayouts])
 
   const avgPerDay = useMemo(() => {
     if (!data?.rows || data.rows.length === 0) return 0
@@ -352,6 +424,18 @@ export default function ReportsExportPage() {
             onRetry={handlePreview}
           />
         </section>
+      ) : result.loading && !data ? (
+        <section className={styles.card} aria-label="Loading report">
+          <div className={styles.trendChartCard}>
+            <Skeleton width="28%" height={18} />
+            <div style={{ marginTop: 12 }}>
+              <Skeleton variant="rect" height={170} />
+            </div>
+          </div>
+          <div style={{ marginTop: 16 }}>
+            <SkeletonTable rows={6} columns={6} />
+          </div>
+        </section>
       ) : !isAvailable ? (
         <section className={styles.card}>
           <UnavailablePlaceholder reason={data?.reason || `Not available yet — connects once ${reportType} data source is available.`} />
@@ -364,7 +448,13 @@ export default function ReportsExportPage() {
               <div className={styles.trendChartHead}>
                 <div>
                   <h3 className={styles.trendChartTitle}>
-                    {isBookings ? 'Bookings per day' : 'Disputes per day'}
+                    {isBookings
+                      ? 'Bookings per day'
+                      : isTransactions
+                        ? 'Transactions per day'
+                        : isPayouts
+                          ? 'Payouts per day'
+                          : 'Disputes per day'}
                   </h3>
                   <p className={styles.trendChartSubtitle}>
                     {formatTrendSubtitle(from, to, data.rows)}
@@ -373,7 +463,13 @@ export default function ReportsExportPage() {
                 <div className={styles.trendChartStats}>
                   <div>
                     <p className={styles.trendStatLabel}>
-                      {isBookings ? 'TOTAL BOOKINGS' : 'TOTAL DISPUTES'}
+                      {isBookings
+                        ? 'TOTAL BOOKINGS'
+                        : isTransactions
+                          ? 'TOTAL TRANSACTIONS'
+                          : isPayouts
+                            ? 'TOTAL PAYOUTS'
+                            : 'TOTAL DISPUTES'}
                     </p>
                     <p className={styles.trendStatValue}>{fmt(totalVolume)}</p>
                   </div>
@@ -384,7 +480,18 @@ export default function ReportsExportPage() {
                 </div>
               </div>
 
-              <TrendBarChart rows={data.rows} metricKey={isBookings ? 'bookings' : 'opened'} />
+              <TrendBarChart
+                rows={data.rows}
+                metricKey={
+                  isBookings
+                    ? 'bookings'
+                    : isTransactions
+                      ? 'transactions'
+                      : isPayouts
+                        ? 'payouts'
+                        : 'opened'
+                }
+              />
             </div>
           )}
 
@@ -408,6 +515,24 @@ export default function ReportsExportPage() {
                     <strong style={{ color: '#ef4444' }}>{fmt(data.totals.totalCancelled ?? data.totals.cancelled)}</strong> · Value:{' '}
                     <strong>LKR {numberFmt.format(data.totals.totalBookingValue ?? data.totals.bookingValue ?? 0)}</strong> · Commission:{' '}
                     <strong style={{ color: '#16a34a' }}>LKR {numberFmt.format(data.totals.totalCommission ?? data.totals.commission ?? 0)}</strong>
+                  </span>
+                ) : isTransactions ? (
+                  <span>
+                    Transactions: <strong>{fmt(data.totals.totalTransactions ?? 0)}</strong> · Paid:{' '}
+                    <strong>{fmt(data.totals.totalPaid ?? 0)}</strong> · Refunded:{' '}
+                    <strong style={{ color: '#ef4444' }}>{fmt(data.totals.totalRefunded ?? 0)}</strong> · Gross Volume:{' '}
+                    <strong>LKR {numberFmt.format(data.totals.totalGrossAmount ?? 0)}</strong> · Commission:{' '}
+                    <strong style={{ color: '#16a34a' }}>LKR {numberFmt.format(data.totals.totalCommission ?? 0)}</strong> · Refunded Amount:{' '}
+                    <strong>LKR {numberFmt.format(data.totals.totalRefundedAmount ?? 0)}</strong>
+                  </span>
+                ) : isPayouts ? (
+                  <span>
+                    Payouts: <strong>{fmt(data.totals.totalPayouts ?? 0)}</strong> · Paid:{' '}
+                    <strong>{fmt(data.totals.totalPaid ?? 0)}</strong> · Pending:{' '}
+                    <strong>{fmt(data.totals.totalPending ?? 0)}</strong> · Failed:{' '}
+                    <strong style={{ color: '#ef4444' }}>{fmt(data.totals.totalFailed ?? 0)}</strong> · Total Amount:{' '}
+                    <strong>LKR {numberFmt.format(data.totals.totalAmount ?? 0)}</strong> · Paid Amount:{' '}
+                    <strong style={{ color: '#16a34a' }}>LKR {numberFmt.format(data.totals.totalPaidAmount ?? 0)}</strong>
                   </span>
                 ) : (
                   Object.entries(data.totals).map(([k, v]) => (

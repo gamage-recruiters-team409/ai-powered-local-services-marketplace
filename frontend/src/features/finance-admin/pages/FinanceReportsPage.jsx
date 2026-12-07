@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { PageError } from '../../../shared/components/feedback'
+import { PageError, Skeleton, SkeletonTable } from '../../../shared/components/feedback'
 import { Button } from '../../../shared/components/forms'
 import { AdminPage, Icon } from '../../../shared/layouts/admin'
 import { getFinanceReport, isRequestCancelled } from '../services/financeApi'
@@ -55,7 +55,6 @@ export default function FinanceReportsPage() {
   const fromDate = searchParams.get('from') || ''
   const toDate = searchParams.get('to') || ''
   const categoryFilter = searchParams.get('category') || ''
-  const quickFilter = searchParams.get('quick') || ''
 
   const [reloadKey, setReloadKey] = useState(0)
   const [result, setResult] = useState({ key: null, data: null, error: null })
@@ -71,29 +70,6 @@ export default function FinanceReportsPage() {
       } else {
         next.delete(key)
       }
-      return next
-    })
-  }
-
-  const handleQuickFilter = (q) => {
-    const now = new Date()
-    let from = ''
-    let to = now.toISOString().slice(0, 10)
-
-    if (q === 'MTD') {
-      from = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10)
-    } else if (q === 'Q1') {
-      from = new Date(now.getFullYear(), 0, 1).toISOString().slice(0, 10)
-      to = new Date(now.getFullYear(), 2, 31).toISOString().slice(0, 10)
-    } else if (q === 'YTD') {
-      from = new Date(now.getFullYear(), 0, 1).toISOString().slice(0, 10)
-    }
-
-    setSearchParams((prev) => {
-      const next = new URLSearchParams(prev)
-      next.set('quick', q)
-      next.set('from', from)
-      next.set('to', to)
       return next
     })
   }
@@ -229,40 +205,6 @@ export default function FinanceReportsPage() {
               onChange={(e) => updateParam('to', e.target.value)}
             />
           </div>
-
-          <div className={styles.filterGroup}>
-            <label className={styles.filterLabel}>
-              Service Category {currentType === 'payout' && <span style={{ fontSize: '11px', color: 'var(--adm-color-subtle, #64748b)' }}>(Not applicable for payouts)</span>}
-            </label>
-            <select
-              className={styles.filterInput}
-              value={currentType === 'payout' ? '' : categoryFilter}
-              onChange={(e) => updateParam('category', e.target.value)}
-              disabled={currentType === 'payout'}
-              title={currentType === 'payout' ? 'Category filtering is not supported for payout reports' : 'Filter by service category'}
-            >
-              <option value="">{currentType === 'payout' ? 'N/A — All Providers' : 'All Categories'}</option>
-              <option value="cleaning">Cleaning</option>
-              <option value="electrical">Electrical</option>
-              <option value="plumbing">Plumbing</option>
-              <option value="hvac">HVAC & AC</option>
-              <option value="painting">Painting</option>
-              <option value="pest-control">Pest Control</option>
-            </select>
-          </div>
-
-          <div className={styles.quickFilters}>
-            {['MTD', 'Q1', 'YTD'].map((q) => (
-              <button
-                key={q}
-                type="button"
-                className={`${styles.quickFilterBtn} ${quickFilter === q ? styles.quickFilterBtnActive : ''}`}
-                onClick={() => handleQuickFilter(q)}
-              >
-                {q}
-              </button>
-            ))}
-          </div>
         </div>
 
         <div>
@@ -319,8 +261,20 @@ export default function FinanceReportsPage() {
           </div>
         </div>
 
-        {/* Content area: Table or Unavailable Placeholder */}
-        {reportData?.available ? (
+        {/* Content area: Loading Skeleton, Table, or Unavailable Placeholder */}
+        {loading ? (
+          <div aria-busy="true" aria-label="Loading finance report" style={{ padding: '12px 0' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 16, marginBottom: 20 }}>
+              {Array.from({ length: 3 }, (_, i) => (
+                <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <Skeleton width="50%" height={12} />
+                  <Skeleton width="45%" height={24} />
+                </div>
+              ))}
+            </div>
+            <SkeletonTable rows={6} columns={5} />
+          </div>
+        ) : reportData?.available ? (
           <div>
             {reportData.rows && reportData.rows.length > 0 ? (
               <div style={{ overflowX: 'auto', marginBottom: 20 }}>

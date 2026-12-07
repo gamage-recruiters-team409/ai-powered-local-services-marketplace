@@ -42,6 +42,7 @@ import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationCaseDet
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationCaseResponse;
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationDashboardResponse;
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationDecisionRequest;
+import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationInsightsResponse;
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationPageResponse;
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationThresholdsView;
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ReportAcknowledgementResponse;
@@ -119,16 +120,24 @@ public class ModerationService {
         }
 
         // Read-only excerpt for scoring + to resolve the author (target). Best-effort: unavailable -> no score.
-        ContentExcerpt excerpt = contentGateway.fetchExcerpt(contentType, contentRef);
-        String targetId = excerpt.available() ? excerpt.authorId() : null;
+        ContentExcerpt excerpt = contentGateway.fetchExcerptForReport(contentType, contentRef);
+        String targetId = excerpt != null && excerpt.available() ? excerpt.authorId() : null;
 
         ModerationCase moderationCase = ModerationCase.open(contentType, contentRef, targetId, reporterId,
                 FlagSource.USER_REPORT, request.reason().strip(), trimToNull(request.reporterNote()), clock.instant());
 
-        if (excerpt.available() && excerpt.excerpt() != null && !excerpt.excerpt().isBlank()) {
+        if (excerpt != null && excerpt.available() && excerpt.excerpt() != null && !excerpt.excerpt().isBlank()) {
             AiAssessment assessment = scorer.score(excerpt.excerpt(), contentType);
             if (assessment.scored()) {
-                moderationCase.attachAiAssessment(assessment.score(), assessment.signals());
+                ModerationThresholds thresholds = scorer.thresholds();
+                if (thresholds == null) {
+                    thresholds = new ModerationThresholds(0.60, 0.85);
+                }
+                String riskLevel = thresholds.isHighRisk(assessment.score()) ? "HIGH_RISK"
+                        : (thresholds.isFlagged(assessment.score()) ? "FLAG" : "SAFE");
+                String category = assessment.signals() == null ? null : assessment.signals().intentLabel();
+                moderationCase.attachAiAssessment(assessment.score(), riskLevel, category,
+                        assessment.signals(), assessment.path());
             }
         }
 
@@ -171,25 +180,7 @@ public class ModerationService {
         int safePage = Math.max(page, 0);
         int safeSize = Math.min(Math.max(size, 1), MAX_PAGE_SIZE);
 
-        Criteria criteria = new Criteria();
-        if (status != null) {
-            criteria.and("status").is(status.name());
-        }
-        if (type != null) {
-            criteria.and("contentType").is(type.name());
-        }
-        if (minScore != null) {
-            criteria.and("aiScore").gte(minScore);
-        }
-        if (search != null && !search.isBlank()) {
-            String quoted = java.util.regex.Pattern.quote(search.strip());
-            criteria.orOperator(
-                    Criteria.where("contentRef").regex(quoted, "i"),
-                    Criteria.where("reporterId").regex(quoted, "i"),
-                    Criteria.where("reason").regex(quoted, "i"));
-        }
-
-        Query query = new Query(criteria);
+        Query query = new Query(filterCriteria(status, type, minScore, search));
         long total = mongoTemplate.count(query, ModerationCase.class);
         query.with(PageRequest.of(safePage, safeSize,
                 Sort.by(Sort.Order.desc("createdAt"), Sort.Order.desc("_id"))));
@@ -198,6 +189,18 @@ public class ModerationService {
         List<ModerationCaseResponse> content = cases.stream().map(this::toRow).toList();
         int totalPages = (int) Math.ceil((double) total / safeSize);
         return new ModerationPageResponse(content, safePage, safeSize, total, totalPages, thresholdsView());
+    }
+
+    /**
+     * The flagged WP06 message items of the reported-content queue (MODERATOR / SUPER_ADMIN). Delegates to the WP06
+     * public facade through the gateway; {@code flagSource} and {@code status} are optional filters (null = all),
+     * newest-flag-first. Count-only callers pass {@code size = 1} and read {@code totalElements()}.
+     */
+    public com.gamagerecruiters.marketplace.modules.messaging.dto.ModerationMessagePageResponse listFlaggedMessages(
+            com.gamagerecruiters.marketplace.modules.messaging.domain.FlagSource flagSource,
+            com.gamagerecruiters.marketplace.modules.messaging.domain.MessageStatus status,
+            int page, int size) {
+        return contentGateway.listFlaggedMessages(flagSource, status, page, size);
     }
 
     /** The effective AI thresholds, exposed so every moderation screen classifies scores with the same policy (F8). */
@@ -395,13 +398,26 @@ public class ModerationService {
         long flaggedByAi = mongoTemplate.count(
                 new Query(Criteria.where("aiScore").gte(thresholds.flag())), ModerationCase.class);
 
+        // Flagged WP06 messages (all sources/statuses) via the messaging facade. Best-effort: a WP06 outage must not
+        // blank the whole moderation dashboard, so a failure degrades this one tile with flaggedMessagesAvailable=false.
+        long flaggedMessages;
+        boolean flaggedMessagesAvailable;
+        try {
+            flaggedMessages = contentGateway.countFlaggedMessages();
+            flaggedMessagesAvailable = true;
+        } catch (RuntimeException ex) {
+            log.warn("event=MODERATION_FLAGGED_MESSAGE_COUNT_UNAVAILABLE cause={}", ex.getClass().getSimpleName());
+            flaggedMessages = 0;
+            flaggedMessagesAvailable = false;
+        }
+
         Instant weekStart = startOfWeek(now);
         long hiddenThisWeek = mongoTemplate.count(decidedSinceQuery(CaseStatus.HIDDEN, weekStart), ModerationCase.class);
         long rejectedThisWeek = mongoTemplate.count(decidedSinceQuery(CaseStatus.REJECTED, weekStart),
                 ModerationCase.class);
 
-        List<ModerationDashboardResponse.DayCount> reportsPerDay = reportsPerDay(now);
-        List<ModerationDashboardResponse.ReasonCount> reportsByReason = reportsByReason();
+        List<ModerationDashboardResponse.DayCount> reportsPerDay = perDay(new Criteria(), "createdAt", now);
+        List<ModerationDashboardResponse.ReasonCount> reportsByReason = byReason(new Criteria());
 
         Query latest = statusQuery(CaseStatus.PENDING)
                 .with(Sort.by(Sort.Order.desc("createdAt"), Sort.Order.desc("_id")))
@@ -409,58 +425,10 @@ public class ModerationService {
         List<ModerationCaseResponse> latestPending = mongoTemplate.find(latest, ModerationCase.class).stream()
                 .map(this::toRow).toList();
 
-        return new ModerationDashboardResponse(pendingCount, flaggedByAi, hiddenThisWeek, rejectedThisWeek,
+        return new ModerationDashboardResponse(pendingCount, flaggedByAi, flaggedMessages, flaggedMessagesAvailable,
+                hiddenThisWeek, rejectedThisWeek,
                 reportsPerDay, reportsByReason, latestPending,
                 new ModerationThresholdsView(thresholds.flag(), thresholds.highRisk()));
-    }
-
-    /**
-     * Daily report counts for the last {@link #DASHBOARD_DAYS} days (R1 — aggregated in MongoDB). The day bucket is
-     * computed server-side in the Asia/Colombo zone via {@code $dateToString} so boundaries match the rest of the
-     * dashboard, then the window is zero-filled in app so empty days still appear.
-     */
-    private List<ModerationDashboardResponse.DayCount> reportsPerDay(Instant now) {
-        LocalDate today = now.atZone(ZONE).toLocalDate();
-        LocalDate firstDay = today.minusDays(DASHBOARD_DAYS - 1L);
-        Instant from = firstDay.atStartOfDay(ZONE).toInstant();
-
-        Aggregation aggregation = Aggregation.newAggregation(
-                Aggregation.match(Criteria.where("createdAt").gte(from)),
-                Aggregation.project().and(
-                        DateOperators.DateToString.dateOf("createdAt").toString("%Y-%m-%d")
-                                .withTimezone(DateOperators.Timezone.valueOf(ZONE.getId()))).as("day"),
-                Aggregation.group("day").count().as("count"));
-
-        Map<LocalDate, Long> counts = new LinkedHashMap<>();
-        for (int i = 0; i < DASHBOARD_DAYS; i++) {
-            counts.put(firstDay.plusDays(i), 0L);
-        }
-        for (Document doc : mongoTemplate.aggregate(aggregation, ModerationCase.COLLECTION, Document.class)
-                .getMappedResults()) {
-            Object day = doc.get("_id");
-            if (day == null) {
-                continue; // documents with no createdAt
-            }
-            counts.computeIfPresent(LocalDate.parse(day.toString()), (k, v) -> v + count(doc));
-        }
-        List<ModerationDashboardResponse.DayCount> result = new ArrayList<>();
-        counts.forEach((day, count) -> result.add(new ModerationDashboardResponse.DayCount(day, count)));
-        return result;
-    }
-
-    /** Case counts grouped by reason (R1 — aggregated in MongoDB, not in app memory), most-cited first. */
-    private List<ModerationDashboardResponse.ReasonCount> reportsByReason() {
-        Aggregation aggregation = Aggregation.newAggregation(
-                Aggregation.group("reason").count().as("count"),
-                Aggregation.sort(Sort.by(Sort.Order.desc("count"))));
-        List<ModerationDashboardResponse.ReasonCount> result = new ArrayList<>();
-        for (Document doc : mongoTemplate.aggregate(aggregation, ModerationCase.COLLECTION, Document.class)
-                .getMappedResults()) {
-            Object reason = doc.get("_id");
-            result.add(new ModerationDashboardResponse.ReasonCount(
-                    reason == null ? "UNSPECIFIED" : reason.toString(), count(doc)));
-        }
-        return result;
     }
 
     private static long count(Document doc) {
@@ -492,6 +460,12 @@ public class ModerationService {
         }
         ModerationThresholds thresholds = scorer.thresholds();
         AiSignals signals = c.getAiSignals();
+        boolean flagged = thresholds.isFlagged(c.getAiScore());
+        boolean highRisk = thresholds.isHighRisk(c.getAiScore());
+        String riskLevel = c.getRiskLevel() != null ? c.getRiskLevel()
+                : (highRisk ? "HIGH_RISK" : (flagged ? "FLAG" : "SAFE"));
+        String category = c.getCategory() != null ? c.getCategory()
+                : (signals == null ? null : signals.intentLabel());
         return new AiAssistanceView(
                 true,
                 c.getAiScore(),
@@ -499,9 +473,15 @@ public class ModerationService {
                 signals == null ? null : signals.intentConfidence(),
                 signals != null && signals.regexMatched(),
                 signals == null ? List.of() : signals.matchedPatterns(),
-                thresholds.isFlagged(c.getAiScore()),
-                thresholds.isHighRisk(c.getAiScore()),
-                ADVISORY_NOTE);
+                flagged,
+                highRisk,
+                ADVISORY_NOTE,
+                riskLevel,
+                category,
+                c.getAiPath(),
+                signals == null ? null : signals.modelScore(),
+                signals == null ? null : signals.regexScore(),
+                signals == null ? List.of() : signals.regexHits());
     }
 
     // ------------------------------------------------------------------ helpers
@@ -560,6 +540,14 @@ public class ModerationService {
     /** Rows for the CSV export, same filters as the queue, capped. Source-limited when the cap is reached. */
     public List<ModerationCase> casesForExport(CaseStatus status, ContentType type, Double minScore, String search,
                                                int limit) {
+        Query query = new Query(filterCriteria(status, type, minScore, search))
+                .with(Sort.by(Sort.Order.desc("createdAt"), Sort.Order.desc("_id")))
+                .limit(limit);
+        return mongoTemplate.find(query, ModerationCase.class);
+    }
+
+    /** The shared status/type/score/search filter for the queue, the export and the insights, so all three agree. */
+    private static Criteria filterCriteria(CaseStatus status, ContentType type, Double minScore, String search) {
         Criteria criteria = new Criteria();
         if (status != null) {
             criteria.and("status").is(status.name());
@@ -577,9 +565,76 @@ public class ModerationService {
                     Criteria.where("reporterId").regex(quoted, "i"),
                     Criteria.where("reason").regex(quoted, "i"));
         }
-        Query query = new Query(criteria)
-                .with(Sort.by(Sort.Order.desc("createdAt"), Sort.Order.desc("_id")))
-                .limit(limit);
-        return mongoTemplate.find(query, ModerationCase.class);
+        return criteria;
+    }
+
+    // ------------------------------------------------------------------ per-status insights (Reported-content tabs)
+
+    /**
+     * Per-status insights for one Reported-content tab (FR-ADM-005): the by-reason breakdown and the 14-day trend for
+     * the cases matching {@code status} and the same type/score/search filters as the queue, aggregated in MongoDB. The
+     * trend uses {@code createdAt} for PENDING (when the report arrived) and {@code decisionAt} for HIDDEN / REJECTED
+     * (when the moderator acted). Real data only: an empty tab yields a zero total, an empty by-reason list and a
+     * zero-filled trend.
+     */
+    public ModerationInsightsResponse insights(CaseStatus status, ContentType type, Double minScore, String search) {
+        Criteria base = filterCriteria(status, type, minScore, search);
+        long total = mongoTemplate.count(new Query(base), ModerationCase.class);
+
+        String dateField = status == CaseStatus.HIDDEN || status == CaseStatus.REJECTED ? "decisionAt" : "createdAt";
+        List<ModerationDashboardResponse.DayCount> perDay = perDay(base, dateField, clock.instant());
+        List<ModerationDashboardResponse.ReasonCount> byReason = byReason(base);
+
+        return new ModerationInsightsResponse(status == null ? null : status.name(), total, perDay, byReason);
+    }
+
+    /** Case counts grouped by reason over {@code base} (aggregated in MongoDB), most-cited first. */
+    private List<ModerationDashboardResponse.ReasonCount> byReason(Criteria base) {
+        Aggregation aggregation = Aggregation.newAggregation(
+                Aggregation.match(base),
+                Aggregation.group("reason").count().as("count"),
+                Aggregation.sort(Sort.by(Sort.Order.desc("count"))));
+        List<ModerationDashboardResponse.ReasonCount> result = new ArrayList<>();
+        for (Document doc : mongoTemplate.aggregate(aggregation, ModerationCase.COLLECTION, Document.class)
+                .getMappedResults()) {
+            Object reason = doc.get("_id");
+            result.add(new ModerationDashboardResponse.ReasonCount(
+                    reason == null ? "UNSPECIFIED" : reason.toString(), count(doc)));
+        }
+        return result;
+    }
+
+    /**
+     * Daily counts for the last {@link #DASHBOARD_DAYS} days over {@code dateField}, restricted to {@code base} and the
+     * window, grouped server-side in Asia/Colombo and zero-filled in app so empty days still appear.
+     */
+    private List<ModerationDashboardResponse.DayCount> perDay(Criteria base, String dateField, Instant now) {
+        LocalDate today = now.atZone(ZONE).toLocalDate();
+        LocalDate firstDay = today.minusDays(DASHBOARD_DAYS - 1L);
+        Instant from = firstDay.atStartOfDay(ZONE).toInstant();
+
+        Criteria windowed = new Criteria().andOperator(base, Criteria.where(dateField).gte(from));
+        Aggregation aggregation = Aggregation.newAggregation(
+                Aggregation.match(windowed),
+                Aggregation.project().and(
+                        DateOperators.DateToString.dateOf(dateField).toString("%Y-%m-%d")
+                                .withTimezone(DateOperators.Timezone.valueOf(ZONE.getId()))).as("day"),
+                Aggregation.group("day").count().as("count"));
+
+        Map<LocalDate, Long> counts = new LinkedHashMap<>();
+        for (int i = 0; i < DASHBOARD_DAYS; i++) {
+            counts.put(firstDay.plusDays(i), 0L);
+        }
+        for (Document doc : mongoTemplate.aggregate(aggregation, ModerationCase.COLLECTION, Document.class)
+                .getMappedResults()) {
+            Object day = doc.get("_id");
+            if (day == null) {
+                continue;
+            }
+            counts.computeIfPresent(LocalDate.parse(day.toString()), (k, v) -> v + count(doc));
+        }
+        List<ModerationDashboardResponse.DayCount> result = new ArrayList<>();
+        counts.forEach((day, count) -> result.add(new ModerationDashboardResponse.DayCount(day, count)));
+        return result;
     }
 }

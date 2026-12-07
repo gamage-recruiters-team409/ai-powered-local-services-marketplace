@@ -13,6 +13,25 @@ export const ADVISORY_NOTE =
 export const FLAG_THRESHOLD = 0.6
 export const HIGH_RISK_THRESHOLD = 0.85
 
+/** Human labels for the report-reason codes shown in the by-reason charts and tables. Unknown codes show verbatim. */
+export const REASON_LABELS = Object.freeze({
+  ABUSIVE: 'Abusive language',
+  INAPPROPRIATE: 'Inappropriate language',
+  HARASSMENT: 'Harassment',
+  SPAM: 'Spam',
+  FRAUD: 'Fraud / Scam',
+  OFF_PLATFORM: 'Off-platform',
+  CONTACT_DETAILS: 'Contact details',
+  OFFENSIVE: 'Offensive',
+  FAKE: 'Fake',
+  OTHER: 'Other',
+  UNSPECIFIED: 'Unspecified',
+})
+
+export function reasonLabel(code) {
+  return REASON_LABELS[code] ?? code ?? 'Unspecified'
+}
+
 /** The three status tabs — identical switcher, identical position on every tab. */
 export const STATUS_TABS = Object.freeze([
   { key: 'PENDING', label: 'Pending' },

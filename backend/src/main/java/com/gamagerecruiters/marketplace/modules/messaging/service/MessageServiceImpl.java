@@ -497,6 +497,19 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
     }
 
     @Override
+    @PreAuthorize("hasAnyRole('CUSTOMER','PROVIDER')")
+    public ModerationMessageResponse getMessageForReport(String messageId) {
+        String userId = requireUser();
+        Message message = findMessage(messageId);
+        Conversation conversation = conversationRepository.findById(message.getConversationId()).orElse(null);
+        if (conversation == null
+                || (!userId.equals(conversation.getCustomerId()) && !userId.equals(conversation.getProviderId()))) {
+            throw new AccessDeniedException("Access denied: user is not a participant in this conversation");
+        }
+        return toModerationResponse(message, conversation);
+    }
+
+    @Override
     @PreAuthorize("@adminAccessPolicyService.canViewArea(authentication, 'MODERATOR')")
     public ModerationMessagePageResponse listFlaggedMessages(FlagSource flagSource, MessageStatus status,
                                                               int page, int size) {
@@ -529,6 +542,12 @@ public class MessageServiceImpl implements MessageService, BookingConversationLi
                 .map(message -> toModerationResponse(message, conversations.get(message.getConversationId())))
                 .toList(), flaggedMessages.getNumber(), flaggedMessages.getSize(),
                 flaggedMessages.getTotalElements(), flaggedMessages.getTotalPages());
+    }
+
+    @Override
+    @PreAuthorize("@adminAccessPolicyService.canViewArea(authentication, 'ADMIN') || @adminAccessPolicyService.canViewArea(authentication, 'MODERATOR')")
+    public long countFlaggedMessages() {
+        return mongoTemplate.count(Query.query(Criteria.where("flagged").is(true)), Message.class);
     }
 
     @Override

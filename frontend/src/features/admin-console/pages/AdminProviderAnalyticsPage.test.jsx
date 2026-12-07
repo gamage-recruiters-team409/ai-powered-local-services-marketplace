@@ -67,4 +67,16 @@ describe('AdminProviderAnalyticsPage', () => {
 
     expect(exportProviderAnalyticsCsv).toHaveBeenCalled()
   })
+
+  it('defaults to 30d without date range or completion period dropdowns', async () => {
+    renderAdminConsolePage(AdminProviderAnalyticsPage)
+
+    expect(await screen.findByRole('heading', { name: /Provider analytics/ })).toBeTruthy()
+    expect(screen.queryByLabelText('Date range')).toBeNull()
+    expect(screen.queryByLabelText('Completion rate period')).toBeNull()
+    expect(getProviderAnalytics).toHaveBeenCalledWith(
+      expect.objectContaining({ range: '30d' }),
+      expect.any(AbortSignal),
+    )
+  })
 })

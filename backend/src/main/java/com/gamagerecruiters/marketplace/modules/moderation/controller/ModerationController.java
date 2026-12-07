@@ -21,11 +21,15 @@ import org.springframework.web.bind.annotation.RestController;
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
 import com.gamagerecruiters.marketplace.common.util.ApiPaths;
 import com.gamagerecruiters.marketplace.modules.auth.security.CurrentUser;
+import com.gamagerecruiters.marketplace.modules.messaging.domain.FlagSource;
+import com.gamagerecruiters.marketplace.modules.messaging.domain.MessageStatus;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.ModerationMessagePageResponse;
 import com.gamagerecruiters.marketplace.modules.moderation.domain.CaseStatus;
 import com.gamagerecruiters.marketplace.modules.moderation.domain.ContentType;
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationCaseDetailResponse;
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationDashboardResponse;
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationDecisionRequest;
+import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationInsightsResponse;
 import com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationPageResponse;
 import com.gamagerecruiters.marketplace.modules.moderation.security.ModerationAccess;
 import com.gamagerecruiters.marketplace.modules.moderation.service.ModerationCsvExporter;
@@ -68,6 +72,35 @@ public class ModerationController {
     @GetMapping("/dashboard")
     public ResponseEntity<ModerationDashboardResponse> dashboard() {
         return ResponseEntity.ok(moderationService.dashboard());
+    }
+
+    /**
+     * Per-status insights for one Reported-content tab: the by-reason breakdown and the 14-day trend for the cases that
+     * match {@code status} plus the same type/score/search filters as the queue. MODERATOR / SUPER_ADMIN (class-level
+     * VIEW). Omit {@code status} for an all-statuses view.
+     */
+    @GetMapping("/insights")
+    public ResponseEntity<ModerationInsightsResponse> insights(
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String type,
+            @RequestParam(required = false) Double minScore,
+            @RequestParam(required = false) String search) {
+        return ResponseEntity.ok(moderationService.insights(parseStatus(status), parseType(type), minScore, search));
+    }
+
+    /**
+     * The flagged WP06 message items of the reported-content queue. MODERATOR / SUPER_ADMIN only (class-level VIEW);
+     * the underlying WP06 facade requires the same roles, so this is never reachable from the ADMIN area.
+     * {@code flagSource} = USER_REPORT|AI|SPAM_RULE and {@code status} = VISIBLE|HIDDEN are optional (omit = all).
+     */
+    @GetMapping("/flagged-messages")
+    public ResponseEntity<ModerationMessagePageResponse> flaggedMessages(
+            @RequestParam(required = false) String flagSource,
+            @RequestParam(required = false) String status,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        return ResponseEntity.ok(moderationService.listFlaggedMessages(
+                parseFlagSource(flagSource), parseMessageStatus(status), page, size));
     }
 
     @GetMapping("/export.csv")
@@ -119,6 +152,30 @@ public class ModerationController {
             return ContentType.valueOf(type.strip().toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "MODERATION_INVALID_TYPE", "Unknown content type: " + type);
+        }
+    }
+
+    private static FlagSource parseFlagSource(String flagSource) {
+        if (flagSource == null || flagSource.isBlank()) {
+            return null;
+        }
+        try {
+            return FlagSource.valueOf(flagSource.strip().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "MODERATION_INVALID_FLAG_SOURCE",
+                    "Unknown flag source: " + flagSource);
+        }
+    }
+
+    private static MessageStatus parseMessageStatus(String status) {
+        if (status == null || status.isBlank()) {
+            return null;
+        }
+        try {
+            return MessageStatus.valueOf(status.strip().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "MODERATION_INVALID_MESSAGE_STATUS",
+                    "Unknown message status: " + status);
         }
     }
 

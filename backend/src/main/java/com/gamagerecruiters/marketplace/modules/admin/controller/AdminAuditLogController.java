@@ -13,7 +13,9 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.gamagerecruiters.marketplace.common.util.ApiPaths;
 import com.gamagerecruiters.marketplace.modules.admin.dto.AdminAuditLogResponse;
+import com.gamagerecruiters.marketplace.modules.admin.dto.AdminAuditLogSummaryResponse;
 import com.gamagerecruiters.marketplace.modules.admin.dto.AdminPageResponse;
+import com.gamagerecruiters.marketplace.modules.admin.security.SuperAdminAccess;
 import com.gamagerecruiters.marketplace.modules.admin.service.AdminAuditLogService;
 import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
 import com.gamagerecruiters.marketplace.modules.auth.security.CurrentUser;
@@ -63,6 +65,19 @@ public class AdminAuditLogController {
         AdminPageResponse<AdminAuditLogResponse> response = auditLogService.search(
                 callerRole, actorId, targetUserId, action, search, from, to, page, size);
         return ResponseEntity.ok(response);
+    }
+
+    @GetMapping("/summary")
+    @PreAuthorize(SuperAdminAccess.SUPER_ADMIN_AREA_EDIT)
+    public ResponseEntity<AdminAuditLogSummaryResponse> getAuditLogSummary(
+            @RequestParam(required = false) String actorId,
+            @RequestParam(required = false) String targetUserId,
+            @RequestParam(required = false) String action,
+            @RequestParam(required = false) String search,
+            @RequestParam(required = false) String from,
+            @RequestParam(required = false) String to) {
+
+        return ResponseEntity.ok(auditLogService.getSummary(actorId, targetUserId, action, search, from, to));
     }
 
     @GetMapping("/export")

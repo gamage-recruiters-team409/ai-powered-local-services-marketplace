@@ -43,7 +43,11 @@ public class ModerationCase {
 
     /** Advisory AI risk score 0..1, or null when scoring was disabled, unavailable or failed (queue still works). */
     private Double aiScore;
+    private String riskLevel;
+    private String category;
     private AiSignals aiSignals;
+    /** Scoring provenance: "model" vs "rule-based", or null when unscored. */
+    private String aiPath;
 
     private CaseStatus status;
     private String decisionBy;
@@ -90,8 +94,15 @@ public class ModerationCase {
     }
 
     public void attachAiAssessment(Double aiScore, AiSignals aiSignals) {
+        attachAiAssessment(aiScore, null, aiSignals == null ? null : aiSignals.intentLabel(), aiSignals, null);
+    }
+
+    public void attachAiAssessment(Double aiScore, String riskLevel, String category, AiSignals aiSignals, String aiPath) {
         this.aiScore = aiScore;
+        this.riskLevel = riskLevel;
+        this.category = category;
         this.aiSignals = aiSignals;
+        this.aiPath = aiPath;
     }
 
     public void decide(CaseStatus status, String decisionBy, Instant decisionAt, String decisionNote) {
@@ -188,8 +199,20 @@ public class ModerationCase {
         return aiScore;
     }
 
+    public String getRiskLevel() {
+        return riskLevel;
+    }
+
+    public String getCategory() {
+        return category;
+    }
+
     public AiSignals getAiSignals() {
         return aiSignals;
+    }
+
+    public String getAiPath() {
+        return aiPath;
     }
 
     public CaseStatus getStatus() {

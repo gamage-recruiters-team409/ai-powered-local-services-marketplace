@@ -39,6 +39,7 @@ public class AdminProviderAnalyticsController {
             @RequestParam(required = false) String search,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size,
+            @RequestParam(required = false) String historyPeriod,
             @RequestParam(required = false) String format) {
 
         if ("csv".equalsIgnoreCase(format)) {
@@ -51,7 +52,8 @@ public class AdminProviderAnalyticsController {
                     .body(export.bytes());
         }
 
-        AdminProviderAnalyticsResponse response = providerAnalyticsService.getAnalytics(range, category, search, page, size);
+        AdminProviderAnalyticsResponse response = providerAnalyticsService.getAnalytics(
+                range, category, search, page, size, historyPeriod);
         return ResponseEntity.ok(response);
     }
 

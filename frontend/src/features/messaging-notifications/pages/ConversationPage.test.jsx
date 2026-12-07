@@ -101,6 +101,15 @@ describe('ConversationPage', () => {
     expect(await screen.findByText('Could not report this message. Please try again.')).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();
   });
+  it('rep5bAlreadyReported', async () => {
+    listMessages.mockResolvedValue(messagePage([incomingMessage('other-1', '2026-01-01T10:00:00Z')]));
+    reportMessage.mockRejectedValue({ response: { data: { error: 'MODERATION_ALREADY_REPORTED' } } });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Report message' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Report', exact: true }));
+    expect(await screen.findByText('You have already reported this message. A moderator will review it.')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
   it('rep6Dbl', async () => {
     listMessages.mockResolvedValue(messagePage([incomingMessage('other-1', '2026-01-01T10:00:00Z')]));
     let resolveReport;

@@ -24,6 +24,7 @@ import org.springframework.stereotype.Service;
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
 import com.gamagerecruiters.marketplace.common.exception.ResourceConflictException;
 import com.gamagerecruiters.marketplace.common.exception.ResourceNotFoundException;
+import com.gamagerecruiters.marketplace.modules.admin.service.PlatformSettingsService;
 import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
 import com.gamagerecruiters.marketplace.modules.auth.security.Roles;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.BookingSyncState;
@@ -61,6 +62,7 @@ public class DisputeServiceImpl implements DisputeService {
     private final BookingLookupPort bookingLookupPort;
     private final DisputeEligibilityPort disputeEligibilityPort;
     private final PayoutHoldPort payoutHoldPort;
+    private final Optional<PlatformSettingsService> platformSettings;
     private final Clock clock;
     /** How long a raise request holds its intent record (same setting as the reconciler's lease). */
     private final Duration syncLease;
@@ -72,9 +74,21 @@ public class DisputeServiceImpl implements DisputeService {
                               BookingLookupPort bookingLookupPort,
                               DisputeEligibilityPort disputeEligibilityPort,
                               PayoutHoldPort payoutHoldPort,
+                              Optional<PlatformSettingsService> platformSettings,
                               @Value("${app.dispute.booking-sync.lease:PT5M}") Duration syncLease) {
         this(disputeRepository, syncStore, bookingDisputeStatusPort, bookingLookupPort, disputeEligibilityPort,
-                payoutHoldPort, Clock.systemUTC(), syncLease);
+                payoutHoldPort, platformSettings, Clock.systemUTC(), syncLease);
+    }
+
+    public DisputeServiceImpl(DisputeRepository disputeRepository,
+                              DisputeBookingSyncStore syncStore,
+                              BookingDisputeStatusPort bookingDisputeStatusPort,
+                              BookingLookupPort bookingLookupPort,
+                              DisputeEligibilityPort disputeEligibilityPort,
+                              PayoutHoldPort payoutHoldPort,
+                              Duration syncLease) {
+        this(disputeRepository, syncStore, bookingDisputeStatusPort, bookingLookupPort, disputeEligibilityPort,
+                payoutHoldPort, Optional.empty(), Clock.systemUTC(), syncLease);
     }
 
     DisputeServiceImpl(DisputeRepository disputeRepository,
@@ -85,7 +99,7 @@ public class DisputeServiceImpl implements DisputeService {
                        PayoutHoldPort payoutHoldPort,
                        Clock clock) {
         this(disputeRepository, syncStore, bookingDisputeStatusPort, bookingLookupPort, disputeEligibilityPort,
-                payoutHoldPort, clock, DEFAULT_SYNC_LEASE);
+                payoutHoldPort, Optional.empty(), clock, DEFAULT_SYNC_LEASE);
     }
 
     DisputeServiceImpl(DisputeRepository disputeRepository,
@@ -94,6 +108,19 @@ public class DisputeServiceImpl implements DisputeService {
                        BookingLookupPort bookingLookupPort,
                        DisputeEligibilityPort disputeEligibilityPort,
                        PayoutHoldPort payoutHoldPort,
+                       Clock clock,
+                       Duration syncLease) {
+        this(disputeRepository, syncStore, bookingDisputeStatusPort, bookingLookupPort, disputeEligibilityPort,
+                payoutHoldPort, Optional.empty(), clock, syncLease);
+    }
+
+    DisputeServiceImpl(DisputeRepository disputeRepository,
+                       DisputeBookingSyncStore syncStore,
+                       BookingDisputeStatusPort bookingDisputeStatusPort,
+                       BookingLookupPort bookingLookupPort,
+                       DisputeEligibilityPort disputeEligibilityPort,
+                       PayoutHoldPort payoutHoldPort,
+                       Optional<PlatformSettingsService> platformSettings,
                        Clock clock,
                        Duration syncLease) {
         if (syncLease == null || syncLease.isNegative() || syncLease.isZero()) {
@@ -105,6 +132,7 @@ public class DisputeServiceImpl implements DisputeService {
         this.bookingLookupPort = bookingLookupPort;
         this.disputeEligibilityPort = disputeEligibilityPort;
         this.payoutHoldPort = payoutHoldPort;
+        this.platformSettings = platformSettings != null ? platformSettings : Optional.empty();
         this.clock = clock;
         this.syncLease = syncLease;
     }
@@ -216,7 +244,10 @@ public class DisputeServiceImpl implements DisputeService {
         dispute.setDescription(request.description().strip());
         dispute.setEvidence(request.evidence());
         dispute.setCreatedAt(now);
-        dispute.setResponseDueAt(now.plus(DisputeRules.RESPONSE_WINDOW));
+        int responseHours = platformSettings
+                .map(s -> s.getInt("dispute_response_period_hours", (int) DisputeRules.RESPONSE_WINDOW.toHours()))
+                .orElse((int) DisputeRules.RESPONSE_WINDOW.toHours());
+        dispute.setResponseDueAt(now.plus(Duration.ofHours(Math.max(1, responseHours))));
         dispute.setBookingSyncState(BookingSyncState.PENDING);
         // Inserted already leased to this request, so neither a retry nor the reconciler touches it meanwhile.
         dispute.setSyncLeaseUntil(now.plus(syncLease));

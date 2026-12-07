@@ -8,8 +8,14 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+import org.bson.Document;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
@@ -28,6 +34,7 @@ import com.gamagerecruiters.marketplace.modules.admin.domain.AdminAuditAction;
 import com.gamagerecruiters.marketplace.modules.admin.domain.AdminAuditLog;
 import com.gamagerecruiters.marketplace.modules.admin.domain.AuditOutcome;
 import com.gamagerecruiters.marketplace.modules.admin.dto.AdminAuditLogResponse;
+import com.gamagerecruiters.marketplace.modules.admin.dto.AdminAuditLogSummaryResponse;
 import com.gamagerecruiters.marketplace.modules.admin.dto.AdminPageResponse;
 import com.gamagerecruiters.marketplace.modules.admin.repository.AdminAuditLogRepository;
 import com.gamagerecruiters.marketplace.modules.admin.security.SuperAdminAccess;
@@ -63,6 +70,36 @@ public class AdminAuditLogService {
         this.repository = repository;
         this.mongoTemplate = mongoTemplate;
         this.clock = clock;
+    }
+
+    /**
+     * Idempotently records a completed PLATFORM_SETTINGS_UPDATED audit entry for a durable settings
+     * audit intent. Uses an atomic upsert keyed by {@code intentId} (stored as {@code correlationId})
+     * with {@code $setOnInsert} so retries or concurrent reconcilers never create duplicate audit rows.
+     */
+    public AdminAuditLog recordSettingsIntentIdempotently(String intentId, String actorId, Role actorRole,
+                                                          String targetUserId, String reason, Instant createdAt) {
+        if (intentId == null || intentId.isBlank()) {
+            throw new IllegalArgumentException("intentId is required");
+        }
+        Query query = Query.query(Criteria.where("correlationId").is(intentId)
+                .and(AdminAuditLog.FIELD_ACTION).is(AdminAuditAction.PLATFORM_SETTINGS_UPDATED));
+        Update update = new Update()
+                .setOnInsert("correlationId", intentId)
+                .setOnInsert(AdminAuditLog.FIELD_ACTOR_ID, actorId)
+                .setOnInsert("actorRole", actorRole)
+                .setOnInsert(AdminAuditLog.FIELD_ACTION, AdminAuditAction.PLATFORM_SETTINGS_UPDATED)
+                .setOnInsert(AdminAuditLog.FIELD_TARGET_USER_ID, targetUserId)
+                .setOnInsert("reason", reason)
+                .setOnInsert(AdminAuditLog.FIELD_OUTCOME, AuditOutcome.SUCCESS)
+                .setOnInsert(AdminAuditLog.FIELD_CREATED_AT, createdAt)
+                .setOnInsert(AdminAuditLog.FIELD_COMPLETED_AT, createdAt);
+        return mongoTemplate.findAndModify(
+                query,
+                update,
+                org.springframework.data.mongodb.core.FindAndModifyOptions.options().upsert(true).returnNew(true),
+                AdminAuditLog.class
+        );
     }
 
     /** Inserts a new PENDING record. Fails (and the action must not run) if it cannot be written. */
@@ -170,6 +207,16 @@ public class AdminAuditLogService {
 
     public static final java.util.Set<Role> ADMIN_PERMITTED_TARGET_ROLES = java.util.Set.of(Role.CUSTOMER, Role.PROVIDER);
     public static final java.util.Set<AdminAuditAction> ADMIN_PERMITTED_ACTIONS = java.util.Set.of(AdminAuditAction.ADMIN_STATUS_CHANGED);
+    public static final Set<AdminAuditAction> CRITICAL_ACTIONS = Set.of(
+            AdminAuditAction.ADMIN_ACCOUNT_CREATED,
+            AdminAuditAction.ADMIN_STATUS_CHANGED,
+            AdminAuditAction.ADMIN_ROLE_CHANGED,
+            AdminAuditAction.PLATFORM_SETTINGS_UPDATED
+    );
+    private static final List<String> CRITICAL_ACTION_NAMES = CRITICAL_ACTIONS.stream()
+            .map(Enum::name)
+            .sorted()
+            .toList();
 
     public record CsvExport(byte[] bytes, String filename, int rows) {}
 
@@ -217,7 +264,134 @@ public class AdminAuditLogService {
         List<AdminAuditLog> content = mongoTemplate.find(contentQuery, AdminAuditLog.class);
         Page<AdminAuditLog> result = PageableExecutionUtils.getPage(content, pageable,
                 () -> mongoTemplate.count(countQuery, AdminAuditLog.class));
-        return AdminPageResponse.from(result.map(AdminAuditLogResponse::from));
+        Map<String, String> userNames = resolveUserDisplayNames(content);
+        return AdminPageResponse.from(result.map(logEntry -> AdminAuditLogResponse.from(
+                logEntry,
+                userNames.get(logEntry.getActorId()),
+                userNames.get(logEntry.getTargetUserId())
+        )));
+    }
+
+    private Map<String, String> resolveUserDisplayNames(List<AdminAuditLog> logs) {
+        Map<String, String> names = new HashMap<>();
+        if (logs == null || logs.isEmpty()) {
+            return names;
+        }
+        Set<String> ids = new HashSet<>();
+        for (AdminAuditLog entry : logs) {
+            if (hasText(entry.getActorId()) && !entry.getActorId().startsWith("setting:")) {
+                ids.add(entry.getActorId());
+            }
+            if (hasText(entry.getTargetUserId()) && !entry.getTargetUserId().startsWith("setting:")) {
+                ids.add(entry.getTargetUserId());
+            }
+        }
+        if (ids.isEmpty()) {
+            return names;
+        }
+        try {
+            List<Document> users = mongoTemplate.find(
+                    Query.query(Criteria.where("_id").in(ids)),
+                    Document.class,
+                    "users");
+            if (users != null) {
+                for (Document user : users) {
+                    Object rawId = user.get("_id");
+                    String id = rawId != null ? String.valueOf(rawId) : null;
+                    String fullName = user.getString("fullName");
+                    if (!hasText(fullName)) {
+                        fullName = user.getString("name");
+                    }
+                    if (!hasText(fullName)) {
+                        fullName = user.getString("email");
+                    }
+                    if (hasText(id) && hasText(fullName)) {
+                        names.put(id, fullName);
+                    }
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // Best-effort name resolution; fall back to IDs if user lookup fails
+        }
+        return names;
+    }
+
+    /**
+     * Aggregated summary for the Super Admin Audit Log cards: critical mutations count and ledger health.
+     */
+    @PreAuthorize(SuperAdminAccess.SUPER_ADMIN_AREA_EDIT)
+    public AdminAuditLogSummaryResponse getSummary(String actorId, String targetUserId, String action,
+                                                   String search, String from, String to) {
+        Criteria baseCriteria = buildSearchCriteria(Role.SUPER_ADMIN, actorId, targetUserId, action, search, from, to);
+
+        long totalEvents = mongoTemplate.count(new Query(baseCriteria), AdminAuditLog.class);
+
+        long criticalCount;
+        long reconciliationEvents;
+        if (hasText(action)) {
+            AdminAuditAction parsedAction = parseAction(action);
+            criticalCount = CRITICAL_ACTIONS.contains(parsedAction) ? totalEvents : 0L;
+            reconciliationEvents = parsedAction == AdminAuditAction.AUDIT_RECONCILIATION_REQUIRED ? totalEvents : 0L;
+        } else {
+            Criteria criticalCriteria = new Criteria().andOperator(
+                    baseCriteria, Criteria.where(AdminAuditLog.FIELD_ACTION).in(CRITICAL_ACTIONS));
+            criticalCount = mongoTemplate.count(new Query(criticalCriteria), AdminAuditLog.class);
+
+            Criteria reconCriteria = new Criteria().andOperator(
+                    baseCriteria, Criteria.where(AdminAuditLog.FIELD_ACTION).is(AdminAuditAction.AUDIT_RECONCILIATION_REQUIRED));
+            reconciliationEvents = mongoTemplate.count(new Query(reconCriteria), AdminAuditLog.class);
+        }
+
+        Instant oldestAt = null;
+        Instant newestAt = null;
+        if (totalEvents > 0) {
+            AdminAuditLog oldest = mongoTemplate.findOne(
+                    new Query(baseCriteria)
+                            .with(Sort.by(Sort.Direction.ASC, AdminAuditLog.FIELD_CREATED_AT, AdminAuditLog.FIELD_ID))
+                            .limit(1),
+                    AdminAuditLog.class);
+            AdminAuditLog newest = mongoTemplate.findOne(
+                    new Query(baseCriteria)
+                            .with(Sort.by(Sort.Direction.DESC, AdminAuditLog.FIELD_CREATED_AT, AdminAuditLog.FIELD_ID))
+                            .limit(1),
+                    AdminAuditLog.class);
+            oldestAt = oldest != null ? oldest.getCreatedAt() : null;
+            newestAt = newest != null ? newest.getCreatedAt() : null;
+        }
+
+        // Include any undelivered settings audit intents so the dashboard surfaces pending/missing audits
+        long pendingSettingsIntents = countPendingSettingsAuditIntents();
+        long totalReconciliationConcerns = reconciliationEvents + pendingSettingsIntents;
+
+        boolean timestampsOrdered = oldestAt == null || newestAt == null || !oldestAt.isAfter(newestAt);
+        // Report configured collection policy factually without claiming verified historical immutability,
+        // and surface any reconciliation events or pending audit intents as an open concern.
+        String policyStatus = totalReconciliationConcerns > 0
+                ? "Reconciliation Required"
+                : "Append-only (write-only collection)";
+
+        return new AdminAuditLogSummaryResponse(
+                new AdminAuditLogSummaryResponse.CriticalMutationsSummary(true, criticalCount, CRITICAL_ACTION_NAMES),
+                new AdminAuditLogSummaryResponse.LedgerHealthSummary(
+                        true, policyStatus, true, totalEvents, oldestAt, newestAt, timestampsOrdered, totalReconciliationConcerns)
+        );
+    }
+
+    private long countPendingSettingsAuditIntents() {
+        List<org.bson.Document> docs = mongoTemplate.find(
+                Query.query(Criteria.where("pendingAuditIntents.0").exists(true)),
+                org.bson.Document.class,
+                PlatformSettingsService.SETTINGS_GROUPS_COLLECTION);
+        if (docs == null || docs.isEmpty()) {
+            return 0L;
+        }
+        long count = 0L;
+        for (org.bson.Document doc : docs) {
+            if (doc.get("pendingAuditIntents") instanceof List<?> intents) {
+                count += intents.size();
+            }
+        }
+        return count;
     }
 
     /**

@@ -38,6 +38,7 @@ import com.gamagerecruiters.marketplace.modules.admin.domain.AdminAuditAction;
 import com.gamagerecruiters.marketplace.modules.admin.domain.AdminAuditLog;
 import com.gamagerecruiters.marketplace.modules.admin.domain.AuditOutcome;
 import com.gamagerecruiters.marketplace.modules.admin.dto.AdminAuditLogResponse;
+import com.gamagerecruiters.marketplace.modules.admin.dto.AdminAuditLogSummaryResponse;
 import com.gamagerecruiters.marketplace.modules.admin.dto.AdminPageResponse;
 import com.gamagerecruiters.marketplace.modules.admin.repository.AdminAuditLogRepository;
 import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
@@ -476,5 +477,134 @@ class AdminAuditLogServiceTest {
         assertThat(csv).contains("Time,Admin,Role,Action,Target,Details");
         assertThat(csv).contains("'+target-hack");
         assertThat(csv).contains("'=SUM(A1:A10)");
+    }
+
+    @Test
+    @DisplayName("getSummary computes critical mutations count and ledger health span")
+    void getSummaryComputesCriticalMutationsAndLedgerHealth() {
+        authenticateAs(Role.SUPER_ADMIN);
+        Instant oldestTime = Instant.parse("2026-11-01T08:00:00Z");
+        Instant newestTime = Instant.parse("2026-11-12T08:00:00Z");
+
+        AdminAuditLog oldest = mock(AdminAuditLog.class);
+        when(oldest.getCreatedAt()).thenReturn(oldestTime);
+        AdminAuditLog newest = mock(AdminAuditLog.class);
+        when(newest.getCreatedAt()).thenReturn(newestTime);
+
+        when(mongoTemplate.count(any(Query.class), eq(AdminAuditLog.class)))
+                .thenReturn(93L, 88L, 0L);
+        when(mongoTemplate.findOne(any(Query.class), eq(AdminAuditLog.class)))
+                .thenReturn(oldest, newest);
+
+        AdminAuditLogSummaryResponse summary = service.getSummary(
+                null, null, null, null, "2026-11-01T00:00:00Z", "2026-11-12T23:59:59Z");
+
+        assertThat(summary.criticalMutations().available()).isTrue();
+        assertThat(summary.criticalMutations().count()).isEqualTo(88L);
+        assertThat(summary.criticalMutations().actions()).containsExactlyInAnyOrder(
+                "ADMIN_ACCOUNT_CREATED", "ADMIN_STATUS_CHANGED",
+                "ADMIN_ROLE_CHANGED", "PLATFORM_SETTINGS_UPDATED");
+
+        assertThat(summary.ledgerHealth().available()).isTrue();
+        assertThat(summary.ledgerHealth().status()).isEqualTo("Append-only (write-only collection)");
+        assertThat(summary.ledgerHealth().appendOnly()).isTrue();
+        assertThat(summary.ledgerHealth().totalEvents()).isEqualTo(93L);
+        assertThat(summary.ledgerHealth().oldestEventAt()).isEqualTo(oldestTime);
+        assertThat(summary.ledgerHealth().newestEventAt()).isEqualTo(newestTime);
+        assertThat(summary.ledgerHealth().timestampsOrdered()).isTrue();
+        assertThat(summary.ledgerHealth().reconciliationEvents()).isZero();
+    }
+
+    @Test
+    @DisplayName("getSummary returns 0 and Append-only policy with null timestamps when range is empty")
+    void getSummaryHandlesEmptyRangeCleanly() {
+        authenticateAs(Role.SUPER_ADMIN);
+        when(mongoTemplate.count(any(Query.class), eq(AdminAuditLog.class)))
+                .thenReturn(0L, 0L, 0L);
+
+        AdminAuditLogSummaryResponse summary = service.getSummary(
+                null, null, null, null, "2026-11-01T00:00:00Z", "2026-11-02T00:00:00Z");
+
+        assertThat(summary.criticalMutations().available()).isTrue();
+        assertThat(summary.criticalMutations().count()).isZero();
+        assertThat(summary.ledgerHealth().available()).isTrue();
+        assertThat(summary.ledgerHealth().status()).isEqualTo("Append-only (write-only collection)");
+        assertThat(summary.ledgerHealth().totalEvents()).isZero();
+        assertThat(summary.ledgerHealth().oldestEventAt()).isNull();
+        assertThat(summary.ledgerHealth().newestEventAt()).isNull();
+    }
+
+    @Test
+    @DisplayName("getSummary surfaces reconciliation events as an open concern")
+    void getSummarySurfacesReconciliationEvents() {
+        authenticateAs(Role.SUPER_ADMIN);
+        Instant t = Instant.parse("2026-11-10T08:00:00Z");
+        AdminAuditLog log = mock(AdminAuditLog.class);
+        when(log.getCreatedAt()).thenReturn(t);
+
+        when(mongoTemplate.count(any(Query.class), eq(AdminAuditLog.class)))
+                .thenReturn(15L, 4L, 2L);
+        when(mongoTemplate.findOne(any(Query.class), eq(AdminAuditLog.class)))
+                .thenReturn(log, log);
+
+        AdminAuditLogSummaryResponse summary = service.getSummary(
+                null, null, null, null, null, null);
+
+        assertThat(summary.ledgerHealth().available()).isTrue();
+        assertThat(summary.ledgerHealth().status()).isEqualTo("Reconciliation Required");
+        assertThat(summary.ledgerHealth().reconciliationEvents()).isEqualTo(2L);
+    }
+
+    @Test
+    @DisplayName("recordSettingsIntentIdempotently uses atomic upsert keyed by intentId so retries never duplicate")
+    void recordSettingsIntentIdempotentlyPreventsDuplicatesOnRetry() {
+        Instant t = Instant.parse("2026-11-10T08:00:00Z");
+        AdminAuditLog existing = AdminAuditLog.pending("booking:v2", "admin-1", Role.SUPER_ADMIN,
+                AdminAuditAction.PLATFORM_SETTINGS_UPDATED, "setting:booking", null, null, null, "diff", t);
+        when(mongoTemplate.findAndModify(
+                any(Query.class),
+                any(org.springframework.data.mongodb.core.query.Update.class),
+                any(org.springframework.data.mongodb.core.FindAndModifyOptions.class),
+                eq(AdminAuditLog.class)))
+                .thenReturn(existing);
+
+        AdminAuditLog first = service.recordSettingsIntentIdempotently(
+                "booking:v2", "admin-1", Role.SUPER_ADMIN, "setting:booking", "diff", t);
+        AdminAuditLog retry = service.recordSettingsIntentIdempotently(
+                "booking:v2", "admin-1", Role.SUPER_ADMIN, "setting:booking", "diff", t);
+
+        assertThat(first).isSameAs(existing);
+        assertThat(retry).isSameAs(existing);
+        // Never calls repository.insert() directly; uses atomic $setOnInsert upsert keyed by correlationId = intentId
+        verify(repository, org.mockito.Mockito.never()).insert(any(AdminAuditLog.class));
+        verify(mongoTemplate, org.mockito.Mockito.times(2)).findAndModify(
+                any(Query.class),
+                any(org.springframework.data.mongodb.core.query.Update.class),
+                any(org.springframework.data.mongodb.core.FindAndModifyOptions.class),
+                eq(AdminAuditLog.class));
+    }
+
+    @Test
+    @DisplayName("getSummary surfaces pending settings audit intents as a reconciliation concern")
+    void getSummarySurfacesPendingSettingsAuditIntents() {
+        authenticateAs(Role.SUPER_ADMIN);
+        Instant t = Instant.parse("2026-11-10T08:00:00Z");
+        AdminAuditLog log = mock(AdminAuditLog.class);
+        when(log.getCreatedAt()).thenReturn(t);
+
+        when(mongoTemplate.count(any(Query.class), eq(AdminAuditLog.class)))
+                .thenReturn(10L, 2L, 0L);
+        when(mongoTemplate.findOne(any(Query.class), eq(AdminAuditLog.class)))
+                .thenReturn(log, log);
+        when(mongoTemplate.find(any(Query.class), eq(org.bson.Document.class),
+                eq(PlatformSettingsService.SETTINGS_GROUPS_COLLECTION)))
+                .thenReturn(List.of(new org.bson.Document("_id", "booking")
+                        .append("pendingAuditIntents", List.of(new org.bson.Document("intentId", "booking:v2")))));
+
+        AdminAuditLogSummaryResponse summary = service.getSummary(
+                null, null, null, null, null, null);
+
+        assertThat(summary.ledgerHealth().status()).isEqualTo("Reconciliation Required");
+        assertThat(summary.ledgerHealth().reconciliationEvents()).isEqualTo(1L);
     }
 }

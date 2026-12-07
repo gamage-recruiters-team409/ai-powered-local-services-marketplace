@@ -29,6 +29,7 @@ import com.gamagerecruiters.marketplace.modules.auth.security.JwtAuthenticationE
 import com.gamagerecruiters.marketplace.modules.auth.security.JwtAuthenticationFilter;
 import com.gamagerecruiters.marketplace.modules.auth.service.TokenService;
 import com.gamagerecruiters.marketplace.modules.auth.service.UserInternalService;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.ModerationMessagePageResponse;
 import com.gamagerecruiters.marketplace.modules.moderation.service.ModerationCsvExporter;
 import com.gamagerecruiters.marketplace.modules.moderation.service.ModerationService;
 
@@ -80,6 +81,7 @@ class ModerationControllerAccessTest {
     void unauthenticated() throws Exception {
         mockMvc.perform(get(BASE)).andExpect(status().isUnauthorized());
         mockMvc.perform(get(BASE + "/dashboard")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get(BASE + "/flagged-messages")).andExpect(status().isUnauthorized());
         mockMvc.perform(patch(BASE + "/c1").contentType(MediaType.APPLICATION_JSON).content(DECISION_BODY))
                 .andExpect(status().isUnauthorized());
     }
@@ -88,18 +90,34 @@ class ModerationControllerAccessTest {
     @EnumSource(value = Role.class, names = {"MODERATOR", "SUPER_ADMIN"})
     @DisplayName("MODERATOR and SUPER_ADMIN can read")
     void readsAllowed(Role role) throws Exception {
+        when(moderationService.listFlaggedMessages(any(), any(), org.mockito.ArgumentMatchers.anyInt(),
+                org.mockito.ArgumentMatchers.anyInt()))
+                .thenReturn(new ModerationMessagePageResponse(java.util.List.of(), 0, 20, 0, 0));
         mockMvc.perform(get(BASE + "/dashboard").header("Authorization", bearer(role)))
                 .andExpect(status().isOk());
         mockMvc.perform(get(BASE).header("Authorization", bearer(role)))
+                .andExpect(status().isOk());
+        mockMvc.perform(get(BASE + "/flagged-messages").header("Authorization", bearer(role)))
                 .andExpect(status().isOk());
     }
 
     @ParameterizedTest
     @EnumSource(value = Role.class, names = {"CUSTOMER", "PROVIDER", "ADMIN", "SUPPORT_ADMIN", "FINANCE_ADMIN"})
-    @DisplayName("other roles cannot read (403) — ADMIN is not in the moderation area")
+    @DisplayName("other roles cannot read (403) — ADMIN is not in the moderation area (incl. flagged messages)")
     void readsForbidden(Role role) throws Exception {
         mockMvc.perform(get(BASE + "/dashboard").header("Authorization", bearer(role)))
                 .andExpect(status().isForbidden());
+        // AUTH CAVEAT: the flagged-message queue (message items) is MODERATOR/SUPER_ADMIN only — ADMIN must not reach it.
+        mockMvc.perform(get(BASE + "/flagged-messages").header("Authorization", bearer(role)))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    @DisplayName("flagged-messages rejects an unknown flagSource with 400")
+    void flaggedMessagesInvalidFilterIsBadRequest() throws Exception {
+        mockMvc.perform(get(BASE + "/flagged-messages?flagSource=NOPE")
+                .header("Authorization", bearer(Role.MODERATOR)))
+                .andExpect(status().isBadRequest());
     }
 
     @Test

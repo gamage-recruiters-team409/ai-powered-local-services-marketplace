@@ -25,9 +25,23 @@ public record AiAssistanceView(
         List<String> matchedPatterns,
         boolean flagged,
         boolean highRisk,
-        String advisoryNote
+        String advisoryNote,
+        String riskLevel,
+        String category,
+        String path,
+        Double modelScore,
+        Double regexScore,
+        List<String> regexHits
 ) {
     public AiAssistanceView {
         matchedPatterns = matchedPatterns == null ? List.of() : List.copyOf(matchedPatterns);
+        regexHits = regexHits == null ? matchedPatterns : List.copyOf(regexHits);
+    }
+
+    public AiAssistanceView(boolean available, Double score, String intentLabel, Double intentConfidence,
+                            boolean regexMatched, List<String> matchedPatterns, boolean flagged,
+                            boolean highRisk, String advisoryNote) {
+        this(available, score, intentLabel, intentConfidence, regexMatched, matchedPatterns, flagged, highRisk,
+                advisoryNote, null, intentLabel, null, null, null, matchedPatterns);
     }
 }

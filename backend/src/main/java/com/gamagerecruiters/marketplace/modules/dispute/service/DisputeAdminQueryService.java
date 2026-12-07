@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Pattern;
 
 import org.springframework.beans.factory.annotation.Autowired;
@@ -23,6 +24,7 @@ import org.springframework.stereotype.Service;
 
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
 import com.gamagerecruiters.marketplace.common.exception.ResourceNotFoundException;
+import com.gamagerecruiters.marketplace.modules.admin.service.PlatformSettingsService;
 import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
 import com.gamagerecruiters.marketplace.modules.auth.security.CurrentUser;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.BookingSyncState;
@@ -34,8 +36,10 @@ import com.gamagerecruiters.marketplace.modules.dispute.domain.SettlementState;
 import com.gamagerecruiters.marketplace.modules.dispute.dto.AdminDisputeDetailResponse;
 import com.gamagerecruiters.marketplace.modules.dispute.dto.AdminDisputeSummaryResponse;
 import com.gamagerecruiters.marketplace.modules.dispute.dto.DisputeAdminSummaryResponse;
+import com.gamagerecruiters.marketplace.modules.dispute.dto.DisputeChatHistoryResponse;
 import com.gamagerecruiters.marketplace.modules.dispute.dto.DisputePageResponse;
 import com.gamagerecruiters.marketplace.modules.dispute.mapper.DisputeMapper;
+import com.gamagerecruiters.marketplace.modules.dispute.port.DisputeChatHistoryPort;
 import com.gamagerecruiters.marketplace.modules.dispute.port.UserDirectoryPort;
 
 /**
@@ -61,16 +65,44 @@ public class DisputeAdminQueryService {
 
     private final MongoTemplate mongoTemplate;
     private final UserDirectoryPort userDirectory;
+    private final Optional<DisputeChatHistoryPort> chatHistoryPort;
+    private final Optional<PlatformSettingsService> platformSettings;
     private final Clock clock;
 
     @Autowired
+    public DisputeAdminQueryService(MongoTemplate mongoTemplate,
+                                    UserDirectoryPort userDirectory,
+                                    Optional<DisputeChatHistoryPort> chatHistoryPort,
+                                    Optional<PlatformSettingsService> platformSettings) {
+        this(mongoTemplate, userDirectory, chatHistoryPort, platformSettings, Clock.systemUTC());
+    }
+
+    public DisputeAdminQueryService(MongoTemplate mongoTemplate,
+                                    UserDirectoryPort userDirectory,
+                                    Optional<DisputeChatHistoryPort> chatHistoryPort) {
+        this(mongoTemplate, userDirectory, chatHistoryPort, Optional.empty(), Clock.systemUTC());
+    }
+
     public DisputeAdminQueryService(MongoTemplate mongoTemplate, UserDirectoryPort userDirectory) {
-        this(mongoTemplate, userDirectory, Clock.systemUTC());
+        this(mongoTemplate, userDirectory, Optional.empty(), Optional.empty(), Clock.systemUTC());
     }
 
     DisputeAdminQueryService(MongoTemplate mongoTemplate, UserDirectoryPort userDirectory, Clock clock) {
+        this(mongoTemplate, userDirectory, Optional.empty(), Optional.empty(), clock);
+    }
+
+    DisputeAdminQueryService(MongoTemplate mongoTemplate, UserDirectoryPort userDirectory,
+                             Optional<DisputeChatHistoryPort> chatHistoryPort, Clock clock) {
+        this(mongoTemplate, userDirectory, chatHistoryPort, Optional.empty(), clock);
+    }
+
+    DisputeAdminQueryService(MongoTemplate mongoTemplate, UserDirectoryPort userDirectory,
+                             Optional<DisputeChatHistoryPort> chatHistoryPort,
+                             Optional<PlatformSettingsService> platformSettings, Clock clock) {
         this.mongoTemplate = mongoTemplate;
         this.userDirectory = userDirectory;
+        this.chatHistoryPort = chatHistoryPort;
+        this.platformSettings = platformSettings != null ? platformSettings : Optional.empty();
         this.clock = clock;
     }
 
@@ -129,17 +161,75 @@ public class DisputeAdminQueryService {
         return toAdminDetail(dispute);
     }
 
+    public DisputeChatHistoryResponse getChatHistory(String disputeId, int page, int size) {
+        int validPage = validPage(page, size);
+        Dispute dispute = mongoTemplate.findById(disputeId, Dispute.class);
+        if (dispute == null || !dispute.isVisible()) {
+            throw new ResourceNotFoundException("DISPUTE_NOT_FOUND", "Dispute not found");
+        }
+        if (chatHistoryPort.isEmpty()) {
+            return new DisputeChatHistoryResponse(
+                    false, "Chat history will appear when messaging is connected.", List.of(), 0, size, 0, 0);
+        }
+        DisputeChatHistoryPort.Result result = chatHistoryPort.get().getChatHistory(dispute.getBookingId(), validPage, size);
+        if (!result.available()) {
+            return new DisputeChatHistoryResponse(
+                    false, result.reason(), List.of(), 0, size, 0, 0);
+        }
+
+        String customerName = userDirectory.findDisplayName(dispute.getCustomerId()).orElse(null);
+        String providerName = userDirectory.findDisplayName(dispute.getProviderId()).orElse(null);
+
+        List<DisputeChatHistoryResponse.ChatMessageView> views = result.messages().stream()
+                .map(msg -> {
+                    String senderRole = null;
+                    String senderName = null;
+                    if (msg.senderId() != null && msg.senderId().equals(dispute.getCustomerId())) {
+                        senderRole = "CUSTOMER";
+                        senderName = customerName;
+                    } else if (msg.senderId() != null && msg.senderId().equals(dispute.getProviderId())) {
+                        senderRole = "PROVIDER";
+                        senderName = providerName;
+                    }
+                    return new DisputeChatHistoryResponse.ChatMessageView(
+                            msg.id(),
+                            msg.senderId(),
+                            senderName,
+                            senderRole,
+                            msg.body(),
+                            msg.status(),
+                            msg.flagged(),
+                            msg.createdAt()
+                    );
+                })
+                .toList();
+
+        return new DisputeChatHistoryResponse(
+                true,
+                null,
+                views,
+                result.page(),
+                result.size(),
+                result.totalElements(),
+                result.totalPages()
+        );
+    }
+
     /**
      * Admin view with the parties' display names (null when they cannot be read) and the signed-in admin's
      * {@link AdminDisputeDetailResponse.Actions}.
      */
     public AdminDisputeDetailResponse toAdminDetail(Dispute dispute) {
         Instant now = clock.instant();
+        int configuredPenalty = platformSettings
+                .map(s -> s.getInt("provider_penalty_pct", DisputeRules.PROVIDER_PENALTY_PERCENT))
+                .orElse(DisputeRules.PROVIDER_PENALTY_PERCENT);
         return DisputeMapper.toAdminDetail(dispute,
                 userDirectory.findDisplayName(dispute.getCustomerId()).orElse(null),
                 userDirectory.findDisplayName(dispute.getProviderId()).orElse(null),
                 now,
-                actionsFor(dispute, CurrentUser.getUserId(), CurrentUser.getRole(), now));
+                actionsFor(dispute, CurrentUser.getUserId(), CurrentUser.getRole(), now),
+                Math.max(0, Math.min(100, configuredPenalty)));
     }
 
     /**

@@ -99,4 +99,42 @@ class Wp07ReportsAdapterTest {
         assertThat(report.available()).isFalse();
         assertThat(report.source()).isEqualTo("Unknown report type");
     }
+
+    @Test
+    @DisplayName("transaction and category-performance reports return real data when FinancialReportingFacade is wired")
+    void transactionAndCategoryReportsAvailableWithFacade() {
+        var facade = mock(com.gamagerecruiters.marketplace.modules.payment.service.FinancialReportingFacade.class);
+        Wp07ReportsAdapter wired = new Wp07ReportsAdapter(queryService, categoryPort, java.util.Optional.of(facade));
+
+        Instant now = Instant.now();
+        when(facade.getTransactionReport(any(), any(), anyInt(), anyInt())).thenReturn(
+                new com.gamagerecruiters.marketplace.modules.payment.dto.AdminTransactionReportResponse(
+                        now.minusSeconds(3600), now,
+                        new com.gamagerecruiters.marketplace.modules.payment.dto.AdminTransactionReportSummary(
+                                1L, 1L, new BigDecimal("1000.00"), BigDecimal.ZERO,
+                                new BigDecimal("1000.00"), new BigDecimal("100.00"), "LKR"),
+                        List.of(new com.gamagerecruiters.marketplace.modules.payment.dto.AdminTransactionReportRow(
+                                "tx-1", "bk-1", "cust-1", "prov-1", new BigDecimal("1000.00"),
+                                BigDecimal.ZERO, "LKR", "CARD", new BigDecimal("100.00"),
+                                com.gamagerecruiters.marketplace.modules.payment.domain.PaymentStatus.CAPTURED,
+                                now, now)),
+                        0, 100, 1L, 1L));
+
+        FinanceReportResponse txReport = wired.getReport("transaction", null, null, null);
+        assertThat(txReport.available()).isTrue();
+        assertThat(txReport.rows()).hasSize(1);
+        assertThat(txReport.headerMetrics().get("grossGmv").available()).isTrue();
+
+        when(categoryPort.getCategoryNames()).thenReturn(java.util.Map.of("cat-1", "Cleaning"));
+        when(facade.getCategoryFinancialPerformanceSummaries(any(), any())).thenReturn(List.of(
+                new com.gamagerecruiters.marketplace.modules.payment.service.AdminFinancialReportingService.CategoryFinancialPerformanceSummary(
+                        "cat-1", 5L, new BigDecimal("5000.00"), 0L, BigDecimal.ZERO,
+                        new BigDecimal("5000.00"), new BigDecimal("500.00"), "LKR")));
+
+        FinanceReportResponse catReport = wired.getReport("category-performance", null, null, null);
+        assertThat(catReport.available()).isTrue();
+        assertThat(catReport.rows()).hasSize(1);
+        assertThat(catReport.rows().get(0)).containsEntry("categoryName", "Cleaning");
+        assertThat(catReport.headerMetrics().get("commission").value()).isEqualTo(new BigDecimal("500.00"));
+    }
 }

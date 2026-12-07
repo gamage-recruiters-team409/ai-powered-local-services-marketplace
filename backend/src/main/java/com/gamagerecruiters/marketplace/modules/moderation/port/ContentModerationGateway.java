@@ -10,6 +10,9 @@ import com.gamagerecruiters.marketplace.modules.listing.dto.ListingModerationReq
 import com.gamagerecruiters.marketplace.modules.listing.dto.ListingResponse;
 import com.gamagerecruiters.marketplace.modules.listing.dto.ModerationDecision;
 import com.gamagerecruiters.marketplace.modules.listing.service.ListingService;
+import com.gamagerecruiters.marketplace.modules.messaging.domain.FlagSource;
+import com.gamagerecruiters.marketplace.modules.messaging.domain.MessageStatus;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.ModerationMessagePageResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.dto.ModerationMessageResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.service.MessageService;
 import com.gamagerecruiters.marketplace.modules.moderation.domain.ContentType;
@@ -108,17 +111,52 @@ public class ContentModerationGateway {
      */
     public void flagReportedContent(ContentType contentType, String contentRef) {
         if (contentType == ContentType.MESSAGE) {
-            messageService.flagMessage(contentRef,
-                    com.gamagerecruiters.marketplace.modules.messaging.domain.FlagSource.USER_REPORT);
+            messageService.flagMessage(contentRef, FlagSource.USER_REPORT);
         }
+    }
+
+    /**
+     * Lists flagged WP06 messages for the MODERATOR reported-content queue (message items). Reads the WP06 public
+     * facade only. That facade requires MODERATOR/SUPER_ADMIN, so this is called only from the MODERATOR moderation
+     * area — never from the ADMIN area (it would 403). {@code flagSource} and {@code status} are optional filters
+     * (null = all); results are newest-flag-first.
+     */
+    public ModerationMessagePageResponse listFlaggedMessages(FlagSource flagSource, MessageStatus status,
+                                                             int page, int size) {
+        return messageService.listFlaggedMessages(flagSource, status, page, size);
+    }
+
+    /**
+     * Count-only flagged-message total for the moderation dashboard (MODERATOR area), obtained via a minimal
+     * single-row page. Same MODERATOR/SUPER_ADMIN authorization constraint as {@link #listFlaggedMessages}.
+     */
+    public long countFlaggedMessages() {
+        return messageService.listFlaggedMessages(null, null, 0, 1).totalElements();
     }
 
     /** Read-only excerpt for display and scoring. Never throws; returns {@code unavailable} on any failure. */
     public ContentExcerpt fetchExcerpt(ContentType contentType, String contentRef) {
+        return fetchExcerptInternal(contentType, contentRef, false);
+    }
+
+    /**
+     * Read-only excerpt fetched during report creation (reporter context). For MESSAGE, uses the participant-authorized
+     * WP06 facade instead of the moderator-only view. Never throws; returns {@code unavailable} on any failure.
+     */
+    public ContentExcerpt fetchExcerptForReport(ContentType contentType, String contentRef) {
+        return fetchExcerptInternal(contentType, contentRef, true);
+    }
+
+    private ContentExcerpt fetchExcerptInternal(ContentType contentType, String contentRef, boolean forReport) {
         try {
             return switch (contentType) {
                 case MESSAGE -> {
-                    ModerationMessageResponse m = messageService.getMessageForModeration(contentRef);
+                    ModerationMessageResponse m = forReport
+                            ? messageService.getMessageForReport(contentRef)
+                            : messageService.getMessageForModeration(contentRef);
+                    if (m == null) {
+                        yield ContentExcerpt.unavailable(contentType.name());
+                    }
                     yield new ContentExcerpt(true, contentType.name(), m.body(), m.senderId(),
                             m.status() == null ? null : m.status().name());
                 }

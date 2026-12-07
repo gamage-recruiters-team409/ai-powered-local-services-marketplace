@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 
 import { EmptyState, PageError, SkeletonTable, useToast } from '../../../shared/components/feedback'
@@ -7,11 +7,13 @@ import { AdminPage, Icon } from '../../../shared/layouts/admin'
 import { useAreaAccess } from '../../disputes-admin/access/useAdminAccess'
 import { areaPath } from '../../disputes-admin/config/adminAreas'
 import { useDebouncedValue } from '../../admin-announcements/hooks/useDebouncedValue'
+import { DonutChart, TrendChart } from '../components/Charts'
 import { AiScoreChip, ContentTypeCell, StatusChip } from '../components/Chips'
-import { ExcerptCell, UnavailableSection } from '../components/Placeholder'
+import { ExcerptCell } from '../components/Placeholder'
 import {
   ADVISORY_BANNER,
   PAGE_SIZE,
+  reasonLabel,
   scoreFilterOptions,
   SEARCH_MAX,
   STATUS_TABS,
@@ -19,6 +21,7 @@ import {
 } from '../config/moderationConfig'
 import {
   exportCsv,
+  getInsights,
   getQueue,
   getStatusCount,
   isRequestCancelled,
@@ -30,7 +33,31 @@ import styles from '../moderation.module.css'
 
 const TAB_KEYS = new Set(STATUS_TABS.map((t) => t.key))
 const TYPE_VALUES = new Set(TYPE_FILTER_OPTIONS.map((o) => o.value))
-const UNAVAILABLE_AGG = 'Per-status breakdown charts are not provided by the moderation API yet.'
+
+/** Per-tab chart copy. The verb follows the active status so the cards read Reports / Hidden / Rejected. */
+const INSIGHT_COPY = {
+  PENDING: {
+    reasonTitle: 'Reports by reason',
+    reasonSubtitle: 'Breakdown of flagged incident classifications',
+    reasonCentre: 'Reports',
+    trendTitle: 'Reports per day',
+    trendSubtitle: 'Daily flagged volume trend (past 14 days)',
+  },
+  HIDDEN: {
+    reasonTitle: 'Hidden by reason',
+    reasonSubtitle: 'Breakdown of enforced content classifications',
+    reasonCentre: 'Hidden',
+    trendTitle: 'Hidden per day',
+    trendSubtitle: 'Daily hidden volume trend (past 14 days)',
+  },
+  REJECTED: {
+    reasonTitle: 'Rejected by reason',
+    reasonSubtitle: 'Breakdown of dismissed reports',
+    reasonCentre: 'Rejected',
+    trendTitle: 'Rejected per day',
+    trendSubtitle: 'Daily rejected volume trend (past 14 days)',
+  },
+}
 
 function readParams(params) {
   const status = TAB_KEYS.has(params.get('status') ?? '') ? params.get('status') : 'PENDING'
@@ -56,6 +83,7 @@ export default function ReportedContentPage() {
   const [reloadKey, setReloadKey] = useState(0)
   const [result, setResult] = useState({ key: null, data: null, error: null })
   const [counts, setCounts] = useState({})
+  const [insights, setInsights] = useState({ key: null, data: null })
   const [exporting, setExporting] = useState(false)
 
   const update = (changes) => {
@@ -117,6 +145,24 @@ export default function ReportedContentPage() {
     return () => controller.abort()
   }, [type, score, q, reloadKey])
 
+  // Per-status insight charts (by-reason + 14-day trend) for the active tab. Refetched on every tab / filter / search
+  // change and on manual refresh, with the same filters as the queue, so the charts always mirror the table. Page is
+  // intentionally excluded — the charts describe the whole tab, not the current page.
+  const insightsKey = `${status}|${type}|${score}|${q}|${reloadKey}`
+  const insightsLoading = insights.key !== insightsKey
+  useEffect(() => {
+    const controller = new AbortController()
+    getInsights(
+      { status, type: type || undefined, minScore: score || undefined, search: q || undefined },
+      controller.signal,
+    )
+      .then((data) => setInsights({ key: insightsKey, data }))
+      .catch((error) => {
+        if (!isRequestCancelled(error)) setInsights({ key: insightsKey, data: null })
+      })
+    return () => controller.abort()
+  }, [status, type, score, q, insightsKey])
+
   // Refetch when the tab regains focus.
   const refresh = useCallback(() => setReloadKey((k) => k + 1), [])
   useEffect(() => {
@@ -131,6 +177,22 @@ export default function ReportedContentPage() {
   const from = total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1
   const to = Math.min(page * PAGE_SIZE, total)
   const filtered = Boolean(q || type || score)
+
+  const copy = INSIGHT_COPY[status] ?? INSIGHT_COPY.PENDING
+  const insightData = insightsLoading ? null : insights.data
+  const reasonSegments = useMemo(
+    () => (insightData?.byReason ?? []).map((r) => ({ label: reasonLabel(r.reason), value: r.count })),
+    [insightData],
+  )
+  const trendPoints = useMemo(
+    () =>
+      (insightData?.perDay ?? []).map((p, index, arr) => ({
+        label: index === arr.length - 1 ? 'Today' : `D${index + 1}`,
+        title: p.day,
+        value: p.count,
+      })),
+    [insightData],
+  )
 
   const exportLog = async () => {
     setExporting(true)
@@ -232,26 +294,35 @@ export default function ReportedContentPage() {
         })}
       </div>
 
-      {/* Per-tab insight cards. The moderation API does not expose per-status aggregates yet, so these show an honest
-          unavailable state rather than fabricated figures; the real total for the tab is in the pill count above. */}
+      {/* Per-tab insight cards — real MongoDB aggregates for the active tab (by reason + 14-day trend), refetched on
+          every tab / filter / search change so they always mirror the table below. Empty tabs render an honest empty
+          state, never fabricated figures. */}
       <div className={styles.twoCol}>
-        <section className={styles.card} aria-label="Reports by reason">
+        <section className={styles.card} aria-label={copy.trendTitle}>
           <div className={styles.cardHead}>
             <div>
-              <h2 className={styles.cardTitle}>Reports by reason</h2>
-              <p className={styles.cardSubtitle}>Breakdown of flagged incident classifications</p>
+              <h2 className={styles.cardTitle}>{copy.trendTitle}</h2>
+              <p className={styles.cardSubtitle}>{copy.trendSubtitle}</p>
             </div>
           </div>
-          <UnavailableSection reason={UNAVAILABLE_AGG} icon="barChart" />
+          {insightsLoading ? (
+            <div className={styles.chartSkeleton} aria-hidden="true" />
+          ) : (
+            <TrendChart points={trendPoints} summary={`${copy.trendTitle} over the last 14 days`} />
+          )}
         </section>
-        <section className={styles.card} aria-label="Reports per day">
+        <section className={styles.card} aria-label={copy.reasonTitle}>
           <div className={styles.cardHead}>
             <div>
-              <h2 className={styles.cardTitle}>Reports per day</h2>
-              <p className={styles.cardSubtitle}>Daily flagged volume trend (past 14 days)</p>
+              <h2 className={styles.cardTitle}>{copy.reasonTitle}</h2>
+              <p className={styles.cardSubtitle}>{copy.reasonSubtitle}</p>
             </div>
           </div>
-          <UnavailableSection reason={UNAVAILABLE_AGG} icon="calendar" />
+          {insightsLoading ? (
+            <div className={styles.chartSkeleton} aria-hidden="true" />
+          ) : (
+            <DonutChart segments={reasonSegments} centreLabel={copy.reasonCentre} summary={copy.reasonTitle} />
+          )}
         </section>
       </div>
 

@@ -2,7 +2,7 @@
  * WP08 – Review API (real backend, PR #17).
  * Customer: POST /reviews, PUT /reviews/{id}, GET /reviews/me
  * Provider: GET /providers/me/reviews, PUT /reviews/{id}/reply, GET /providers/{providerId}/rating-summary
- * Report (customer or provider): POST /reviews/{id}/reports
+ * Report (customer or provider): POST /reports (WP09 moderation — opens a PENDING moderation case)
  * Response shape: ReviewResponse { id, bookingId, listingId, providerId, rating, comment, status,
  *                                  providerReply, edited, editedAt, createdAt }
  */
@@ -97,15 +97,23 @@ export async function replyToReview(reviewId, { text }) {
 // ---------------------------------------------------------------- report (S10)
 
 /**
- * S10 – body: { reason (SPAM | OFFENSIVE | CONTACT_DETAILS | FAKE | OTHER), details (optional, max 500) }.
- * 201 ReviewReportResponse. 409 REVIEW_ALREADY_REPORTED / REVIEW_REPORT_NOT_ALLOWED / review not published.
+ * S10 – report a review for moderation (WP09, FR-ADM-005).
+ *
+ * Posts to the WP09 reporting endpoint so the report opens a PENDING moderation_case that shows up in the
+ * moderation Reported-content queue and increments the dashboard Pending / Reports-per-day / Reports-by-reason
+ * counts. WP09 resolves the review through the WP08 read facade (existence → 404) before creating the case; it
+ * never hides the review, so the review stays visible until a moderator decides.
+ *
+ * reason: SPAM | OFFENSIVE | CONTACT_DETAILS | FAKE | OTHER. details optional (max 500) → reporterNote.
+ * 201 ReportAcknowledgementResponse { reportId, status, createdAt }.
+ * 409 MODERATION_ALREADY_REPORTED when this user already has an open report on the review.
  */
 export async function reportReview(reviewId, { reason, details }) {
-  const body = { reason }
+  const body = { contentType: 'REVIEW', contentRef: reviewId, reason }
   const trimmed = details?.trim()
   if (trimmed) {
-    body.details = trimmed
+    body.reporterNote = trimmed
   }
-  const { data } = await http.post(`/reviews/${encodeURIComponent(reviewId)}/reports`, body)
+  const { data } = await http.post('/reports', body)
   return data
 }

@@ -68,9 +68,18 @@ public interface MessageService {
      */
     MessageAttachmentDeliveryResponse getAttachmentDeliveryUrl(String messageId, String attachmentId);
 
-    
+    /**
+     * Participant-authorized message read for WP09 report-creation AI scoring.
+     */
+    ModerationMessageResponse getMessageForReport(String messageId);
+
     ModerationMessagePageResponse listFlaggedMessages(FlagSource flagSource, MessageStatus status,
                                                        int page, int size);
+
+    /**
+     * Count-only flagged-message total for the ADMIN dashboard (exposes no message bodies).
+     */
+    long countFlaggedMessages();
 
     /**
      * WP09 calls this from its report endpoint so the participant check cannot be forgotten.

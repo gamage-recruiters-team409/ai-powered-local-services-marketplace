@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 
+import { NotificationBell } from '../../../features/messaging-notifications/components/NotificationBell'
 import styles from './AdminLayout.module.css'
 import { Icon } from './Icon'
 import { cx, getInitials } from './adminLayoutUtils'
@@ -183,7 +184,11 @@ export function AdminHeader({
       </div>
 
       <div className={styles.headerEnd}>
-        <NotificationsButton count={notificationCount} onClick={onNotificationsClick} />
+        {onNotificationsClick ? (
+          <NotificationsButton count={notificationCount} onClick={onNotificationsClick} />
+        ) : (
+          <NotificationBell role="ADMIN" />
+        )}
         <ProfileMenu user={user} onLogout={onLogout} onSwitchRole={onSwitchRole} />
       </div>
     </header>

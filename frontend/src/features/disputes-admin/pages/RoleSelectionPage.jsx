@@ -90,7 +90,6 @@ export function RoleSelectionPage() {
   const { user, onLogout } = useOutletContext()
   const openCard = useOpenRoleCard()
   const cards = getRoleCards(access)
-  const helpLink = ADMIN_BRAND.footerLinks?.find((link) => link.label === 'Help')
 
   return (
     <div className={styles.page}>
@@ -142,16 +141,12 @@ export function RoleSelectionPage() {
           <Icon name="shield" size={14} />
           Secure session
         </span>
-        {helpLink && (
-          <>
-            <span className={styles.footerSep} aria-hidden="true">
-              •
-            </span>
-            <span>
-              Need help? <a href={helpLink.href}>Contact system administrator</a>
-            </span>
-          </>
-        )}
+        <span className={styles.footerSep} aria-hidden="true">
+          •
+        </span>
+        <span>
+          Need help? <a href="mailto:support@localserve.lk">Contact system administrator</a>
+        </span>
       </footer>
     </div>
   )

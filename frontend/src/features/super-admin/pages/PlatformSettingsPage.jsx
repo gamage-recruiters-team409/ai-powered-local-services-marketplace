@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
-import { PageError } from '../../../shared/components/feedback'
+import { PageError, Skeleton } from '../../../shared/components/feedback'
 import { Button, Modal } from '../../../shared/components/forms'
 import { AdminPage, Icon } from '../../../shared/layouts/admin'
 import { getSettings, updateGroupSettings, getGroupHistory, isRequestCancelled } from '../services/superAdminService'
@@ -66,17 +66,6 @@ const GROUPS = [
       { key: 'provider_penalty_pct', label: 'Provider penalty', unit: '%', desc: 'Percentage charged when an Admin applies a penalty while resolving a dispute' },
     ],
     projection: 'penalty-example',
-  },
-  {
-    key: 'ai_thresholds',
-    label: 'AI thresholds',
-    icon: 'cpu',
-    description: 'AI thresholds and risk score triggers',
-    fields: [
-      { key: 'ai_flag_threshold', label: 'Flag threshold', unit: '', desc: 'Disputes scoring above this are flagged for human review', step: 0.01 },
-      { key: 'ai_high_risk_threshold', label: 'High-risk threshold', unit: '', desc: 'Disputes scoring above this are put on immediate payout hold', step: 0.01 },
-    ],
-    projection: 'ai-gradient',
   },
 ]
 
@@ -356,6 +345,7 @@ export default function PlatformSettingsPage() {
   const [allSettings, setAllSettings] = useState(null)
   const [error, setError] = useState(null)
   const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState(null)
   const [conflict, setConflict] = useState(false)
   const [showHistory, setShowHistory] = useState(false)
   const [showConfirm, setShowConfirm] = useState(false)
@@ -461,10 +451,19 @@ export default function PlatformSettingsPage() {
 
   const handleSave = useCallback(async () => {
     setSaving(true)
+    setSaveError(null)
     setConflict(false)
     try {
-      await updateGroupSettings(activeGroup, { version, values: formValues })
-      // Reload settings
+      const updated = await updateGroupSettings(activeGroup, { version, values: formValues })
+      if (updated) {
+        setAllSettings((prev) => {
+          if (Array.isArray(prev)) {
+            return prev.map((g) => (g.group === activeGroup ? updated : g))
+          }
+          return { ...(prev || {}), [activeGroup]: updated }
+        })
+        populateGroup({ [activeGroup]: updated }, activeGroup)
+      }
       loadSettings()
       setShowConfirm(false)
     } catch (err) {
@@ -472,12 +471,13 @@ export default function PlatformSettingsPage() {
         setConflict(true)
         setShowConfirm(false)
       } else {
-        alert(err?.response?.data?.message || 'Failed to save settings.')
+        setSaveError(err?.response?.data?.message || err?.message || 'Failed to save settings.')
+        setShowConfirm(false)
       }
     } finally {
       setSaving(false)
     }
-  }, [activeGroup, version, formValues, loadSettings])
+  }, [activeGroup, version, formValues, loadSettings, populateGroup])
 
   if (error && !allSettings) {
     return (
@@ -523,7 +523,26 @@ export default function PlatformSettingsPage() {
         {/* Right form */}
         <div className={`${styles.settingsForm} ${styles.settingsFormCard}`}>
           {loading ? (
-            <div className={styles.chartSkeleton} style={{ height: 300 }} />
+            <div role="status" aria-label="Loading settings" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+              <div>
+                <Skeleton width="35%" height={22} />
+                <div style={{ marginTop: 8 }}>
+                  <Skeleton width="55%" height={13} />
+                </div>
+              </div>
+              {Array.from({ length: 4 }, (_, i) => (
+                <div key={i} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 16 }}>
+                  <div style={{ flex: 1 }}>
+                    <Skeleton width="45%" height={14} />
+                    <div style={{ marginTop: 6 }}>
+                      <Skeleton width="75%" height={11} />
+                    </div>
+                  </div>
+                  <Skeleton width={110} height={36} />
+                </div>
+              ))}
+              <Skeleton variant="rect" height={110} />
+            </div>
           ) : groupMeta ? (
             <>
               {/* Header */}
@@ -538,11 +557,16 @@ export default function PlatformSettingsPage() {
                 </button>
               </div>
 
-              {/* Conflict banner */}
+              {/* Conflict or save error banner */}
               {conflict && (
                 <div className={styles.conflictBanner}>
                   <span>These settings were changed by another user. Reload to see the latest values.</span>
                   <Button variant="outline" size="small" onClick={() => loadSettings()}>Reload latest</Button>
+                </div>
+              )}
+              {saveError && (
+                <div className={styles.conflictBanner} role="alert">
+                  <span>{saveError}</span>
                 </div>
               )}
 
@@ -630,6 +654,7 @@ export default function PlatformSettingsPage() {
       {/* Confirm modal */}
       {showConfirm && (
         <Modal
+          isOpen={showConfirm}
           title={
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start' }}>
               <div className={styles.modalShieldIcon}>

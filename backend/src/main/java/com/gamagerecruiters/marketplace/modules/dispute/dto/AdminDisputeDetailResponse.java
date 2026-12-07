@@ -43,8 +43,24 @@ public record AdminDisputeDetailResponse(
         SettlementView settlement,
         List<StatusHistoryView> statusHistory,
         List<EvidenceView> evidenceFiles,
-        Actions actions
+        Actions actions,
+        int configuredPenaltyPercent
 ) {
+    public AdminDisputeDetailResponse(
+            String id, String bookingId, String customerId, String customerName,
+            String providerId, String providerName, String raisedBy, Role raisedByRole,
+            DisputeCategory category, String description, List<String> evidence,
+            DisputeStatus status, PartyResponseView response, Instant responseDueAt,
+            Instant createdAt, Instant updatedAt, DecisionView decision,
+            Instant appealDeadline, AppealStatus appealStatus, AppealReviewView appeal,
+            DecisionView finalDecision, Instant finalizedAt, SettlementView settlement,
+            List<StatusHistoryView> statusHistory, List<EvidenceView> evidenceFiles,
+            Actions actions) {
+        this(id, bookingId, customerId, customerName, providerId, providerName, raisedBy, raisedByRole,
+                category, description, evidence, status, response, responseDueAt, createdAt, updatedAt,
+                decision, appealDeadline, appealStatus, appeal, finalDecision, finalizedAt, settlement,
+                statusHistory, evidenceFiles, actions, 30);
+    }
 
     /**
      * What the signed-in admin may do on this case right now, so the screen never offers an action the backend would

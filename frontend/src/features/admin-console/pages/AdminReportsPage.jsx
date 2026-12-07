@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { PageError } from '../../../shared/components/feedback'
+import { PageError, Skeleton, SkeletonTable } from '../../../shared/components/feedback'
 import { AdminPage, Icon } from '../../../shared/layouts/admin'
 import { getAdminReport, isRequestCancelled } from '../services/adminConsoleApi'
 import { UnavailablePlaceholder } from '../components/UnavailablePlaceholder'
@@ -11,38 +11,79 @@ const DOSSIERS = [
     type: 'category-performance',
     title: 'Category performance',
     desc: 'Revenue, booking volume, and demand density across all categories.',
-    source: 'WP03 / WP07',
+    source: 'Catalog & Payments',
     icon: 'grid',
   },
   {
     type: 'provider-performance',
     title: 'Provider performance',
     desc: 'SLA compliance, cancellation rates, rating shifts, and completion.',
-    source: 'WP05 / WP08',
+    source: 'Bookings & Reviews',
     icon: 'users',
   },
   {
     type: 'dispute',
     title: 'Dispute',
     desc: 'Dispute causes, resolution velocity, refund volumes, and appeals.',
-    source: 'REAL (Dispute & Ops Data)',
+    source: 'Dispute & Ops Data',
     icon: 'alertCircle',
   },
   {
     type: 'moderation',
     title: 'Moderation',
     desc: 'Reported content queues, AI filter precision, and offensive user flags.',
-    source: 'WP06 / WP08',
+    source: 'Moderation & Safety',
     icon: 'shield',
   },
   {
     type: 'search-and-ai',
     title: 'Search and AI',
     desc: 'Query intent, zero-result terms, AI recommendations, and client-reported match clicks.',
-    source: 'WP04',
+    source: 'Search & Discovery',
     icon: 'search',
   },
 ]
+
+const CURRENCY_KEYS = new Set(['grossRevenue', 'netRevenue', 'refundVolume', 'capturedCommission'])
+const PCT_KEYS = new Set(['zeroResultRatePct', 'aiMatchConversionPct'])
+const HOURS_KEYS = new Set(['avgResolutionHours'])
+
+function formatMetricLabel(key) {
+  return key
+    .replace(/([A-Z])/g, ' $1')
+    .replace(/^./, (c) => c.toUpperCase())
+    .trim()
+}
+
+function formatMetricValue(key, val) {
+  if (val === null || val === undefined || val === '') return '—'
+  if (typeof val === 'boolean') {
+    if (key === 'revenueAvailable') return val ? 'Connected' : 'Unavailable'
+    return val ? 'Yes' : 'No'
+  }
+  if (typeof val === 'number') {
+    if (CURRENCY_KEYS.has(key)) return `LKR ${val.toLocaleString()}`
+    if (PCT_KEYS.has(key)) return `${val}%`
+    if (HOURS_KEYS.has(key)) return `${val}h`
+    return val.toLocaleString()
+  }
+  return String(val)
+}
+
+function formatCellValue(key, val) {
+  if (val === null || val === undefined || val === '') return '—'
+  if (typeof val === 'boolean') {
+    if (key === 'active') return val ? 'Active' : 'Inactive'
+    return val ? 'Yes' : 'No'
+  }
+  if (typeof val === 'number') {
+    if (CURRENCY_KEYS.has(key)) return `LKR ${val.toLocaleString()}`
+    if (PCT_KEYS.has(key)) return `${val}%`
+    if (HOURS_KEYS.has(key)) return `${val}h`
+    return val.toLocaleString()
+  }
+  return String(val)
+}
 
 export default function AdminReportsPage() {
   const [params, setParams] = useSearchParams()
@@ -251,61 +292,6 @@ export default function AdminReportsPage() {
           </div>
         </div>
 
-        {/* Filter Controls Bar */}
-        <div className={styles.filterBar}>
-          <div className={styles.filterGroup}>
-            <input
-              type="date"
-              className={styles.filterInput}
-              value={from}
-              onChange={(e) => updateParams({ from: e.target.value, page: 0 })}
-              aria-label="From date"
-            />
-            <input
-              type="date"
-              className={styles.filterInput}
-              value={to}
-              onChange={(e) => updateParams({ to: e.target.value, page: 0 })}
-              aria-label="To date"
-            />
-
-            <select
-              className={styles.filterInput}
-              value={region}
-              onChange={(e) => updateParams({ region: e.target.value, page: 0 })}
-              aria-label="Service Region"
-              disabled
-              title="Region filtering — coming soon"
-            >
-              <option value="">All Regions (National)</option>
-              <option value="Western">Western Province</option>
-              <option value="Central">Central Province</option>
-              <option value="Southern">Southern Province</option>
-            </select>
-
-            <select
-              className={styles.filterInput}
-              value={aggregation}
-              onChange={(e) => updateParams({ aggregation: e.target.value, page: 0 })}
-              aria-label="Aggregation"
-              disabled
-              title="Aggregation grouping — coming soon"
-            >
-              <option value="daily">Daily breakdown</option>
-              <option value="weekly">Weekly summary</option>
-              <option value="monthly">Monthly rollup</option>
-            </select>
-          </div>
-
-          <button
-            type="button"
-            className={`${styles.btn} ${styles.btnPrimary}`}
-            onClick={() => setReloadKey((k) => k + 1)}
-          >
-            <Icon name="refresh" size={16} /> Generate
-          </button>
-        </div>
-
         {/* Report Preview Panel */}
         <div className={styles.panelCard}>
           <div className={styles.panelHeader}>
@@ -344,65 +330,165 @@ export default function AdminReportsPage() {
 
           {/* Conditional Rendering Based on loading and available flag */}
           {isLoading ? (
-            <div style={{ padding: '40px 0', textAlign: 'center', color: '#64748b', fontSize: '0.875rem' }}>
-              Loading report...
+            <div aria-busy="true" aria-label="Loading report" style={{ padding: '12px 0' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 16, marginBottom: 20 }}>
+                {Array.from({ length: 4 }, (_, i) => (
+                  <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <Skeleton width="55%" height={12} />
+                    <Skeleton width="45%" height={24} />
+                  </div>
+                ))}
+              </div>
+              <SkeletonTable rows={6} columns={5} />
             </div>
           ) : isAvailable ? (
             <div>
               {/* Header metric summary tiles */}
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
-                  gap: 16,
-                  padding: '16px 0',
-                  borderBottom: '1px solid #f1f5f9',
-                  marginBottom: 20,
-                }}
-              >
-                {Object.entries(summary).map(([k, v]) => (
-                  <div key={k}>
-                    <div style={{ fontSize: '0.6875rem', fontWeight: 600, color: '#64748b', textTransform: 'uppercase' }}>
-                      {k.replace(/([A-Z])/g, ' $1')}
-                    </div>
-                    <div style={{ fontSize: '1.5rem', fontWeight: 700, color: '#0f172a', marginTop: 2 }}>
-                      {typeof v === 'number' ? v.toLocaleString() : String(v)}
-                    </div>
+              {(() => {
+                const visibleSummaryEntries = Object.entries(summary).filter(([k, v]) => {
+                  if (v === null || v === undefined) return false
+                  if (k === 'revenueAvailable' && v === false) return false
+                  return true
+                })
+                if (visibleSummaryEntries.length === 0) return null
+                return (
+                <div style={{ paddingBottom: 20, marginBottom: 20, borderBottom: '1px solid #e2e8f0' }}>
+                  <div
+                    style={{
+                      fontSize: '0.75rem',
+                      fontWeight: 700,
+                      letterSpacing: '0.04em',
+                      color: '#475569',
+                      textTransform: 'uppercase',
+                      marginBottom: 12,
+                    }}
+                  >
+                    Summary Overview
                   </div>
-                ))}
-              </div>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))',
+                      gap: 12,
+                    }}
+                  >
+                    {visibleSummaryEntries.map(([k, v]) => {
+                      const isRange = typeof v === 'string' && v.includes(' to ')
+                      const formatted = formatMetricValue(k, v)
+                      return (
+                        <div
+                          key={k}
+                          style={{
+                            background: '#f8fafc',
+                            border: '1px solid #e2e8f0',
+                            borderRadius: 10,
+                            padding: '12px 14px',
+                          }}
+                        >
+                          <div
+                            style={{
+                              fontSize: '0.6875rem',
+                              fontWeight: 600,
+                              color: '#64748b',
+                              textTransform: 'uppercase',
+                              letterSpacing: '0.03em',
+                            }}
+                          >
+                            {formatMetricLabel(k)}
+                          </div>
+                          <div
+                            style={{
+                              fontSize: isRange ? '1rem' : '1.375rem',
+                              fontWeight: 700,
+                              color: formatted === '—' ? '#94a3b8' : '#0f172a',
+                              marginTop: 6,
+                              lineHeight: 1.3,
+                            }}
+                          >
+                            {formatted}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+                )
+              })()}
 
               {type === 'search-and-ai' && (
-                <p style={{ margin: '-8px 0 16px', color: '#64748b', fontSize: '0.75rem' }}>
+                <p style={{ margin: '0 0 16px', color: '#64748b', fontSize: '0.75rem' }}>
                   AI match clicks are client-reported best-effort events. Conversion is clicks
                   divided by AI recommendations shown, not a verified booking conversion.
                 </p>
               )}
 
               {/* Data Table */}
-              <div className={styles.tableContainer}>
-                <table className={styles.table}>
-                  <thead>
-                    <tr>
-                      {rows.length > 0 &&
-                        Object.keys(rows[0]).map((col) => (
-                          <th key={col}>{col.replace(/([A-Z])/g, ' $1')}</th>
-                        ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {rows.map((row, idx) => (
-                      <tr key={idx}>
-                        {Object.values(row).map((val, cellIdx) => (
-                          <td key={cellIdx}>
-                            {typeof val === 'number' ? val.toLocaleString() : String(val ?? '—')}
-                          </td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  marginBottom: 12,
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: '0.75rem',
+                    fontWeight: 700,
+                    letterSpacing: '0.04em',
+                    color: '#475569',
+                    textTransform: 'uppercase',
+                  }}
+                >
+                  Detailed Breakdown
+                </div>
+                <span style={{ fontSize: '0.75rem', color: '#64748b' }}>
+                  {totalElements} {totalElements === 1 ? 'record' : 'records'}
+                </span>
               </div>
+
+              {(() => {
+                const visibleCols =
+                  rows.length > 0
+                    ? Object.keys(rows[0]).filter((col) => {
+                        if (col === 'revenueAvailable' && rows.every((r) => r[col] === false)) return false
+                        if (type === 'category-performance' && rows.every((r) => r[col] === null || r[col] === undefined)) {
+                          return false
+                        }
+                        return true
+                      })
+                    : []
+                return (
+                  <div className={styles.tableContainer}>
+                    <table className={styles.table}>
+                      <thead>
+                        <tr>
+                          {visibleCols.map((col) => (
+                            <th key={col}>{formatMetricLabel(col)}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rows.length === 0 ? (
+                          <tr>
+                            <td colSpan={1} style={{ textAlign: 'center', color: '#64748b', padding: '24px 12px' }}>
+                              No records found for the selected range.
+                            </td>
+                          </tr>
+                        ) : (
+                          rows.map((row, idx) => (
+                            <tr key={idx}>
+                              {visibleCols.map((colKey) => (
+                                <td key={colKey}>{formatCellValue(colKey, row[colKey])}</td>
+                              ))}
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                )
+              })()}
 
               {/* F9: Pagination Controls */}
               {totalPages > 1 && (

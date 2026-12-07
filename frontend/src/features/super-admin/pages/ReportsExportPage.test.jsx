@@ -87,11 +87,52 @@ describe('Reports & Export', () => {
     expect(await screen.findByText(/could not be loaded/i)).toBeTruthy()
   })
 
-  it('renders report type selector with all options', async () => {
+  it('renders report type selector with 4 options (Bookings, Disputes, Transactions, Payouts)', async () => {
     renderSuperAdminPage(ReportsExportPage)
     await screen.findByText('2026-03-28')
     const select = screen.getByLabelText('Report')
     expect(select).toBeTruthy()
-    expect(select.querySelectorAll('option').length).toBe(6)
+    const options = Array.from(select.querySelectorAll('option')).map((o) => o.textContent)
+    expect(options).toEqual(['Bookings', 'Disputes', 'Transactions', 'Payouts'])
+  })
+
+  it('renders transactions report columns and totals when selected', async () => {
+    getReport.mockResolvedValue({
+      available: true,
+      type: 'transactions',
+      rows: [
+        { date: '2026-12-05', transactions: 4, paid: 3, refunded: 1, grossAmount: 25000, commission: 3750, refundedAmount: 5000 },
+      ],
+      totals: { totalTransactions: 4, totalPaid: 3, totalRefunded: 1, totalGrossAmount: 25000, totalCommission: 3750, totalRefundedAmount: 5000 },
+      totalElements: 1,
+      totalPages: 1,
+      page: 0,
+      size: 20,
+    })
+    renderSuperAdminPage(ReportsExportPage, { path: '/?type=transactions' })
+    await screen.findByText('2026-12-05')
+    expect(screen.getByText('Transactions per day')).toBeTruthy()
+    expect(screen.getByText('Gross Volume')).toBeTruthy()
+    expect(screen.getAllByText('LKR 25,000').length).toBeGreaterThanOrEqual(1)
+  })
+
+  it('renders payouts report columns and totals when selected', async () => {
+    getReport.mockResolvedValue({
+      available: true,
+      type: 'payouts',
+      rows: [
+        { date: '2026-12-05', payouts: 2, paid: 1, pending: 1, failed: 0, totalAmount: 18000, paidAmount: 10000 },
+      ],
+      totals: { totalPayouts: 2, totalPaid: 1, totalPending: 1, totalFailed: 0, totalAmount: 18000, totalPaidAmount: 10000 },
+      totalElements: 1,
+      totalPages: 1,
+      page: 0,
+      size: 20,
+    })
+    renderSuperAdminPage(ReportsExportPage, { path: '/?type=payouts' })
+    await screen.findByText('2026-12-05')
+    expect(screen.getByText('Payouts per day')).toBeTruthy()
+    expect(screen.getByText('Paid Amount')).toBeTruthy()
+    expect(screen.getAllByText('LKR 18,000').length).toBeGreaterThanOrEqual(1)
   })
 })

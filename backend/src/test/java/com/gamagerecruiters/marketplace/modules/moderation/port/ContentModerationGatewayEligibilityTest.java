@@ -1,5 +1,6 @@
 package com.gamagerecruiters.marketplace.modules.moderation.port;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
@@ -9,10 +10,15 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import java.util.List;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.security.access.AccessDeniedException;
 
 import com.gamagerecruiters.marketplace.modules.listing.service.ListingService;
+import com.gamagerecruiters.marketplace.modules.messaging.domain.FlagSource;
+import com.gamagerecruiters.marketplace.modules.messaging.domain.MessageStatus;
+import com.gamagerecruiters.marketplace.modules.messaging.dto.ModerationMessagePageResponse;
 import com.gamagerecruiters.marketplace.modules.messaging.service.MessageService;
 import com.gamagerecruiters.marketplace.modules.moderation.domain.ContentType;
 import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewModerationService;
@@ -75,6 +81,24 @@ class ContentModerationGatewayEligibilityTest {
         assertThatThrownBy(() -> gateway.validateReportEligibility(ContentType.COMMENT, "c-1", "reporter-1"))
                 .isInstanceOf(ReportContentTypeUnsupportedException.class);
         verifyNoInteractions(messageService, reviewModerationService, listingService);
+    }
+
+    @Test
+    void listFlaggedMessagesDelegatesToTheWp06FacadeWithFiltersAndPaging() {
+        ModerationMessagePageResponse page = new ModerationMessagePageResponse(List.of(), 0, 20, 0, 0);
+        when(messageService.listFlaggedMessages(FlagSource.AI, MessageStatus.VISIBLE, 0, 20)).thenReturn(page);
+
+        assertThat(gateway.listFlaggedMessages(FlagSource.AI, MessageStatus.VISIBLE, 0, 20)).isSameAs(page);
+        verify(messageService).listFlaggedMessages(FlagSource.AI, MessageStatus.VISIBLE, 0, 20);
+    }
+
+    @Test
+    void countFlaggedMessagesReadsTotalElementsFromAMinimalSingleRowPage() {
+        when(messageService.listFlaggedMessages(null, null, 0, 1))
+                .thenReturn(new ModerationMessagePageResponse(List.of(), 0, 1, 7, 7));
+
+        assertThat(gateway.countFlaggedMessages()).isEqualTo(7L);
+        verify(messageService).listFlaggedMessages(null, null, 0, 1);
     }
 
     @Test

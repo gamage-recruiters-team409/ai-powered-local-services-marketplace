@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { PageError } from '../../../shared/components/feedback'
+import { PageError, SkeletonTable } from '../../../shared/components/feedback'
 import { AdminPage, Icon } from '../../../shared/layouts/admin'
 import { exportAdminAuditLogsCsv, getAdminAuditLogs, isRequestCancelled } from '../services/adminConsoleApi'
 import styles from '../adminConsole.module.css'
@@ -55,6 +55,27 @@ function getActionLabel(action) {
         .toLowerCase()
         .replace(/\b\w/g, (c) => c.toUpperCase())
   }
+}
+
+function formatRoleLabel(role) {
+  if (!role) return 'Admin'
+  switch (role) {
+    case 'SUPER_ADMIN': return 'Super Admin'
+    case 'ADMIN': return 'Admin'
+    case 'SUPPORT_ADMIN': return 'Support Admin'
+    case 'MODERATOR': return 'Moderator'
+    case 'FINANCE_ADMIN': return 'Finance Admin'
+    case 'CUSTOMER': return 'Customer'
+    case 'PROVIDER': return 'Provider'
+    default: return role
+  }
+}
+
+function getInitials(name) {
+  if (!name) return 'AD'
+  const parts = name.trim().split(/\s+/)
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase()
 }
 
 function getRoleChipClass(role) {
@@ -276,6 +297,9 @@ export default function AdminAuditLogPage() {
 
         {/* Audit Log Table */}
         <div className={styles.panelCard}>
+          {result.loading && logs.length === 0 ? (
+            <SkeletonTable rows={8} columns={6} />
+          ) : (
           <div className={styles.tableContainer}>
             <table className={styles.table}>
               <thead>
@@ -298,14 +322,18 @@ export default function AdminAuditLogPage() {
                       <td>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                           <span className={`${styles.avatar} ${getRoleChipClass(row.actorRole)}`}>
-                            {row.actorId ? row.actorId.slice(0, 2).toUpperCase() : 'AD'}
+                            {getInitials(row.actorName || row.actorId)}
                           </span>
-                          <span style={{ fontWeight: 600 }}>{row.actorId || 'Admin'}</span>
+                          <span style={{ fontWeight: 600 }} title={row.actorId}>
+                            {row.actorName ||
+                              (/^[0-9a-f]{24}$/i.test(row.actorId || '') ? `${row.actorId.slice(0, 8)}...` : row.actorId) ||
+                              'Admin'}
+                          </span>
                         </div>
                       </td>
                       <td>
                         <span className={styles.chip} style={{ background: '#f1f5f9', color: '#475569' }}>
-                          {row.actorRole || 'Admin'}
+                          {formatRoleLabel(row.actorRole)}
                         </span>
                       </td>
                       <td>
@@ -313,8 +341,12 @@ export default function AdminAuditLogPage() {
                           {getActionLabel(row.action)}
                         </span>
                       </td>
-                      <td style={{ fontWeight: 500, color: '#0f766e' }}>
-                        {row.targetUserId || row.entityType || '—'}
+                      <td style={{ fontWeight: 500, color: '#0f766e' }} title={row.targetUserId || undefined}>
+                        {row.targetUserId && row.targetUserId.startsWith('setting:')
+                          ? `CFG-${row.targetUserId.slice('setting:'.length).toUpperCase()}`
+                          : row.targetName
+                            ? row.targetName
+                            : row.targetUserId || row.entityType || '—'}
                       </td>
                       <td style={{ color: '#475569', maxWidth: 360 }}>
                         {row.reason ||
@@ -327,13 +359,14 @@ export default function AdminAuditLogPage() {
                 ) : (
                   <tr>
                     <td colSpan={6} style={{ textAlign: 'center', padding: '36px 0', color: '#94a3b8' }}>
-                      {result.loading ? 'Loading audit records...' : 'No audit records found.'}
+                      No audit records found.
                     </td>
                   </tr>
                 )}
               </tbody>
             </table>
           </div>
+          )}
 
           {/* Pagination */}
           <div className={styles.paginationBar}>

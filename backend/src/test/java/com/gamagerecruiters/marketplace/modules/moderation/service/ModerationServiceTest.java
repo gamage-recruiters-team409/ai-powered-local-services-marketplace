@@ -66,7 +66,7 @@ class ModerationServiceTest {
     void reportValidatesEligibilityThenAcknowledgesWithoutInternalFields() {
         when(repository.findByContentTypeAndContentRefAndReporterIdAndStatus(any(), any(), any(), any()))
                 .thenReturn(Optional.empty());
-        when(gateway.fetchExcerpt(ContentType.MESSAGE, "msg-1"))
+        when(gateway.fetchExcerptForReport(ContentType.MESSAGE, "msg-1"))
                 .thenReturn(new ContentExcerpt(true, "MESSAGE", "call me 0771234567", "author-1", "VISIBLE"));
         when(scorer.score(anyString(), eq(ContentType.MESSAGE)))
                 .thenReturn(AiAssessment.of(0.9, new AiSignals("CONTACT_SHARING", 0.9, true, List.of("PHONE"))));
@@ -103,7 +103,7 @@ class ModerationServiceTest {
     void reportRollsBackTheCaseWhenFlaggingTheOwningContentFails() {
         when(repository.findByContentTypeAndContentRefAndReporterIdAndStatus(any(), any(), any(), any()))
                 .thenReturn(Optional.empty());
-        when(gateway.fetchExcerpt(any(), any())).thenReturn(ContentExcerpt.unavailable("MESSAGE"));
+        when(gateway.fetchExcerptForReport(any(), any())).thenReturn(ContentExcerpt.unavailable("MESSAGE"));
         when(repository.insert((ModerationCase) any())).thenAnswer(inv -> inv.getArgument(0));
         doThrow(new IllegalStateException("flag write failed"))
                 .when(gateway).flagReportedContent(ContentType.MESSAGE, "msg-1");
@@ -429,7 +429,7 @@ class ModerationServiceTest {
     void f6r2_flagFailureUsesConditionalDeleteInsteadOfUnconditionalDeleteById() {
         when(repository.findByContentTypeAndContentRefAndReporterIdAndStatus(
                 ContentType.MESSAGE, "msg-1", "reporter-1", CaseStatus.PENDING)).thenReturn(Optional.empty());
-        when(gateway.fetchExcerpt(any(), any()))
+        when(gateway.fetchExcerptForReport(any(), any()))
                 .thenReturn(new ContentExcerpt(true, "MESSAGE", "hi", "author-1", "VISIBLE"));
         when(scorer.score(any(), any())).thenReturn(AiAssessment.notScored());
         when(repository.insert(any(ModerationCase.class))).thenAnswer(inv -> inv.getArgument(0));
@@ -504,5 +504,119 @@ class ModerationServiceTest {
                 new ModerationDecisionRequest(ModerationActionType.REJECT, null, "Not upheld"));
 
         assertThat(detail.status()).isEqualTo(CaseStatus.REJECTED);
+    }
+
+    @Test
+    void listFlaggedMessagesDelegatesToTheGatewayFacade() {
+        var page = new com.gamagerecruiters.marketplace.modules.messaging.dto.ModerationMessagePageResponse(
+                List.of(), 1, 20, 42, 3);
+        when(gateway.listFlaggedMessages(
+                com.gamagerecruiters.marketplace.modules.messaging.domain.FlagSource.AI,
+                com.gamagerecruiters.marketplace.modules.messaging.domain.MessageStatus.HIDDEN, 1, 20))
+                .thenReturn(page);
+
+        var result = service.listFlaggedMessages(
+                com.gamagerecruiters.marketplace.modules.messaging.domain.FlagSource.AI,
+                com.gamagerecruiters.marketplace.modules.messaging.domain.MessageStatus.HIDDEN, 1, 20);
+
+        assertThat(result).isSameAs(page);
+        verify(gateway).listFlaggedMessages(
+                com.gamagerecruiters.marketplace.modules.messaging.domain.FlagSource.AI,
+                com.gamagerecruiters.marketplace.modules.messaging.domain.MessageStatus.HIDDEN, 1, 20);
+    }
+
+    // ------------------------------------------------------------------ per-status insights (Reported-content tabs)
+
+    @Test
+    void insightsAggregatesPerStatusByReasonAndTrendFromRealCases() {
+        // total for the HIDDEN tab
+        when(mongoTemplate.count(any(org.springframework.data.mongodb.core.query.Query.class), eq(ModerationCase.class)))
+                .thenReturn(4L);
+
+        // Two aggregate() calls in order: first perDay (by decisionAt), then byReason.
+        var perDay = new org.springframework.data.mongodb.core.aggregation.AggregationResults<>(
+                List.of(new org.bson.Document("_id", "2026-12-01").append("count", 2)), new org.bson.Document());
+        var byReason = new org.springframework.data.mongodb.core.aggregation.AggregationResults<>(
+                List.of(new org.bson.Document("_id", "HARASSMENT").append("count", 3),
+                        new org.bson.Document("_id", "SPAM").append("count", 1)), new org.bson.Document());
+        when(mongoTemplate.aggregate(any(org.springframework.data.mongodb.core.aggregation.Aggregation.class),
+                eq(ModerationCase.COLLECTION), eq(org.bson.Document.class)))
+                .thenReturn(perDay).thenReturn(byReason);
+
+        var insights = service.insights(CaseStatus.HIDDEN, null, null, null);
+
+        assertThat(insights.status()).isEqualTo("HIDDEN");
+        assertThat(insights.total()).isEqualTo(4L);
+        // by-reason is real and most-cited first
+        assertThat(insights.byReason()).hasSize(2);
+        assertThat(insights.byReason().get(0).reason()).isEqualTo("HARASSMENT");
+        assertThat(insights.byReason().get(0).count()).isEqualTo(3L);
+        // 14-day window is zero-filled, with the one real day carrying its count
+        assertThat(insights.perDay()).hasSize(14);
+        assertThat(insights.perDay()).anySatisfy(d -> {
+            assertThat(d.day().toString()).isEqualTo("2026-12-01");
+            assertThat(d.count()).isEqualTo(2L);
+        });
+        assertThat(insights.perDay().stream().mapToLong(
+                com.gamagerecruiters.marketplace.modules.moderation.dto.ModerationDashboardResponse.DayCount::count)
+                .sum()).isEqualTo(2L);
+    }
+
+    @Test
+    void insightsOnAnEmptyTabReturnsZeroTotalEmptyReasonsAndZeroFilledTrend() {
+        when(mongoTemplate.count(any(org.springframework.data.mongodb.core.query.Query.class), eq(ModerationCase.class)))
+                .thenReturn(0L);
+        var empty = new org.springframework.data.mongodb.core.aggregation.AggregationResults<>(
+                List.<org.bson.Document>of(), new org.bson.Document());
+        when(mongoTemplate.aggregate(any(org.springframework.data.mongodb.core.aggregation.Aggregation.class),
+                eq(ModerationCase.COLLECTION), eq(org.bson.Document.class)))
+                .thenReturn(empty);
+
+        var insights = service.insights(CaseStatus.REJECTED, null, null, null);
+
+        assertThat(insights.total()).isZero();
+        assertThat(insights.byReason()).isEmpty();
+        assertThat(insights.perDay()).hasSize(14);
+        assertThat(insights.perDay()).allSatisfy(d -> assertThat(d.count()).isZero());
+    }
+
+    @Test
+    void dashboardMarksFlaggedMessagesUnavailableOnGatewayFailure() {
+        when(scorer.thresholds()).thenReturn(new ModerationThresholds(0.60, 0.85));
+        when(mongoTemplate.count(any(org.springframework.data.mongodb.core.query.Query.class), eq(ModerationCase.class)))
+                .thenReturn(0L);
+        var emptyAgg = new org.springframework.data.mongodb.core.aggregation.AggregationResults<>(
+                List.<org.bson.Document>of(), new org.bson.Document());
+        when(mongoTemplate.aggregate(any(org.springframework.data.mongodb.core.aggregation.Aggregation.class),
+                eq(ModerationCase.COLLECTION), eq(org.bson.Document.class)))
+                .thenReturn(emptyAgg);
+        when(mongoTemplate.find(any(org.springframework.data.mongodb.core.query.Query.class), eq(ModerationCase.class)))
+                .thenReturn(List.of());
+        when(gateway.countFlaggedMessages()).thenThrow(new RuntimeException("WP06 timeout"));
+
+        var dashboard = service.dashboard();
+
+        assertThat(dashboard.flaggedMessages()).isZero();
+        assertThat(dashboard.flaggedMessagesAvailable()).isFalse();
+    }
+
+    @Test
+    void dashboardDistinguishesGenuineZeroFlaggedMessages() {
+        when(scorer.thresholds()).thenReturn(new ModerationThresholds(0.60, 0.85));
+        when(mongoTemplate.count(any(org.springframework.data.mongodb.core.query.Query.class), eq(ModerationCase.class)))
+                .thenReturn(0L);
+        var emptyAgg = new org.springframework.data.mongodb.core.aggregation.AggregationResults<>(
+                List.<org.bson.Document>of(), new org.bson.Document());
+        when(mongoTemplate.aggregate(any(org.springframework.data.mongodb.core.aggregation.Aggregation.class),
+                eq(ModerationCase.COLLECTION), eq(org.bson.Document.class)))
+                .thenReturn(emptyAgg);
+        when(mongoTemplate.find(any(org.springframework.data.mongodb.core.query.Query.class), eq(ModerationCase.class)))
+                .thenReturn(List.of());
+        when(gateway.countFlaggedMessages()).thenReturn(0L);
+
+        var dashboard = service.dashboard();
+
+        assertThat(dashboard.flaggedMessages()).isZero();
+        assertThat(dashboard.flaggedMessagesAvailable()).isTrue();
     }
 }

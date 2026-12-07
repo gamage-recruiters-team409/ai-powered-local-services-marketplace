@@ -46,6 +46,18 @@ export async function getQueue({ status, type, minScore, search, page = 0, size 
   return data
 }
 
+/**
+ * GET /admin/moderation/insights -> per-status ModerationInsightsResponse { status, total, perDay[], byReason[] }.
+ * Same status/type/score/search filters as the queue, so the charts mirror the table for the active tab.
+ */
+export async function getInsights({ status, type, minScore, search } = {}, signal) {
+  const { data } = await modHttp.get(`${BASE}/insights`, {
+    params: cleanParams({ status, type, minScore, search }),
+    signal,
+  })
+  return data
+}
+
 /** GET /admin/moderation/{id} -> ModerationCaseDetailResponse. */
 export async function getCase(id, signal) {
   const { data } = await modHttp.get(`${BASE}/${encodeURIComponent(id)}`, { signal })

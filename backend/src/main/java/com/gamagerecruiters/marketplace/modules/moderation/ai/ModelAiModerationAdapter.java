@@ -206,7 +206,8 @@ public class ModelAiModerationAdapter implements AiModerationPort {
         if (!SUPPORTED_HITS.containsAll(hits)) {
             return null;
         }
-        return ModerationScore.fromModel(response.score(), mappedCategory, !hits.isEmpty(), hits, response.model());
+        return ModerationScore.fromModel(response.score(), mappedCategory, !hits.isEmpty(), hits, response.model(),
+                signals.modelScore(), signals.regexScore());
     }
 
     private static boolean inUnitRange(double value) {
@@ -247,8 +248,9 @@ public class ModelAiModerationAdapter implements AiModerationPort {
         double floored = Math.max(model.score(), CONTACT_RISK_FLOOR);
         Set<String> merged = new LinkedHashSet<>(model.matchedPatterns());
         merged.addAll(contact);
+        Double regexScore = model.regexScore() == null ? floored : Math.max(model.regexScore(), floored);
         return ModerationScore.fromModel(floored, RuleBasedAiModerationAdapter.CATEGORY_CONTACT, true,
-                new ArrayList<>(merged), model.modelVersion());
+                new ArrayList<>(merged), model.modelVersion(), model.modelScore(), regexScore);
     }
 
     private ModerationScore fallback(String redactedText, ContentType contentType) {

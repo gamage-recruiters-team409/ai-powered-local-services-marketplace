@@ -149,6 +149,27 @@ export async function getAdminAuditLogs({ actorId, targetUserId, action, from, t
   return data
 }
 
+/** GET /admin/audit-logs/summary?actorId=&targetUserId=&action=&from=&to= -> AdminAuditLogSummaryResponse. */
+export async function getAdminAuditLogSummary({ actorId, targetUserId, action, from, to } = {}, signal) {
+  let fromParam
+  let toParam
+  if (from && String(from).trim()) {
+    const s = String(from).trim()
+    fromParam = s.includes('T') ? s : `${s}T00:00:00Z`
+  }
+  if (to && String(to).trim()) {
+    const s = String(to).trim()
+    toParam = s.includes('T') ? s : `${s}T23:59:59.999Z`
+  }
+  const params = Object.fromEntries(
+    Object.entries({ actorId, targetUserId, action, from: fromParam, to: toParam }).filter(
+      ([, v]) => v !== undefined && v !== null && v !== '',
+    ),
+  )
+  const { data } = await superHttp.get('/admin/audit-logs/summary', { params, signal })
+  return data
+}
+
 export function isRequestCancelled(error) {
   return axios.isCancel(error)
 }

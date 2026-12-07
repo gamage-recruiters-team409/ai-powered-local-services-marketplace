@@ -71,11 +71,11 @@ export async function exportAdminAuditLogsCsv(
  * GET /api/v1/admin/provider-analytics?range=30d&category=&search=&page=0&size=20
  */
 export async function getProviderAnalytics(
-  { range = '30d', category, search, page = 0, size = 20 } = {},
+  { range = '30d', category, search, page = 0, size = 20, historyPeriod } = {},
   signal,
 ) {
   const params = Object.fromEntries(
-    Object.entries({ range, category, search, page, size }).filter(
+    Object.entries({ range, category, search, page, size, historyPeriod }).filter(
       ([, v]) => v !== undefined && v !== null && v !== '',
     ),
   )

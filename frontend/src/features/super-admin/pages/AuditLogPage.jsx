@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 
-import { PageError } from '../../../shared/components/feedback'
+import { PageError, Skeleton, SkeletonTable } from '../../../shared/components/feedback'
 import { Button, DataTable } from '../../../shared/components/forms'
 import { AdminPage, Icon } from '../../../shared/layouts/admin'
-import { getAdminAuditLogs, isRequestCancelled } from '../services/superAdminService'
+import { getAdminAuditLogs, getAdminAuditLogSummary, isRequestCancelled } from '../services/superAdminService'
 import styles from '../superAdmin.module.css'
 
 const ACTION_OPTIONS = [
@@ -43,6 +43,20 @@ function timeAgo(iso) {
   if (days === 1) return 'Yesterday'
   if (days < 30) return `${days} days ago`
   return ''
+}
+
+function formatRoleLabel(role) {
+  if (!role) return 'System'
+  switch (role) {
+    case 'SUPER_ADMIN': return 'Super Admin'
+    case 'ADMIN': return 'Admin'
+    case 'SUPPORT_ADMIN': return 'Support Admin'
+    case 'MODERATOR': return 'Moderator'
+    case 'FINANCE_ADMIN': return 'Finance Admin'
+    case 'CUSTOMER': return 'Customer'
+    case 'PROVIDER': return 'Provider'
+    default: return role
+  }
 }
 
 function formatTime(iso) {
@@ -109,7 +123,7 @@ export default function AuditLogPage() {
     setSearchInput(urlFilter)
   }
 
-  const [result, setResult] = useState({ loading: true, data: null, error: null })
+  const [result, setResult] = useState({ loading: true, data: null, summary: null, error: null })
   const [reloadKey, setReloadKey] = useState(0)
 
   const updateParams = useCallback(
@@ -128,12 +142,19 @@ export default function AuditLogPage() {
 
   useEffect(() => {
     const controller = new AbortController()
-    getAdminAuditLogs({ actorId, targetUserId, action, from, to, page, size: 20 }, controller.signal)
-      .then((data) => setResult({ loading: false, data, error: null }))
+    const summaryPromise = typeof getAdminAuditLogSummary === 'function'
+      ? getAdminAuditLogSummary({ actorId, targetUserId, action, from, to }, controller.signal).catch(() => null)
+      : Promise.resolve(null)
+
+    Promise.all([
+      getAdminAuditLogs({ actorId, targetUserId, action, from, to, page, size: 20 }, controller.signal),
+      summaryPromise,
+    ])
+      .then(([data, summary]) => setResult({ loading: false, data, summary, error: null }))
       .catch((err) => {
         if (!isRequestCancelled(err)) {
           const msg = err?.response?.data?.message || err?.message || 'Failed to load audit logs.'
-          setResult({ loading: false, data: null, error: { status: err?.response?.status ?? 0, message: msg } })
+          setResult({ loading: false, data: null, summary: null, error: { status: err?.response?.status ?? 0, message: msg } })
         }
       })
     return () => controller.abort()
@@ -169,15 +190,16 @@ export default function AuditLogPage() {
         header: 'ACTOR',
         render: (_, r) => {
           const isHexId = /^[0-9a-f]{24}$/i.test(r.actorId || '')
-          const shortActor = isHexId ? `${r.actorId.slice(0, 8)}...` : (r.actorId || '—')
+          const fallbackActor = isHexId ? `${r.actorId.slice(0, 8)}...` : (r.actorId || '—')
+          const displayName = r.actorName || fallbackActor
           return (
             <div className={styles.tableUserRow}>
               <span className={r.actorRole === 'SUPER_ADMIN' ? styles.avatarEV : styles.avatarGeneric}>
-                {getInitials(r.actorId)}
+                {getInitials(r.actorName || r.actorId)}
               </span>
               <div className={styles.userCell}>
-                <span className={styles.userName} title={r.actorId}>{shortActor}</span>
-                <span className={styles.userEmail}>{r.actorRole || 'System'}</span>
+                <span className={styles.userName} title={r.actorId}>{displayName}</span>
+                <span className={styles.userEmail}>{formatRoleLabel(r.actorRole)}</span>
               </div>
             </div>
           )
@@ -192,10 +214,19 @@ export default function AuditLogPage() {
         key: 'entity',
         header: 'ENTITY',
         render: (_, r) => {
-          let label = r.targetUserId ? `User: ${r.targetUserId}` : 'Platform Config'
-          if (r.targetRole) label = `${r.targetRole}: ${r.targetUserId}`
+          let label = 'Platform Config'
+          if (r.targetUserId && r.targetUserId.startsWith('setting:')) {
+            const grp = r.targetUserId.slice('setting:'.length)
+            const prettyGrp = grp.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
+            label = `Platform Rule: ${prettyGrp}`
+          } else if (r.targetName) {
+            const rolePrefix = r.targetRole ? formatRoleLabel(r.targetRole) : 'User'
+            label = `${rolePrefix}: ${r.targetName}`
+          } else if (r.targetUserId) {
+            label = r.targetRole ? `${r.targetRole}: ${r.targetUserId}` : `User: ${r.targetUserId}`
+          }
           return (
-            <span style={{ color: 'var(--adm-color-heading)', fontWeight: 500 }}>
+            <span style={{ color: 'var(--adm-color-heading)', fontWeight: 500 }} title={r.targetUserId || undefined}>
               {label}
             </span>
           )
@@ -215,6 +246,27 @@ export default function AuditLogPage() {
                 </span>
               </div>
             )
+          }
+          if (r.fromRole || r.toRole) {
+            return (
+              <div className={styles.bracketPill}>
+                <span className={styles.pillBox}>[{formatRoleLabel(r.fromRole)}]</span>
+                <span className={styles.arrow}>→</span>
+                <span className={styles.pillBoxHighlight}>[{formatRoleLabel(r.toRole)}]</span>
+              </div>
+            )
+          }
+          if (r.action === 'PLATFORM_SETTINGS_UPDATED' && r.reason && r.reason.includes('->')) {
+            const match = r.reason.match(/:\s*([^->]+?)\s*->\s*(.+)$/)
+            if (match) {
+              return (
+                <div className={styles.bracketPill} title={r.reason}>
+                  <span className={styles.pillBox}>[{match[1].trim()}]</span>
+                  <span className={styles.arrow}>→</span>
+                  <span className={styles.pillBoxHighlight}>[{match[2].trim()}]</span>
+                </div>
+              )
+            }
           }
           if (r.action === 'ADMIN_ACCOUNT_CREATED') {
             return (
@@ -253,6 +305,20 @@ export default function AuditLogPage() {
     }
   }, [])
 
+  const criticalMutations = result.summary?.criticalMutations
+  const criticalCount = criticalMutations?.available ? criticalMutations.count : 0
+  const ledgerHealth = result.summary?.ledgerHealth
+  const ledgerSummaryAvailable = Boolean(ledgerHealth?.available)
+  const ledgerTotal = ledgerHealth?.totalEvents ?? totalEvents ?? 0
+  const reconciliationCount = ledgerHealth?.reconciliationEvents ?? 0
+  const hasReconciliationConcern = ledgerSummaryAvailable && reconciliationCount > 0
+  const ledgerDisplayStatus = !ledgerSummaryAvailable
+    ? 'Unavailable'
+    : hasReconciliationConcern
+      ? 'Reconciliation Required'
+      : ledgerHealth?.status || 'Append-only (write-only collection)'
+  const isLedgerConcern = !ledgerSummaryAvailable || hasReconciliationConcern
+
   return (
     <AdminPage
       breadcrumbs={[{ label: 'System' }, { label: 'Audit log' }]}
@@ -284,8 +350,12 @@ export default function AuditLogPage() {
             <p className={styles.summaryLabel}>EVENTS SYNCED</p>
             <span className={styles.summaryIcon}><Icon name="fileText" size={18} /></span>
           </div>
-          <p className={styles.summaryValue}>{totalEvents !== undefined ? fmt(totalEvents) : '—'}</p>
-          <p className={styles.summaryFoot}>Recorded in immutable ledger</p>
+          {result.loading ? (
+            <Skeleton width={80} height={28} />
+          ) : (
+            <p className={styles.summaryValue}>{totalEvents !== undefined ? fmt(totalEvents) : '—'}</p>
+          )}
+          <p className={styles.summaryFoot}>Recorded in append-only audit log</p>
         </article>
 
         <article className={styles.summaryCard}>
@@ -293,7 +363,11 @@ export default function AuditLogPage() {
             <p className={styles.summaryLabel}>ACTIVE ACTORS</p>
             <span className={styles.summaryIcon}><Icon name="users" size={18} /></span>
           </div>
-          <p className={styles.summaryValue}>{result.loading ? '—' : fmt(activeActorsCount)}</p>
+          {result.loading ? (
+            <Skeleton width={60} height={28} />
+          ) : (
+            <p className={styles.summaryValue}>{fmt(activeActorsCount)}</p>
+          )}
           <p className={styles.summaryFoot}>Unique actors in current stream</p>
         </article>
 
@@ -302,15 +376,55 @@ export default function AuditLogPage() {
             <p className={styles.summaryLabel}>CRITICAL MUTATIONS</p>
             <span className={styles.summaryIcon}><Icon name="shield" size={18} /></span>
           </div>
-          <p className={styles.summaryFoot}>Not available yet — requires aggregation</p>
+          {result.loading ? (
+            <Skeleton width={60} height={28} />
+          ) : (
+            <p className={styles.summaryValue}>{fmt(criticalCount)}</p>
+          )}
+          <p className={styles.summaryFoot}>
+            {result.loading
+              ? 'Loading aggregation...'
+              : criticalCount === 0
+                ? 'No critical events in range'
+                : 'High-impact admin & config changes'}
+          </p>
         </article>
 
         <article className={styles.summaryCard}>
           <div className={styles.summaryTop}>
-            <p className={styles.summaryLabel}>LEDGER HEALTH</p>
-            <span className={`${styles.summaryIcon} ${styles.summaryIcon_danger}`}><Icon name="shield" size={18} /></span>
+            <p className={styles.summaryLabel}>LEDGER POLICY</p>
+            <span
+              className={`${styles.summaryIcon} ${
+                isLedgerConcern ? styles.summaryIcon_danger : ''
+              }`}
+            >
+              <Icon name="shield" size={18} />
+            </span>
           </div>
-          <p className={styles.summaryFoot}>Immutable write-only collection</p>
+          {result.loading ? (
+            <Skeleton width={130} height={28} />
+          ) : (
+            <p
+              className={styles.summaryValue}
+              style={{
+                color: isLedgerConcern ? '#b91c1c' : '#15803d',
+                fontSize: ledgerDisplayStatus.length > 18 ? '1.05rem' : undefined,
+              }}
+            >
+              {ledgerDisplayStatus}
+            </p>
+          )}
+          <p className={styles.summaryFoot}>
+            {result.loading
+              ? 'Checking ledger policy...'
+              : !ledgerSummaryAvailable
+                ? 'Ledger summary unavailable'
+                : hasReconciliationConcern
+                  ? `${fmt(reconciliationCount)} unresolved reconciliation event${reconciliationCount === 1 ? '' : 's'}`
+                  : ledgerTotal === 0
+                    ? 'Write-only collection · No events in range'
+                    : 'Write-only collection · Not tamper-verified'}
+          </p>
         </article>
       </div>
 
@@ -395,12 +509,16 @@ export default function AuditLogPage() {
         </section>
       ) : (
         <section className={styles.card}>
-          <DataTable
-            columns={columns}
-            data={logs}
-            loading={result.loading}
-            emptyMessage="No audit logs recorded for the selected criteria."
-          />
+          {result.loading && logs.length === 0 ? (
+            <SkeletonTable rows={6} columns={5} />
+          ) : (
+            <DataTable
+              columns={columns}
+              data={logs}
+              loading={result.loading}
+              emptyMessage="No audit logs recorded for the selected criteria."
+            />
+          )}
 
           {result.data && (
             <div className={styles.paginationRow}>
@@ -433,19 +551,19 @@ export default function AuditLogPage() {
         </section>
       )}
 
-      {/* Bottom Immutable Audit Banner */}
+      {/* Bottom Append-Only Policy Banner */}
       <div className={styles.bottomPolicyBar}>
         <div className={styles.bottomPolicyText}>
           <Icon name="shield" size={18} />
           <div>
-            <strong>Immutable audit log.</strong>
+            <strong>Append-only audit log.</strong>
             <span style={{ marginLeft: 6, color: 'var(--adm-color-text-muted)' }}>
-              Cryptographically recorded and tamper-evident. Strictly read-only.
+              Write-only collection policy. Strictly read-only in this portal (historical tamper-resistance is not cryptographically verified).
             </span>
           </div>
         </div>
         <span className={styles.subtle}>
-          Verified
+          Policy: Append-only
         </span>
       </div>
     </AdminPage>

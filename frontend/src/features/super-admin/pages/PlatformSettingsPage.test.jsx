@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { screen, waitFor, fireEvent } from '@testing-library/react'
+import { screen, waitFor, fireEvent, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import PlatformSettingsPage from './PlatformSettingsPage'
@@ -23,12 +23,15 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks())
 
 describe('Platform Settings', () => {
-  it('renders settings page with group sidebar and booking fields', async () => {
+  it('renders settings page with 5 policy groups and removes AI thresholds', async () => {
     renderSuperAdminPage(PlatformSettingsPage)
     expect(await screen.findByRole('heading', { name: /Platform settings/ })).toBeTruthy()
     expect(screen.getByText('Booking')).toBeTruthy()
     expect(screen.getByText('Cancellation')).toBeTruthy()
-    expect(screen.getByText('AI thresholds')).toBeTruthy()
+    expect(screen.getByText('Customer')).toBeTruthy()
+    expect(screen.getByText('Dispute')).toBeTruthy()
+    expect(screen.getByText('Penalty')).toBeTruthy()
+    expect(screen.queryByText('AI thresholds')).toBeNull()
     // Booking fields should be visible by default
     await waitFor(() => {
       expect(screen.getByText('Minimum booking notice')).toBeTruthy()
@@ -64,12 +67,25 @@ describe('Platform Settings', () => {
     })
   })
 
-  it('shows AI gradient projection for AI thresholds group', async () => {
+  it('saves penalty setting change and updates displayed value', async () => {
+    updateGroupSettings.mockResolvedValue({
+      group: 'penalty',
+      version: 2,
+      values: { provider_penalty_pct: 20 },
+      settings: [{ key: 'provider_penalty_pct', value: 20, version: 2 }],
+    })
     renderSuperAdminPage(PlatformSettingsPage)
     await screen.findByText('Minimum booking notice')
-    fireEvent.click(screen.getByText('AI thresholds'))
+    fireEvent.click(screen.getByText('Penalty'))
+    const input = await screen.findByLabelText('Provider penalty')
+    fireEvent.change(input, { target: { value: '20' } })
+    fireEvent.click(screen.getByRole('button', { name: /Save changes/ }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: /Confirm/ }))
     await waitFor(() => {
-      expect(screen.getByText('AI SCORE SCALE')).toBeTruthy()
+      expect(updateGroupSettings).toHaveBeenCalledWith('penalty', expect.objectContaining({
+        values: expect.objectContaining({ provider_penalty_pct: 20 }),
+      }))
     })
   })
 

@@ -37,6 +37,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
+import com.gamagerecruiters.marketplace.modules.admin.service.PlatformSettingsService;
 import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.AppealVerdict;
 import com.gamagerecruiters.marketplace.modules.dispute.domain.BookingSyncState;
@@ -411,5 +412,32 @@ class DisputeResolutionServiceTest {
                 new AppealDecisionRequest(AppealVerdict.UPHOLD, null, null, null, NOTE))),
                 HttpStatus.CONFLICT, "DISPUTE_CONCURRENT_UPDATE");
         verify(settlementService, never()).settle(anyString());
+    }
+
+    @Test
+    @DisplayName("decision: reads configured provider_penalty_pct and dispute_appeal_window_hours from PlatformSettingsService")
+    void resolveUsesConfiguredPenaltyAndAppealWindowFromSettings() {
+        PlatformSettingsService settings = org.mockito.Mockito.mock(PlatformSettingsService.class);
+        when(settings.getInt("provider_penalty_pct", DisputeRules.PROVIDER_PENALTY_PERCENT)).thenReturn(20);
+        when(settings.getInt("dispute_appeal_window_hours", (int) DisputeRules.APPEAL_WINDOW.toHours())).thenReturn(72);
+
+        DisputeResolutionService wired = new DisputeResolutionService(
+                repository, store, settlementService, queryService,
+                Optional.of(settings), Clock.fixed(NOW, ZoneOffset.UTC), Duration.ofHours(96));
+
+        Dispute current = stored(DisputeStatus.UNDER_REVIEW);
+        when(store.resolve(any(), any(), any(), any(), any(), any())).thenReturn(Optional.of(current));
+
+        wired.resolve(ADMIN_A, Role.ADMIN, ID,
+                new ResolveDisputeRequest(ResolutionAction.REFUND_FULL, null, true, NOTE));
+
+        ArgumentCaptor<DisputeDecision> decCaptor = ArgumentCaptor.forClass(DisputeDecision.class);
+        ArgumentCaptor<Instant> deadlineCaptor = ArgumentCaptor.forClass(Instant.class);
+        verify(store).resolve(eq(ID), eq(DisputeStatus.UNDER_REVIEW), eq(NOW),
+                decCaptor.capture(), deadlineCaptor.capture(), any());
+
+        assertThat(decCaptor.getValue().isProviderPenaltyApplied()).isTrue();
+        assertThat(decCaptor.getValue().getProviderPenaltyPercent()).isEqualTo(20);
+        assertThat(deadlineCaptor.getValue()).isEqualTo(NOW.plus(Duration.ofHours(72)));
     }
 }

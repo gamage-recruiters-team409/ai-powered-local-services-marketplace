@@ -115,13 +115,13 @@ public class AiModerationScorer {
             // regexMatched / matchedPatterns are taken from the adapter's view of the redacted text; the redactor's own
             // matches are the same spans, so the two agree. We surface the adapter's result as the authoritative signal.
             AiSignals signals = new AiSignals(score.category(), score.score(), score.regexMatched(),
-                    score.matchedPatterns());
+                    score.matchedPatterns(), score.modelScore(), score.regexScore(), score.matchedPatterns());
             // Provenance comes from the adapter: the model path logs path=model + modelVersion; a rule-based result
             // (default path, or the fallback that stood in for a failed model call) logs path=rule-based. A fallback is
             // therefore never recorded as a model assessment (SEC/validation requirement).
             record(FEATURE_ID, inputHash, elapsed(startedAt), AiInteractionLog.Outcome.SUCCESS, score.fallbackUsed(),
                     score.path(), score.modelVersion());
-            return AiAssessment.of(score.score(), signals);
+            return AiAssessment.of(score.score(), signals, score.path());
         } catch (RuntimeException ex) {
             log.warn("event=AI_MODERATION_FAILED feature={} contentType={} cause={}", FEATURE_ID, contentType,
                     ex.getClass().getSimpleName());

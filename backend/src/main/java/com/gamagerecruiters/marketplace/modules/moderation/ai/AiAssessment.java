@@ -10,13 +10,21 @@ import com.gamagerecruiters.marketplace.modules.moderation.domain.AiSignals;
  * @param score   advisory risk score 0..1, or null when not scored
  * @param signals advisory signals, or null when not scored
  */
-public record AiAssessment(boolean scored, Double score, AiSignals signals) {
+public record AiAssessment(boolean scored, Double score, AiSignals signals, String path) {
+
+    public AiAssessment(boolean scored, Double score, AiSignals signals) {
+        this(scored, score, signals, null);
+    }
 
     public static AiAssessment notScored() {
-        return new AiAssessment(false, null, null);
+        return new AiAssessment(false, null, null, null);
     }
 
     public static AiAssessment of(double score, AiSignals signals) {
-        return new AiAssessment(true, score, signals);
+        return new AiAssessment(true, score, signals, null);
+    }
+
+    public static AiAssessment of(double score, AiSignals signals, String path) {
+        return new AiAssessment(true, score, signals, path);
     }
 }

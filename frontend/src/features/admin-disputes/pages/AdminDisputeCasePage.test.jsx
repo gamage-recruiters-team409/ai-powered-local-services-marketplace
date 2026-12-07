@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../services/adminDisputesService', () => ({
   getAdminDispute: vi.fn(),
+  getAdminDisputeChatHistory: vi.fn(),
   resolveAdminDispute: vi.fn(),
   decideAdminAppeal: vi.fn(),
   isRequestCancelled: () => false,
@@ -14,13 +15,18 @@ vi.mock('../../disputes/services/disputesApi', () => ({
   uploadEvidence: vi.fn(),
 }))
 
-import { getAdminDispute, resolveAdminDispute } from '../services/adminDisputesService'
+import { getAdminDispute, getAdminDisputeChatHistory, resolveAdminDispute } from '../services/adminDisputesService'
 import { apiError, BASE, DECISION, detail, ID, renderDisputes } from '../testing/renderAdminDisputes'
 
 const CASE = `${BASE}/${ID}`
 
 beforeEach(() => {
   getAdminDispute.mockReset()
+  getAdminDisputeChatHistory.mockReset().mockResolvedValue({
+    available: false,
+    reason: 'Chat history will appear when messaging is connected.',
+    messages: [],
+  })
   resolveAdminDispute.mockReset()
 })
 
@@ -46,9 +52,33 @@ describe('Admin dispute case', () => {
     expect(screen.getByText('I arrived but nobody answered.')).toBeTruthy()
     expect(screen.getByText('door.jpg')).toBeTruthy()
     expect(screen.getByRole('region', { name: 'Status history' })).toBeTruthy()
-    expect(screen.getByText('Chat history will appear when messaging is connected.')).toBeTruthy()
+    expect(await screen.findByText('Chat history will appear when messaging is connected.')).toBeTruthy()
     expect(screen.getByTestId('dispute-ai-summary-card')).toBeTruthy()
     expect(screen.getByText('AI summary')).toBeTruthy()
+  })
+
+  it('renders WP06 chat history messages when messaging is connected', async () => {
+    getAdminDisputeChatHistory.mockResolvedValue({
+      available: true,
+      messages: [
+        {
+          id: 'm1',
+          senderId: 'cust-1',
+          senderName: 'Nimal Perera',
+          senderRole: 'CUSTOMER',
+          body: 'Are you on the way?',
+          status: 'SENT',
+          flagged: false,
+          createdAt: '2026-03-20T10:15:00Z',
+        },
+      ],
+      totalElements: 1,
+      totalPages: 1,
+    })
+    await openCase(detail())
+    expect(await screen.findByText('Are you on the way?')).toBeTruthy()
+    expect(screen.getByText('Nimal Perera (Customer)')).toBeTruthy()
+    expect(screen.getByText('1 message')).toBeTruthy()
   })
 
   it('decision form rules: penalty only with a refund, partial needs 1-99%, note required', async () => {
@@ -173,5 +203,11 @@ describe('Admin dispute case', () => {
 
     expect(await screen.findByText('This dispute could not be found.')).toBeTruthy()
     expect(screen.getByRole('link', { name: 'Back to disputes' }).getAttribute('href')).toBe(BASE)
+  })
+
+  it('uses configuredPenaltyPercent from backend in decision form', async () => {
+    await openCase(detail({ configuredPenaltyPercent: 20 }))
+    const panel = decisionPanel()
+    expect(within(panel).getByRole('checkbox', { name: /20% provider penalty/ })).toBeTruthy()
   })
 })

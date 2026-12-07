@@ -2,6 +2,8 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 
 import { EmptyState, Spinner } from '../../../shared/components/feedback';
+import adminStyles from '../../../shared/layouts/admin/AdminLayout.module.css';
+import { Icon as AdminIcon } from '../../../shared/layouts/admin/Icon';
 import { CustomerIcon } from '../../../shared/layouts/customer/CustomerIcon';
 import customerStyles from '../../../shared/layouts/customer/CustomerLayout.module.css';
 import { ProviderIcon } from '../../../shared/layouts/provider/ProviderIcon';
@@ -20,7 +22,8 @@ import styles from './NotificationBell.module.css';
 
 export function NotificationBell({ role = 'CUSTOMER' }) {
   const isProvider = role === 'PROVIDER';
-  const notificationsPath = isProvider ? '/provider/notifications' : '/customer/notifications';
+  const isAdmin = role === 'ADMIN';
+  const notificationsPath = isProvider ? '/provider/notifications' : isAdmin ? null : '/customer/notifications';
   const { notificationCount, refresh } = useUnreadCounts();
   const [open, setOpen] = useState(false);
   const [notifications, setNotifications] = useState([]);
@@ -149,10 +152,16 @@ export function NotificationBell({ role = 'CUSTOMER' }) {
     setOpen((value) => !value);
   };
 
-  const buttonClass = isProvider ? providerStyles.iconButton : customerStyles.headerIconButton;
-  const badgeClass = isProvider
-    ? providerStyles.notificationBadge
-    : `${customerStyles.countBadge} ${customerStyles.countBadgeCorner}`;
+  const buttonClass = isAdmin
+    ? adminStyles.iconButton
+    : isProvider
+      ? providerStyles.iconButton
+      : customerStyles.headerIconButton;
+  const badgeClass = isAdmin
+    ? adminStyles.badge
+    : isProvider
+      ? providerStyles.notificationBadge
+      : `${customerStyles.countBadge} ${customerStyles.countBadgeCorner}`;
 
   return (
     <div className={styles.root} ref={rootRef}>
@@ -167,7 +176,13 @@ export function NotificationBell({ role = 'CUSTOMER' }) {
         title={accessibleLabel}
         onClick={handleBellClick}
       >
-        {isProvider ? <ProviderIcon name="bell" size={19} /> : <CustomerIcon name="notifications" size={20} />}
+        {isAdmin ? (
+          <AdminIcon name="bell" size={19} />
+        ) : isProvider ? (
+          <ProviderIcon name="bell" size={19} />
+        ) : (
+          <CustomerIcon name="notifications" size={20} />
+        )}
         {badgeText && (
           <span className={badgeClass} aria-hidden="true">
             {badgeText}
@@ -223,7 +238,9 @@ export function NotificationBell({ role = 'CUSTOMER' }) {
             >
               Mark all as read
             </button>
-            <Link to={notificationsPath} onClick={() => setOpen(false)}>View all notifications</Link>
+            {notificationsPath && (
+              <Link to={notificationsPath} onClick={() => setOpen(false)}>View all notifications</Link>
+            )}
           </div>
         </section>
       )}

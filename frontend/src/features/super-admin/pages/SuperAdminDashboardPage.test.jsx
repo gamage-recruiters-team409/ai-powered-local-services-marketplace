@@ -59,7 +59,7 @@ describe('SuperAdmin Dashboard', () => {
     expect(getAnalyticsSummary).toHaveBeenCalledWith('Month', expect.any(AbortSignal))
   })
 
-  it('shows chart placeholders instead of line/area/donut charts', async () => {
+  it('shows chart placeholders when chart sources are unavailable and renders charts when available', async () => {
     renderSuperAdminPage(SuperAdminDashboardPage)
     await screen.findByText('19')
     expect(screen.getAllByText(/needs WP05 booking module/).length).toBeGreaterThan(0)

@@ -129,9 +129,10 @@ class AdminDashboardServiceTest {
         assertThat(res.appealsWaiting().value()).isEqualTo(1L);
         assertThat(res.appealsWaiting().metadata().get("urgent")).isEqualTo(true);
 
-        // 3. Reported content (unavailable)
-        assertThat(res.reportedContent().available()).isFalse();
-        assertThat(res.reportedContent().source()).isEqualTo("WP06 Messaging / WP08 Reviews");
+        // 3. Reported content
+        assertThat(res.reportedContent().available()).isTrue();
+        assertThat(res.reportedContent().value()).isEqualTo(0L);
+        assertThat(res.reportedContent().source()).isEqualTo("ModerationCase / WP06 Messaging");
 
         // 4. Overdue bookings
         assertThat(res.overdueBookings().available()).isTrue();

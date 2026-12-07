@@ -334,8 +334,14 @@ function ConversationPageContent({ bookingId, conversationIdParam = null, mode =
       if (mountedRef.current) {
         toast.success('Message reported. A moderator will review it.');
       }
-    } catch {
-      if (mountedRef.current) {
+    } catch (err) {
+      // WP09 returns 409 MODERATION_ALREADY_REPORTED if this user already has an open report on the message;
+      // that is a done state, not a failure.
+      if (err?.response?.data?.error === 'MODERATION_ALREADY_REPORTED') {
+        if (mountedRef.current) {
+          toast.success('You have already reported this message. A moderator will review it.');
+        }
+      } else if (mountedRef.current) {
         toast.error('Could not report this message. Please try again.');
       }
     } finally {

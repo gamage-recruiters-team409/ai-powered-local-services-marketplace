@@ -139,4 +139,14 @@ class AdminAuditLogServiceSecurityTest {
         auditLogService.markSuccess("audit-1");
         verify(mongoTemplate).updateFirst(any(Query.class), any(Update.class), eq(AdminAuditLog.class));
     }
+
+    @ParameterizedTest
+    @EnumSource(value = Role.class, names = {"ADMIN", "SUPPORT_ADMIN", "MODERATOR", "FINANCE_ADMIN", "CUSTOMER", "PROVIDER"})
+    @DisplayName("getSummary() is restricted to SUPER_ADMIN")
+    void otherRolesCannotGetSummary(Role role) {
+        authenticateAs(role);
+        assertThatThrownBy(() -> auditLogService.getSummary(null, null, null, null, null, null))
+                .isInstanceOf(AccessDeniedException.class);
+        verify(mongoTemplate, never()).count(any(Query.class), eq(AdminAuditLog.class));
+    }
 }
