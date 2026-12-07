@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../services/providerBookingApi', () => ({
   listProviderBookings: vi.fn(),
+  getProviderBookingCounts: vi.fn(),
   getCustomerNames: vi.fn(),
   acceptBooking: vi.fn(),
   declineBooking: vi.fn(),
@@ -398,16 +399,61 @@ describe('Response deadline countdown (F4)', () => {
 describe('My bookings and calendar (provider)', () => {
   it('lists bookings with customer names and filters through the URL', async () => {
     api.listProviderBookings.mockResolvedValue(page([item('b1', { status: 'CONFIRMED' })]))
+    api.getProviderBookingCounts.mockResolvedValue({ CONFIRMED: 1 })
 
     const router = renderRoutes(ROUTES, '/provider/bookings?view=list')
 
     expect(await screen.findByText('Customer b1')).toBeTruthy()
-    expect(screen.getByText('Confirmed')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Upcoming' }))
+    expect(screen.getAllByText('Confirmed').length).toBeGreaterThan(0)
+    fireEvent.click(screen.getByRole('button', { name: /^Upcoming/ }))
     await waitFor(() => expect(router.state.location.search).toBe('?view=list&filter=upcoming'))
     await waitFor(() =>
-      expect(api.listProviderBookings).toHaveBeenLastCalledWith({ statuses: ['CONFIRMED'], page: 0, size: 10 }, expect.anything()),
+      expect(api.listProviderBookings).toHaveBeenLastCalledWith(
+        { statuses: ['CONFIRMED'], sort: 'priority', from: null, to: null, q: null, page: 0, size: 10 },
+        expect.anything(),
+      ),
     )
+  })
+
+  it('shows chip counts, splits Cancelled by status, searches and sorts through the URL', async () => {
+    api.listProviderBookings.mockResolvedValue(page([item('b1', { status: 'EXPIRED' })]))
+    api.getProviderBookingCounts.mockResolvedValue({ CONFIRMED: 2, EXPIRED: 3, CANCELLED_BY_CUSTOMER: 1 })
+
+    const router = renderRoutes(ROUTES, '/provider/bookings?view=list&filter=cancelled')
+
+    expect(await screen.findByRole('button', { name: 'All 6' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Cancelled 4' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Expired 3' }))
+    await waitFor(() => expect(router.state.location.search).toBe('?view=list&filter=cancelled&sub=expired'))
+    await waitFor(() =>
+      expect(api.listProviderBookings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ statuses: ['EXPIRED'], sort: 'priority' }),
+        expect.anything(),
+      ),
+    )
+
+    fireEvent.change(screen.getByLabelText('Search bookings'), { target: { value: 'BK-1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    await waitFor(() => expect(router.state.location.search).toBe('?view=list&filter=cancelled&sub=expired&q=BK-1'))
+    fireEvent.change(screen.getByLabelText('Sort'), { target: { value: 'date_desc' } })
+    await waitFor(() =>
+      expect(api.listProviderBookings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ statuses: ['EXPIRED'], sort: 'date_desc', q: 'BK-1' }),
+        expect.anything(),
+      ),
+    )
+    expect(api.getProviderBookingCounts).toHaveBeenLastCalledWith({ from: null, to: null, q: 'BK-1' }, expect.anything())
+  })
+
+  it('marks a paid booking whose start time has passed', async () => {
+    api.listProviderBookings.mockResolvedValue(
+      page([item('b1', { status: 'CONFIRMED', slotStart: '2026-11-28T04:30:00Z', localDate: '2026-11-28' })]),
+    )
+    api.getProviderBookingCounts.mockResolvedValue({ CONFIRMED: 1 })
+
+    renderRoutes(ROUTES, '/provider/bookings?view=list')
+
+    expect(await screen.findByText('Start time passed')).toBeTruthy()
   })
 
   it('shows the week with bookings, blocked days and days off', async () => {
@@ -656,7 +702,7 @@ describe('Availability (provider)', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Thu, 10 Dec 2026' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Request new time' }))
-    fireEvent.change(screen.getByLabelText('New date'), { target: { value: '2026-12-11' } })
+    fireEvent.click(within(screen.getByRole('region', { name: 'New date' })).getByRole('button', { name: 'Fri, 11 Dec 2026' }))
     await waitFor(() => expect(screen.getByLabelText('New time').disabled).toBe(false))
     fireEvent.change(screen.getByLabelText('New time'), { target: { value: '2026-12-11T03:30:00Z' } })
     const block = screen.getByRole('button', { name: 'Block Thu, 10 Dec' })
@@ -696,7 +742,7 @@ describe('Availability (provider)', () => {
     expect(screen.getByRole('button', { name: 'Block Thu, 10 Dec' }).disabled).toBe(true)
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
-    fireEvent.click(within(document.querySelector('dialog')).getByRole('button', { name: 'Unblock' }))
+    fireEvent.click(within(document.querySelector('dialog[open]')).getByRole('button', { name: 'Unblock' }))
     await waitFor(() => expect(api.deleteBlockedDate).toHaveBeenCalledWith('x1'))
   })
 })

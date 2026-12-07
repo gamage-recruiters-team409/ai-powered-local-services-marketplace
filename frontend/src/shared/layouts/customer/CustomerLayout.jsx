@@ -1,4 +1,4 @@
-import { Outlet } from 'react-router-dom'
+import { Link, Outlet } from 'react-router-dom'
 
 import './customerTheme.css'
 import styles from './CustomerLayout.module.css'
@@ -93,7 +93,7 @@ export function CustomerLayout({
               <ul className={styles.footerLinks}>
                 {brand.footerLinks.map((link) => (
                   <li key={link.label}>
-                    <a href={link.href}>{link.label}</a>
+                    <Link to={link.href}>{link.label}</Link>
                   </li>
                 ))}
               </ul>

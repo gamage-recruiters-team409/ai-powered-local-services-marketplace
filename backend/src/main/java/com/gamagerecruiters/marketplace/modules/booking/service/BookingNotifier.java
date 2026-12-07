@@ -6,6 +6,8 @@ import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -14,6 +16,7 @@ import com.gamagerecruiters.marketplace.modules.booking.domain.Booking;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingDeclineReason;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingParty;
 import com.gamagerecruiters.marketplace.modules.booking.domain.RescheduleRequest;
+import com.gamagerecruiters.marketplace.modules.messaging.service.BookingConversationLinkService;
 import com.gamagerecruiters.marketplace.modules.notification.domain.NotificationReason;
 import com.gamagerecruiters.marketplace.modules.notification.domain.NotificationType;
 import com.gamagerecruiters.marketplace.modules.notification.service.NotificationEvent;
@@ -27,6 +30,8 @@ import com.gamagerecruiters.marketplace.modules.notification.service.Notificatio
  *   <li>Called only after the booking was saved. If a transaction is open, the notification waits until it
  *       commits, so a rolled-back change never notifies anyone.</li>
  *   <li>Best effort: a notification problem never fails or rolls back the booking action.</li>
+ *   <li>Also tells WP06 messaging when a booking is created (to link the pre-booking chat) and when it is
+ *       completed (retention starts), with the same after-commit, best-effort rules.</li>
  * </ul>
  */
 @Component
@@ -35,9 +40,18 @@ public class BookingNotifier {
     private static final Logger log = LoggerFactory.getLogger(BookingNotifier.class);
 
     private final NotificationService notificationService;
+    /** Looked up when needed: messaging also depends on the booking facade, so a direct reference would loop. */
+    private final ObjectProvider<BookingConversationLinkService> conversationLinks;
 
     public BookingNotifier(NotificationService notificationService) {
+        this(notificationService, null);
+    }
+
+    @Autowired
+    public BookingNotifier(NotificationService notificationService,
+                           ObjectProvider<BookingConversationLinkService> conversationLinks) {
         this.notificationService = notificationService;
+        this.conversationLinks = conversationLinks;
     }
 
     /**
@@ -182,6 +196,55 @@ public class BookingNotifier {
             return;
         }
         dispatch(new NotificationEvent(type, recipientUserId, booking.getId(), data(booking, reason, slotStart)));
+    }
+
+    /**
+     * New booking or series saved → link the customer's earlier chat with this provider to it (WP06).
+     * For a series the first visit is passed with the series id; messaging keys the chat by the series.
+     */
+    public void bookingCreated(Booking booking) {
+        if (booking == null) {
+            return;
+        }
+        afterCommit(() -> withConversationLinks("BOOKING_CONVERSATION_LINK_FAILED", booking.getId(),
+                links -> links.linkBookingToConversation(booking.getId(), booking.getSeriesId(),
+                        booking.getListingId(), booking.getCustomerId(), booking.getProviderId())));
+    }
+
+    /** Booking completed → messaging starts the post-completion retention period from {@code completedAt}. */
+    public void bookingCompleted(String bookingId, Instant completedAt) {
+        if (bookingId == null || bookingId.isBlank()) {
+            return;
+        }
+        afterCommit(() -> withConversationLinks("BOOKING_CONVERSATION_COMPLETION_FAILED", bookingId,
+                links -> links.recordBookingCompleted(bookingId, completedAt)));
+    }
+
+    private void withConversationLinks(String failureEvent, String bookingId,
+                                       java.util.function.Consumer<BookingConversationLinkService> call) {
+        BookingConversationLinkService links = conversationLinks == null ? null : conversationLinks.getIfAvailable();
+        if (links == null) {
+            return;
+        }
+        try {
+            call.accept(links);
+        } catch (RuntimeException e) {
+            log.warn("event={} bookingId={} cause={}", failureEvent, bookingId, e.getClass().getSimpleName());
+        }
+    }
+
+    /** Runs now, or after the commit when a transaction is open. */
+    private static void afterCommit(Runnable action) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    action.run();
+                }
+            });
+        } else {
+            action.run();
+        }
     }
 
     /** Delivers now, or after the commit when a transaction is open (a rolled-back change notifies nobody). */

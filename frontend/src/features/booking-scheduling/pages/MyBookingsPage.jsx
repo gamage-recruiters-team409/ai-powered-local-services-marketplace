@@ -6,21 +6,31 @@ import { Button, Pagination } from '../../../shared/components/forms'
 import { CustomerPage } from '../../../shared/layouts/customer'
 import { EmptyBox, StatusBadge } from '../components/BookingParts'
 import { BookingIcon } from '../components/BookingIcon'
+import { BookingListFilters } from '../components/BookingListFilters'
+import { filtersFromParams, filtersToParams } from '../utils/listFilters'
 import { CalendarSyncCard } from '../components/CalendarSyncCard'
 import { CancelBookingModal } from '../components/CancelBookingModal'
 import { BOOKING_LIMITS, BOOKING_STATUS, CUSTOMER_TABS, WITHDRAWABLE_STATUSES } from '../config/bookingStatus'
 import {
+  getCustomerBookingCounts,
   getProviderSummary,
   isRequestCancelled,
   listCustomerBookings,
   parseBookingError,
 } from '../services/bookingApi'
+import { useCategoryIcons } from '../hooks/useCategoryIcons'
+import { useNow } from '../hooks/useNow'
+import { startTimePassed } from '../utils/scheduling'
 import { bookingDetailsPath } from '../routes/bookingPaths'
 import { formatDay, formatMoney, formatTimeRange } from '../utils/format'
 import styles from '../booking.module.css'
 
 function tabOf(id) {
   return CUSTOMER_TABS.find((tab) => tab.id === id) ?? CUSTOMER_TABS[0]
+}
+
+function subOf(tab, id) {
+  return tab.subs?.find((sub) => sub.id === id) ?? null
 }
 
 function pageOf(value) {
@@ -37,7 +47,16 @@ const EMPTY_TEXT = {
 }
 
 /** One line under the time that tells the customer what happens next. */
-function StatusNote({ status }) {
+function StatusNote({ booking, now }) {
+  const status = booking.status
+  if (startTimePassed(booking, now)) {
+    return (
+      <p className={`${styles.bookingNote} ${styles.noteWarn}`}>
+        <BookingIcon name="warning" size={18} />
+        Start time passed – the service has not been started
+      </p>
+    )
+  }
   if (status === BOOKING_STATUS.AWAITING_PAYMENT) {
     return (
       <p className={`${styles.bookingNote} ${styles.noteWarn}`}>
@@ -57,12 +76,16 @@ function StatusNote({ status }) {
   return null
 }
 
-function BookingRow({ booking, providerName, onWithdraw }) {
+function BookingRow({ booking, providerName, onWithdraw, iconUrl, now }) {
   const withdrawable = WITHDRAWABLE_STATUSES.includes(booking.status)
   return (
     <li className={styles.bookingRow}>
       <span className={styles.serviceThumb} style={{ width: 96, height: 96 }}>
-        <BookingIcon name="wrench" size={30} />
+        {iconUrl ? (
+          <img src={iconUrl} alt="" className={styles.categoryIcon} />
+        ) : (
+          <BookingIcon name="wrench" size={30} />
+        )}
       </span>
       <div className={styles.bookingBody}>
         <div className={styles.bookingTitleRow}>
@@ -70,13 +93,18 @@ function BookingRow({ booking, providerName, onWithdraw }) {
             <Link to={bookingDetailsPath(booking.id)}>{booking.serviceTitle ?? 'Service'}</Link>
           </h2>
           <StatusBadge status={booking.status} />
+          {booking.seriesId && (
+            <span className={styles.rowTag}>
+              <BookingIcon name="repeat" size={14} /> Recurring
+            </span>
+          )}
         </div>
         <p className={styles.bookingMeta}>{[providerName, booking.ref].filter(Boolean).join(' · ')}</p>
         <p className={styles.bookingWhen}>
           <BookingIcon name="calendar" size={18} />
           {formatDay(booking.localDate, { withYear: false })} · {formatTimeRange(booking.localStart, booking.localEnd)}
         </p>
-        <StatusNote status={booking.status} />
+        <StatusNote booking={booking} now={now} />
       </div>
       <div className={styles.bookingAside}>
         <span className={styles.price}>{formatMoney(booking.totalPrice, booking.currency)}</span>
@@ -104,16 +132,27 @@ export function MyBookingsPage() {
   const toast = useToast()
   const [params, setParams] = useSearchParams()
   const tab = tabOf(params.get('tab'))
+  const sub = subOf(tab, params.get('sub'))
+  const filters = filtersFromParams(params)
   const page = pageOf(params.get('page'))
+  const statuses = sub?.statuses ?? tab.statuses
   const [attempt, setAttempt] = useState(0)
-  const requestKey = `${tab.id}#${page}#${attempt}`
+  const filterKey = `${filters.sort}#${filters.from}#${filters.to}#${filters.q}`
+  const requestKey = `${tab.id}#${sub?.id}#${filterKey}#${page}#${attempt}`
+  const countsKey = `${filters.from}#${filters.to}#${filters.q}#${attempt}`
+  const [counts, setCounts] = useState({ key: null, data: null })
+  const iconFor = useCategoryIcons()
+  const now = useNow(60_000)
   const [result, setResult] = useState({ key: null, data: null, error: null })
   const [providerNames, setProviderNames] = useState({})
   const [withdrawing, setWithdrawing] = useState(null)
 
   useEffect(() => {
     const controller = new AbortController()
-    listCustomerBookings({ statuses: tab.statuses, page: page - 1, size: BOOKING_LIMITS.PAGE_SIZE }, controller.signal)
+    listCustomerBookings(
+      { statuses, ...filters, page: page - 1, size: BOOKING_LIMITS.PAGE_SIZE },
+      controller.signal,
+    )
       .then((data) => {
         if (controller.signal.aborted) return
         setResult({ key: requestKey, data, error: null })
@@ -135,20 +174,41 @@ export function MyBookingsPage() {
         }
       })
     return () => controller.abort()
-  }, [tab.statuses, page, requestKey])
+    // requestKey covers the statuses, filters and page.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestKey])
+
+  // Chip counts follow the search and date range (not the chosen chip).
+  useEffect(() => {
+    const controller = new AbortController()
+    getCustomerBookingCounts({ from: filters.from, to: filters.to, q: filters.q }, controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) setCounts({ key: countsKey, data })
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setCounts({ key: countsKey, data: null })
+      })
+    return () => controller.abort()
+    // countsKey covers the date range, search and reloads.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [countsKey])
 
   const loading = result.key !== requestKey
   const bookings = result.data?.content ?? []
   const totalPages = result.data?.totalPages ?? 0
 
   const go = useCallback(
-    (nextTab, nextPage = 1, options) => {
+    (nextTab, nextPage = 1, options, { subId = null, nextFilters = filters } = {}) => {
       const next = new URLSearchParams()
       if (nextTab !== 'all') next.set('tab', nextTab)
+      if (subId) next.set('sub', subId)
+      filtersToParams(next, nextFilters)
       if (nextPage > 1) next.set('page', String(nextPage))
       setParams(next, options)
     },
-    [setParams],
+    // filters are read from the URL on every render
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [setParams, filterKey],
   )
 
   // PR #81 R1: after a withdrawal (or any change) the page may no longer exist – go to the last page that does.
@@ -157,9 +217,9 @@ export function MyBookingsPage() {
     if (loadedPages === null || page <= 1) return
     const lastPage = Math.max(loadedPages, 1)
     if (page > lastPage) {
-      go(tab.id, lastPage, { replace: true })
+      go(tab.id, lastPage, { replace: true }, { subId: sub?.id })
     }
-  }, [loadedPages, page, tab.id, go])
+  }, [loadedPages, page, tab.id, sub?.id, go])
   const busy = loading || (loadedPages !== null && page > Math.max(loadedPages, 1))
 
   const onWithdrawn = () => {
@@ -168,7 +228,10 @@ export function MyBookingsPage() {
     setAttempt((n) => n + 1)
   }
 
-  const empty = EMPTY_TEXT[tab.id] ?? EMPTY_TEXT.all
+  const filtered = Boolean(filters.q || filters.from || filters.to || sub)
+  const empty = filtered
+    ? { title: 'No bookings match', message: 'Try another search, date range or status.' }
+    : (EMPTY_TEXT[tab.id] ?? EMPTY_TEXT.all)
 
   return (
     <CustomerPage
@@ -184,19 +247,17 @@ export function MyBookingsPage() {
       }
     >
       <div className={styles.page}>
-        <div className={styles.toolbar} role="group" aria-label="Filter bookings">
-          {CUSTOMER_TABS.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              className={`${styles.chip} ${t.id === tab.id ? styles.chipActive : ''}`}
-              aria-pressed={t.id === tab.id}
-              onClick={() => go(t.id)}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
+        <BookingListFilters
+          label="Filter bookings"
+          groups={CUSTOMER_TABS}
+          groupId={tab.id}
+          subId={sub?.id ?? null}
+          counts={counts.key === countsKey ? counts.data : null}
+          onGroup={(id) => go(id)}
+          onSub={(id) => go(tab.id, 1, undefined, { subId: id })}
+          value={filters}
+          onChange={(patch) => go(tab.id, 1, undefined, { subId: sub?.id, nextFilters: { ...filters, ...patch } })}
+        />
 
         {busy && (
           <div className={styles.card} aria-busy="true" aria-label="Loading bookings">
@@ -224,7 +285,11 @@ export function MyBookingsPage() {
 
         {!busy && !result.error && bookings.length === 0 && (
           <div className={styles.card}>
-            <EmptyBox icon="inbox" title={empty.title} message={empty.message} actionLabel="Find services" actionTo="/search" />
+            {filtered ? (
+              <EmptyBox icon="search" title={empty.title} message={empty.message} />
+            ) : (
+              <EmptyBox icon="inbox" title={empty.title} message={empty.message} actionLabel="Find services" actionTo="/search" />
+            )}
           </div>
         )}
 
@@ -236,6 +301,8 @@ export function MyBookingsPage() {
                 booking={booking}
                 providerName={providerNames[booking.providerId]}
                 onWithdraw={setWithdrawing}
+                iconUrl={iconFor(booking.categoryId)}
+                now={now}
               />
             ))}
           </ul>
@@ -243,7 +310,7 @@ export function MyBookingsPage() {
 
         {!busy && totalPages > 1 && (
           <div className={styles.pagination}>
-            <Pagination currentPage={page} totalPages={totalPages} onPageChange={(p) => go(tab.id, p)} />
+            <Pagination currentPage={page} totalPages={totalPages} onPageChange={(p) => go(tab.id, p, undefined, { subId: sub?.id })} />
           </div>
         )}
 

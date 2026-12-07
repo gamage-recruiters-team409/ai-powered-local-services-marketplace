@@ -47,3 +47,16 @@ export function chosenVisits(preview, choices) {
     })
     .filter(Boolean)
 }
+
+/**
+ * A paid (CONFIRMED) booking whose start time has passed but the service was not started. Such a booking does not
+ * expire – the customer has paid – so it is shown as "Start time passed" and followed up (WP08 no-show,
+ * operations overdue list).
+ */
+export function startTimePassed(booking, now = Date.now()) {
+  if (booking?.status !== 'CONFIRMED' || !booking?.slotStart) {
+    return false
+  }
+  const start = new Date(booking.slotStart).getTime()
+  return Number.isFinite(start) && start <= now
+}

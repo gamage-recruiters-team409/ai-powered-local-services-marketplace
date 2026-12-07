@@ -9,7 +9,8 @@ import { EmptyBox, StatusBadge } from '../components/BookingParts'
 import { BookingIcon } from '../components/BookingIcon'
 import { CancelBookingModal } from '../components/CancelBookingModal'
 import { PendingRescheduleCard, RescheduleModal } from '../components/Reschedule'
-import { canRequestNewTime } from '../utils/scheduling'
+import { canRequestNewTime, startTimePassed } from '../utils/scheduling'
+import { useNow } from '../hooks/useNow'
 import {
   BOOKING_STATUS,
   CANCELLABLE_PAID_STATUSES,
@@ -60,8 +61,11 @@ function lastChangeTo(booking, statuses) {
   return entries.at(-1) ?? null
 }
 
-/** The coloured message at the top that says what is happening now and what the customer can do. */
-function StatusPanel({ booking, providerName, onWithdraw }) {
+/**
+ * The coloured message at the top that says what is happening now and what the customer can do.
+ * Withdraw / cancel live only in the Actions card, so each action has one place.
+ */
+function StatusPanel({ booking, providerName, now }) {
   const total = formatMoney(booking.price?.totalPrice, booking.price?.currency)
   switch (booking.status) {
     case S.PENDING_PROVIDER:
@@ -76,11 +80,6 @@ function StatusPanel({ booking, providerName, onWithdraw }) {
             ) : null}
             . No payment needed yet.
           </Alert>
-          <div>
-            <Button variant="outline" className={styles.dangerOutline} onClick={onWithdraw}>
-              Withdraw request
-            </Button>
-          </div>
         </div>
       )
     case S.AWAITING_PAYMENT:
@@ -106,9 +105,6 @@ function StatusPanel({ booking, providerName, onWithdraw }) {
               </span>
               <span>Pay now</span>
             </Link>
-            <Button variant="outline" className={styles.dangerOutline} onClick={onWithdraw}>
-              Withdraw request
-            </Button>
           </div>
         </div>
       )
@@ -137,6 +133,14 @@ function StatusPanel({ booking, providerName, onWithdraw }) {
         </div>
       )
     }
+    case S.CONFIRMED:
+      // Paid bookings never expire; a visit whose start passed without "Start service" is followed up instead.
+      return startTimePassed(booking, now) ? (
+        <Alert variant="warning" title="The start time has passed">
+          {providerName} has not started this service yet. If the provider did not come, send them a message from this
+          page. Bookings that were not started are followed up by our support team.
+        </Alert>
+      ) : null
     default:
       return null
   }
@@ -149,6 +153,7 @@ export function BookingDetailsPage() {
   const { status, booking, provider, reload } = useBookingDetails(bookingId)
   const [cancelOpen, setCancelOpen] = useState(false)
   const [rescheduleOpen, setRescheduleOpen] = useState(false)
+  const now = useNow(60_000)
 
   if (status === 'loading') {
     return <PageLoader label="Loading booking" />
@@ -222,7 +227,7 @@ export function BookingDetailsPage() {
     >
       <div className={`${styles.page} ${styles.twoColumn}`}>
         <div className={styles.mainColumn}>
-          <StatusPanel booking={booking} providerName={providerName} onWithdraw={() => setCancelOpen(true)} />
+          <StatusPanel booking={booking} providerName={providerName} now={now} />
 
           {booking.seriesId && (
             <Alert variant="info" title="Part of a recurring booking">
@@ -367,10 +372,6 @@ export function BookingDetailsPage() {
                   Cancel booking
                 </Button>
               )}
-              <Link to="/help" className={styles.linkButton} style={{ alignSelf: 'center', display: 'inline-flex', gap: 8 }}>
-                <BookingIcon name="help" size={20} />
-                Get help
-              </Link>
             </div>
           </section>
         </div>

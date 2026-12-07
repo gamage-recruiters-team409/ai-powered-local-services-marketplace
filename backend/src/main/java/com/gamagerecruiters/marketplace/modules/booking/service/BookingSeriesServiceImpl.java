@@ -177,6 +177,7 @@ public class BookingSeriesServiceImpl implements BookingSeriesService {
         log.info("event=SERIES_CREATED ref={} provider={} visits={}", created.series().getRef(),
                 created.series().getProviderId(), created.visits().size());
         notifier.requestReceived(created.visits().get(0));
+        notifier.bookingCreated(created.visits().get(0));
         return toResponse(created);
     }
 

@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { Link, useLocation, useParams } from 'react-router-dom'
 
 import { Alert, PageLoader } from '../../../shared/components/feedback'
@@ -5,17 +6,53 @@ import { CustomerPage } from '../../../shared/layouts/customer'
 import { BookingStepper, EmptyBox, ServiceLine, StatusBadge } from '../components/BookingParts'
 import { BookingIcon } from '../components/BookingIcon'
 import { useBookingDetails } from '../hooks/useBookingDetails'
-import { bookingDetailsPath, bookServicePath, CUSTOMER_BOOKINGS_PATH } from '../routes/bookingPaths'
-import { formatAddress, formatDateTime, formatDay, formatDuration, formatMoney, formatTimeRange } from '../utils/format'
+import { seriesFrequency } from '../config/scheduling'
+import { bookingDetailsPath, CUSTOMER_BOOKINGS_PATH, providerProfilePath, seriesDetailsPath } from '../routes/bookingPaths'
+import { isRequestCancelled } from '../services/bookingApi'
+import { getSeriesDetails } from '../services/schedulingApi'
+import {
+  formatAddress,
+  formatClock,
+  formatDateTime,
+  formatDay,
+  formatDuration,
+  formatMoney,
+  formatTimeRange,
+} from '../utils/format'
 import styles from '../booking.module.css'
 
-/** Step 3 – Booking Request Sent (S04). Always shows the booking as stored by the server. */
+/**
+ * Visits of the recurring booking this request belongs to (null for a single booking). If they cannot be loaded
+ * the page still shows the first visit and links to the recurring booking.
+ */
+function useSeriesVisits(seriesId) {
+  const [state, setState] = useState({ key: null, series: null })
+
+  useEffect(() => {
+    if (!seriesId) return undefined
+    const controller = new AbortController()
+    getSeriesDetails(seriesId, controller.signal)
+      .then((series) => {
+        if (!controller.signal.aborted) setState({ key: seriesId, series })
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted && !isRequestCancelled(error)) setState({ key: seriesId, series: null })
+      })
+    return () => controller.abort()
+  }, [seriesId])
+
+  if (!seriesId) return { loading: false, series: null }
+  return state.key === seriesId ? { loading: false, series: state.series } : { loading: true, series: null }
+}
+
+/** Step 3 – Booking Request Sent (S04). Always shows the booking (or recurring booking) as stored by the server. */
 export function BookingRequestSentPage() {
   const { bookingId } = useParams()
   const location = useLocation()
   const { status, booking, provider, reload } = useBookingDetails(bookingId)
+  const seriesVisits = useSeriesVisits(status === 'ready' ? booking.seriesId : null)
 
-  if (status === 'loading') {
+  if (status === 'loading' || seriesVisits.loading) {
     return <PageLoader label="Loading your booking" />
   }
 
@@ -67,14 +104,22 @@ export function BookingRequestSentPage() {
 
   const providerName = provider?.name ?? 'The provider'
   const price = booking.price ?? {}
+  const recurring = Boolean(booking.seriesId)
+  const series = seriesVisits.series
+  const visits = series?.visits ?? []
+  const frequency = series ? seriesFrequency(series.frequency) : null
+  const total = recurring && visits.length > 0 && price.totalPrice != null ? Number(price.totalPrice) * visits.length : price.totalPrice
 
   return (
     <CustomerPage
-      title="Booking request sent"
+      title={recurring ? 'Recurring request sent' : 'Booking request sent'}
       breadcrumbs={[
         { label: 'Home', to: '/' },
-        { label: booking.serviceTitle ?? 'Service', to: bookServicePath(booking.listingId) },
-        { label: 'Book' },
+        {
+          label: booking.serviceTitle ?? 'Service',
+          to: booking.providerId ? providerProfilePath(booking.providerId) : undefined,
+        },
+        { label: 'Request sent' },
       ]}
     >
       <div className={styles.page}>
@@ -86,10 +131,10 @@ export function BookingRequestSentPage() {
           </span>
           <div>
             <h2 id="bk-sent-title" className={styles.sentTitle}>
-              Booking request sent!
+              {recurring ? 'Recurring booking request sent!' : 'Booking request sent!'}
             </h2>
             <p className={styles.muted} style={{ margin: '8px 0 10px' }}>
-              Reference <strong>{booking.ref}</strong>
+              Reference <strong>{recurring && series?.ref ? series.ref : booking.ref}</strong>
             </p>
             <StatusBadge status={booking.status} />
           </div>
@@ -103,21 +148,47 @@ export function BookingRequestSentPage() {
             />
             <hr className={styles.divider} />
             <dl className={styles.rows}>
-              <div className={styles.row}>
-                <dt>Date &amp; time</dt>
-                <dd>
-                  {formatDay(booking.localDate, { withYear: false })} · {formatTimeRange(booking.localStart, booking.localEnd)}
-                </dd>
-              </div>
+              {recurring && visits.length > 0 ? (
+                <div className={styles.row}>
+                  <dt>{frequency?.label ?? 'Repeats'}</dt>
+                  <dd>
+                    {visits.length} visits
+                  </dd>
+                </div>
+              ) : (
+                <div className={styles.row}>
+                  <dt>Date &amp; time</dt>
+                  <dd>
+                    {formatDay(booking.localDate, { withYear: false })} · {formatTimeRange(booking.localStart, booking.localEnd)}
+                  </dd>
+                </div>
+              )}
               <div className={styles.row}>
                 <dt>Address</dt>
                 <dd>{formatAddress(booking.address) || '—'}</dd>
               </div>
               <div className={styles.row}>
-                <dt>Total</dt>
-                <dd>{formatMoney(price.totalPrice, price.currency)}</dd>
+                <dt>{recurring && visits.length > 0 ? 'Total for all visits' : 'Total'}</dt>
+                <dd>{formatMoney(total, price.currency)}</dd>
               </div>
             </dl>
+            {recurring && visits.length > 0 && (
+              <>
+                <hr className={styles.divider} />
+                <ol className={styles.visitList} aria-label="Visits">
+                  {visits.map((visit) => (
+                    <li key={visit.bookingId} className={styles.visitItem}>
+                      <div className={styles.visitText}>
+                        <p className={styles.visitTitle}>
+                          Visit {visit.index} · {formatDay(visit.localDate, { withYear: false })} · {formatClock(visit.localStart)}
+                        </p>
+                        <p className={styles.small}>{visit.ref}</p>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              </>
+            )}
           </div>
 
           {booking.responseDeadline && (
@@ -147,9 +218,18 @@ export function BookingRequestSentPage() {
             <Link to={CUSTOMER_BOOKINGS_PATH} className={`shared-btn shared-btn--outline shared-btn--medium ${styles.btnLink}`}>
               <span>Go to My Bookings</span>
             </Link>
-            <Link to={bookingDetailsPath(booking.id)} className={`shared-btn shared-btn--primary shared-btn--medium ${styles.btnLink}`}>
-              <span>View booking</span>
-            </Link>
+            {recurring ? (
+              <Link
+                to={seriesDetailsPath(booking.seriesId)}
+                className={`shared-btn shared-btn--primary shared-btn--medium ${styles.btnLink}`}
+              >
+                <span>View recurring booking</span>
+              </Link>
+            ) : (
+              <Link to={bookingDetailsPath(booking.id)} className={`shared-btn shared-btn--primary shared-btn--medium ${styles.btnLink}`}>
+                <span>View booking</span>
+              </Link>
+            )}
           </div>
         </section>
       </div>

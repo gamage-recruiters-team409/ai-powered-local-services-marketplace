@@ -113,12 +113,6 @@ export const CUSTOMER_NAV_SECTIONS = Object.freeze([
 /** Shown below the sections, before Log out. Items with tone 'danger' are shown after Log out. */
 export const CUSTOMER_NAV_FOOTER_ITEMS = Object.freeze([
   {
-    id: 'help',
-    label: 'Help & Support',
-    to: '/help',
-    icon: 'help',
-  },
-  {
     id: 'deactivate',
     label: 'Deactivate Account',
     to: '/customer/account/deactivate',
@@ -139,12 +133,6 @@ export const CUSTOMER_PROFILE_MENU_ITEMS = Object.freeze([
     label: 'Settings',
     to: '/customer/account/settings',
     icon: 'settings',
-  },
-  {
-    id: 'help',
-    label: 'Help & Support',
-    to: '/help',
-    icon: 'help',
   },
 ])
 

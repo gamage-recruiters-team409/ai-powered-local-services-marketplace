@@ -38,6 +38,7 @@ import { BOOKING_ACCOUNT_ROUTES, BOOKING_PAGE_ROUTES } from '../routes/bookingRo
 import * as api from '../services/bookingApi'
 import * as sched from '../services/schedulingApi'
 import { canRequestNewTime, chosenVisits, repeatFromParams } from '../utils/scheduling'
+import { formatDay } from '../utils/format'
 import { LISTING, PROVIDER, renderRoutes, slot } from './testUtils'
 
 // "Today" is Mon 30 Nov 2026, 08:00 in Sri Lanka.
@@ -321,7 +322,7 @@ describe('Reschedule (confirmed bookings)', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Request new time' }))
     const dialog = within(document.querySelector('dialog[open]'))
-    fireEvent.change(dialog.getByLabelText('New date'), { target: { value: '2026-12-02' } })
+    fireEvent.click(dialog.getByRole('button', { name: formatDay('2026-12-02') }))
     const time = dialog.getByLabelText('New time')
     await waitFor(() => expect(time.disabled).toBe(false))
     expect(within(time).getAllByRole('option').map((o) => o.textContent)).toEqual(['Choose a time', '3:00 PM'])
@@ -413,7 +414,7 @@ describe('Reschedule (confirmed bookings)', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Request new time' }))
     const dialog = within(document.querySelector('dialog[open]'))
-    fireEvent.change(dialog.getByLabelText('New date'), { target: { value: '2026-12-04' } })
+    fireEvent.click(dialog.getByRole('button', { name: formatDay('2026-12-04') }))
     const time = dialog.getByLabelText('New time')
     await waitFor(() => expect(time.disabled).toBe(false))
     fireEvent.change(time, { target: { value: slot('2026-12-04', '15:00').start } })
@@ -431,7 +432,7 @@ describe('Reschedule (confirmed bookings)', () => {
         '4:00 PM',
       ]),
     )
-    expect(dialog.getByLabelText('New date').value).toBe('2026-12-04')
+    expect(dialog.getByRole('button', { name: formatDay('2026-12-04') }).getAttribute('aria-pressed')).toBe('true')
     expect(dialog.getByLabelText(/^Note/).value).toBe('Late meeting')
     expect(dialog.getByRole('button', { name: 'Send request' }).disabled).toBe(true)
 

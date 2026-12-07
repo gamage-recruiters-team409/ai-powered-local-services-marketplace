@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('../services/bookingApi', async (importOriginal) => ({
   ...(await importOriginal()),
   listCustomerBookings: vi.fn(),
+  getCustomerBookingCounts: vi.fn(async () => ({})),
   getProviderSummary: vi.fn(),
   getBooking: vi.fn(),
   getCancellationPreview: vi.fn(),
@@ -95,12 +96,20 @@ describe('My Bookings', () => {
     const router = renderRoutes(BOOKING_ACCOUNT_ROUTES, '/customer/bookings')
     expect(await screen.findByText('No bookings yet')).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Upcoming' }))
+    fireEvent.click(screen.getByRole('button', { name: /^Upcoming/ }))
 
     expect(await screen.findByText('No upcoming bookings')).toBeTruthy()
     expect(router.state.location.search).toBe('?tab=upcoming')
     expect(api.listCustomerBookings).toHaveBeenLastCalledWith(
-      { statuses: ['CONFIRMED', 'IN_PROGRESS', 'COMPLETION_PENDING'], page: 0, size: 10 },
+      {
+        statuses: ['CONFIRMED', 'IN_PROGRESS', 'COMPLETION_PENDING'],
+        sort: 'priority',
+        from: null,
+        to: null,
+        q: null,
+        page: 0,
+        size: 10,
+      },
       expect.anything(),
     )
     expect(screen.getByRole('link', { name: 'Find services' }).getAttribute('href')).toBe('/search')
@@ -171,12 +180,77 @@ describe('My Bookings', () => {
     // The page-1 request starts after the URL change has rendered, so wait for it too.
     await waitFor(() =>
       expect(api.listCustomerBookings).toHaveBeenLastCalledWith(
-        { statuses: ['PENDING_PROVIDER', 'AWAITING_PAYMENT'], page: 0, size: 10 },
+        expect.objectContaining({ statuses: ['PENDING_PROVIDER', 'AWAITING_PAYMENT'], sort: 'priority', page: 0, size: 10 }),
         expect.anything(),
       ),
     )
     expect(await screen.findByRole('list', { name: 'Bookings' })).toBeTruthy()
     expect(screen.queryByText('No pending requests')).toBeNull()
+  })
+})
+
+describe('My Bookings – counts, status split, search, dates and sort', () => {
+  it('shows counts on the chips and splits Pending into awaiting payment and waiting for the provider', async () => {
+    api.getCustomerBookingCounts.mockResolvedValue({ PENDING_PROVIDER: 2, AWAITING_PAYMENT: 1, CONFIRMED: 4, EXPIRED: 3 })
+    api.listCustomerBookings.mockResolvedValue(page([item({ id: 'b1', status: 'AWAITING_PAYMENT' })]))
+
+    const router = renderRoutes(BOOKING_ACCOUNT_ROUTES, '/customer/bookings?tab=pending')
+
+    expect(await screen.findByRole('button', { name: 'All 10' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Pending 3' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Cancelled 3' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Awaiting payment 1' }))
+
+    await waitFor(() => expect(router.state.location.search).toBe('?tab=pending&sub=payment'))
+    await waitFor(() =>
+      expect(api.listCustomerBookings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ statuses: ['AWAITING_PAYMENT'] }),
+        expect.anything(),
+      ),
+    )
+  })
+
+  it('searches, filters by date range and sorts through the URL; counts follow the search', async () => {
+    api.listCustomerBookings.mockResolvedValue(page([]))
+
+    const router = renderRoutes(BOOKING_ACCOUNT_ROUTES, '/customer/bookings')
+    expect(await screen.findByText('No bookings yet')).toBeTruthy()
+
+    fireEvent.change(screen.getByLabelText('Search bookings'), { target: { value: 'Cleaning' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    await waitFor(() => expect(router.state.location.search).toBe('?q=Cleaning'))
+    fireEvent.change(screen.getByLabelText('From'), { target: { value: '2026-12-01' } })
+    fireEvent.change(screen.getByLabelText('To'), { target: { value: '2026-12-31' } })
+    fireEvent.change(screen.getByLabelText('Sort'), { target: { value: 'date_asc' } })
+
+    await waitFor(() =>
+      expect(router.state.location.search).toBe('?sort=date_asc&from=2026-12-01&to=2026-12-31&q=Cleaning'),
+    )
+    await waitFor(() =>
+      expect(api.listCustomerBookings).toHaveBeenLastCalledWith(
+        { statuses: [], sort: 'date_asc', from: '2026-12-01', to: '2026-12-31', q: 'Cleaning', page: 0, size: 10 },
+        expect.anything(),
+      ),
+    )
+    expect(api.getCustomerBookingCounts).toHaveBeenLastCalledWith(
+      { from: '2026-12-01', to: '2026-12-31', q: 'Cleaning' },
+      expect.anything(),
+    )
+    expect(await screen.findByText('No bookings match')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+    await waitFor(() => expect(router.state.location.search).toBe('?sort=date_asc'))
+  })
+
+  it('marks a paid booking whose start time has passed and a recurring visit', async () => {
+    api.listCustomerBookings.mockResolvedValue(
+      page([item({ id: 'b1', status: 'CONFIRMED', slotStart: '2020-01-01T04:30:00Z', seriesId: 's1' })]),
+    )
+
+    renderRoutes(BOOKING_ACCOUNT_ROUTES, '/customer/bookings')
+
+    expect(await screen.findByText('Start time passed – the service has not been started')).toBeTruthy()
+    expect(screen.getByText('Recurring')).toBeTruthy()
   })
 })
 

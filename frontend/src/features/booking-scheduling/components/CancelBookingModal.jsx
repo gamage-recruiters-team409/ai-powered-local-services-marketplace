@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
 
 import { Alert } from '../../../shared/components/feedback'
 import { Button, Modal, Select, Textarea } from '../../../shared/components/forms'
@@ -24,9 +23,9 @@ function policyRowFor(slotStart) {
 const UNAVAILABLE_TEXT = {
   DECLINE_INSTEAD: 'This is a pending request – decline it instead of cancelling.',
   PAID_CANCELLATION_UNAVAILABLE:
-    'Cancelling a paid booking online is not available yet. Please contact Help & Support and we will cancel it for you under the refund rules below.',
+    'This paid booking cannot be cancelled online right now. Please try again later; the refund rules below apply.',
   BOOKING_NOT_CANCELLABLE: 'This booking can no longer be cancelled.',
-  PRICE_SNAPSHOT_MISSING: 'This booking cannot be cancelled online. Please contact Help & Support.',
+  PRICE_SNAPSHOT_MISSING: 'This booking cannot be cancelled online because its price details are missing.',
 }
 
 /**
@@ -235,9 +234,6 @@ export function CancelBookingModal({ booking, isOpen, onClose, onCancelled }) {
             {data.unavailableCode === 'PAID_CANCELLATION_UNAVAILABLE' && (
               <>
                 <CancellationPolicyList highlight={policyRowFor(booking?.slotStart)} short />
-                <Link to="/help" className={styles.linkButton}>
-                  Go to Help &amp; Support
-                </Link>
               </>
             )}
           </>

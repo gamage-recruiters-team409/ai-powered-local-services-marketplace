@@ -5,10 +5,11 @@ export const CUSTOMER_BRAND = Object.freeze({
   logoSrc: null,
   footerBrand: 'LocalServe',
   footerText: `© ${new Date().getFullYear()} LocalServe · Sri Lanka`,
+  // Only pages that exist today (About / Help Centre / Terms / Privacy pages are not built yet).
   footerLinks: [
-    { label: 'About', href: '/about' },
-    { label: 'Help Centre', href: '/help' },
-    { label: 'Terms', href: '/terms' },
-    { label: 'Privacy', href: '/privacy' },
+    { label: 'Home', href: '/' },
+    { label: 'Categories', href: '/categories' },
+    { label: 'Find services', href: '/search' },
+    { label: 'My Bookings', href: '/customer/bookings' },
   ],
 })

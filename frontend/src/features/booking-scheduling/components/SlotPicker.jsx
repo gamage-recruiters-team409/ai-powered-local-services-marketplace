@@ -6,11 +6,30 @@ import { BookingIcon } from './BookingIcon'
 
 const WEEKDAYS = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su']
 
+const CLOSED_TEXT = {
+  off: "The provider doesn't work on this day",
+  blocked: 'The provider is not available on this date',
+}
+
 /**
- * Month calendar (Monday first). Dates before {@code minDate} or after {@code maxDate} cannot be picked;
- * free times are loaded for the picked date only.
+ * Month calendar (Monday first). Dates before {@code minDate} or after {@code maxDate} cannot be picked, nor
+ * days in {@code closedDays} (Map "yyyy-MM-dd" → 'off' | 'blocked'); free times are loaded for the picked date only.
+ * {@code markedDays} (Map "yyyy-MM-dd" → label) highlights days that can still be picked (e.g. the provider's own
+ * blocked dates, which they can open to unblock).
  */
-export function MonthCalendar({ year, month, selectedDate, minDate, maxDate, onSelect, onMonthChange }) {
+export function MonthCalendar({
+  year,
+  month,
+  selectedDate,
+  minDate,
+  maxDate,
+  onSelect,
+  onMonthChange,
+  closedDays = null,
+  markedDays = null,
+  label = 'Choose a date',
+  bare = false,
+}) {
   const weeks = monthGrid(year, month)
   const firstOfMonth = `${year}-${String(month + 1).padStart(2, '0')}-01`
   const canGoBack = firstOfMonth > minDate
@@ -18,7 +37,7 @@ export function MonthCalendar({ year, month, selectedDate, minDate, maxDate, onS
   const canGoForward = lastKey < maxDate
 
   return (
-    <section className={styles.card} aria-label="Choose a date">
+    <section className={bare ? styles.calendarBare : styles.card} aria-label={label}>
       <div className={styles.calendarHeader}>
         <button
           type="button"
@@ -58,16 +77,21 @@ export function MonthCalendar({ year, month, selectedDate, minDate, maxDate, onS
                 if (!dateKey) {
                   return <td key={j} />
                 }
-                const disabled = dateKey < minDate || dateKey > maxDate
-                const selected = dateKey === selectedDate
+                const closed = closedDays?.get(dateKey) ?? null
+                const outOfRange = dateKey < minDate || dateKey > maxDate
+                const disabled = outOfRange || Boolean(closed)
+                const selected = dateKey === selectedDate && !disabled
+                const mark = !disabled ? (markedDays?.get(dateKey) ?? null) : null
+                const reason = !outOfRange && closed ? CLOSED_TEXT[closed] : mark
                 return (
                   <td key={dateKey}>
                     <button
                       type="button"
-                      className={`${styles.day} ${selected ? styles.daySelected : ''}`}
+                      className={`${styles.day} ${selected ? styles.daySelected : ''} ${closed && !outOfRange ? styles.dayClosed : ''} ${mark ? styles.dayMarked : ''}`}
                       disabled={disabled}
                       aria-pressed={selected}
-                      aria-label={formatDay(dateKey)}
+                      aria-label={reason ? `${formatDay(dateKey)} – ${reason}` : formatDay(dateKey)}
+                      title={reason ?? undefined}
                       onClick={() => onSelect(dateKey)}
                     >
                       {Number(dateKey.slice(8))}

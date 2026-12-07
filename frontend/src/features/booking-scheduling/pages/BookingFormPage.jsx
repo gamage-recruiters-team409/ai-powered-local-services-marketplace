@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useState } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 
 import { AuthContext } from '../../auth/context/authContextValue'
@@ -21,7 +21,14 @@ import {
   isRequestCancelled,
   parseBookingError,
 } from '../services/bookingApi'
-import { bookingRequestSentPath, bookServicePath, CUSTOMER_BOOKINGS_PATH, seriesDetailsPath } from '../routes/bookingPaths'
+import {
+  bookingRequestSentPath,
+  bookServicePath,
+  categorySearchPath,
+  CUSTOMER_BOOKINGS_PATH,
+  providerProfilePath,
+  seriesDetailsPath,
+} from '../routes/bookingPaths'
 import { createSeries } from '../services/schedulingApi'
 import { clearDraft, clearOtherCustomersDrafts, installDraftCleanup, readDraft, writeDraft } from '../utils/bookingDraft'
 import { dateKeyOf, formatDay, formatTimeRange } from '../utils/format'
@@ -204,6 +211,18 @@ function BookingForm({ customerId, listingId }) {
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState(null)
   const [prefilled, setPrefilled] = useState(false)
+  // Each blocked send moves the customer to the first field that needs attention (often far below the button).
+  const formRef = useRef(null)
+  const [showProblem, setShowProblem] = useState(0)
+
+  useEffect(() => {
+    if (showProblem === 0) return
+    const field = formRef.current?.querySelector('[aria-invalid="true"]')
+    if (field) {
+      field.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+      field.focus?.({ preventScroll: true })
+    }
+  }, [showProblem])
   // Recurring booking (C-10): the visits are checked by the server; the customer's changes belong to one check.
   const repeat = useMemo(() => repeatFromParams(params), [params])
   const [previewAttempt, setPreviewAttempt] = useState(0)
@@ -256,24 +275,33 @@ function BookingForm({ customerId, listingId }) {
     }
   }
 
-  const backToSlots = () => {
+  // Back to step 1 with the same date and repeat choice; "Change" also keeps the chosen time selected.
+  const pathToSlots = (keepTime) => {
     const date = slotStart ? dateKeyOf(slotStart) : null
     const back = new URLSearchParams()
     if (date) back.set('date', date)
+    if (keepTime && slotStart) back.set('slot', slotStart)
     if (repeat) {
       back.set('repeat', repeat.frequency)
       back.set('visits', String(repeat.visits))
     }
     const query = back.toString()
-    navigate(`${bookServicePath(listingId)}${query ? `?${query}` : ''}`)
+    return `${bookServicePath(listingId)}${query ? `?${query}` : ''}`
   }
+  const slotsPath = pathToSlots(true)
+  const backToSlots = () => navigate(pathToSlots(false))
+  const changeTime = () => navigate(slotsPath)
 
   const submit = async (event) => {
     event.preventDefault()
     const found = validate(form)
     setErrors(found)
     setAgreeError(!agreed)
-    if (Object.keys(found).length > 0 || !agreed || !chosen.slot) {
+    if (Object.keys(found).length > 0 || !agreed) {
+      setShowProblem((n) => n + 1)
+      return
+    }
+    if (!chosen.slot) {
       return
     }
     if (repeat && (!preview.data || visits.length < 2)) {
@@ -292,7 +320,13 @@ function BookingForm({ customerId, listingId }) {
           notes: form.notes,
         })
         clearDraft(customerId, listingId)
-        navigate(seriesDetailsPath(series.seriesId), { replace: true, state: { justCreated: true } })
+        // Same "Request sent" step as a single booking; that page shows every visit of the series.
+        const firstVisitId = series?.visits?.[0]?.id
+        if (firstVisitId) {
+          navigate(bookingRequestSentPath(firstVisitId), { replace: true })
+        } else {
+          navigate(seriesDetailsPath(series.seriesId), { replace: true, state: { justCreated: true } })
+        }
       } catch (error) {
         setSubmitting(false)
         const parsed = parseBookingError(error)
@@ -346,7 +380,16 @@ function BookingForm({ customerId, listingId }) {
     )
   }
 
-  const breadcrumbs = [{ label: 'Home', to: '/' }, { label: listing.title, to: bookServicePath(listingId) }, { label: 'Book' }]
+  const breadcrumbs = [
+    { label: 'Home', to: '/' },
+    ...(listing.categoryName
+      ? [{ label: listing.categoryName, to: listing.categoryId ? categorySearchPath(listing.categoryId, listing.categoryName) : '/categories' }]
+      : []),
+    { label: listing.title, to: listing.providerId ? providerProfilePath(listing.providerId) : undefined },
+    { label: 'Date & time', to: slotsPath },
+    { label: 'Your details' },
+  ]
+  const addressMissing = Boolean(errors.line1 || errors.city || errors.district)
   const slot = chosen.slot
   const slotDate = slot ? dateKeyOf(slot.start) : null
   const code = submitError?.code
@@ -356,8 +399,8 @@ function BookingForm({ customerId, listingId }) {
   const seriesBlocked = Boolean(repeat) && (!preview.data || visits.length < 2)
 
   return (
-    <CustomerPage title="Booking details" breadcrumbs={breadcrumbs} onBack={backToSlots}>
-      <form className={styles.page} onSubmit={submit} noValidate>
+    <CustomerPage title="Booking details" breadcrumbs={breadcrumbs} onBack={changeTime}>
+      <form ref={formRef} className={styles.page} onSubmit={submit} noValidate>
         <BookingStepper current={2} />
 
         <div className={styles.twoColumn}>
@@ -391,7 +434,7 @@ function BookingForm({ customerId, listingId }) {
                     {formatDay(slotDate)} · {formatTimeRange(slot.localStart, slot.localEnd)}
                   </p>
                 </div>
-                <button type="button" className={styles.linkButton} onClick={backToSlots}>
+                <button type="button" className={styles.linkButton} onClick={changeTime}>
                   Change
                 </button>
               </div>
@@ -573,6 +616,16 @@ function BookingForm({ customerId, listingId }) {
               >
                 {repeat ? `Send recurring request (${visits.length} visits)` : 'Send booking request'}
               </Button>
+              {(addressMissing || agreeError) && (
+                <p className={`${styles.fieldProblem}`} role="alert">
+                  <BookingIcon name="warning" size={16} />
+                  <span>
+                    {addressMissing
+                      ? 'Please fill in the highlighted address fields.'
+                      : 'Please tick "I agree to the cancellation policy and Terms" (below the cancellation policy) to send your request.'}
+                  </span>
+                </p>
+              )}
             </BookingSummaryCard>
             <p className={styles.hint} style={{ marginTop: 0 }}>
               <BookingIcon name="clock" size={16} />

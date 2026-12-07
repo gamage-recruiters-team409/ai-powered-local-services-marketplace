@@ -225,6 +225,7 @@ public class BookingRequestServiceImpl implements BookingRequestService {
                 saved.getProviderId(), saved.getSlotStart());
         // After the transaction has committed: the provider is told only about a booking that really exists.
         notifier.requestReceived(saved);
+        notifier.bookingCreated(saved);
         return toResponse(saved);
     }
 

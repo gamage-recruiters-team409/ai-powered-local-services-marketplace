@@ -10,12 +10,13 @@ import { BookingIcon } from '../components/BookingIcon'
 import { CancelBookingModal } from '../components/CancelBookingModal'
 import { DeclineRequestModal } from '../components/DeclineRequestModal'
 import { PendingRescheduleCard, RescheduleModal } from '../components/Reschedule'
-import { canRequestNewTime } from '../utils/scheduling'
+import { canRequestNewTime, startTimePassed } from '../utils/scheduling'
 import { BOOKING_STATUS, HAPPY_PATH } from '../config/bookingStatus'
 import {
   DEADLINE_SOON_MINUTES,
   PROVIDER_BOOKINGS_PATH,
   PROVIDER_TIMELINE_LABELS,
+  providerBookingPath,
 } from '../config/providerBooking'
 import { useAcceptRequest } from '../hooks/useAcceptRequest'
 import { useBookingDetails } from '../hooks/useBookingDetails'
@@ -25,6 +26,7 @@ import { isRequestCancelled } from '../services/bookingApi'
 import { getCalendar, getCustomerNames, getSeries } from '../services/providerBookingApi'
 import {
   formatAddress,
+  formatClock,
   formatDateTime,
   formatDay,
   formatDuration,
@@ -137,13 +139,58 @@ function YourDay({ booking, day }) {
   )
 }
 
+/**
+ * Every visit of the recurring booking on one page, so the provider sees all dates and times before accepting
+ * and can move between the visits later. The visit being viewed is marked.
+ */
+function SeriesVisits({ series, currentId, pending }) {
+  if (!series?.visits?.length) return null
+  return (
+    <section className={styles.card} aria-labelledby="bk-pseries-title">
+      <div className={styles.cardHeaderRow}>
+        <h2 id="bk-pseries-title" className={styles.cardTitle}>
+          <BookingIcon name="repeat" size={20} /> {pending ? 'Visits in this request' : 'All visits'} · {series.visits.length}
+        </h2>
+        {series.ref && <span className={styles.small}>Ref {series.ref}</span>}
+      </div>
+      <ol className={styles.visitList} aria-label="Visits">
+        {series.visits.map((visit) => {
+          const current = visit.bookingId === currentId
+          return (
+            <li key={visit.bookingId} className={`${styles.visitItem} ${current ? styles.visitCurrent : ''}`}>
+              <div className={styles.visitText}>
+                <p className={styles.visitTitle}>
+                  Visit {visit.index} · {formatDay(visit.localDate, { withYear: false })} · {formatClock(visit.localStart)}
+                </p>
+                <p className={styles.small}>{visit.ref}</p>
+              </div>
+              <div className={styles.actions}>
+                <StatusBadge status={visit.status} />
+                {current ? (
+                  <span className={styles.small} aria-current="page">
+                    Viewing
+                  </span>
+                ) : (
+                  <Link to={providerBookingPath(visit.bookingId)} className={styles.linkButton}>
+                    View
+                  </Link>
+                )}
+              </div>
+            </li>
+          )
+        })}
+      </ol>
+    </section>
+  )
+}
+
 /** Booking Request Details (S12) and Booking Details – provider view (S16). */
 export function ProviderBookingDetailsPage() {
   const { bookingId } = useParams()
   const toast = useToast()
   const { status, booking, reload } = useBookingDetails(bookingId)
   const [customerName, setCustomerName] = useState({ key: null, name: null })
-  const [series, setSeries] = useState({ key: null, visits: 0 })
+  const [series, setSeries] = useState({ key: null, data: null })
   const [declineOpen, setDeclineOpen] = useState(false)
   const [cancelOpen, setCancelOpen] = useState(false)
   const [rescheduleOpen, setRescheduleOpen] = useState(false)
@@ -165,7 +212,7 @@ export function ProviderBookingDetailsPage() {
     if (!seriesId) return undefined
     const controller = new AbortController()
     getSeries(seriesId, controller.signal)
-      .then((data) => setSeries({ key: seriesId, visits: data?.totalVisits ?? data?.visits?.length ?? 0 }))
+      .then((data) => setSeries({ key: seriesId, data }))
       .catch(() => {})
     return () => controller.abort()
   }, [seriesId])
@@ -203,7 +250,8 @@ export function ProviderBookingDetailsPage() {
   const name = customerName.key === bookingId ? customerName.name : null
   const pending = booking.status === S.PENDING_PROVIDER
   const price = booking.price ?? {}
-  const visits = series.key === seriesId ? series.visits : 0
+  const seriesData = series.key === seriesId ? series.data : null
+  const visits = seriesData ? (seriesData.totalVisits ?? seriesData.visits?.length ?? 0) : 0
   const request = { ...booking, customerName: name, seriesId: booking.seriesId ?? null }
   const left = timeLeft(booking.responseDeadline, now)
   const { expired, soon } = deadlineState(booking.responseDeadline, now, DEADLINE_SOON_MINUTES)
@@ -260,9 +308,15 @@ export function ProviderBookingDetailsPage() {
           </Alert>
         )}
         {booking.seriesId && (
-          <Alert variant="info" title="Recurring request">
+          <Alert variant="info" title={pending ? 'Recurring request' : 'Recurring booking'}>
             This visit is part of a series{visits ? ` of ${visits} visits` : ''}.
-            {pending ? ' Accepting or declining applies to every visit.' : ''}
+            {pending ? ' Accepting or declining applies to every visit – check all dates below.' : ' All visits are listed below.'}
+          </Alert>
+        )}
+        {startTimePassed(booking, now) && (
+          <Alert variant="warning" title="The start time has passed">
+            This paid booking has not been started. Start the service when you arrive, or report a no-show if the
+            customer was not available.
           </Alert>
         )}
 
@@ -326,6 +380,8 @@ export function ProviderBookingDetailsPage() {
                 </>
               )}
             </section>
+
+            <SeriesVisits series={seriesData} currentId={booking.id} pending={pending} />
 
             {pending && !expired && (
               <section className={`${styles.card} ${styles.decisionBar}`} aria-label="Decision">
@@ -446,9 +502,6 @@ export function ProviderBookingDetailsPage() {
                         )}
                       </>
                     )}
-                    <Link to="/help" className={styles.linkButton} style={{ alignSelf: 'center' }}>
-                      Get help
-                    </Link>
                   </div>
                 </section>
               </>

@@ -35,3 +35,16 @@ export function bookingRequestSentPath(bookingId) {
 export function seriesDetailsPath(seriesId) {
   return `${CUSTOMER_BOOKINGS_PATH}/series/${encodeURIComponent(seriesId)}`
 }
+
+/** Public provider profile (WP04); {@code tab} opens one section, e.g. "reviews". */
+export function providerProfilePath(providerId, tab = null) {
+  const base = `/providers/${encodeURIComponent(providerId)}`
+  return tab ? `${base}?tab=${encodeURIComponent(tab)}` : base
+}
+
+/** Search results for one category (WP04), as the Categories page links them. */
+export function categorySearchPath(categoryId, categoryName) {
+  const params = new URLSearchParams({ category: categoryId })
+  if (categoryName) params.set('q', categoryName)
+  return `/search?${params.toString()}`
+}

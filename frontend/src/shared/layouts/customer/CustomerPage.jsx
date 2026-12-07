@@ -1,6 +1,7 @@
 import { useId } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 
+import { useScrollTopOnPathChange } from '../../hooks/useScrollTopOnPathChange'
 import styles from './CustomerLayout.module.css'
 import { CustomerIcon } from './CustomerIcon'
 
@@ -49,6 +50,7 @@ export function CustomerPage({
 }) {
   const titleId = useId()
   const navigate = useNavigate()
+  useScrollTopOnPathChange()
 
   const handleBack = () => {
     if (typeof onBack === 'function') {

@@ -54,6 +54,18 @@ export async function getAvailableSlots({ providerId, date, durationMinutes }, s
   return data
 }
 
+/**
+ * The provider's closed days between two dates (yyyy-MM-dd, at most 62 days): weekly days off and blocked dates.
+ * Booking calendars grey these out so a closed day is never picked.
+ */
+export async function getClosedDays({ providerId, from, to }, signal) {
+  const { data } = await apiClient.get('/bookings/closed-days', { params: { providerId, from, to }, signal })
+  return {
+    daysOff: Array.isArray(data?.daysOff) ? data.daysOff : [],
+    blockedDates: Array.isArray(data?.blockedDates) ? data.blockedDates : [],
+  }
+}
+
 /** Sends a booking request (status PENDING_PROVIDER). Price and duration are taken from the listing by the server. */
 export async function createBooking({ providerId, listingId, slotStart, address, notes }) {
   const { data } = await apiClient.post('/bookings', {
@@ -68,13 +80,42 @@ export async function createBooking({ providerId, listingId, slotStart, address,
 }
 
 /** The logged-in customer's bookings, newest slot first. {@code page} is 0-based. */
-export async function listCustomerBookings({ statuses = [], page = 0, size = 10 } = {}, signal) {
+/**
+ * The customer's bookings, one page ({@code page} is 0-based). With {@code sort}, {@code from} / {@code to}
+ * (yyyy-MM-dd) or {@code q} (reference or service) the search endpoint is used; sort "priority" puts what needs
+ * action first.
+ */
+export async function listCustomerBookings({ statuses = [], sort, from, to, q, page = 0, size = 10 } = {}, signal) {
+  return listBookings('customer', { statuses, sort, from, to, q, page, size }, signal)
+}
+
+/** Bookings per status (for the chip counts), for the same date range and search. */
+export async function getCustomerBookingCounts({ from, to, q } = {}, signal) {
+  return countBookings('customer', { from, to, q }, signal)
+}
+
+/** Shared by the customer and provider lists (WP05 list and search endpoints). */
+export async function listBookings(who, { statuses = [], sort, from, to, q, page = 0, size = 10 } = {}, signal) {
   const params = { page, size }
   if (statuses.length > 0) {
     params.status = statuses.join(',')
   }
-  const { data } = await apiClient.get('/bookings/customer', { params, signal })
+  const search = Boolean(sort || from || to || q)
+  if (sort) params.sort = sort
+  if (from) params.from = from
+  if (to) params.to = to
+  if (q) params.q = q
+  const { data } = await apiClient.get(`/bookings/${who}${search ? '/search' : ''}`, { params, signal })
   return data
+}
+
+export async function countBookings(who, { from, to, q } = {}, signal) {
+  const params = {}
+  if (from) params.from = from
+  if (to) params.to = to
+  if (q) params.q = q
+  const { data } = await apiClient.get(`/bookings/${who}/counts`, { params, signal })
+  return data && typeof data === 'object' ? data : {}
 }
 
 export async function getBooking(bookingId, signal) {

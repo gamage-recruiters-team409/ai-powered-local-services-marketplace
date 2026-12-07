@@ -38,25 +38,60 @@ export function BookingStepper({ current }) {
   )
 }
 
-/** Service name with provider, rating and duration ("Kamal Services · ★ 4.8 (120) · 3 hours"). */
-export function ServiceLine({ title, imageUrl, provider, durationText, compact = false }) {
+/**
+ * Service name with provider, rating and duration ("Kamal Services · ★ 4.8 (120) · 3 hours").
+ * With {@code profileTo} the service and provider names open the provider's profile, the rating opens their
+ * reviews ({@code reviewsTo}) and a "View profile" link is shown.
+ */
+export function ServiceLine({ title, imageUrl, provider, durationText, compact = false, profileTo = null, reviewsTo = null }) {
+  const rating =
+    provider?.rating != null ? (
+      <>
+        <BookingIcon name="star" size={15} filled className={styles.star} />
+        <span>
+          <strong>{provider.rating.toFixed(1)}</strong>
+          {provider.reviewCount != null ? ` (${provider.reviewCount})` : ''}
+        </span>
+      </>
+    ) : null
   return (
     <div className={styles.service}>
       <span className={styles.serviceThumb} style={compact ? { width: 56, height: 56 } : undefined}>
         {imageUrl ? <img src={imageUrl} alt="" /> : <BookingIcon name="wrench" size={26} />}
       </span>
-      <div style={{ minWidth: 0 }}>
-        <p className={styles.serviceName}>{title || 'Service'}</p>
+      <div style={{ minWidth: 0, flex: 1 }}>
+        <p className={styles.serviceName}>
+          {profileTo ? (
+            <Link to={profileTo} className={styles.plainLink}>
+              {title || 'Service'}
+            </Link>
+          ) : (
+            title || 'Service'
+          )}
+        </p>
         <p className={styles.serviceMeta}>
-          {provider?.name && <strong>{provider.name}</strong>}
-          {provider?.rating != null && (
+          {provider?.name &&
+            (profileTo ? (
+              <Link to={profileTo} className={styles.plainLink}>
+                <strong>{provider.name}</strong>
+              </Link>
+            ) : (
+              <strong>{provider.name}</strong>
+            ))}
+          {rating && (
             <>
               {provider?.name && <span aria-hidden="true">·</span>}
-              <BookingIcon name="star" size={15} filled className={styles.star} />
-              <span>
-                <strong>{provider.rating.toFixed(1)}</strong>
-                {provider.reviewCount != null ? ` (${provider.reviewCount})` : ''}
-              </span>
+              {reviewsTo ? (
+                <Link
+                  to={reviewsTo}
+                  className={`${styles.plainLink} ${styles.inlineRow}`}
+                  aria-label={`${provider.rating.toFixed(1)} stars – read reviews`}
+                >
+                  {rating}
+                </Link>
+              ) : (
+                rating
+              )}
             </>
           )}
           {durationText && (
@@ -67,6 +102,11 @@ export function ServiceLine({ title, imageUrl, provider, durationText, compact =
           )}
         </p>
       </div>
+      {profileTo && !compact && (
+        <Link to={profileTo} className={`shared-btn shared-btn--outline shared-btn--small ${styles.btnLink} ${styles.serviceAction}`}>
+          <span>View profile</span>
+        </Link>
+      )}
     </div>
   )
 }
