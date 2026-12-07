@@ -141,6 +141,66 @@ describe('WP02 Admin verification queue utilities', () => {
     ).toBe('Home Cleaning, Electrical Services')
   })
 
+  it('maps nested subcategory IDs to their actual names', () => {
+    const names = buildCategoryNameMap([
+      {
+        id: 'cat-electric',
+        name: 'Electric',
+        subcategories: [
+          {
+            id: 'cat-wiring',
+            name: 'Wiring',
+          },
+          {
+            id: 'cat-repairs',
+            name: 'Electrical Repairs',
+          },
+        ],
+      },
+    ])
+
+    expect(
+      formatCategoryNames(
+        ['cat-electric', 'cat-wiring', 'cat-repairs'],
+        names,
+      ),
+    ).toBe('Electric, Wiring, Electrical Repairs')
+  })
+
+  it('maps nested categories from a wrapped Catalog response', () => {
+    const names = buildCategoryNameMap({
+      data: [
+        {
+          id: 'cat-cleaning',
+          name: 'Cleaning Services',
+          subcategories: [
+            {
+              id: 'cat-home-cleaning',
+              name: 'Home Cleaning',
+              subcategories: [
+                {
+                  id: 'cat-deep-cleaning',
+                  name: 'Deep Cleaning',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    })
+
+    expect(
+      formatCategoryNames(
+        ['cat-cleaning', 'cat-home-cleaning', 'cat-deep-cleaning'],
+        names,
+      ),
+    ).toBe('Cleaning Services, Home Cleaning, Deep Cleaning')
+
+    expect(
+      formatCategoryNames(['unknown-id'], names),
+    ).toBe('1 category unavailable')
+  })
+
   it('does not invent missing category names', () => {
     expect(
       formatCategoryNames(['unknown-id'], new Map()),
