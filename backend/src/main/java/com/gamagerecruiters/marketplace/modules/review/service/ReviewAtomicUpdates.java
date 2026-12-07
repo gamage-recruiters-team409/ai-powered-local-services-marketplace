@@ -44,11 +44,17 @@ public class ReviewAtomicUpdates {
      * and an AUTO_FLAGGED history entry when {@code autoFlagEntry} is not null. The moderation revision goes up,
      * so a moderator decision based on the old text is rejected.
      *
+     * <p>The advisory AI-004 assessment of exactly this text ({@code aiScore}, computed before the update) is
+     * written in the same atomic update (TL F2): the stored score and category always belong to the stored comment
+     * and revision, and a slower assessment of an earlier edit can never overwrite a newer one. A null
+     * {@code aiScore} (not scored) clears the metadata of the previous text.
+     *
      * @return the updated review, or empty when any condition no longer holds
      */
     public Optional<Review> applyCustomerEdit(String reviewId, String customerId, int rating, String comment,
                                               Instant editableFrom, Instant now, ReviewStatus newStatus,
-                                              List<ModerationFlag> flags, ModerationEntry autoFlagEntry) {
+                                              List<ModerationFlag> flags, ModerationEntry autoFlagEntry,
+                                              ReviewAiScore aiScore) {
         Query query = new Query(Criteria.where("id").is(reviewId)
                 .and("customerId").is(customerId)
                 .and("status").ne(ReviewStatus.REMOVED.name())
@@ -70,6 +76,11 @@ public class ReviewAtomicUpdates {
             update.unset("comment");
         } else {
             update.set("comment", comment);
+        }
+        if (aiScore == null) {
+            update.unset("aiRiskScore").unset("aiRiskCategory");
+        } else {
+            update.set("aiRiskScore", aiScore.score()).set("aiRiskCategory", aiScore.category());
         }
 
         return Optional.ofNullable(mongoTemplate.findAndModify(query, update,
@@ -205,17 +216,6 @@ public class ReviewAtomicUpdates {
         }
         return Optional.ofNullable(mongoTemplate.findAndModify(new Query(criteria), update,
                 FindAndModifyOptions.options().returnNew(true), Review.class));
-    }
-
-    /**
-     * Stores the advisory AI-004 score of the current text (null clears it). Only these two fields change: not the
-     * status, the revision or updatedAt, so it never interferes with a moderator decision.
-     */
-    public void setAiScore(String reviewId, ReviewAiScore aiScore) {
-        Update update = aiScore == null
-                ? new Update().unset("aiRiskScore").unset("aiRiskCategory")
-                : new Update().set("aiRiskScore", aiScore.score()).set("aiRiskCategory", aiScore.category());
-        mongoTemplate.updateFirst(new Query(Criteria.where("id").is(reviewId)), update, Review.class);
     }
 
     /**

@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.when;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -31,6 +33,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.testcontainers.containers.MongoDBContainer;
 
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
@@ -40,6 +43,9 @@ import com.gamagerecruiters.marketplace.modules.review.domain.ReviewStatus;
 import com.gamagerecruiters.marketplace.modules.review.dto.ProviderReplyRequest;
 import com.gamagerecruiters.marketplace.modules.review.dto.ReviewResponse;
 import com.gamagerecruiters.marketplace.modules.review.dto.UpdateReviewRequest;
+import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewAiResult;
+import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewAiScore;
+import com.gamagerecruiters.marketplace.modules.review.moderation.ReviewModerationScorer;
 import com.gamagerecruiters.marketplace.modules.review.repository.ReviewRepository;
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewAtomicUpdates;
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewService;
@@ -93,6 +99,10 @@ class ReviewConcurrentUpdateIntegrationTest {
 
     @Autowired
     private ReviewAtomicUpdates reviewUpdates;
+
+    /** AI-004 for reviews, controlled per test (TL F2); not stubbed = not scored. */
+    @MockitoBean
+    private ReviewModerationScorer scorer;
 
     @BeforeEach
     void clean() {
@@ -185,7 +195,7 @@ class ReviewConcurrentUpdateIntegrationTest {
         // Same call the service makes after its own checks passed on an older copy
         Instant now = Instant.now();
         Optional<Review> result = reviewUpdates.applyCustomerEdit(reviewId, CUSTOMER, 1, "Stale",
-                now.minus(Duration.ofHours(48)), now, ReviewStatus.PUBLISHED, List.of(), null);
+                now.minus(Duration.ofHours(48)), now, ReviewStatus.PUBLISHED, List.of(), null, null);
 
         assertTrue(result.isEmpty());
         Review review = stored(reviewId);
@@ -221,11 +231,90 @@ class ReviewConcurrentUpdateIntegrationTest {
         String noTimeId = saveReview("booking-no-time", null).getId();
 
         assertTrue(reviewUpdates.applyCustomerEdit(oldId, CUSTOMER, 1, "Late",
-                now.minus(Duration.ofHours(48)), now, ReviewStatus.PUBLISHED, List.of(), null).isEmpty());
+                now.minus(Duration.ofHours(48)), now, ReviewStatus.PUBLISHED, List.of(), null, null).isEmpty());
         assertTrue(reviewUpdates.applyCustomerEdit(noTimeId, CUSTOMER, 1, "Late",
-                now.minus(Duration.ofHours(48)), now, ReviewStatus.PUBLISHED, List.of(), null).isEmpty());
+                now.minus(Duration.ofHours(48)), now, ReviewStatus.PUBLISHED, List.of(), null, null).isEmpty());
 
         assertEquals(4, stored(oldId).getRating());
         assertEquals(4, stored(noTimeId).getRating());
+    }
+
+    // ------------------------------------------------------------------ TL F2: AI-004 score stays with its text
+
+    @Test
+    @DisplayName("TL F2: a slow assessment of an older edit never leaves a score that belongs to another text")
+    void slowOlderAssessmentCannotOverwriteNewerEdit() throws Exception {
+        String reviewId = saveReview("booking-ai-race", Instant.now()).getId();
+        ReviewAiScore oldScore = new ReviewAiScore(0.30, "SPAM");
+        ReviewAiScore newScore = new ReviewAiScore(0.05, "CLEAN");
+        CountDownLatch oldAssessing = new CountDownLatch(1);
+        CountDownLatch releaseOld = new CountDownLatch(1);
+        when(scorer.assess("Old text")).thenAnswer(inv -> {
+            oldAssessing.countDown();
+            assertTrue(releaseOld.await(10, TimeUnit.SECONDS));
+            return new ReviewAiResult(oldScore, false);
+        });
+        when(scorer.assess("New text")).thenReturn(new ReviewAiResult(newScore, false));
+
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            // Edit 1 starts first and is still waiting for its AI assessment ...
+            Future<ReviewResponse> olderEdit = pool.submit(
+                    () -> reviewService.updateReview(CUSTOMER, reviewId, new UpdateReviewRequest(3, "Old text")));
+            assertTrue(oldAssessing.await(10, TimeUnit.SECONDS));
+
+            // ... while edit 2 is assessed and stored
+            reviewService.updateReview(CUSTOMER, reviewId, new UpdateReviewRequest(2, "New text"));
+            Review afterNewer = stored(reviewId);
+            assertEquals("New text", afterNewer.getComment());
+            assertEquals(0.05, afterNewer.getAiRiskScore());
+            assertEquals("CLEAN", afterNewer.getAiRiskCategory());
+
+            releaseOld.countDown();
+            olderEdit.get(10, TimeUnit.SECONDS);
+        } finally {
+            releaseOld.countDown();
+            pool.shutdownNow();
+        }
+
+        // Whatever finished last, the stored score is the one computed for the stored text (one atomic write each)
+        Review review = stored(reviewId);
+        if ("Old text".equals(review.getComment())) {
+            assertEquals(0.30, review.getAiRiskScore());
+            assertEquals("SPAM", review.getAiRiskCategory());
+        } else {
+            assertEquals("New text", review.getComment());
+            assertEquals(0.05, review.getAiRiskScore());
+            assertEquals("CLEAN", review.getAiRiskCategory());
+        }
+    }
+
+    @Test
+    @DisplayName("TL F2: a newer edit that could not be scored clears the AI metadata of the previous text")
+    void unavailableAssessmentClearsObsoleteMetadata() {
+        String reviewId = saveReview("booking-ai-clear", Instant.now()).getId();
+        when(scorer.assess("Suspicious text")).thenReturn(new ReviewAiResult(new ReviewAiScore(0.55, "FRAUD"), false));
+        when(scorer.assess("Plain text")).thenReturn(ReviewAiResult.none());
+
+        reviewService.updateReview(CUSTOMER, reviewId, new UpdateReviewRequest(3, "Suspicious text"));
+        assertEquals(0.55, stored(reviewId).getAiRiskScore());
+
+        reviewService.updateReview(CUSTOMER, reviewId, new UpdateReviewRequest(3, "Plain text"));
+        Review review = stored(reviewId);
+        assertEquals("Plain text", review.getComment());
+        assertNull(review.getAiRiskScore());
+        assertNull(review.getAiRiskCategory());
+    }
+
+    @Test
+    @DisplayName("TL F2: an edit rejected by the atomic rules writes no AI metadata either")
+    void rejectedEditWritesNoScore() {
+        Instant now = Instant.now();
+        String reviewId = saveReview("booking-ai-rejected", now.minus(Duration.ofHours(49))).getId();
+
+        assertTrue(reviewUpdates.applyCustomerEdit(reviewId, CUSTOMER, 1, "Late", now.minus(Duration.ofHours(48)), now,
+                ReviewStatus.PUBLISHED, List.of(), null, new ReviewAiScore(0.9, "ABUSE")).isEmpty());
+
+        assertNull(stored(reviewId).getAiRiskScore());
     }
 }

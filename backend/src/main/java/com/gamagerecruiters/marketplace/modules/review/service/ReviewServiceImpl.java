@@ -217,12 +217,11 @@ public class ReviewServiceImpl implements ReviewService {
         ReviewStatus newStatus = flags.isEmpty() ? ReviewStatus.PUBLISHED : ReviewStatus.AWAITING_MODERATION;
         ModerationEntry flagEntry = flags.isEmpty() ? null : autoFlagEntry(review.getStatus(), flags, now);
 
-        // The same rules are checked again inside one atomic MongoDB update
+        // The same rules are checked again inside one atomic MongoDB update, which also stores the advisory AI-004
+        // score of exactly this text, so the score always belongs to the stored text and revision (TL F2)
         Review updated = reviewUpdates.applyCustomerEdit(reviewId, customerId, request.rating(), comment,
-                        now.minus(EDIT_WINDOW), now, newStatus, flags, flagEntry)
+                        now.minus(EDIT_WINDOW), now, newStatus, flags, flagEntry, assessment.aiScore())
                 .orElseThrow(() -> editRejectedByConcurrentChange(reviewId));
-        // Advisory AI-004 score of the new text (S14/S15); not part of the edit rules, so written separately
-        reviewUpdates.setAiScore(reviewId, assessment.aiScore());
         ratingStats.recompute(updated.getProviderId(), updated.getListingId());
         return ReviewMapper.toResponse(updated);
     }

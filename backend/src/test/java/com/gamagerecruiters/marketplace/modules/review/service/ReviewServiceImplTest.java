@@ -14,6 +14,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.Clock;
@@ -315,7 +316,7 @@ class ReviewServiceImplTest {
             Instant createdAt = NOW.minus(Duration.ofHours(47));
             when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review(createdAt)));
             when(reviewUpdates.applyCustomerEdit("rev-1", CUSTOMER, 3, "Okay", NOW.minus(Duration.ofHours(48)), NOW,
-                    ReviewStatus.PUBLISHED, List.of(), null))
+                    ReviewStatus.PUBLISHED, List.of(), null, null))
                     .thenReturn(editedReview(createdAt, 3, "Okay"));
 
             ReviewResponse response = service.updateReview(CUSTOMER, "rev-1", new UpdateReviewRequest(3, "  Okay "));
@@ -338,7 +339,7 @@ class ReviewServiceImplTest {
             Review held = editedReview(createdAt, 4, "See www.example.com").orElseThrow();
             held.setStatus(ReviewStatus.AWAITING_MODERATION);
             when(reviewUpdates.applyCustomerEdit(eq("rev-1"), eq(CUSTOMER), eq(4), eq("See www.example.com"), any(), eq(NOW),
-                    eq(ReviewStatus.AWAITING_MODERATION), eq(List.of(ModerationFlag.LINK)), entry.capture()))
+                    eq(ReviewStatus.AWAITING_MODERATION), eq(List.of(ModerationFlag.LINK)), entry.capture(), any()))
                     .thenReturn(Optional.of(held));
 
             ReviewResponse response = service.updateReview(CUSTOMER, "rev-1", new UpdateReviewRequest(4, "See www.example.com"));
@@ -351,11 +352,29 @@ class ReviewServiceImplTest {
         }
 
         @Test
+        @DisplayName("TL F2: the AI-004 score of the edited text is written in the same atomic update as the text")
+        void aiScoreWrittenWithTheEdit() {
+            Instant createdAt = NOW.minus(Duration.ofHours(2));
+            when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review(createdAt)));
+            ReviewAiScore score = new ReviewAiScore(0.42, "SPAM");
+            when(contentChecker.assess("Fine")).thenReturn(new ReviewContentAssessment(List.of(), score));
+            when(reviewUpdates.applyCustomerEdit(eq("rev-1"), eq(CUSTOMER), eq(3), eq("Fine"), any(), eq(NOW),
+                    eq(ReviewStatus.PUBLISHED), eq(List.of()), eq(null), eq(score)))
+                    .thenReturn(editedReview(createdAt, 3, "Fine"));
+
+            service.updateReview(CUSTOMER, "rev-1", new UpdateReviewRequest(3, "Fine"));
+
+            verify(reviewUpdates).applyCustomerEdit(eq("rev-1"), eq(CUSTOMER), eq(3), eq("Fine"), any(), eq(NOW),
+                    eq(ReviewStatus.PUBLISHED), eq(List.of()), eq(null), eq(score));
+            verifyNoMoreInteractions(reviewUpdates);
+        }
+
+        @Test
         @DisplayName("Exactly 48 hours after posting is still allowed")
         void allowsOnLastMoment() {
             Instant createdAt = NOW.minus(Duration.ofHours(48));
             when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review(createdAt)));
-            when(reviewUpdates.applyCustomerEdit("rev-1", CUSTOMER, 2, null, createdAt, NOW, ReviewStatus.PUBLISHED, List.of(), null))
+            when(reviewUpdates.applyCustomerEdit("rev-1", CUSTOMER, 2, null, createdAt, NOW, ReviewStatus.PUBLISHED, List.of(), null, null))
                     .thenReturn(editedReview(createdAt, 2, null));
 
             assertEquals(2, service.updateReview(CUSTOMER, "rev-1", new UpdateReviewRequest(2, null)).rating());
@@ -371,7 +390,7 @@ class ReviewServiceImplTest {
                     () -> service.updateReview(CUSTOMER, "rev-1", new UpdateReviewRequest(3, null)));
 
             assertConflict(ex, "REVIEW_EDIT_WINDOW_CLOSED");
-            verify(reviewUpdates, never()).applyCustomerEdit(any(), any(), anyInt(), any(), any(), any(), any(), any(), any());
+            verify(reviewUpdates, never()).applyCustomerEdit(any(), any(), anyInt(), any(), any(), any(), any(), any(), any(), any());
         }
 
         @Test
@@ -383,7 +402,7 @@ class ReviewServiceImplTest {
                     () -> service.updateReview(CUSTOMER, "rev-1", new UpdateReviewRequest(3, null)));
 
             assertConflict(ex, "REVIEW_EDIT_WINDOW_UNAVAILABLE");
-            verify(reviewUpdates, never()).applyCustomerEdit(any(), any(), anyInt(), any(), any(), any(), any(), any(), any());
+            verify(reviewUpdates, never()).applyCustomerEdit(any(), any(), anyInt(), any(), any(), any(), any(), any(), any(), any());
         }
 
         @Test
@@ -393,7 +412,7 @@ class ReviewServiceImplTest {
             Review afterReply = review(NOW.minus(Duration.ofHours(1)));
             afterReply.setProviderReply(new ProviderReply());
             when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(beforeReply), Optional.of(afterReply));
-            when(reviewUpdates.applyCustomerEdit(eq("rev-1"), eq(CUSTOMER), eq(3), any(), any(), any(), any(), any(), any()))
+            when(reviewUpdates.applyCustomerEdit(eq("rev-1"), eq(CUSTOMER), eq(3), any(), any(), any(), any(), any(), any(), any()))
                     .thenReturn(Optional.empty());
 
             ApiException ex = assertThrows(ApiException.class,
@@ -407,7 +426,7 @@ class ReviewServiceImplTest {
         @DisplayName("Other change at the same moment gets 409 REVIEW_UPDATE_CONFLICT, nothing overwritten")
         void raceLostToOtherChange() {
             when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review(NOW.minus(Duration.ofHours(1)))));
-            when(reviewUpdates.applyCustomerEdit(eq("rev-1"), eq(CUSTOMER), eq(3), any(), any(), any(), any(), any(), any()))
+            when(reviewUpdates.applyCustomerEdit(eq("rev-1"), eq(CUSTOMER), eq(3), any(), any(), any(), any(), any(), any(), any()))
                     .thenReturn(Optional.empty());
 
             ApiException ex = assertThrows(ApiException.class,
