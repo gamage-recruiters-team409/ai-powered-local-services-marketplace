@@ -113,6 +113,15 @@ public class BookingFacadeImpl implements BookingFacade {
     }
 
     @Override
+    public boolean hasPendingConversationLink(String customerId, String providerId) {
+        if (customerId == null || customerId.isBlank() || providerId == null || providerId.isBlank()) {
+            return false;
+        }
+        return bookingRepository.existsByCustomerIdAndProviderIdAndConversationLinkPendingTrue(customerId,
+                providerId);
+    }
+
+    @Override
     public BookingParticipants markInProgress(String bookingId, String providerId) {
         return changeStatusByUser(bookingId, providerId, Participant.PROVIDER, FROM_CONFIRMED,
                 BookingStatus.IN_PROGRESS, null);
@@ -128,7 +137,7 @@ public class BookingFacadeImpl implements BookingFacade {
     public BookingParticipants markCompleted(String bookingId, String customerId) {
         BookingParticipants result = changeStatusByUser(bookingId, customerId, Participant.CUSTOMER,
                 FROM_COMPLETION_PENDING, BookingStatus.COMPLETED, null);
-        notifier.bookingCompleted(bookingId, Instant.now(clock));
+        notifier.bookingCompleted(bookingId);
         return result;
     }
 
@@ -148,7 +157,7 @@ public class BookingFacadeImpl implements BookingFacade {
 
         BookingParticipants result = applyAndSave(booking, BookingStatus.COMPLETED, BookingStatusChange.SYSTEM,
                 "Auto-confirmed after 48 hours", now);
-        notifier.bookingCompleted(bookingId, now);
+        notifier.bookingCompleted(bookingId);
         return result;
     }
 
@@ -213,7 +222,7 @@ public class BookingFacadeImpl implements BookingFacade {
         booking.getTimeline().get(booking.getTimeline().size() - 1).setReference(reference);
         BookingParticipants result = save(booking);
         if (finalStatus == BookingStatus.COMPLETED) {
-            notifier.bookingCompleted(bookingId, now);
+            notifier.bookingCompleted(bookingId);
         }
         return result;
     }

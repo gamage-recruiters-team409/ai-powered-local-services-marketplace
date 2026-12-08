@@ -243,14 +243,20 @@ export function BlockedDatesPanel() {
   }
 
   // The calendar greys out the provider's days off and marks dates already blocked (they open to unblock).
+  // An existing block always stays open (to see or remove it), also on a day that is now a weekly day off or
+  // when one of the two lists is out of date: blocks from either source are marked, and never greyed out.
   const closed = useClosedDays(providerId, month.year, month.month)
+  const blockedMarks = useMemo(() => {
+    const marks = new Map()
+    closed.forEach((kind, date) => {
+      if (kind === 'blocked') marks.set(date, 'Blocked')
+    })
+    blocked.list.forEach((b) => marks.set(b.date, `Blocked – ${reasonLabel(b.reason)}`))
+    return marks
+  }, [closed, blocked.list])
   const daysOff = useMemo(
-    () => new Map([...closed].filter(([, kind]) => kind === 'off')),
-    [closed],
-  )
-  const blockedMarks = useMemo(
-    () => new Map(blocked.list.map((b) => [b.date, `Blocked – ${reasonLabel(b.reason)}`])),
-    [blocked.list],
+    () => new Map([...closed].filter(([date, kind]) => kind === 'off' && !blockedMarks.has(date))),
+    [closed, blockedMarks],
   )
 
   const onBookingCancelled = (result) => {

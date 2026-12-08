@@ -71,6 +71,21 @@ public class Booking {
     private Integer settlementAttempts;
     private Instant settlementNextAttemptAt;
 
+    /**
+     * WP06 conversation lifecycle hand-over, saved together with the booking so it survives a messaging outage:
+     * {@code conversationLinkPending} – link the customer's earlier chat to this new booking (set on creation;
+     * for a series only on the first visit); {@code conversationCompletionPending} – start the post-completion chat
+     * retention from {@code conversationCompletedAt} (set when the booking becomes COMPLETED). Both are cleared once
+     * WP06 accepted the call; until then {@code BookingConversationSyncJob} retries with back-off
+     * ({@code conversationSyncAttempts}, {@code conversationSyncNextAttemptAt}). Null for bookings with nothing to hand
+     * over.
+     */
+    private Boolean conversationLinkPending;
+    private Boolean conversationCompletionPending;
+    private Instant conversationCompletedAt;
+    private Integer conversationSyncAttempts;
+    private Instant conversationSyncNextAttemptAt;
+
     private Instant createdAt;
     private Instant updatedAt;
 
@@ -91,6 +106,29 @@ public class Booking {
         timeline.add(new BookingStatusChange(status, target, at, changedBy, reason));
         status = target;
         updatedAt = at;
+        if (target == BookingStatus.COMPLETED) {
+            // Saved in the same write as the status, so the WP06 retention start cannot be lost.
+            conversationCompletionPending = Boolean.TRUE;
+            conversationCompletedAt = at;
+            scheduleConversationSync(at);
+        }
+    }
+
+    /** New booking: link the customer's earlier chat with the provider to it (WP06), saved with the booking. */
+    public void requestConversationLink(Instant at) {
+        conversationLinkPending = Boolean.TRUE;
+        scheduleConversationSync(at);
+    }
+
+    /** Something to hand over to WP06 now: due at once, with a fresh retry count. */
+    private void scheduleConversationSync(Instant at) {
+        conversationSyncAttempts = 0;
+        conversationSyncNextAttemptAt = at;
+    }
+
+    /** True when a WP06 conversation hand-over is still waiting. */
+    public boolean hasConversationSyncPending() {
+        return Boolean.TRUE.equals(conversationLinkPending) || Boolean.TRUE.equals(conversationCompletionPending);
     }
 
     public String getId() {
@@ -251,6 +289,46 @@ public class Booking {
 
     public void setSettlementNextAttemptAt(Instant settlementNextAttemptAt) {
         this.settlementNextAttemptAt = settlementNextAttemptAt;
+    }
+
+    public Boolean getConversationLinkPending() {
+        return conversationLinkPending;
+    }
+
+    public void setConversationLinkPending(Boolean conversationLinkPending) {
+        this.conversationLinkPending = conversationLinkPending;
+    }
+
+    public Boolean getConversationCompletionPending() {
+        return conversationCompletionPending;
+    }
+
+    public void setConversationCompletionPending(Boolean conversationCompletionPending) {
+        this.conversationCompletionPending = conversationCompletionPending;
+    }
+
+    public Instant getConversationCompletedAt() {
+        return conversationCompletedAt;
+    }
+
+    public void setConversationCompletedAt(Instant conversationCompletedAt) {
+        this.conversationCompletedAt = conversationCompletedAt;
+    }
+
+    public Integer getConversationSyncAttempts() {
+        return conversationSyncAttempts;
+    }
+
+    public void setConversationSyncAttempts(Integer conversationSyncAttempts) {
+        this.conversationSyncAttempts = conversationSyncAttempts;
+    }
+
+    public Instant getConversationSyncNextAttemptAt() {
+        return conversationSyncNextAttemptAt;
+    }
+
+    public void setConversationSyncNextAttemptAt(Instant conversationSyncNextAttemptAt) {
+        this.conversationSyncNextAttemptAt = conversationSyncNextAttemptAt;
     }
 
     public BookingPriceSnapshot getPriceSnapshot() {

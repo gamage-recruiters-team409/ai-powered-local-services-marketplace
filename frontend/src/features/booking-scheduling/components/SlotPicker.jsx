@@ -15,7 +15,8 @@ const CLOSED_TEXT = {
  * Month calendar (Monday first). Dates before {@code minDate} or after {@code maxDate} cannot be picked, nor
  * days in {@code closedDays} (Map "yyyy-MM-dd" → 'off' | 'blocked'); free times are loaded for the picked date only.
  * {@code markedDays} (Map "yyyy-MM-dd" → label) highlights days that can still be picked (e.g. the provider's own
- * blocked dates, which they can open to unblock); {@code markedLegend} names them in the legend.
+ * blocked dates, which they can open to unblock); a marked day is never disabled by {@code closedDays}.
+ * {@code markedLegend} names them in the legend.
  */
 export function MonthCalendar({
   year,
@@ -78,11 +79,12 @@ export function MonthCalendar({
                 if (!dateKey) {
                   return <td key={j} />
                 }
-                const closed = closedDays?.get(dateKey) ?? null
                 const outOfRange = dateKey < minDate || dateKey > maxDate
+                // A marked day (e.g. the provider's own blocked date) stays open even if it is also closed.
+                const mark = !outOfRange ? (markedDays?.get(dateKey) ?? null) : null
+                const closed = mark ? null : (closedDays?.get(dateKey) ?? null)
                 const disabled = outOfRange || Boolean(closed)
                 const selected = dateKey === selectedDate && !disabled
-                const mark = !disabled ? (markedDays?.get(dateKey) ?? null) : null
                 const reason = !outOfRange && closed ? CLOSED_TEXT[closed] : mark
                 return (
                   <td key={dateKey}>

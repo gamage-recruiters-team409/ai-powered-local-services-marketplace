@@ -16,7 +16,6 @@ import com.gamagerecruiters.marketplace.modules.booking.domain.Booking;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingDeclineReason;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingParty;
 import com.gamagerecruiters.marketplace.modules.booking.domain.RescheduleRequest;
-import com.gamagerecruiters.marketplace.modules.messaging.service.BookingConversationLinkService;
 import com.gamagerecruiters.marketplace.modules.notification.domain.NotificationReason;
 import com.gamagerecruiters.marketplace.modules.notification.domain.NotificationType;
 import com.gamagerecruiters.marketplace.modules.notification.service.NotificationEvent;
@@ -30,8 +29,9 @@ import com.gamagerecruiters.marketplace.modules.notification.service.Notificatio
  *   <li>Called only after the booking was saved. If a transaction is open, the notification waits until it
  *       commits, so a rolled-back change never notifies anyone.</li>
  *   <li>Best effort: a notification problem never fails or rolls back the booking action.</li>
- *   <li>Also tells WP06 messaging when a booking is created (to link the pre-booking chat) and when it is
- *       completed (retention starts), with the same after-commit, best-effort rules.</li>
+ *   <li>After the commit it also starts the WP06 conversation hand-over (link the pre-booking chat on creation,
+ *       start chat retention on completion) through {@link BookingConversationSyncJob}. What has to be handed
+ *       over is saved on the booking itself, so a failure here is retried later, never lost.</li>
  * </ul>
  */
 @Component
@@ -41,7 +41,7 @@ public class BookingNotifier {
 
     private final NotificationService notificationService;
     /** Looked up when needed: messaging also depends on the booking facade, so a direct reference would loop. */
-    private final ObjectProvider<BookingConversationLinkService> conversationLinks;
+    private final ObjectProvider<BookingConversationSyncJob> conversationSync;
 
     public BookingNotifier(NotificationService notificationService) {
         this(notificationService, null);
@@ -49,9 +49,9 @@ public class BookingNotifier {
 
     @Autowired
     public BookingNotifier(NotificationService notificationService,
-                           ObjectProvider<BookingConversationLinkService> conversationLinks) {
+                           ObjectProvider<BookingConversationSyncJob> conversationSync) {
         this.notificationService = notificationService;
-        this.conversationLinks = conversationLinks;
+        this.conversationSync = conversationSync;
     }
 
     /**
@@ -199,38 +199,36 @@ public class BookingNotifier {
     }
 
     /**
-     * New booking or series saved → link the customer's earlier chat with this provider to it (WP06).
-     * For a series the first visit is passed with the series id; messaging keys the chat by the series.
+     * New booking or series saved (the link to hand over is already saved on it) → try the WP06 link now.
+     * For a series the first visit carries it; messaging keys the chat by the series.
      */
     public void bookingCreated(Booking booking) {
-        if (booking == null) {
-            return;
+        if (booking != null) {
+            syncConversationAfterCommit(booking.getId());
         }
-        afterCommit(() -> withConversationLinks("BOOKING_CONVERSATION_LINK_FAILED", booking.getId(),
-                links -> links.linkBookingToConversation(booking.getId(), booking.getSeriesId(),
-                        booking.getListingId(), booking.getCustomerId(), booking.getProviderId())));
     }
 
-    /** Booking completed → messaging starts the post-completion retention period from {@code completedAt}. */
-    public void bookingCompleted(String bookingId, Instant completedAt) {
-        if (bookingId == null || bookingId.isBlank()) {
-            return;
-        }
-        afterCommit(() -> withConversationLinks("BOOKING_CONVERSATION_COMPLETION_FAILED", bookingId,
-                links -> links.recordBookingCompleted(bookingId, completedAt)));
+    /** Booking completed (the completion time is already saved on it) → try to start WP06 chat retention now. */
+    public void bookingCompleted(String bookingId) {
+        syncConversationAfterCommit(bookingId);
     }
 
-    private void withConversationLinks(String failureEvent, String bookingId,
-                                       java.util.function.Consumer<BookingConversationLinkService> call) {
-        BookingConversationLinkService links = conversationLinks == null ? null : conversationLinks.getIfAvailable();
-        if (links == null) {
+    private void syncConversationAfterCommit(String bookingId) {
+        if (bookingId == null || bookingId.isBlank() || conversationSync == null) {
             return;
         }
-        try {
-            call.accept(links);
-        } catch (RuntimeException e) {
-            log.warn("event={} bookingId={} cause={}", failureEvent, bookingId, e.getClass().getSimpleName());
-        }
+        afterCommit(() -> {
+            try {
+                BookingConversationSyncJob sync = conversationSync.getIfAvailable();
+                if (sync != null) {
+                    sync.syncNow(bookingId);
+                }
+            } catch (RuntimeException e) {
+                // Still saved on the booking: the scheduled run retries it.
+                log.warn("event=BOOKING_CONVERSATION_SYNC_DEFERRED bookingId={} cause={}", bookingId,
+                        e.getClass().getSimpleName());
+            }
+        });
     }
 
     /** Runs now, or after the commit when a transaction is open. */

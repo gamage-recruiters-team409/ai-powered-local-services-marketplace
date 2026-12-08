@@ -172,6 +172,37 @@ describe('Request sent – recurring booking', () => {
   })
 })
 
+describe('Request sent – recurring booking without the visit list', () => {
+  it('shows the price per visit, never as the total of the series', async () => {
+    api.getBooking.mockResolvedValue({
+      id: 'v1',
+      ref: 'BK-V1',
+      status: 'PENDING_PROVIDER',
+      viewerRole: 'CUSTOMER',
+      listingId: 'l1',
+      serviceTitle: 'Deep House Cleaning',
+      providerId: 'p1',
+      seriesId: 's1',
+      localDate: '2026-12-01',
+      localStart: '10:00',
+      localEnd: '13:00',
+      durationMinutes: 180,
+      address: { line1: '12, Flower Road', city: 'Colombo 07', district: 'Colombo' },
+      price: { totalPrice: 6500, currency: 'LKR' },
+      responseDeadline: '2026-11-30T14:30:00Z',
+      timeline: [],
+    })
+    sched.getSeriesDetails.mockRejectedValue(new Error('network'))
+
+    renderRoutes(BOOKING_ACCOUNT_ROUTES.concat(BOOKING_PAGE_ROUTES), '/customer/bookings/v1/request-sent')
+
+    expect(await screen.findByText('Recurring booking request sent!')).toBeTruthy()
+    expect(screen.getByText('Price per visit')).toBeTruthy()
+    expect(screen.queryByText('Total for all visits')).toBeNull()
+    expect(screen.getByRole('link', { name: 'View recurring booking' })).toBeTruthy()
+  })
+})
+
 describe('Booking details – one place for each action', () => {
   const pending = {
     id: 'b1',

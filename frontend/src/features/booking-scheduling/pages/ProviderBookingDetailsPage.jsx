@@ -143,7 +143,36 @@ function YourDay({ booking, day }) {
  * Every visit of the recurring booking on one page, so the provider sees all dates and times before accepting
  * and can move between the visits later. The visit being viewed is marked.
  */
-function SeriesVisits({ series, currentId, pending }) {
+function SeriesVisits({ state, series, currentId, pending, onRetry }) {
+  if (state === 'loading') {
+    return (
+      <section className={styles.card} aria-labelledby="bk-pseries-title" aria-busy="true">
+        <h2 id="bk-pseries-title" className={styles.cardTitle}>
+          <BookingIcon name="repeat" size={20} /> {pending ? 'Visits in this request' : 'All visits'}
+        </h2>
+        <p className={styles.muted} role="status" style={{ margin: 0 }}>
+          Loading all visits…
+        </p>
+      </section>
+    )
+  }
+  if (state === 'error') {
+    return (
+      <section className={styles.card} aria-labelledby="bk-pseries-title">
+        <h2 id="bk-pseries-title" className={styles.cardTitle}>
+          <BookingIcon name="repeat" size={20} /> {pending ? 'Visits in this request' : 'All visits'}
+        </h2>
+        <Alert variant="error" title="The visits could not be loaded">
+          {pending ? 'Check every date before accepting the request. ' : ''}Please check your connection and try again.
+        </Alert>
+        <div style={{ marginTop: 12 }}>
+          <Button variant="outline" size="small" onClick={onRetry}>
+            Try again
+          </Button>
+        </div>
+      </section>
+    )
+  }
   if (!series?.visits?.length) return null
   return (
     <section className={styles.card} aria-labelledby="bk-pseries-title">
@@ -190,7 +219,9 @@ export function ProviderBookingDetailsPage() {
   const toast = useToast()
   const { status, booking, reload } = useBookingDetails(bookingId)
   const [customerName, setCustomerName] = useState({ key: null, name: null })
-  const [series, setSeries] = useState({ key: null, data: null })
+  // Recurring series: { key, status: 'ready' | 'error', data }. A key belongs to one visit version and one try.
+  const [series, setSeries] = useState({ key: null, status: null, data: null })
+  const [seriesAttempt, setSeriesAttempt] = useState(0)
   const [declineOpen, setDeclineOpen] = useState(false)
   const [cancelOpen, setCancelOpen] = useState(false)
   const [rescheduleOpen, setRescheduleOpen] = useState(false)
@@ -211,14 +242,22 @@ export function ProviderBookingDetailsPage() {
   // Reloaded whenever this visit changes (new time approved, accepted, cancelled …) so the visit list matches it.
   const visitVersion =
     status === 'ready' ? `${booking.slotStart}#${booking.status}#${booking.pendingReschedule?.id ?? ''}` : null
+  const seriesKey = seriesId ? `${seriesId}#${visitVersion}#${seriesAttempt}` : null
   useEffect(() => {
-    if (!seriesId) return undefined
+    if (!seriesKey) return undefined
+    // An older request (previous visit version or try) is aborted, so it can never overwrite newer data.
     const controller = new AbortController()
     getSeries(seriesId, controller.signal)
-      .then((data) => setSeries({ key: seriesId, data }))
-      .catch(() => {})
+      .then((data) => {
+        if (controller.signal.aborted) return
+        const ok = data && data.seriesId === seriesId && Array.isArray(data.visits) && data.visits.length > 0
+        setSeries({ key: seriesKey, status: ok ? 'ready' : 'error', data: ok ? data : null })
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setSeries({ key: seriesKey, status: 'error', data: null })
+      })
     return () => controller.abort()
-  }, [seriesId, visitVersion])
+  }, [seriesId, seriesKey])
 
   if (status === 'loading') {
     return <PageLoader label="Loading booking" />
@@ -253,8 +292,11 @@ export function ProviderBookingDetailsPage() {
   const name = customerName.key === bookingId ? customerName.name : null
   const pending = booking.status === S.PENDING_PROVIDER
   const price = booking.price ?? {}
-  const seriesData = series.key === seriesId ? series.data : null
+  const seriesState = !seriesId ? null : series.key === seriesKey ? series.status : 'loading'
+  const seriesData = seriesState === 'ready' ? series.data : null
   const visits = seriesData ? (seriesData.totalVisits ?? seriesData.visits?.length ?? 0) : 0
+  // A whole series is accepted only after its current visit list was loaded and shown.
+  const acceptBlocked = Boolean(booking.seriesId) && seriesState !== 'ready'
   const request = { ...booking, customerName: name, seriesId: booking.seriesId ?? null }
   const left = timeLeft(booking.responseDeadline, now)
   const { expired, soon } = deadlineState(booking.responseDeadline, now, DEADLINE_SOON_MINUTES)
@@ -384,7 +426,15 @@ export function ProviderBookingDetailsPage() {
               )}
             </section>
 
-            <SeriesVisits series={seriesData} currentId={booking.id} pending={pending} />
+            {booking.seriesId && (
+              <SeriesVisits
+                state={seriesState}
+                series={seriesData}
+                currentId={booking.id}
+                pending={pending}
+                onRetry={() => setSeriesAttempt((n) => n + 1)}
+              />
+            )}
 
             {pending && !expired && (
               <section className={`${styles.card} ${styles.decisionBar}`} aria-label="Decision">
@@ -404,10 +454,18 @@ export function ProviderBookingDetailsPage() {
                     icon={<BookingIcon name="check" size={18} />}
                     onClick={() => accept(request)}
                     loading={busyId === booking.id}
+                    disabled={acceptBlocked}
                   >
                     {booking.seriesId ? 'Accept all visits' : 'Accept request'}
                   </Button>
                 </div>
+                {acceptBlocked && (
+                  <p className={styles.small} role="status" style={{ margin: 0, flexBasis: '100%' }}>
+                    {seriesState === 'error'
+                      ? 'Load the visits again to accept the whole series.'
+                      : 'Accept is available once all visits are shown.'}
+                  </p>
+                )}
               </section>
             )}
 

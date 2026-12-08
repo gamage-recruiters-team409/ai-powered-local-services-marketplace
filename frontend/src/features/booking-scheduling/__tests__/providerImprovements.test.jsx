@@ -245,3 +245,163 @@ describe('Provider – blocking a date with bookings', () => {
     expect(await screen.findByText('No bookings on this day. You can block it straight away.')).toBeTruthy()
   })
 })
+
+// ---------- PR #109 review fixes ----------
+
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+function pendingVisit(overrides = {}) {
+  return {
+    ...item('v1', { seriesId: 's1' }),
+    viewerRole: 'PROVIDER',
+    durationMinutes: 180,
+    addressVisible: false,
+    address: { district: 'Colombo' },
+    price: { totalPrice: 6500, currency: 'LKR' },
+    timeline: [],
+    ...overrides,
+  }
+}
+
+function seriesOf(dates) {
+  return {
+    seriesId: 's1',
+    ref: 'SR-1',
+    totalVisits: dates.length,
+    visits: dates.map((date, i) => ({
+      index: i + 1,
+      bookingId: i === 0 ? 'v1' : `v${i + 1}`,
+      ref: `BK-v${i + 1}`,
+      localDate: date,
+      localStart: '10:00',
+      status: 'PENDING_PROVIDER',
+    })),
+  }
+}
+
+describe('F2 – recurring decision needs the loaded visit list', () => {
+  it('while the visits load, Accept all visits is disabled; it becomes available once they are shown', async () => {
+    bookingApi.getBooking.mockResolvedValue(pendingVisit())
+    const slow = deferred()
+    api.getSeries.mockReturnValue(slow.promise)
+
+    renderRoutes(ROUTES, '/provider/bookings/v1')
+
+    expect(await screen.findByText('Loading all visits…')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Accept all visits' }).disabled).toBe(true)
+    expect(screen.getByText('Accept is available once all visits are shown.')).toBeTruthy()
+
+    slow.resolve(seriesOf(['2026-12-02', '2026-12-09']))
+
+    expect(await screen.findByText('Visit 2 · Wed, 9 Dec · 10:00 AM')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Accept all visits' }).disabled).toBe(false)
+  })
+
+  it('a failed load shows an error with Try again and keeps Accept disabled; a successful retry enables it', async () => {
+    bookingApi.getBooking.mockResolvedValue(pendingVisit())
+    api.getSeries.mockRejectedValueOnce(new Error('network')).mockResolvedValue(seriesOf(['2026-12-02', '2026-12-09']))
+
+    renderRoutes(ROUTES, '/provider/bookings/v1')
+
+    expect(await screen.findByText('The visits could not be loaded')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Accept all visits' }).disabled).toBe(true)
+    expect(screen.getByText('Load the visits again to accept the whole series.')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+
+    expect(await screen.findByText('Visit 2 · Wed, 9 Dec · 10:00 AM')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Accept all visits' }).disabled).toBe(false)
+    expect(api.getSeries).toHaveBeenCalledTimes(2)
+  })
+
+  it('an empty or different series response counts as not loaded', async () => {
+    bookingApi.getBooking.mockResolvedValue(pendingVisit())
+    api.getSeries.mockResolvedValue({ seriesId: 'other', visits: [] })
+
+    renderRoutes(ROUTES, '/provider/bookings/v1')
+
+    expect(await screen.findByText('The visits could not be loaded')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Accept all visits' }).disabled).toBe(true)
+  })
+
+  it('a late answer for an older visit version never replaces the newer visit list', async () => {
+    const visit = pendingVisit({ status: 'CONFIRMED', remainingReschedules: 1 })
+    bookingApi.getBooking
+      .mockResolvedValueOnce({
+        ...visit,
+        pendingReschedule: {
+          id: 'r1',
+          requestedBy: 'CUSTOMER',
+          newSlotStart: '2026-12-10T04:30:00Z',
+          newLocalDate: '2026-12-10',
+          newLocalStart: '10:00',
+          newLocalEnd: '13:00',
+          expiresAt: '2026-12-02T04:30:00Z',
+        },
+      })
+      .mockResolvedValue({ ...visit, slotStart: '2026-12-10T04:30:00Z', localDate: '2026-12-10' })
+    const old = deferred()
+    api.getSeries
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValue({ ...seriesOf(['2026-12-10']), visits: [{ ...seriesOf(['2026-12-10']).visits[0], status: 'CONFIRMED' }] })
+    schedulingApi.approveReschedule.mockResolvedValue({ slotStart: '2026-12-10T04:30:00Z' })
+
+    renderRoutes(ROUTES, '/provider/bookings/v1')
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve new time' }))
+
+    expect(await screen.findByText('Visit 1 · Thu, 10 Dec · 10:00 AM')).toBeTruthy()
+    old.resolve(seriesOf(['2026-12-02']))
+    await old.promise
+    await waitFor(() => expect(screen.getByText('Visit 1 · Thu, 10 Dec · 10:00 AM')).toBeTruthy())
+    expect(screen.queryByText('Visit 1 · Wed, 2 Dec · 10:00 AM')).toBeNull()
+  })
+
+  it('a single booking request is not affected (no visit list, Accept request available)', async () => {
+    bookingApi.getBooking.mockResolvedValue(pendingVisit({ seriesId: null }))
+
+    renderRoutes(ROUTES, '/provider/bookings/v1')
+
+    expect((await screen.findByRole('button', { name: 'Accept request' })).disabled).toBe(false)
+    expect(screen.queryByText('Loading all visits…')).toBeNull()
+    expect(api.getSeries).not.toHaveBeenCalled()
+  })
+})
+
+describe('F3 – an existing block stays open on a weekly day off', () => {
+  it('a blocked date that is also a day off can be opened and removed', async () => {
+    api.getBlockedDates.mockResolvedValue([{ id: 'x6', date: '2026-12-06', reason: 'HOLIDAY' }])
+    bookingApi.getClosedDays.mockResolvedValue({ daysOff: ['2026-12-06', '2026-12-13'], blockedDates: ['2026-12-06'] })
+    api.deleteBlockedDate.mockResolvedValue(undefined)
+
+    renderRoutes(ROUTES, '/provider/availability?tab=blocked')
+
+    const blockedDayOff = await screen.findByRole('button', { name: 'Sun, 6 Dec 2026 – Blocked – Holiday' })
+    expect(blockedDayOff.disabled).toBe(false)
+    // A plain day off is still greyed out.
+    expect((await screen.findByRole('button', { name: /^Sun, 13 Dec 2026 – / })).disabled).toBe(true)
+
+    fireEvent.click(blockedDayOff)
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove' }))
+    fireEvent.click(within(document.querySelector('dialog[open]')).getByRole('button', { name: 'Unblock' }))
+    await waitFor(() => expect(api.deleteBlockedDate).toHaveBeenCalledWith('x6'))
+  })
+
+  it('after the weekly hours change, a block the list has not caught up with yet is still open', async () => {
+    // The day became a day off and the blocked list is out of date; the closed-days answer still names the block.
+    api.getBlockedDates.mockResolvedValue([])
+    bookingApi.getClosedDays.mockResolvedValue({ daysOff: ['2026-12-08'], blockedDates: ['2026-12-08'] })
+
+    renderRoutes(ROUTES, '/provider/availability?tab=blocked')
+
+    const day = await screen.findByRole('button', { name: 'Tue, 8 Dec 2026 – Blocked' })
+    expect(day.disabled).toBe(false)
+  })
+})

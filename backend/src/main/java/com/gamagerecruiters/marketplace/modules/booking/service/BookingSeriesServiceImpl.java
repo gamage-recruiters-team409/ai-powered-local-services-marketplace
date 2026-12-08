@@ -248,6 +248,12 @@ public class BookingSeriesServiceImpl implements BookingSeriesService {
                                 request.address(), request.notes()), listing, now);
                         booking.setSeriesId(savedSeries.getId());
                         booking.setResponseDeadline(deadline);
+                        if (!visits.isEmpty()) {
+                            // One chat per series (keyed by the series id): only the first visit links it.
+                            booking.setConversationLinkPending(null);
+                            booking.setConversationSyncAttempts(null);
+                            booking.setConversationSyncNextAttemptAt(null);
+                        }
                         booking.setRef(referenceGenerator.next(now));
                         visits.add(bookingRepository.insert(booking));
                     }

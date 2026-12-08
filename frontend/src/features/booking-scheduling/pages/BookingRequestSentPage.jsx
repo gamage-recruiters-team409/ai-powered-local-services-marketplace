@@ -108,7 +108,10 @@ export function BookingRequestSentPage() {
   const series = seriesVisits.series
   const visits = series?.visits ?? []
   const frequency = series ? seriesFrequency(series.frequency) : null
+  // Every visit of a series is priced from the same listing snapshot taken when the request was sent, so the
+  // total is the visit price × visits. Without the visit list only the price per visit is shown (never as a total).
   const total = recurring && visits.length > 0 && price.totalPrice != null ? Number(price.totalPrice) * visits.length : price.totalPrice
+  const totalLabel = !recurring ? 'Total' : visits.length > 0 ? 'Total for all visits' : 'Price per visit'
 
   return (
     <CustomerPage
@@ -168,7 +171,7 @@ export function BookingRequestSentPage() {
                 <dd>{formatAddress(booking.address) || '—'}</dd>
               </div>
               <div className={styles.row}>
-                <dt>{recurring && visits.length > 0 ? 'Total for all visits' : 'Total'}</dt>
+                <dt>{totalLabel}</dt>
                 <dd>{formatMoney(total, price.currency)}</dd>
               </div>
             </dl>
