@@ -624,7 +624,9 @@ public class ConversationRetentionService {
     private boolean canSafelyDeleteBookedConversation(Conversation conversation, Instant now) {
         String bookingId = conversation.getBookingId();
         if (bookingId == null || bookingId.isBlank()) {
-            return true;
+            // A pre-booking chat whose booking link is still being retried by WP05 belongs to a booking:
+            // keep it until the link arrives (deferred, re-checked later).
+            return !hasPendingBookingLink(conversation);
         }
         if (bookingFacade == null) {
             return conversation.getBookingCompletedAt() != null
@@ -657,5 +659,25 @@ public class ConversationRetentionService {
             return false;
         }
         return conversation.getExpiresAt() != null && !conversation.getExpiresAt().isAfter(now);
+    }
+
+    /**
+     * WP05 contract: true while a booking between this customer and provider still waits to be linked to their
+     * chat. If WP05 cannot answer, the chat is kept (deleting evidence cannot be undone; the check runs again later).
+     */
+    private boolean hasPendingBookingLink(Conversation conversation) {
+        if (bookingFacade == null) {
+            return false;
+        }
+        String customerId = conversation.getCustomerId();
+        String providerId = conversation.getProviderId();
+        if (customerId == null || customerId.isBlank() || providerId == null || providerId.isBlank()) {
+            return false;
+        }
+        try {
+            return bookingFacade.hasPendingConversationLink(customerId, providerId);
+        } catch (RuntimeException unavailable) {
+            return true;
+        }
     }
 }
