@@ -113,6 +113,15 @@ public class BookingFacadeImpl implements BookingFacade {
     }
 
     @Override
+    public boolean hasPendingConversationLink(String customerId, String providerId) {
+        if (customerId == null || customerId.isBlank() || providerId == null || providerId.isBlank()) {
+            return false;
+        }
+        return bookingRepository.existsByCustomerIdAndProviderIdAndConversationLinkPendingTrue(customerId,
+                providerId);
+    }
+
+    @Override
     public BookingParticipants markInProgress(String bookingId, String providerId) {
         return changeStatusByUser(bookingId, providerId, Participant.PROVIDER, FROM_CONFIRMED,
                 BookingStatus.IN_PROGRESS, null);
@@ -126,8 +135,10 @@ public class BookingFacadeImpl implements BookingFacade {
 
     @Override
     public BookingParticipants markCompleted(String bookingId, String customerId) {
-        return changeStatusByUser(bookingId, customerId, Participant.CUSTOMER, FROM_COMPLETION_PENDING,
-                BookingStatus.COMPLETED, null);
+        BookingParticipants result = changeStatusByUser(bookingId, customerId, Participant.CUSTOMER,
+                FROM_COMPLETION_PENDING, BookingStatus.COMPLETED, null);
+        notifier.bookingCompleted(bookingId);
+        return result;
     }
 
     @Override
@@ -144,8 +155,10 @@ public class BookingFacadeImpl implements BookingFacade {
                     "Automatic completion is only allowed 48 hours after the provider marked completion");
         }
 
-        return applyAndSave(booking, BookingStatus.COMPLETED, BookingStatusChange.SYSTEM,
+        BookingParticipants result = applyAndSave(booking, BookingStatus.COMPLETED, BookingStatusChange.SYSTEM,
                 "Auto-confirmed after 48 hours", now);
+        notifier.bookingCompleted(bookingId);
+        return result;
     }
 
     @Override
@@ -204,9 +217,14 @@ public class BookingFacadeImpl implements BookingFacade {
 
         assertStartsFrom(booking, FROM_DISPUTED, finalStatus);
 
-        booking.changeStatus(finalStatus, changedBy, "Dispute resolved", Instant.now(clock));
+        Instant now = Instant.now(clock);
+        booking.changeStatus(finalStatus, changedBy, "Dispute resolved", now);
         booking.getTimeline().get(booking.getTimeline().size() - 1).setReference(reference);
-        return save(booking);
+        BookingParticipants result = save(booking);
+        if (finalStatus == BookingStatus.COMPLETED) {
+            notifier.bookingCompleted(bookingId);
+        }
+        return result;
     }
 
     // ---------- WP07 payment ----------

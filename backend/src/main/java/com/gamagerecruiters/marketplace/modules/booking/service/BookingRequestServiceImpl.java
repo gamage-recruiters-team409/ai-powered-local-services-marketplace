@@ -225,6 +225,7 @@ public class BookingRequestServiceImpl implements BookingRequestService {
                 saved.getProviderId(), saved.getSlotStart());
         // After the transaction has committed: the provider is told only about a booking that really exists.
         notifier.requestReceived(saved);
+        notifier.bookingCreated(saved);
         return toResponse(saved);
     }
 
@@ -323,6 +324,7 @@ public class BookingRequestServiceImpl implements BookingRequestService {
         booking.setUpdatedAt(now);
         booking.getTimeline().add(new BookingStatusChange(null, BookingStatus.PENDING_PROVIDER, now, customerId,
                 "Booking requested"));
+        booking.requestConversationLink(now);
         return booking;
     }
 

@@ -65,4 +65,7 @@ public interface BookingRepository extends MongoRepository<Booking, String> {
     /** Calendar export / feed: a customer's bookings ending after {@code after}, earliest first (max 500). */
     List<Booking> findTop500ByCustomerIdAndStatusInAndSlotEndGreaterThanOrderBySlotStartAsc(
             String customerId, Collection<BookingStatus> statuses, Instant after);
+
+    /** WP06 retention check: a booking between these two users still waits to be linked to their chat. */
+    boolean existsByCustomerIdAndProviderIdAndConversationLinkPendingTrue(String customerId, String providerId);
 }

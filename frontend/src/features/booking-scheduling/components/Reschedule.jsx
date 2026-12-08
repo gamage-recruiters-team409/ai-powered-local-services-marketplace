@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 
 import { Alert } from '../../../shared/components/feedback'
-import { Button, Input, Modal, Select, Textarea } from '../../../shared/components/forms'
+import { Button, Modal, Select, Textarea } from '../../../shared/components/forms'
 import { RESCHEDULE_ERRORS, RESCHEDULE_RULES } from '../config/scheduling'
+import { useClosedDays } from '../hooks/useClosedDays'
 import { isRequestCancelled, parseBookingError } from '../services/bookingApi'
 import {
   approveReschedule,
@@ -11,9 +12,10 @@ import {
   requestReschedule,
   withdrawReschedule,
 } from '../services/schedulingApi'
-import { addDays, formatClock, formatDateTime, todayKey } from '../utils/format'
+import { addDays, dateKeyOf, formatClock, formatDateTime, formatDay, todayKey } from '../utils/format'
 import styles from '../booking.module.css'
 import { BookingIcon } from './BookingIcon'
+import { MonthCalendar } from './SlotPicker'
 
 /** How far ahead a new date can be picked (same horizon as a new booking). */
 const NEW_DATE_HORIZON_DAYS = 90
@@ -22,10 +24,26 @@ function errorText(error) {
   return RESCHEDULE_ERRORS[error.code] ?? error.message ?? 'Please check your connection and try again.'
 }
 
+const DAY_STATUS_TEXT = {
+  DAY_OFF: "The provider doesn't work on this day.",
+  BLOCKED: 'The provider is not available on this date.',
+}
+
+function monthOf(dateKey) {
+  return { year: Number(dateKey.slice(0, 4)), month: Number(dateKey.slice(5, 7)) - 1 }
+}
+
 /** "Request new time" pop-up: a date, one of the provider's free times on it, and an optional note. */
 export function RescheduleModal({ booking, isOpen, onClose, onRequested }) {
   const [date, setDate] = useState('')
-  const [slots, setSlots] = useState({ key: null, list: [], error: null })
+  const [slots, setSlots] = useState({ key: null, list: [], dayStatus: null, error: null })
+  // The calendar opens on the booking's month (or this month when the booking is in the past).
+  const today = todayKey()
+  const maxDate = addDays(today, NEW_DATE_HORIZON_DAYS)
+  const [month, setMonth] = useState(null)
+  const bookingDay = booking?.slotStart ? dateKeyOf(booking.slotStart) : today
+  const shown = month ?? monthOf(date || (bookingDay > today ? bookingDay : today))
+  const closedDays = useClosedDays(booking?.providerId, shown.year, shown.month, { enabled: Boolean(isOpen) })
   // Bumped to load the free times again for the same date (e.g. after the chosen time was taken).
   const [slotsAttempt, setSlotsAttempt] = useState(0)
   const [slotStart, setSlotStart] = useState('')
@@ -40,11 +58,13 @@ export function RescheduleModal({ booking, isOpen, onClose, onRequested }) {
     const controller = new AbortController()
     getNewTimeSlots(bookingId, date, controller.signal)
       .then((data) => {
-        if (!controller.signal.aborted) setSlots({ key: slotsKey, list: data?.slots ?? [], error: null })
+        if (!controller.signal.aborted) {
+          setSlots({ key: slotsKey, list: data?.slots ?? [], dayStatus: data?.dayStatus ?? null, error: null })
+        }
       })
       .catch((err) => {
         if (!controller.signal.aborted && !isRequestCancelled(err)) {
-          setSlots({ key: slotsKey, list: [], error: parseBookingError(err) })
+          setSlots({ key: slotsKey, list: [], dayStatus: null, error: parseBookingError(err) })
         }
       })
     return () => controller.abort()
@@ -61,8 +81,23 @@ export function RescheduleModal({ booking, isOpen, onClose, onRequested }) {
     setSlotStart('')
     setNote('')
     setError(null)
-    setSlots({ key: null, list: [], error: null })
+    setMonth(null)
+    setSlots({ key: null, list: [], dayStatus: null, error: null })
   }
+
+  const changeMonth = (delta) => {
+    const index = shown.year * 12 + shown.month + delta
+    setMonth({ year: Math.floor(index / 12), month: index % 12 })
+  }
+
+  // Why there is no time to choose: the server's own message (e.g. a date too far ahead), or the day's status.
+  const timesProblem = !ready
+    ? null
+    : slots.error
+      ? errorText(slots.error)
+      : options.length === 0
+        ? (DAY_STATUS_TEXT[slots.dayStatus] ?? `No free times on ${formatDay(date, { withYear: false })}. Please choose another date.`)
+        : null
 
   const close = () => {
     if (submitting) return
@@ -91,7 +126,6 @@ export function RescheduleModal({ booking, isOpen, onClose, onRequested }) {
     }
   }
 
-  const today = todayKey()
   return (
     <Modal
       isOpen={isOpen}
@@ -114,30 +148,33 @@ export function RescheduleModal({ booking, isOpen, onClose, onRequested }) {
           The other party has to approve the new time. Until then the booking stays at the current time.
           {booking ? ` Moves left: ${booking.remainingReschedules}.` : ''}
         </p>
-        <div className={styles.newTime}>
-          <Input
-            type="date"
-            label="New date"
-            min={today}
-            max={addDays(today, NEW_DATE_HORIZON_DAYS)}
-            value={date}
-            onChange={(event) => {
-              setDate(event.target.value)
-              setSlotStart('')
-            }}
-          />
-          <Select
-            label="New time"
-            placeholder={
-              !date ? 'Choose a date first' : !ready ? 'Loading times…' : options.length ? 'Choose a time' : 'No free times'
-            }
-            value={chosen}
-            disabled={!date || !ready || options.length === 0}
-            onChange={(event) => setSlotStart(event.target.value)}
-            options={options.map((s) => ({ value: s.start, label: formatClock(s.localStart) }))}
-            error={ready && slots.error ? 'Times could not be loaded' : undefined}
-          />
-        </div>
+        <MonthCalendar
+          bare
+          label="New date"
+          year={shown.year}
+          month={shown.month}
+          selectedDate={date || null}
+          minDate={today}
+          maxDate={maxDate}
+          closedDays={closedDays}
+          onMonthChange={changeMonth}
+          onSelect={(dateKey) => {
+            setDate(dateKey)
+            setMonth(monthOf(dateKey))
+            setSlotStart('')
+          }}
+        />
+        <Select
+          label="New time"
+          placeholder={
+            !date ? 'Choose a date first' : !ready ? 'Loading times…' : options.length ? 'Choose a time' : 'No free times'
+          }
+          value={chosen}
+          disabled={!date || !ready || options.length === 0}
+          onChange={(event) => setSlotStart(event.target.value)}
+          options={options.map((s) => ({ value: s.start, label: formatClock(s.localStart) }))}
+          error={timesProblem ?? undefined}
+        />
         <Textarea
           label="Note (optional)"
           rows={3}

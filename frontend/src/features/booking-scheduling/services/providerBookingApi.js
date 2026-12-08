@@ -1,20 +1,23 @@
 import { apiClient } from '../../../shared/services/apiClient'
+import { countBookings, listBookings } from './bookingApi'
 
 /* WP05 – provider booking, availability and calendar API calls (under /api/v1). */
 
 const id = (value) => encodeURIComponent(value)
 
-/** The logged-in provider's bookings, newest slot first. {@code page} is 0-based. */
-export async function listProviderBookings({ statuses = [], page = 0, size = 10 } = {}, signal) {
-  const params = { page, size }
-  if (statuses.length > 0) {
-    params.status = statuses.join(',')
-  }
-  const { data } = await apiClient.get('/bookings/provider', { params, signal })
-  return data
+/**
+ * The logged-in provider's bookings ({@code page} is 0-based). Without sort / dates / search: newest slot first
+ * (used to page through pending requests); with them the search endpoint is used.
+ */
+export async function listProviderBookings({ statuses = [], sort, from, to, q, page = 0, size = 10 } = {}, signal) {
+  return listBookings('provider', { statuses, sort, from, to, q, page, size }, signal)
 }
 
-/** bookingId → customer short name ("Nimal P."), only for the provider's own bookings. Never throws. */
+/** Provider's bookings per status (chip counts), for the same date range and search. */
+export async function getProviderBookingCounts({ from, to, q } = {}, signal) {
+  return countBookings('provider', { from, to, q }, signal)
+}
+
 export async function getCustomerNames(bookingIds, signal) {
   const ids = [...new Set((bookingIds ?? []).filter(Boolean))].slice(0, 50)
   if (ids.length === 0) {

@@ -236,6 +236,35 @@ class BookingSeriesServiceImplTest {
     }
 
     @Test
+    @DisplayName("Series: only the first visit carries the WP06 chat link (one chat per series), saved with it; tried after commit")
+    void seriesConversationLinkOnFirstVisitOnly() {
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        givenBookableListing();
+        when(mongoTemplate.insert(any(BookingSeries.class))).thenAnswer(inv -> {
+            BookingSeries series = inv.getArgument(0);
+            series.setId("series-1");
+            return series;
+        });
+        when(referenceGenerator.nextSeries(NOW)).thenReturn("SR-20261120-ABCDEF");
+        when(referenceGenerator.next(NOW)).thenReturn("BK-1", "BK-2", "BK-3");
+        when(slotService.isSlotAvailable(eq(PROVIDER), any(Instant.class), eq(60))).thenReturn(true);
+        java.util.List<Booking> inserted = new java.util.ArrayList<>();
+        when(bookingRepository.insert(any(Booking.class))).thenAnswer(inv -> {
+            Booking b = inv.getArgument(0);
+            b.setId("b-" + (inserted.size() + 1));
+            inserted.add(b);
+            return b;
+        });
+
+        service.create(create(weekly(3)));
+
+        assertThat(inserted).extracting(Booking::getConversationLinkPending).containsExactly(true, null, null);
+        assertThat(inserted.get(0).getConversationSyncNextAttemptAt()).isEqualTo(NOW);
+        assertThat(inserted.get(1).getConversationSyncNextAttemptAt()).isNull();
+        verify(notifier).bookingCreated(inserted.get(0));
+    }
+
+    @Test
     @DisplayName("One visit's slot was taken meanwhile → 409 SERIES_SLOT_UNAVAILABLE naming it; nothing saved, no notification")
     void createAllOrNothing() {
         loginAs(CUSTOMER, Role.CUSTOMER);

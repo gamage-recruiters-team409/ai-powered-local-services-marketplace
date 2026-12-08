@@ -6,6 +6,8 @@ import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -27,6 +29,9 @@ import com.gamagerecruiters.marketplace.modules.notification.service.Notificatio
  *   <li>Called only after the booking was saved. If a transaction is open, the notification waits until it
  *       commits, so a rolled-back change never notifies anyone.</li>
  *   <li>Best effort: a notification problem never fails or rolls back the booking action.</li>
+ *   <li>After the commit it also starts the WP06 conversation hand-over (link the pre-booking chat on creation,
+ *       start chat retention on completion) through {@link BookingConversationSyncJob}. What has to be handed
+ *       over is saved on the booking itself, so a failure here is retried later, never lost.</li>
  * </ul>
  */
 @Component
@@ -35,9 +40,18 @@ public class BookingNotifier {
     private static final Logger log = LoggerFactory.getLogger(BookingNotifier.class);
 
     private final NotificationService notificationService;
+    /** Looked up when needed: messaging also depends on the booking facade, so a direct reference would loop. */
+    private final ObjectProvider<BookingConversationSyncJob> conversationSync;
 
     public BookingNotifier(NotificationService notificationService) {
+        this(notificationService, null);
+    }
+
+    @Autowired
+    public BookingNotifier(NotificationService notificationService,
+                           ObjectProvider<BookingConversationSyncJob> conversationSync) {
         this.notificationService = notificationService;
+        this.conversationSync = conversationSync;
     }
 
     /**
@@ -182,6 +196,53 @@ public class BookingNotifier {
             return;
         }
         dispatch(new NotificationEvent(type, recipientUserId, booking.getId(), data(booking, reason, slotStart)));
+    }
+
+    /**
+     * New booking or series saved (the link to hand over is already saved on it) → try the WP06 link now.
+     * For a series the first visit carries it; messaging keys the chat by the series.
+     */
+    public void bookingCreated(Booking booking) {
+        if (booking != null) {
+            syncConversationAfterCommit(booking.getId());
+        }
+    }
+
+    /** Booking completed (the completion time is already saved on it) → try to start WP06 chat retention now. */
+    public void bookingCompleted(String bookingId) {
+        syncConversationAfterCommit(bookingId);
+    }
+
+    private void syncConversationAfterCommit(String bookingId) {
+        if (bookingId == null || bookingId.isBlank() || conversationSync == null) {
+            return;
+        }
+        afterCommit(() -> {
+            try {
+                BookingConversationSyncJob sync = conversationSync.getIfAvailable();
+                if (sync != null) {
+                    sync.syncNow(bookingId);
+                }
+            } catch (RuntimeException e) {
+                // Still saved on the booking: the scheduled run retries it.
+                log.warn("event=BOOKING_CONVERSATION_SYNC_DEFERRED bookingId={} cause={}", bookingId,
+                        e.getClass().getSimpleName());
+            }
+        });
+    }
+
+    /** Runs now, or after the commit when a transaction is open. */
+    private static void afterCommit(Runnable action) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    action.run();
+                }
+            });
+        } else {
+            action.run();
+        }
     }
 
     /** Delivers now, or after the commit when a transaction is open (a rolled-back change notifies nobody). */

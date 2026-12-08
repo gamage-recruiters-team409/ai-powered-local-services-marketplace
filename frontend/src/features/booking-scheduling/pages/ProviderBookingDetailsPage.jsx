@@ -10,12 +10,13 @@ import { BookingIcon } from '../components/BookingIcon'
 import { CancelBookingModal } from '../components/CancelBookingModal'
 import { DeclineRequestModal } from '../components/DeclineRequestModal'
 import { PendingRescheduleCard, RescheduleModal } from '../components/Reschedule'
-import { canRequestNewTime } from '../utils/scheduling'
+import { canRequestNewTime, startTimePassed } from '../utils/scheduling'
 import { BOOKING_STATUS, HAPPY_PATH } from '../config/bookingStatus'
 import {
   DEADLINE_SOON_MINUTES,
   PROVIDER_BOOKINGS_PATH,
   PROVIDER_TIMELINE_LABELS,
+  providerBookingPath,
 } from '../config/providerBooking'
 import { useAcceptRequest } from '../hooks/useAcceptRequest'
 import { useBookingDetails } from '../hooks/useBookingDetails'
@@ -25,6 +26,7 @@ import { isRequestCancelled } from '../services/bookingApi'
 import { getCalendar, getCustomerNames, getSeries } from '../services/providerBookingApi'
 import {
   formatAddress,
+  formatClock,
   formatDateTime,
   formatDay,
   formatDuration,
@@ -137,13 +139,89 @@ function YourDay({ booking, day }) {
   )
 }
 
+/**
+ * Every visit of the recurring booking on one page, so the provider sees all dates and times before accepting
+ * and can move between the visits later. The visit being viewed is marked.
+ */
+function SeriesVisits({ state, series, currentId, pending, onRetry }) {
+  if (state === 'loading') {
+    return (
+      <section className={styles.card} aria-labelledby="bk-pseries-title" aria-busy="true">
+        <h2 id="bk-pseries-title" className={styles.cardTitle}>
+          <BookingIcon name="repeat" size={20} /> {pending ? 'Visits in this request' : 'All visits'}
+        </h2>
+        <p className={styles.muted} role="status" style={{ margin: 0 }}>
+          Loading all visits…
+        </p>
+      </section>
+    )
+  }
+  if (state === 'error') {
+    return (
+      <section className={styles.card} aria-labelledby="bk-pseries-title">
+        <h2 id="bk-pseries-title" className={styles.cardTitle}>
+          <BookingIcon name="repeat" size={20} /> {pending ? 'Visits in this request' : 'All visits'}
+        </h2>
+        <Alert variant="error" title="The visits could not be loaded">
+          {pending ? 'Check every date before accepting the request. ' : ''}Please check your connection and try again.
+        </Alert>
+        <div style={{ marginTop: 12 }}>
+          <Button variant="outline" size="small" onClick={onRetry}>
+            Try again
+          </Button>
+        </div>
+      </section>
+    )
+  }
+  if (!series?.visits?.length) return null
+  return (
+    <section className={styles.card} aria-labelledby="bk-pseries-title">
+      <div className={styles.cardHeaderRow}>
+        <h2 id="bk-pseries-title" className={styles.cardTitle}>
+          <BookingIcon name="repeat" size={20} /> {pending ? 'Visits in this request' : 'All visits'} · {series.visits.length}
+        </h2>
+        {series.ref && <span className={styles.small}>Ref {series.ref}</span>}
+      </div>
+      <ol className={styles.visitList} aria-label="Visits">
+        {series.visits.map((visit) => {
+          const current = visit.bookingId === currentId
+          return (
+            <li key={visit.bookingId} className={`${styles.visitItem} ${current ? styles.visitCurrent : ''}`}>
+              <div className={styles.visitText}>
+                <p className={styles.visitTitle}>
+                  Visit {visit.index} · {formatDay(visit.localDate, { withYear: false })} · {formatClock(visit.localStart)}
+                </p>
+                <p className={styles.small}>{visit.ref}</p>
+              </div>
+              <div className={styles.actions}>
+                <StatusBadge status={visit.status} />
+                {current ? (
+                  <span className={styles.small} aria-current="page">
+                    Viewing
+                  </span>
+                ) : (
+                  <Link to={providerBookingPath(visit.bookingId)} className={styles.linkButton}>
+                    View
+                  </Link>
+                )}
+              </div>
+            </li>
+          )
+        })}
+      </ol>
+    </section>
+  )
+}
+
 /** Booking Request Details (S12) and Booking Details – provider view (S16). */
 export function ProviderBookingDetailsPage() {
   const { bookingId } = useParams()
   const toast = useToast()
   const { status, booking, reload } = useBookingDetails(bookingId)
   const [customerName, setCustomerName] = useState({ key: null, name: null })
-  const [series, setSeries] = useState({ key: null, visits: 0 })
+  // Recurring series: { key, status: 'ready' | 'error', data }. A key belongs to one visit version and one try.
+  const [series, setSeries] = useState({ key: null, status: null, data: null })
+  const [seriesAttempt, setSeriesAttempt] = useState(0)
   const [declineOpen, setDeclineOpen] = useState(false)
   const [cancelOpen, setCancelOpen] = useState(false)
   const [rescheduleOpen, setRescheduleOpen] = useState(false)
@@ -161,14 +239,25 @@ export function ProviderBookingDetailsPage() {
   }, [status, bookingId])
 
   const seriesId = status === 'ready' ? booking?.seriesId : null
+  // Reloaded whenever this visit changes (new time approved, accepted, cancelled …) so the visit list matches it.
+  const visitVersion =
+    status === 'ready' ? `${booking.slotStart}#${booking.status}#${booking.pendingReschedule?.id ?? ''}` : null
+  const seriesKey = seriesId ? `${seriesId}#${visitVersion}#${seriesAttempt}` : null
   useEffect(() => {
-    if (!seriesId) return undefined
+    if (!seriesKey) return undefined
+    // An older request (previous visit version or try) is aborted, so it can never overwrite newer data.
     const controller = new AbortController()
     getSeries(seriesId, controller.signal)
-      .then((data) => setSeries({ key: seriesId, visits: data?.totalVisits ?? data?.visits?.length ?? 0 }))
-      .catch(() => {})
+      .then((data) => {
+        if (controller.signal.aborted) return
+        const ok = data && data.seriesId === seriesId && Array.isArray(data.visits) && data.visits.length > 0
+        setSeries({ key: seriesKey, status: ok ? 'ready' : 'error', data: ok ? data : null })
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setSeries({ key: seriesKey, status: 'error', data: null })
+      })
     return () => controller.abort()
-  }, [seriesId])
+  }, [seriesId, seriesKey])
 
   if (status === 'loading') {
     return <PageLoader label="Loading booking" />
@@ -203,7 +292,11 @@ export function ProviderBookingDetailsPage() {
   const name = customerName.key === bookingId ? customerName.name : null
   const pending = booking.status === S.PENDING_PROVIDER
   const price = booking.price ?? {}
-  const visits = series.key === seriesId ? series.visits : 0
+  const seriesState = !seriesId ? null : series.key === seriesKey ? series.status : 'loading'
+  const seriesData = seriesState === 'ready' ? series.data : null
+  const visits = seriesData ? (seriesData.totalVisits ?? seriesData.visits?.length ?? 0) : 0
+  // A whole series is accepted only after its current visit list was loaded and shown.
+  const acceptBlocked = Boolean(booking.seriesId) && seriesState !== 'ready'
   const request = { ...booking, customerName: name, seriesId: booking.seriesId ?? null }
   const left = timeLeft(booking.responseDeadline, now)
   const { expired, soon } = deadlineState(booking.responseDeadline, now, DEADLINE_SOON_MINUTES)
@@ -260,9 +353,15 @@ export function ProviderBookingDetailsPage() {
           </Alert>
         )}
         {booking.seriesId && (
-          <Alert variant="info" title="Recurring request">
+          <Alert variant="info" title={pending ? 'Recurring request' : 'Recurring booking'}>
             This visit is part of a series{visits ? ` of ${visits} visits` : ''}.
-            {pending ? ' Accepting or declining applies to every visit.' : ''}
+            {pending ? ' Accepting or declining applies to every visit – check all dates below.' : ' All visits are listed below.'}
+          </Alert>
+        )}
+        {startTimePassed(booking, now) && (
+          <Alert variant="warning" title="The start time has passed">
+            This paid booking has not been started. Start the service when you arrive, or report a no-show if the
+            customer was not available.
           </Alert>
         )}
 
@@ -327,6 +426,16 @@ export function ProviderBookingDetailsPage() {
               )}
             </section>
 
+            {booking.seriesId && (
+              <SeriesVisits
+                state={seriesState}
+                series={seriesData}
+                currentId={booking.id}
+                pending={pending}
+                onRetry={() => setSeriesAttempt((n) => n + 1)}
+              />
+            )}
+
             {pending && !expired && (
               <section className={`${styles.card} ${styles.decisionBar}`} aria-label="Decision">
                 <div>
@@ -345,10 +454,18 @@ export function ProviderBookingDetailsPage() {
                     icon={<BookingIcon name="check" size={18} />}
                     onClick={() => accept(request)}
                     loading={busyId === booking.id}
+                    disabled={acceptBlocked}
                   >
                     {booking.seriesId ? 'Accept all visits' : 'Accept request'}
                   </Button>
                 </div>
+                {acceptBlocked && (
+                  <p className={styles.small} role="status" style={{ margin: 0, flexBasis: '100%' }}>
+                    {seriesState === 'error'
+                      ? 'Load the visits again to accept the whole series.'
+                      : 'Accept is available once all visits are shown.'}
+                  </p>
+                )}
               </section>
             )}
 
@@ -419,38 +536,37 @@ export function ProviderBookingDetailsPage() {
                     See earnings
                   </Link>
                 </section>
-                <section className={styles.card} aria-labelledby="bk-pactions-title">
-                  <h2 id="bk-pactions-title" className={styles.cardTitle}>
-                    Actions
-                  </h2>
-                  <div className={styles.stack}>
-                    {canRequestNewTime(booking) && (
-                      <Button variant="outline" className={styles.fullWidth} onClick={() => setRescheduleOpen(true)}>
-                        Request new time
-                      </Button>
-                    )}
-                    {cancellable && (
-                      <>
-                        <Button
-                          variant="outline"
-                          className={`${styles.fullWidth} ${styles.dangerOutline}`}
-                          onClick={() => setCancelOpen(true)}
-                        >
-                          Cancel booking
+                {(canRequestNewTime(booking) || cancellable) && (
+                  <section className={styles.card} aria-labelledby="bk-pactions-title">
+                    <h2 id="bk-pactions-title" className={styles.cardTitle}>
+                      Actions
+                    </h2>
+                    <div className={styles.stack}>
+                      {canRequestNewTime(booking) && (
+                        <Button variant="outline" className={styles.fullWidth} onClick={() => setRescheduleOpen(true)}>
+                          Request new time
                         </Button>
-                        {booking.status !== S.AWAITING_PAYMENT && (
-                          <p className={`${styles.hint} ${styles.noteWarn}`} style={{ justifyContent: 'center', marginTop: 0 }}>
-                            <BookingIcon name="warning" size={16} />
-                            <span>A penalty applies – shown before you confirm</span>
-                          </p>
-                        )}
-                      </>
-                    )}
-                    <Link to="/help" className={styles.linkButton} style={{ alignSelf: 'center' }}>
-                      Get help
-                    </Link>
-                  </div>
-                </section>
+                      )}
+                      {cancellable && (
+                        <>
+                          <Button
+                            variant="outline"
+                            className={`${styles.fullWidth} ${styles.dangerOutline}`}
+                            onClick={() => setCancelOpen(true)}
+                          >
+                            Cancel booking
+                          </Button>
+                          {booking.status !== S.AWAITING_PAYMENT && (
+                            <p className={`${styles.hint} ${styles.noteWarn}`} style={{ justifyContent: 'center', marginTop: 0 }}>
+                              <BookingIcon name="warning" size={16} />
+                              <span>A penalty applies – shown before you confirm</span>
+                            </p>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </section>
+                )}
               </>
             )}
           </div>

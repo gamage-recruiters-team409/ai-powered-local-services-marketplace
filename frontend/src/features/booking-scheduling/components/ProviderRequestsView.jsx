@@ -174,8 +174,11 @@ function RequestCard({ request, now, busy, onAccept, onDecline, onRefresh }) {
           </span>
         )}
         <div className={styles.actions}>
-          <Link to={providerBookingPath(request.id)} className={`${styles.linkButton} ${styles.btnLink}`}>
-            View
+          <Link
+            to={providerBookingPath(request.id)}
+            className={`shared-btn shared-btn--outline shared-btn--small ${styles.btnLink}`}
+          >
+            <span>View</span>
           </Link>
           {canDecide ? (
             <>
@@ -227,7 +230,12 @@ export function ProviderRequestsView() {
     () => Object.fromEntries(FILTERS.map((f) => [f.id, result.requests.filter(f.test).length])),
     [result.requests],
   )
-  const visible = result.requests.filter(FILTERS.find((f) => f.id === filter).test)
+  // Requests that can still be answered come first (soonest deadline first); ones whose time ran out go last.
+  const visible = result.requests
+    .filter(FILTERS.find((f) => f.id === filter).test)
+    .map((request, order) => ({ request, order, expired: deadlineState(request.responseDeadline, now, 0).expired }))
+    .sort((a, b) => Number(a.expired) - Number(b.expired) || a.order - b.order)
+    .map(({ request }) => request)
 
   return (
     <div className={styles.page}>

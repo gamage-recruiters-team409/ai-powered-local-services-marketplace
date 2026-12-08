@@ -11,9 +11,10 @@ import { RepeatPicker } from '../components/RepeatPicker'
 import { repeatFromParams } from '../utils/scheduling'
 import { BOOKING_LIMITS } from '../config/bookingStatus'
 import { useBookableListing } from '../hooks/useBookableListing'
+import { useClosedDays } from '../hooks/useClosedDays'
 import { getAvailableSlots, isRequestCancelled, parseBookingError } from '../services/bookingApi'
 import { addDays, formatDuration, todayKey } from '../utils/format'
-import { bookingFormPath } from '../routes/bookingPaths'
+import { bookingFormPath, categorySearchPath, providerProfilePath } from '../routes/bookingPaths'
 import styles from '../booking.module.css'
 
 const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/
@@ -52,6 +53,8 @@ export function SelectSlotPage() {
   const maxDate = addDays(minDate, BOOKING_LIMITS.BOOKING_HORIZON_DAYS)
   const requested = params.get('date')
   const selectedDate = requested && DATE_KEY.test(requested) && requested >= minDate && requested <= maxDate ? requested : null
+  // "Change" on the details page comes back with the chosen time (?slot=) so it is still selected.
+  const returningSlot = params.get('slot')
   // Recurring choice (C-10) lives in the URL too, so Back from the form keeps it.
   const repeat = repeatFromParams(params)
   const setRepeat = (next) =>
@@ -88,6 +91,7 @@ export function SelectSlotPage() {
       setParams((current) => {
         const next = new URLSearchParams(current)
         next.set('date', dateKey)
+        next.delete('slot')
         return next
       }, { replace: true })
     },
@@ -151,14 +155,14 @@ export function SelectSlotPage() {
   const emptyDay = !slotResult.loading && slotResult.data && slotResult.data.slots?.length === 0
 
   // Valid only while it belongs to the current, successfully loaded availability and is still in it.
-  const selectedSlot =
-    selection.slot &&
-    selection.key === slotsKey &&
-    !slotResult.loading &&
-    !slotResult.error &&
-    (slotResult.data?.slots ?? []).some((s) => s.start === selection.slot.start)
+  const loadedSlots = !slotResult.loading && !slotResult.error ? (slotResult.data?.slots ?? []) : []
+  const pickedSlot =
+    selection.slot && selection.key === slotsKey && loadedSlots.some((s) => s.start === selection.slot.start)
       ? selection.slot
       : null
+  // No new pick yet: the time chosen before "Change" stays selected while it is still free.
+  const selectedSlot =
+    pickedSlot ?? (selection.key === null && returningSlot ? loadedSlots.find((s) => s.start === returningSlot) ?? null : null)
   const chooseSlot = (slot) => setSelection({ key: slotsKey, slot })
 
   // The selected date has no free time: look for the next date that has.
@@ -188,6 +192,8 @@ export function SelectSlotPage() {
     return () => controller.abort()
   }, [emptyDay, nextAvailable.key, slotsKey, providerId, durationMinutes, selectedDate, maxDate])
 
+  const closedDays = useClosedDays(providerId, month.year, month.month, { enabled: status === 'ready' })
+
   const changeMonth = (delta) => {
     setMonth(({ year, month: m }) => {
       const index = year * 12 + m + delta
@@ -204,10 +210,13 @@ export function SelectSlotPage() {
     })
   }
 
+  const profileTo = providerId ? providerProfilePath(providerId) : null
   const breadcrumbs = [
     { label: 'Home', to: '/' },
-    ...(listing?.categoryName ? [{ label: listing.categoryName }] : []),
-    ...(listing?.title ? [{ label: listing.title }] : []),
+    ...(listing?.categoryName
+      ? [{ label: listing.categoryName, to: listing.categoryId ? categorySearchPath(listing.categoryId, listing.categoryName) : '/categories' }]
+      : []),
+    ...(listing?.title ? [{ label: listing.title, to: profileTo ?? undefined }] : []),
     { label: 'Book' },
   ]
 
@@ -249,6 +258,8 @@ export function SelectSlotPage() {
               imageUrl={listing.coverImageUrl}
               provider={provider}
               durationText={formatDuration(listing.durationMin)}
+              profileTo={profileTo}
+              reviewsTo={providerId ? providerProfilePath(providerId, 'reviews') : null}
             />
           </div>
           <div className={styles.slotGrid}>
@@ -260,6 +271,7 @@ export function SelectSlotPage() {
               maxDate={maxDate}
               onSelect={selectDate}
               onMonthChange={changeMonth}
+              closedDays={closedDays}
             />
             <TimeSlotList
               dateKey={selectedDate}

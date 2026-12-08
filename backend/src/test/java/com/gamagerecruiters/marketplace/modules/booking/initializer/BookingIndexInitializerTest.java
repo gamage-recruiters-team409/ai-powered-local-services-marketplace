@@ -55,6 +55,9 @@ class BookingIndexInitializerTest {
     private static final Document STATUS_SLOT_END = new Document("v", 2)
             .append("key", new Document("status", 1).append("slotEnd", 1).append("_id", 1))
             .append("name", "status_1_slotEnd_1__id_1");
+    private static final Document CONVERSATION_SYNC = new Document("v", 2)
+            .append("key", new Document("conversationSyncNextAttemptAt", 1).append("_id", 1))
+            .append("name", "conversationSyncNextAttemptAt_1__id_1");
 
     @Mock
     private MongoTemplate mongoTemplate;
@@ -99,16 +102,20 @@ class BookingIndexInitializerTest {
                 SETTLEMENT_STATUS);
         ListIndexesIterable<Document> afterSlotEnd = indexes(ID_INDEX, REF_UNIQUE, PROVIDER_SLOT, CUSTOMER_STATUS,
                 SETTLEMENT_STATUS, STATUS_SLOT_END);
+        ListIndexesIterable<Document> beforeConversationSync = indexes(ID_INDEX, REF_UNIQUE, PROVIDER_SLOT,
+                CUSTOMER_STATUS, SETTLEMENT_STATUS, STATUS_SLOT_END);
+        ListIndexesIterable<Document> afterConversationSync = indexes(ID_INDEX, REF_UNIQUE, PROVIDER_SLOT,
+                CUSTOMER_STATUS, SETTLEMENT_STATUS, STATUS_SLOT_END, CONVERSATION_SYNC);
         when(bookingsCollection.listIndexes())
                 .thenReturn(empty1, afterRef, beforeSlot, afterSlot, beforeCustomer, afterCustomer, beforeSettlement,
-                        afterSettlement, beforeSlotEnd, afterSlotEnd);
+                        afterSettlement, beforeSlotEnd, afterSlotEnd, beforeConversationSync, afterConversationSync);
 
         assertThatCode(initializer::initializeIndexes).doesNotThrowAnyException();
 
         InOrder order = inOrder(mongoTemplate, bookingsCollection);
         order.verify(mongoTemplate).createCollection("bookings");
         order.verify(bookingsCollection, atLeastOnce()).listIndexes();
-        verify(bookingsCollection, times(5)).createIndex(any(Bson.class), any(IndexOptions.class));
+        verify(bookingsCollection, times(6)).createIndex(any(Bson.class), any(IndexOptions.class));
     }
 
     @Test
@@ -117,7 +124,7 @@ class BookingIndexInitializerTest {
         when(mongoTemplate.collectionExists("bookings")).thenReturn(true);
         when(mongoTemplate.getCollection("bookings")).thenReturn(bookingsCollection);
         ListIndexesIterable<Document> all = indexes(ID_INDEX, REF_UNIQUE, PROVIDER_SLOT, CUSTOMER_STATUS,
-                SETTLEMENT_STATUS, STATUS_SLOT_END);
+                SETTLEMENT_STATUS, STATUS_SLOT_END, CONVERSATION_SYNC);
         when(bookingsCollection.listIndexes()).thenReturn(all);
 
         assertThatCode(initializer::initializeIndexes).doesNotThrowAnyException();

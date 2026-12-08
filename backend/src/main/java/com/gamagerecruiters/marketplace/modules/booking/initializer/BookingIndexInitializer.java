@@ -20,8 +20,9 @@ import com.mongodb.client.model.Indexes;
  * Creates and verifies the indexes of the bookings collection (SRS 6.3):
  * unique {@code ref}, and compound {@code (providerId, slotStart)} and {@code (customerId, status)}; plus
  * {@code (cancellationSettlement.settlementStatus, settlementNextAttemptAt, _id)} (WP07 hand-over job: due
- * PENDING settlements in retry order) and {@code (status, slotEnd, _id)} (keyset
- * paging of bookings by slot end, used by WP08 reminders).
+ * PENDING settlements in retry order), {@code (status, slotEnd, _id)} (keyset
+ * paging of bookings by slot end, used by WP08 reminders) and {@code (conversationSyncNextAttemptAt, _id)}
+ * (WP06 conversation hand-over job: due hand-overs in retry order).
  *
  * <p>Creates the collection first on a fresh database, reads the real index definitions from
  * MongoDB, checks key fields, order, direction, the unique flag, and that the index is neither
@@ -37,6 +38,7 @@ public class BookingIndexInitializer {
     static final String CUSTOMER_STATUS_INDEX = "customerId_1_status_1";
     static final String SETTLEMENT_DUE_INDEX = "cancellationSettlement.settlementStatus_1_settlementNextAttemptAt_1__id_1";
     static final String STATUS_SLOT_END_INDEX = "status_1_slotEnd_1__id_1";
+    static final String CONVERSATION_SYNC_DUE_INDEX = "conversationSyncNextAttemptAt_1__id_1";
 
     private static final Logger log = LoggerFactory.getLogger(BookingIndexInitializer.class);
 
@@ -57,6 +59,7 @@ public class BookingIndexInitializer {
         ensureIndex(BOOKINGS, List.of("cancellationSettlement.settlementStatus", "settlementNextAttemptAt", "_id"),
                 SETTLEMENT_DUE_INDEX, false);
         ensureIndex(BOOKINGS, List.of("status", "slotEnd", "_id"), STATUS_SLOT_END_INDEX, false);
+        ensureIndex(BOOKINGS, List.of("conversationSyncNextAttemptAt", "_id"), CONVERSATION_SYNC_DUE_INDEX, false);
 
         log.info("All required MongoDB indexes for booking module verified successfully.");
     }

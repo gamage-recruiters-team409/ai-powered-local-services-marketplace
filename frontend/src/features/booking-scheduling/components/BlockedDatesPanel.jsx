@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useMemo, useState } from 'react'
 
 import { Alert, Skeleton, useToast } from '../../../shared/components/feedback'
 import { Button, Input, Modal, Select } from '../../../shared/components/forms'
+import { AuthContext } from '../../auth/context/authContextValue'
 import { BLOCK_REASONS } from '../config/providerBooking'
+import { useClosedDays } from '../hooks/useClosedDays'
 import { isRequestCancelled, parseBookingError } from '../services/bookingApi'
 import {
   blockDate,
@@ -12,9 +14,10 @@ import {
   getCustomerNames,
   getRescheduleSlots,
 } from '../services/providerBookingApi'
-import { addDays, formatClock, formatDay, formatTimeRange, todayKey } from '../utils/format'
+import { addDays, formatClock, formatDay, formatMoney, formatTimeRange, todayKey } from '../utils/format'
 import styles from '../booking.module.css'
 import { StatusBadge } from './BookingParts'
+import { CancelBookingModal } from './CancelBookingModal'
 import { MonthCalendar } from './SlotPicker'
 
 const BLOCK_ERRORS = {
@@ -30,33 +33,70 @@ function reasonLabel(reason) {
   return BLOCK_REASONS.find((r) => r.value === reason)?.label ?? reason
 }
 
-/** Choose a new time for one booking: a date, then one of the free times on it. */
-function NewTimePicker({ bookingId, minDate, maxDate, value, onChange }) {
+const DAY_STATUS_TEXT = {
+  DAY_OFF: "You don't work on this day.",
+  BLOCKED: 'This date is blocked.',
+}
+
+function monthOf(dateKey) {
+  return { year: Number(dateKey.slice(0, 4)), month: Number(dateKey.slice(5, 7)) - 1 }
+}
+
+/**
+ * Choose a new time for one booking: a day in the calendar (days off and blocked days greyed out), then one of
+ * the free times on it. A problem with the chosen day is explained with the server's own message.
+ */
+function NewTimePicker({ bookingId, providerId, minDate, maxDate, blockingDate, value, onChange }) {
   const [date, setDate] = useState('')
-  const [slots, setSlots] = useState({ key: null, list: [], error: false })
+  const [month, setMonth] = useState(() => monthOf(blockingDate ?? minDate))
+  const [slots, setSlots] = useState({ key: null, list: [], dayStatus: null, error: null })
+  const closed = useClosedDays(providerId, month.year, month.month)
+  // The date being blocked cannot take the new time either.
+  const closedDays = useMemo(() => {
+    if (!blockingDate) return closed
+    const next = new Map(closed)
+    next.set(blockingDate, 'blocked')
+    return next
+  }, [closed, blockingDate])
 
   useEffect(() => {
     if (!date) return undefined
     const controller = new AbortController()
     getRescheduleSlots(bookingId, date, controller.signal)
-      .then((data) => setSlots({ key: date, list: data?.slots ?? [], error: false }))
+      .then((data) => setSlots({ key: date, list: data?.slots ?? [], dayStatus: data?.dayStatus ?? null, error: null }))
       .catch((error) => {
-        if (!isRequestCancelled(error)) setSlots({ key: date, list: [], error: true })
+        if (!isRequestCancelled(error)) setSlots({ key: date, list: [], dayStatus: null, error: parseBookingError(error) })
       })
     return () => controller.abort()
   }, [bookingId, date])
 
   const ready = slots.key === date
+  const problem = !ready
+    ? null
+    : slots.error
+      ? (slots.error.message ?? 'Please check your connection and try again.')
+      : slots.list.length === 0
+        ? (DAY_STATUS_TEXT[slots.dayStatus] ?? 'No free times on this date. Please choose another date.')
+        : null
   return (
-    <div className={styles.newTime}>
-      <Input
-        type="date"
+    <div className={styles.stack}>
+      <MonthCalendar
+        bare
         label="New date"
-        min={minDate}
-        max={maxDate}
-        value={date}
-        onChange={(e) => {
-          setDate(e.target.value)
+        year={month.year}
+        month={month.month}
+        selectedDate={date || null}
+        minDate={minDate}
+        maxDate={maxDate}
+        closedDays={closedDays}
+        onMonthChange={(delta) =>
+          setMonth(({ year, month: m }) => {
+            const index = year * 12 + m + delta
+            return { year: Math.floor(index / 12), month: index % 12 }
+          })
+        }
+        onSelect={(dateKey) => {
+          setDate(dateKey)
           onChange(null)
         }}
       />
@@ -67,7 +107,7 @@ function NewTimePicker({ bookingId, minDate, maxDate, value, onChange }) {
         disabled={!date || !ready || slots.list.length === 0}
         onChange={(e) => onChange(e.target.value || null)}
         options={(ready ? slots.list : []).map((s) => ({ value: s.start, label: formatClock(s.localStart) }))}
-        error={ready && slots.error ? 'Times could not be loaded' : undefined}
+        error={problem ?? undefined}
       />
     </div>
   )
@@ -76,6 +116,8 @@ function NewTimePicker({ bookingId, minDate, maxDate, value, onChange }) {
 /** Block Date (S14, C-05): pick a day, decide for each confirmed booking, then block it. Also lists blocked dates. */
 export function BlockedDatesPanel() {
   const toast = useToast()
+  const auth = useContext(AuthContext)
+  const providerId = auth?.user?.id ?? null
   const today = todayKey()
   const maxDate = addDays(today, 365)
   const [month, setMonth] = useState({ year: Number(today.slice(0, 4)), month: Number(today.slice(5, 7)) - 1 })
@@ -94,6 +136,8 @@ export function BlockedDatesPanel() {
   const [removing, setRemoving] = useState(null)
   const [removeBusy, setRemoveBusy] = useState(false)
   const [impactAttempt, setImpactAttempt] = useState(0)
+  // A confirmed booking the provider chose to cancel from here (third choice next to Keep / Request new time).
+  const [cancelling, setCancelling] = useState(null)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -198,6 +242,42 @@ export function BlockedDatesPanel() {
     }
   }
 
+  // The calendar greys out the provider's days off and marks dates already blocked (they open to unblock).
+  // An existing block always stays open (to see or remove it), also on a day that is now a weekly day off or
+  // when one of the two lists is out of date: blocks from either source are marked, and never greyed out.
+  const closed = useClosedDays(providerId, month.year, month.month)
+  const blockedMarks = useMemo(() => {
+    const marks = new Map()
+    closed.forEach((kind, date) => {
+      if (kind === 'blocked') marks.set(date, 'Blocked')
+    })
+    blocked.list.forEach((b) => marks.set(b.date, `Blocked – ${reasonLabel(b.reason)}`))
+    return marks
+  }, [closed, blocked.list])
+  const daysOff = useMemo(
+    () => new Map([...closed].filter(([date, kind]) => kind === 'off' && !blockedMarks.has(date))),
+    [closed, blockedMarks],
+  )
+
+  const onBookingCancelled = (result) => {
+    const id = cancelling?.id
+    setCancelling(null)
+    const penalty = Number(result?.paid?.penaltyAmount)
+    toast.success(
+      penalty > 0
+        ? `Booking cancelled. The customer gets a full refund; ${formatMoney(penalty, result.paid.currency)} will be deducted from your earnings.`
+        : 'Booking cancelled. The customer has been told.',
+    )
+    // Check the date again; the choices for the other bookings are kept.
+    const next = impactAttempt + 1
+    setDecisionState((current) => {
+      const map = { ...(current.key === impactKey ? current.map : {}) }
+      delete map[id]
+      return { key: `${selected}#${next}`, map }
+    })
+    setImpactAttempt(next)
+  }
+
   const changeMonth = (delta) =>
     setMonth(({ year, month: m }) => {
       const index = year * 12 + m + delta
@@ -216,6 +296,9 @@ export function BlockedDatesPanel() {
             maxDate={maxDate}
             onSelect={choose}
             onMonthChange={changeMonth}
+            closedDays={daysOff}
+            markedDays={blockedMarks}
+            markedLegend="Blocked"
           />
           {selected && !alreadyBlocked && (
             <section className={styles.card} aria-label="Reason">
@@ -301,6 +384,23 @@ export function BlockedDatesPanel() {
                           >
                             Request new time
                           </button>
+                          <button
+                            type="button"
+                            className={`${styles.chip} ${styles.chipDanger}`}
+                            onClick={() =>
+                              setCancelling({
+                                id: b.bookingId,
+                                status: b.status,
+                                serviceTitle: b.serviceTitle,
+                                slotStart: b.slotStart,
+                                localDate: selected,
+                                localStart: b.localStart,
+                                localEnd: b.localEnd,
+                              })
+                            }
+                          >
+                            Cancel booking
+                          </button>
                         </div>
                         {decision?.action === 'KEEP' && (
                           <p className={styles.small} style={{ margin: 0 }}>
@@ -310,15 +410,14 @@ export function BlockedDatesPanel() {
                         {decision?.action === 'REQUEST_NEW_TIME' && (
                           <NewTimePicker
                             bookingId={b.bookingId}
+                            providerId={providerId}
+                            blockingDate={selected}
                             minDate={today}
                             maxDate={maxDate}
                             value={decision.newSlotStart}
                             onChange={(start) => setDecision(b.bookingId, { newSlotStart: start })}
                           />
                         )}
-                        <p className={styles.small} style={{ margin: 0 }}>
-                          To cancel this booking instead, open it from Bookings.
-                        </p>
                       </li>
                     )
                   })}
@@ -380,6 +479,13 @@ export function BlockedDatesPanel() {
           </Button>
         </div>
       )}
+
+      <CancelBookingModal
+        booking={cancelling}
+        isOpen={Boolean(cancelling)}
+        onClose={() => setCancelling(null)}
+        onCancelled={onBookingCancelled}
+      />
 
       <Modal
         isOpen={Boolean(removing)}

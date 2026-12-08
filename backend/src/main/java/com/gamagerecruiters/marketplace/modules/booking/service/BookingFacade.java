@@ -46,6 +46,13 @@ public interface BookingFacade {
      */
     BookingParticipants getBookingParticipants(String bookingId);
 
+    /**
+     * True while a new booking between this customer and provider is still waiting to be linked to their chat
+     * (WP06 messaging was unavailable when the booking was created; WP05 keeps retrying). WP06 retention can ask
+     * this before removing an expired pre-booking chat, so a booking's conversation evidence is not lost.
+     */
+    boolean hasPendingConversationLink(String customerId, String providerId);
+
     /** CONFIRMED → IN_PROGRESS. The authenticated user must be the booking's provider. */
     BookingParticipants markInProgress(String bookingId, String providerId);
 

@@ -1,4 +1,4 @@
-import { Outlet } from 'react-router-dom'
+import { Link, Outlet } from 'react-router-dom'
 
 import './customerTheme.css'
 import styles from './CustomerLayout.module.css'
@@ -14,6 +14,15 @@ import {
   CUSTOMER_PROFILE_MENU_ITEMS,
 } from './customerNavConfig'
 import { cx } from './customerLayoutUtils'
+
+/**
+ * Footer links lead to pages outside this layout (home, categories, search). The browser would keep the scroll
+ * position of this page, so the new page is opened at the top.
+ */
+function openAtTop() {
+  const root = document.scrollingElement ?? document.documentElement
+  if (root) root.scrollTop = 0
+}
 
 const MAIN_ID = 'customer-main'
 
@@ -93,7 +102,9 @@ export function CustomerLayout({
               <ul className={styles.footerLinks}>
                 {brand.footerLinks.map((link) => (
                   <li key={link.label}>
-                    <a href={link.href}>{link.label}</a>
+                    <Link to={link.href} onClick={openAtTop}>
+                      {link.label}
+                    </Link>
                   </li>
                 ))}
               </ul>

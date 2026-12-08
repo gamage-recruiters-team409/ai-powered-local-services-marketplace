@@ -42,18 +42,63 @@ export function statusMeta(status) {
   return STATUS_META[status] ?? { label: status ? String(status) : 'Unknown', tone: 'closed' }
 }
 
-/** Status filter chips on My Bookings. The tab id is kept in the URL (?tab=upcoming). */
+/**
+ * Status filter chips on My Bookings. The tab id is kept in the URL (?tab=upcoming). A tab with {@code subs} also
+ * shows smaller chips to see one kind of booking on its own (?tab=cancelled&sub=expired).
+ */
 export const CUSTOMER_TABS = Object.freeze([
   { id: 'all', label: 'All', statuses: [] },
-  { id: 'pending', label: 'Pending', statuses: [S.PENDING_PROVIDER, S.AWAITING_PAYMENT] },
-  { id: 'upcoming', label: 'Upcoming', statuses: [S.CONFIRMED, S.IN_PROGRESS, S.COMPLETION_PENDING] },
-  { id: 'past', label: 'Past', statuses: [S.COMPLETED, S.DISPUTED, S.REFUNDED, S.PARTIALLY_REFUNDED] },
+  {
+    id: 'pending',
+    label: 'Pending',
+    statuses: [S.PENDING_PROVIDER, S.AWAITING_PAYMENT],
+    subs: [
+      { id: 'payment', label: 'Awaiting payment', statuses: [S.AWAITING_PAYMENT] },
+      { id: 'provider', label: 'Waiting for provider', statuses: [S.PENDING_PROVIDER] },
+    ],
+  },
+  {
+    id: 'upcoming',
+    label: 'Upcoming',
+    statuses: [S.CONFIRMED, S.IN_PROGRESS, S.COMPLETION_PENDING],
+    subs: [
+      { id: 'confirmed', label: 'Confirmed', statuses: [S.CONFIRMED] },
+      { id: 'progress', label: 'In progress', statuses: [S.IN_PROGRESS, S.COMPLETION_PENDING] },
+    ],
+  },
+  {
+    id: 'past',
+    label: 'Past',
+    statuses: [S.COMPLETED, S.DISPUTED, S.REFUNDED, S.PARTIALLY_REFUNDED],
+    subs: [
+      { id: 'completed', label: 'Completed', statuses: [S.COMPLETED] },
+      { id: 'disputed', label: 'Disputed', statuses: [S.DISPUTED] },
+      { id: 'refunded', label: 'Refunded', statuses: [S.REFUNDED, S.PARTIALLY_REFUNDED] },
+    ],
+  },
   {
     id: 'cancelled',
     label: 'Cancelled',
     statuses: [S.CANCELLED_BY_CUSTOMER, S.CANCELLED_BY_PROVIDER, S.DECLINED, S.EXPIRED],
+    subs: [
+      { id: 'by-you', label: 'Cancelled by you', statuses: [S.CANCELLED_BY_CUSTOMER] },
+      { id: 'by-provider', label: 'Cancelled by provider', statuses: [S.CANCELLED_BY_PROVIDER] },
+      { id: 'declined', label: 'Declined', statuses: [S.DECLINED] },
+      { id: 'expired', label: 'Expired', statuses: [S.EXPIRED] },
+    ],
   },
 ])
+
+/** Sort choices for the booking lists (server sort codes). "Priority" puts what needs action first. */
+export const BOOKING_SORTS = Object.freeze([
+  { value: 'priority', label: 'Priority (needs action first)' },
+  { value: 'date_asc', label: 'Date: earliest first' },
+  { value: 'date_desc', label: 'Date: latest first' },
+  { value: 'created_desc', label: 'Newest booked' },
+  { value: 'created_asc', label: 'Oldest booked' },
+])
+
+export const DEFAULT_BOOKING_SORT = 'priority'
 
 /** Before payment the customer withdraws the request (C-01: free, no refund needed). */
 export const WITHDRAWABLE_STATUSES = Object.freeze([S.PENDING_PROVIDER, S.AWAITING_PAYMENT])

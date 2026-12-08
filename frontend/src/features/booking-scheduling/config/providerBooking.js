@@ -11,17 +11,32 @@ export const DECLINE_REASONS = Object.freeze([
   { value: 'OTHER', label: 'Other' },
 ])
 
-/** Status chips on the provider's bookings list (?filter=upcoming). */
+/** Status chips on the provider's bookings list (?filter=upcoming); {@code subs} split a chip by status. */
 export const PROVIDER_FILTERS = Object.freeze([
   { id: 'all', label: 'All', statuses: [] },
   { id: 'payment', label: 'Awaiting payment', statuses: [S.AWAITING_PAYMENT] },
   { id: 'upcoming', label: 'Upcoming', statuses: [S.CONFIRMED] },
   { id: 'progress', label: 'In progress', statuses: [S.IN_PROGRESS, S.COMPLETION_PENDING] },
-  { id: 'past', label: 'Past', statuses: [S.COMPLETED, S.DISPUTED, S.REFUNDED, S.PARTIALLY_REFUNDED] },
+  {
+    id: 'past',
+    label: 'Past',
+    statuses: [S.COMPLETED, S.DISPUTED, S.REFUNDED, S.PARTIALLY_REFUNDED],
+    subs: [
+      { id: 'completed', label: 'Completed', statuses: [S.COMPLETED] },
+      { id: 'disputed', label: 'Disputed', statuses: [S.DISPUTED] },
+      { id: 'refunded', label: 'Refunded', statuses: [S.REFUNDED, S.PARTIALLY_REFUNDED] },
+    ],
+  },
   {
     id: 'cancelled',
     label: 'Cancelled',
     statuses: [S.CANCELLED_BY_CUSTOMER, S.CANCELLED_BY_PROVIDER, S.DECLINED, S.EXPIRED],
+    subs: [
+      { id: 'by-customer', label: 'Cancelled by customer', statuses: [S.CANCELLED_BY_CUSTOMER] },
+      { id: 'by-you', label: 'Cancelled by you', statuses: [S.CANCELLED_BY_PROVIDER] },
+      { id: 'declined', label: 'Declined', statuses: [S.DECLINED] },
+      { id: 'expired', label: 'Expired', statuses: [S.EXPIRED] },
+    ],
   },
 ])
 

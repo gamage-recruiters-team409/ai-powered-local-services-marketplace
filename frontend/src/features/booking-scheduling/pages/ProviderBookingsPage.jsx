@@ -5,6 +5,7 @@ import { ProviderBookingsListView } from '../components/ProviderBookingsListView
 import { ProviderCalendarView } from '../components/ProviderCalendarView'
 import { ProviderRequestsView } from '../components/ProviderRequestsView'
 import { PROVIDER_VIEWS } from '../config/providerBooking'
+import { filtersFromParams, filtersToParams } from '../utils/listFilters'
 import styles from '../booking.module.css'
 
 function pageOf(value) {
@@ -20,12 +21,18 @@ export function ProviderBookingsPage() {
   const [params, setParams] = useSearchParams()
   const view = PROVIDER_VIEWS.find((v) => v.id === params.get('view'))?.id ?? 'requests'
 
+  const filters = filtersFromParams(params)
+
   const go = (next) => {
-    const merged = { view, filter: params.get('filter'), page: params.get('page'), ...next }
+    const merged = { view, filter: params.get('filter'), sub: params.get('sub'), page: params.get('page'), filters, ...next }
     const search = new URLSearchParams()
     if (merged.view && merged.view !== 'requests') search.set('view', merged.view)
-    if (merged.view === 'list' && merged.filter && merged.filter !== 'all') search.set('filter', merged.filter)
-    if (merged.view === 'list' && merged.page && Number(merged.page) > 1) search.set('page', String(merged.page))
+    if (merged.view === 'list') {
+      if (merged.filter && merged.filter !== 'all') search.set('filter', merged.filter)
+      if (merged.sub) search.set('sub', merged.sub)
+      filtersToParams(search, merged.filters)
+      if (merged.page && Number(merged.page) > 1) search.set('page', String(merged.page))
+    }
     setParams(search)
   }
 
@@ -40,7 +47,7 @@ export function ProviderBookingsPage() {
               role="tab"
               aria-selected={v.id === view}
               className={`${styles.tab} ${v.id === view ? styles.tabActive : ''}`}
-              onClick={() => go({ view: v.id, filter: null, page: null })}
+              onClick={() => go({ view: v.id, filter: null, sub: null, page: null, filters: {} })}
             >
               {v.label}
             </button>
@@ -51,8 +58,10 @@ export function ProviderBookingsPage() {
         {view === 'list' && (
           <ProviderBookingsListView
             filterId={params.get('filter') ?? 'all'}
+            subId={params.get('sub')}
+            filters={filters}
             page={pageOf(params.get('page'))}
-            onChange={(filter, page) => go({ filter, page })}
+            onChange={(next) => go(next)}
           />
         )}
         {view === 'calendar' && <ProviderCalendarView />}
