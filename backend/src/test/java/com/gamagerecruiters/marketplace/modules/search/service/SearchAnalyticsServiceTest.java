@@ -62,7 +62,7 @@ class SearchAnalyticsServiceTest {
                 20,
                 Set.of("q"),
                 new BigDecimal("1000"),
-                4,
+                4.0,
                 6.9271,
                 79.8612,
                 15.0,

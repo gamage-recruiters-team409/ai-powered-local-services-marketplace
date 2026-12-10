@@ -15,7 +15,7 @@ public record SearchRequest(
         int size,
         Set<String> presentParams,
         BigDecimal minPrice,
-        Integer minRating,
+        Double minRating,
         Double latitude,
         Double longitude,
         Double radiusKm,

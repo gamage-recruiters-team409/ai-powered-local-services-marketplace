@@ -264,7 +264,7 @@ public class SemanticSearchService {
             String location,
             String categoryId,
             BigDecimal maxPrice,
-            Integer minRating,
+            Double minRating,
             int page,
             int size,
             List<String> assumptions
@@ -286,7 +286,7 @@ public class SemanticSearchService {
             String location,
             String categoryId,
             BigDecimal maxPrice,
-            Integer minRating,
+            Double minRating,
             int page,
             int size,
             List<String> assumptions

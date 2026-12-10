@@ -189,17 +189,17 @@ class SemanticSearchServiceTest {
         when(aiGateway.generate(any())).thenReturn(generated("""
                 {
                   "normalizedQuery": "top rated plumber",
-                  "filters": {"minRating": 4}
+                  "filters": {"minRating": 4.5}
                 }
                 """));
         when(searchService.search(any())).thenReturn(new SearchResponse(
-                List.of(result("listing-1", 4.6), result("listing-2", 3.2)), 0, 24, 2L, List.of()));
+                List.of(result("listing-1", 4.6), result("listing-2", 4.2)), 0, 24, 2L, List.of()));
 
         SemanticSearchResponse response = service.search(new SemanticSearchRequest("good plumber", null, 0, 12));
 
         assertThat(response.totalCount()).isEqualTo(1L);
         assertThat(response.results()).extracting(ProviderSearchResult::listingId).containsExactly("listing-1");
-        assertThat(response.interpretation().filters().minRating()).isEqualTo(4);
+        assertThat(response.interpretation().filters().minRating()).isEqualTo(4.5);
     }
 
     @Test
