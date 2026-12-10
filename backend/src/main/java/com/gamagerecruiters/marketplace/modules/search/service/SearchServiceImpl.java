@@ -396,7 +396,8 @@ public class SearchServiceImpl implements SearchService {
                 && request.minPrice().compareTo(request.maxPrice()) > 0) {
             throw badRequest("INVALID_PRICE_RANGE", "minPrice must not exceed maxPrice");
         }
-        if (request.minRating() != null && (request.minRating() < 0 || request.minRating() > 5)) {
+        if (request.minRating() != null
+                && (!Double.isFinite(request.minRating()) || request.minRating() < 0 || request.minRating() > 5)) {
             throw badRequest("INVALID_MIN_RATING", "minRating must be between 0 and 5");
         }
         boolean hasLatitude = request.latitude() != null;

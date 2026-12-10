@@ -7,7 +7,7 @@ public record SemanticFilters(
         String location,
         BigDecimal maxPrice,
         boolean verified,
-        Integer minRating,
+        Double minRating,
         String date
 ) {
     public static SemanticFilters empty() {
