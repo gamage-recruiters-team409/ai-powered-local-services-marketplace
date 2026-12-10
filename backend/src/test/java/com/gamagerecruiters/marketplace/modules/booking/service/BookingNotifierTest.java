@@ -188,7 +188,7 @@ class BookingNotifierTest {
         registered.forEach(s -> s.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
         verifyNoInteractions(notificationService);
 
-        registered.forEach(TransactionSynchronization::afterCommit);
+        registered.forEach(s -> s.afterCompletion(TransactionSynchronization.STATUS_COMMITTED));
         assertThat(sent(1).get(0).type()).isEqualTo(NotificationType.BOOKING_ACCEPTED);
     }
 
