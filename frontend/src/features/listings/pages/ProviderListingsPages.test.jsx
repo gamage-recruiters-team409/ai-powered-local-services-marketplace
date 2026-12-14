@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ToastProvider } from '../../../shared/components/feedback'
@@ -1299,5 +1299,128 @@ describe('WP03 Provider Listings Dashboard & 4-Step Wizard UI', () => {
 
     expect(titleInput.value).toBe('Pipe Leak Repair')
     expect(descInput.value).toBe('Existing description text.')
+  })
+
+  it('blocks Stepper Bypass (Step 2 -50 -> Step 1 -> Step 4) and rejects Add-On micro-price 0.000000001 and decimal duration 30.7 (WP03-DEF-004, WP03-DEF-005)', async () => {
+    renderWithRouter(['/provider/listings/new'])
+    expect(await screen.findByText('Create Service Listing')).toBeTruthy()
+
+    fireEvent.change(screen.getByLabelText(/Service Title/i), {
+      target: { value: 'Emergency Solar Inverter Diagnostics & Wiring' },
+    })
+    fireEvent.change(screen.getByLabelText(/Detailed Service Scope/i), {
+      target: {
+        value:
+          'Complete on-site solar inverter diagnostic inspection, earthing continuity verification, and thermal breaker check.',
+      },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Continue To Pricing/i }))
+    expect(await screen.findByLabelText(/BASE RATE \(LKR\)/i)).toBeTruthy()
+
+    // Enter invalid negative basePrice (-50), go back to Step 1, then attempt jumping straight to Step 4
+    fireEvent.change(screen.getByLabelText(/BASE RATE \(LKR\)/i), { target: { value: '-50' } })
+    fireEvent.click(screen.getByRole('button', { name: /1\. Basic Details/i }))
+    expect(await screen.findByLabelText(/Service Title/i)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /4\. Review & Publish/i }))
+    // Must stay blocked on Step 2 with error and never render Step 4 Rs. -50.00
+    expect(await screen.findByText(/Base rate must be at least LKR 100\.00/i)).toBeTruthy()
+    expect(screen.queryByText(/Rs\. -50\.00 LKR/i)).toBeNull()
+
+    // Test Add-On micro-decimal 0.000000001 and decimal duration 30.7 rejection
+    fireEvent.click(screen.getByRole('button', { name: /Add Another Extra \/ Add-On Package/i }))
+    fireEvent.change(screen.getByLabelText(/Add-On Title/i), { target: { value: 'Micro Price Test' } })
+    fireEvent.change(screen.getByLabelText(/Extra Price \(LKR\)/i), { target: { value: '0.000000001' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save Add-On' }))
+    expect(await screen.findByText(/at least LKR 0\.01/i)).toBeTruthy()
+
+    fireEvent.change(screen.getByLabelText(/Extra Price \(LKR\)/i), { target: { value: '250.50' } })
+    fireEvent.change(screen.getByLabelText(/Extra Duration \(Mins\)/i), { target: { value: '30.7' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save Add-On' }))
+    expect(await screen.findByText(/whole number between 0 and 480 minutes/i)).toBeTruthy()
+  })
+
+  it('recovers Edit-mode sessionStorage draft after reload and fires beforeunload when dirty (WP03-DEF-006)', async () => {
+    window.sessionStorage.setItem(
+      'wp03.wizardDraft.edit.v1:lst-1001',
+      JSON.stringify({
+        ownerId: '',
+        listingId: 'lst-1001',
+        savedAt: '2026-12-14T05:00:00Z',
+        step: 2,
+        form: {
+          title: 'Recovered Unsaved Edit Title',
+          primaryCategoryId: 'cat-plumbing',
+          subcategoryId: 'cat-leak-repair',
+          executionModel: 'ON_SITE',
+          district: 'Colombo',
+          baseCity: 'Colombo 05',
+          location: { longitude: 79.8612, latitude: 6.9271 },
+          coverageRadiusKm: 15,
+          serviceAreas: ['Colombo 05'],
+          description:
+            'Comprehensive on-site emergency water pipe leakage diagnostic and immediate temporary sealing with full pressure testing.',
+          pricingModel: 'FIXED',
+          basePrice: '4950',
+          durationMin: 90,
+          addOns: [],
+          photos: [],
+        },
+      }),
+    )
+
+    renderWithRouter(['/provider/listings/lst-1001/edit'])
+    expect(await screen.findByText(/Unsaved listing edits found:/i)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Resume Draft' }))
+    const priceInput = await screen.findByLabelText(/BASE RATE \(LKR\)/i)
+    expect(priceInput.value).toBe('4950')
+
+    // Confirm beforeunload calls preventDefault when dirty
+    const beforeUnloadEvent = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(beforeUnloadEvent)
+    expect(beforeUnloadEvent.defaultPrevented).toBe(true)
+  })
+
+  it('intercepts Browser Back via useBlocker when dirty and replaces history on Save Draft (WP03-DEF-007)', async () => {
+    const router = createMemoryRouter(
+      [
+        { path: '/provider/listings', element: <ProviderListingsDashboardPage /> },
+        { path: '/provider/listings/new', element: <CreateEditListingWizardPage /> },
+      ],
+      { initialEntries: ['/provider/listings', '/provider/listings/new'], initialIndex: 1 },
+    )
+
+    render(
+      <ToastProvider>
+        <RouterProvider router={router} />
+      </ToastProvider>,
+    )
+
+    expect(await screen.findByText('Create Service Listing')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText(/Service Title/i), {
+      target: { value: 'Unsaved Back Guard Test Listing' },
+    })
+
+    // Trigger Browser Back while dirty -> must open Unsaved Listing Changes modal instead of leaving
+    router.navigate(-1)
+    expect(await screen.findByText('Unsaved Listing Changes')).toBeTruthy()
+    expect(router.state.location.pathname).toBe('/provider/listings/new')
+
+    // Keep Editing resets blocker and stays on wizard
+    fireEvent.click(screen.getByRole('button', { name: 'Keep Editing' }))
+    expect(screen.queryByText('Unsaved Listing Changes')).toBeNull()
+    expect(router.state.location.pathname).toBe('/provider/listings/new')
+
+    // Save Draft redirects to /provider/listings with replace: true (no stale /new entry)
+    fireEvent.click(screen.getByRole('button', { name: 'Save Draft' }))
+    expect(await screen.findByText('My Service Listings')).toBeTruthy()
+    expect(router.state.location.pathname).toBe('/provider/listings')
+
+    // Pressing Back after Save Draft does NOT reopen /provider/listings/new
+    router.navigate(-1)
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/provider/listings')
+    })
   })
 })

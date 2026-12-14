@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { PublicNavbar } from './PublicNavbar'
@@ -135,5 +135,45 @@ describe('PublicNavbar (guest & auth-aware navigation)', () => {
     await user.click(screen.getByRole('button', { name: 'Account menu: Ops User' }))
     const menu = screen.getByRole('menu', { name: 'Account navigation' })
     expect(within(menu).getByText(expectedLabel)).toBeTruthy()
+  })
+
+  it('closes mobile drawer on backdrop click, locks/restores body scroll, and auto-closes on desktop resize (WP03-DEF-002)', async () => {
+    const user = userEvent.setup()
+    let changeHandler = null
+    const originalMatchMedia = window.matchMedia
+    window.matchMedia = vi.fn().mockImplementation((query) => ({
+      matches: false,
+      media: query,
+      addEventListener: (_event, cb) => {
+        changeHandler = cb
+      },
+      removeEventListener: vi.fn(),
+    }))
+
+    try {
+      renderNavbar()
+
+      await user.click(screen.getByRole('button', { name: 'Open navigation menu' }))
+      expect(screen.getByTestId('public-navbar-mobile-backdrop')).toBeTruthy()
+      expect(document.body.style.overflow).toBe('hidden')
+
+      // Clicking dimmed backdrop closes drawer & restores body scroll
+      await user.click(screen.getByTestId('public-navbar-mobile-backdrop'))
+      expect(screen.queryByTestId('public-navbar-mobile-backdrop')).toBeNull()
+      expect(document.body.style.overflow).toBe('')
+
+      // Re-open drawer, then simulate desktop viewport transition (768px -> 1440px)
+      await user.click(screen.getByRole('button', { name: 'Open navigation menu' }))
+      expect(screen.getByTestId('public-navbar-mobile-backdrop')).toBeTruthy()
+
+      act(() => {
+        changeHandler?.({ matches: true })
+      })
+
+      expect(screen.queryByTestId('public-navbar-mobile-backdrop')).toBeNull()
+      expect(document.body.style.overflow).toBe('')
+    } finally {
+      window.matchMedia = originalMatchMedia
+    }
   })
 })

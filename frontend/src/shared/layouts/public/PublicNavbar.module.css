@@ -445,11 +445,24 @@
 }
 
 /* Mobile Drawer */
+.mobileBackdrop {
+  position: fixed;
+  top: 72px;
+  left: 0;
+  right: 0;
+  height: calc(100vh - 72px);
+  height: calc(100dvh - 72px);
+  z-index: 1;
+  background: rgba(15, 23, 42, 0.42);
+  backdrop-filter: blur(2px);
+}
+
 .mobileDrawer {
   position: absolute;
   top: 72px;
   left: 0;
   right: 0;
+  z-index: 2;
   max-height: calc(100dvh - 72px);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -657,5 +670,12 @@
 
   .mobileMenuBtn {
     display: inline-flex;
+  }
+}
+
+@media (min-width: 769px) {
+  .mobileDrawer,
+  .mobileBackdrop {
+    display: none;
   }
 }

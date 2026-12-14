@@ -95,6 +95,31 @@ export function PublicNavbar({
     }
   }, [])
 
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const desktopQuery = window.matchMedia('(min-width: 769px)')
+    const closeOnDesktop = (event) => {
+      if (event.matches) {
+        setMobileMenuOpen(false)
+      }
+    }
+    if (typeof desktopQuery.addEventListener === 'function') {
+      desktopQuery.addEventListener('change', closeOnDesktop)
+      return () => desktopQuery.removeEventListener('change', closeOnDesktop)
+    }
+    desktopQuery.addListener?.(closeOnDesktop)
+    return () => desktopQuery.removeListener?.(closeOnDesktop)
+  }, [])
+
+  useEffect(() => {
+    if (!mobileMenuOpen || typeof document === 'undefined') return
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.body.style.overflow = previousOverflow
+    }
+  }, [mobileMenuOpen])
+
   const handleSelectCity = (cityId) => {
     onCityChange?.(cityId)
     setCityMenuOpen(false)
@@ -362,7 +387,14 @@ export function PublicNavbar({
 
       {/* Mobile Drawer */}
       {mobileMenuOpen && (
-        <div className={styles.mobileDrawer}>
+        <>
+          <div
+            className={styles.mobileBackdrop}
+            data-testid="public-navbar-mobile-backdrop"
+            aria-hidden="true"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <div className={styles.mobileDrawer}>
           <nav className={styles.mobileNavLinks} aria-label="Mobile navigation">
             {PUBLIC_BRAND.navLinks.map((item) => (
               <Link
@@ -470,7 +502,8 @@ export function PublicNavbar({
               </div>
             )}
           </div>
-        </div>
+          </div>
+        </>
       )}
     </header>
   )
