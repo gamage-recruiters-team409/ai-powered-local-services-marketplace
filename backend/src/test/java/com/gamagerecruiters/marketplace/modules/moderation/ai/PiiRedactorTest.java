@@ -42,4 +42,78 @@ class PiiRedactorTest {
         assertThat(redactor.redact(null).maskedText()).isEmpty();
         assertThat(redactor.redact("   ").matchedPatterns()).isEmpty();
     }
+
+    // DEF-003: platform booking references and ISO dates must not be flagged as phones.
+    @Test
+    void doesNotFlagBookingReferenceAsPhone() {
+        PiiRedactor.RedactionResult result = redactor.redact("Booking reference BK-20261209-3CKWF5, see you at 9.");
+        assertThat(result.matchedPatterns()).doesNotContain("PHONE");
+        assertThat(result.regexMatched()).isFalse();
+        assertThat(result.maskedText()).contains("[ref]").doesNotContain("[phone]");
+    }
+
+    @Test
+    void doesNotFlagIsoDateAsPhone() {
+        PiiRedactor.RedactionResult result = redactor.redact("The appointment is on 2026-12-14 as agreed");
+        assertThat(result.matchedPatterns()).doesNotContain("PHONE");
+        assertThat(result.maskedText()).contains("[date]").doesNotContain("[phone]");
+    }
+
+    @Test
+    void doesNotFlagPricesCodesOrUnitsAsPhones() {
+        assertThat(redactor.redact("The total is LKR 2,800 for the job").matchedPatterns()).doesNotContain("PHONE");
+        assertThat(redactor.redact("It is in unit 12B on floor 45/2").matchedPatterns()).doesNotContain("PHONE");
+        assertThat(redactor.redact("Quote code 1045 at the counter").matchedPatterns()).doesNotContain("PHONE");
+    }
+
+    // DEF-003: real phone numbers must still be masked and flagged.
+    @Test
+    void stillMasksRealPhoneNumbersInVariousFormats() {
+        for (String phone : new String[] {
+                "0771234567", "077 123 4567", "+94 77 123 4567", "0 7 7 1 2 3 4 5 6 7"}) {
+            PiiRedactor.RedactionResult result = redactor.redact("Call me on " + phone);
+            assertThat(result.matchedPatterns()).as("phone: %s", phone).contains("PHONE");
+            assertThat(result.maskedText()).as("phone: %s", phone).contains("[phone]");
+        }
+    }
+
+    // DEF-004: off-platform contact signals.
+    @Test
+    void flagsObfuscatedEmail() {
+        for (String email : new String[] {
+                "kamal [at] gmail [dot] com", "kamal (at) gmail (dot) com", "kamal at gmail dot com"}) {
+            PiiRedactor.RedactionResult result = redactor.redact("Reach me at " + email);
+            assertThat(result.matchedPatterns()).as("email: %s", email).contains("EMAIL");
+            assertThat(result.maskedText()).as("email: %s", email).contains("[email]");
+        }
+    }
+
+    @Test
+    void flagsNumberWordPhone() {
+        PiiRedactor.RedactionResult result = redactor.redact("seven seven one two three four five six seven");
+        assertThat(result.matchedPatterns()).contains("PHONE");
+        assertThat(result.maskedText()).contains("[phone]");
+    }
+
+    @Test
+    void flagsSocialAndAppHandles() {
+        assertThat(redactor.redact("Telegram @kamalfix").matchedPatterns()).contains("WHATSAPP");
+        assertThat(redactor.redact("Add me on IG kamal.repairs").matchedPatterns()).contains("WHATSAPP");
+        assertThat(redactor.redact("find me on facebook").maskedText()).contains("[app]");
+    }
+
+    @Test
+    void doesNotMatchAppHandlesInsideOtherWords() {
+        // "ig"/"fb" must not match inside words like "big" or "figure".
+        assertThat(redactor.redact("that is a big figure for the job").matchedPatterns()).isEmpty();
+    }
+
+    @Test
+    void flagsOffPlatformPaymentPhrases() {
+        assertThat(redactor.redact("just transfer the money to my bank").matchedPatterns())
+                .contains("TRANSFER_OFF_PLATFORM");
+        assertThat(redactor.redact("don't use the app, text me").matchedPatterns()).contains("AVOID_APP");
+        assertThat(redactor.redact("you can pay me directly").matchedPatterns()).contains("PAY_DIRECTLY");
+        assertThat(redactor.redact("give me the money after the job").matchedPatterns()).contains("PAY_DIRECTLY");
+    }
 }
