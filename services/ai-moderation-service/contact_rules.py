@@ -37,8 +37,11 @@ OBFUSCATED_EMAIL = re.compile(
 NUMBER_WORD_PHONE = re.compile(
     r'\b(?:(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)[\s,\-]+){6,}'
     r'(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)\b', re.I)
-# Social/app handles treated like whatsapp/telegram.
-APP_HANDLES = re.compile(r'\b(facebook|fb|instagram|insta|ig|tiktok)\b', re.I)
+# App/social handles, matched as whole words. Mirrors the Java PiiRedactor WHATSAPP rule
+# (whats app / w.a.p / telegram / viber / imo) plus the DEF-004 social handles.
+APP_HANDLES = re.compile(
+    r'\b(whats\s?app|w\.?a\.?p|telegram|viber|imo|'
+    r'facebook|fb|instagram|insta|ig|tiktok)\b', re.I)
 # Payment-off-platform phrases (flagged, not masked).
 PHRASES = re.compile(
     r"(transfer (it |the money )?to my (bank|account)|"
