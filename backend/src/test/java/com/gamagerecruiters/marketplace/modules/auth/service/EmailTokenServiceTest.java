@@ -433,7 +433,7 @@ class EmailTokenServiceTest {
 
         verify(authTokenRepository).revokeAllUnusedTokensByUserIdAndType("u123", TokenType.PASSWORD_RESET);
         verify(authTokenRepository).save(any(AuthToken.class));
-        verify(emailSender).sendEmail(
+        verify(emailSender, org.mockito.Mockito.timeout(2000)).sendEmail(
                 eq(EmailType.PASSWORD_RESET),
                 eq("user@example.com"),
                 argThat(data -> "John Smith".equals(data.get("name"))
@@ -456,7 +456,7 @@ class EmailTokenServiceTest {
 
         emailTokenService.forgotPassword("user@example.com");
 
-        verify(emailSender).sendEmail(eq(EmailType.PASSWORD_RESET), eq("user@example.com"), anyMap());
+        verify(emailSender, org.mockito.Mockito.timeout(2000)).sendEmail(eq(EmailType.PASSWORD_RESET), eq("user@example.com"), anyMap());
     }
 
     @Test
@@ -744,5 +744,52 @@ class EmailTokenServiceTest {
         ApiException ex = assertThrows(ApiException.class, () -> emailTokenService.resetPassword(rawToken, "ValidPassword123!"));
         assertEquals(HttpStatus.BAD_REQUEST, ex.getStatus());
         assertEquals("INVALID_OR_EXPIRED_TOKEN", ex.getErrorCode());
+    }
+
+    @Test
+    @DisplayName("forgotPassword returns immediately while email sends asynchronously and saves token first")
+    void forgotPassword_returnsImmediatelyWhileEmailSendsAsynchronously() throws Exception {
+        User user = new User();
+        user.setId("u-async");
+        user.setEmail("async@example.com");
+        user.setStatus(UserStatus.ACTIVE);
+
+        when(userRepository.findByEmail("async@example.com")).thenReturn(Optional.of(user));
+        when(tokenService.generateOpaqueToken()).thenReturn("async-raw");
+        when(tokenService.hashToken("async-raw")).thenReturn("async-hash");
+
+        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        when(emailSender.sendEmail(eq(EmailType.PASSWORD_RESET), eq("async@example.com"), anyMap()))
+                .thenAnswer(inv -> {
+                    latch.await(3, java.util.concurrent.TimeUnit.SECONDS);
+                    return new com.gamagerecruiters.marketplace.modules.notification.service.EmailResult(true, "id-1", null);
+                });
+
+        emailTokenService.forgotPassword("async@example.com");
+        verify(authTokenRepository).save(any(AuthToken.class));
+
+        latch.countDown();
+        verify(emailSender, org.mockito.Mockito.timeout(2000))
+                .sendEmail(eq(EmailType.PASSWORD_RESET), eq("async@example.com"), anyMap());
+    }
+
+    @Test
+    @DisplayName("forgotPassword completes normally when emailSender throws")
+    void forgotPassword_emailSenderThrows_completesNormally() {
+        User user = new User();
+        user.setId("u-err");
+        user.setEmail("err@example.com");
+        user.setStatus(UserStatus.ACTIVE);
+
+        when(userRepository.findByEmail("err@example.com")).thenReturn(Optional.of(user));
+        when(tokenService.generateOpaqueToken()).thenReturn("err-raw");
+        when(tokenService.hashToken("err-raw")).thenReturn("err-hash");
+        when(emailSender.sendEmail(eq(EmailType.PASSWORD_RESET), eq("err@example.com"), anyMap()))
+                .thenThrow(new RuntimeException("SMTP down"));
+
+        emailTokenService.forgotPassword("err@example.com");
+        verify(authTokenRepository).save(any(AuthToken.class));
+        verify(emailSender, org.mockito.Mockito.timeout(2000))
+                .sendEmail(eq(EmailType.PASSWORD_RESET), eq("err@example.com"), anyMap());
     }
 }

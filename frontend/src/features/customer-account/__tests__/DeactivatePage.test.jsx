@@ -39,6 +39,7 @@ afterEach(() => {
 
 describe('DeactivatePage', () => {
   beforeEach(() => {
+    customerAccountApi.getProfile.mockResolvedValue({ passwordSet: true });
     customerAccountApi.deactivateAccount.mockResolvedValue();
   });
 
@@ -147,8 +148,30 @@ describe('DeactivatePage', () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText(/account deactivation isn't available for accounts that use google sign-in yet\. please contact support\./i)
+        screen.getByText(/your account was created with google sign-in, so it has no password yet\./i)
       ).toBeTruthy();
+      expect(screen.getByRole('button', { name: /log out and set a password/i })).toBeTruthy();
     });
+  });
+
+  it('shows Google-only guidance upfront when profile passwordSet is false without password input', async () => {
+    customerAccountApi.getProfile.mockResolvedValueOnce({ passwordSet: false });
+
+    render(
+      <MemoryRouter>
+        <DeactivatePage />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(customerAccountApi.getProfile).toHaveBeenCalledTimes(1);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /deactivate my account/i }));
+
+    expect(
+      screen.getByText(/your account was created with google sign-in, so it has no password yet\./i)
+    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: /log out and set a password/i })).toBeTruthy();
   });
 });

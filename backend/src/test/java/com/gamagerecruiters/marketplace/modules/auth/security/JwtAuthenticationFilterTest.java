@@ -1,6 +1,7 @@
 package com.gamagerecruiters.marketplace.modules.auth.security;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
@@ -618,5 +619,49 @@ class JwtAuthenticationFilterTest {
         verify(filterChain, never()).doFilter(request, response);
         assertThat(response.getStatus()).isEqualTo(403);
         assertThat(response.getContentAsString()).contains("PASSWORD_CHANGE_REQUIRED");
+    }
+
+    @Test
+    @DisplayName("WP01-DEF-005: returns 503 SERVICE_UNAVAILABLE when getById throws DataAccessException")
+    void doFilterInternal_dataAccessException_returns503() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/users/me");
+        request.addHeader("Authorization", "Bearer valid-token");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain filterChain = spy(new MockFilterChain());
+
+        when(tokenService.validateToken("valid-token")).thenReturn(true);
+        when(tokenService.getUserIdFromToken("valid-token")).thenReturn("user-1");
+        when(tokenService.getRoleFromToken("valid-token")).thenReturn(Role.CUSTOMER);
+        when(userInternalService.getById("user-1"))
+                .thenThrow(new org.springframework.dao.DataAccessResourceFailureException("MongoDB unreachable"));
+
+        jwtAuthenticationFilter.doFilter(request, response, filterChain);
+
+        assertThat(response.getStatus()).isEqualTo(503);
+        assertThat(response.getContentAsString()).contains("SERVICE_UNAVAILABLE");
+        assertThat(response.getContentAsString()).contains("Service temporarily unavailable. Please try again shortly.");
+        assertThat(response.getContentAsString()).doesNotContain("DataAccessResourceFailureException");
+        verify(filterChain, never()).doFilter(any(), any());
+    }
+
+    @Test
+    @DisplayName("WP01-DEF-005: returns 401 when getById throws non-infrastructure exception")
+    void doFilterInternal_notFoundException_returns401() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/users/me");
+        request.addHeader("Authorization", "Bearer valid-token");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain filterChain = spy(new MockFilterChain());
+
+        when(tokenService.validateToken("valid-token")).thenReturn(true);
+        when(tokenService.getUserIdFromToken("valid-token")).thenReturn("user-1");
+        when(tokenService.getRoleFromToken("valid-token")).thenReturn(Role.CUSTOMER);
+        when(userInternalService.getById("user-1"))
+                .thenThrow(new com.gamagerecruiters.marketplace.common.exception.ResourceNotFoundException("User not found"));
+
+        jwtAuthenticationFilter.doFilter(request, response, filterChain);
+
+        assertThat(response.getStatus()).isEqualTo(401);
+        assertThat(response.getContentAsString()).contains("User account is inactive or does not exist");
+        verify(filterChain, never()).doFilter(any(), any());
     }
 }

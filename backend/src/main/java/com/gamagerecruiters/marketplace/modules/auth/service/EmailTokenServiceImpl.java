@@ -199,12 +199,18 @@ public class EmailTokenServiceImpl implements EmailTokenService {
         );
 
         try {
-            EmailResult result = emailSender.sendEmail(EmailType.PASSWORD_RESET, user.getEmail(), data);
-            if (result == null || !result.success()) {
-                log.warn("Failed to send password reset email for userId={}", user.getId());
-            }
+            java.util.concurrent.CompletableFuture.runAsync(() -> {
+                try {
+                    EmailResult result = emailSender.sendEmail(EmailType.PASSWORD_RESET, user.getEmail(), data);
+                    if (result == null || !result.success()) {
+                        log.warn("Failed to send password reset email for userId={}", user.getId());
+                    }
+                } catch (Exception ex) {
+                    log.warn("Exception while sending password reset email for userId={}", user.getId());
+                }
+            });
         } catch (Exception ex) {
-            log.warn("Exception while sending password reset email for userId={}", user.getId());
+            log.warn("Failed to schedule password reset email for userId={}", user.getId());
         }
     }
 

@@ -1184,4 +1184,75 @@ class CustomerServiceTest {
 
         verify(profileImageStorage, never()).delete("new-public-id");
     }
+
+    @Test
+    @DisplayName("getProfile returns passwordSet=false when passwordHash is null")
+    void getProfile_nullPasswordHash_returnsPasswordSetFalse() {
+        User user = new User();
+        user.setId("c-null-pw");
+        user.setName("Google User");
+        user.setEmail("google@example.com");
+        user.setRole(Role.CUSTOMER);
+        user.setStatus(UserStatus.ACTIVE);
+        user.setPasswordHash(null);
+
+        when(userInternalService.getById("c-null-pw")).thenReturn(user);
+
+        CustomerProfileResponse res = customerService.getProfile("c-null-pw");
+        assertFalse(res.passwordSet());
+    }
+
+    @Test
+    @DisplayName("getProfile returns passwordSet=false when passwordHash is blank")
+    void getProfile_blankPasswordHash_returnsPasswordSetFalse() {
+        User user = new User();
+        user.setId("c-blank-pw");
+        user.setName("Blank Pw");
+        user.setEmail("blank@example.com");
+        user.setRole(Role.CUSTOMER);
+        user.setStatus(UserStatus.ACTIVE);
+        user.setPasswordHash("   ");
+
+        when(userInternalService.getById("c-blank-pw")).thenReturn(user);
+
+        CustomerProfileResponse res = customerService.getProfile("c-blank-pw");
+        assertFalse(res.passwordSet());
+    }
+
+    @Test
+    @DisplayName("getProfile returns passwordSet=true when passwordHash is non-blank")
+    void getProfile_nonBlankPasswordHash_returnsPasswordSetTrue() {
+        User user = new User();
+        user.setId("c-set-pw");
+        user.setName("Pw User");
+        user.setEmail("pw@example.com");
+        user.setRole(Role.CUSTOMER);
+        user.setStatus(UserStatus.ACTIVE);
+        user.setPasswordHash("hashed-value");
+
+        when(userInternalService.getById("c-set-pw")).thenReturn(user);
+
+        CustomerProfileResponse res = customerService.getProfile("c-set-pw");
+        assertTrue(res.passwordSet());
+    }
+
+    @Test
+    @DisplayName("updateProfile preserves passwordSet=false when passwordHash is null")
+    void updateProfile_nullPasswordHash_returnsPasswordSetFalse() {
+        User user = new User();
+        user.setId("c-upd-pw");
+        user.setName("Old Name");
+        user.setEmail("upd@example.com");
+        user.setRole(Role.CUSTOMER);
+        user.setStatus(UserStatus.ACTIVE);
+        user.setPasswordHash(null);
+
+        when(userInternalService.updateContactDetails("c-upd-pw", "New Name", null)).thenReturn(user);
+
+        CustomerProfileResponse res = customerService.updateProfile(
+                "c-upd-pw",
+                new com.gamagerecruiters.marketplace.modules.customer.dto.UpdateCustomerProfileRequest("New Name", null)
+        );
+        assertFalse(res.passwordSet());
+    }
 }
