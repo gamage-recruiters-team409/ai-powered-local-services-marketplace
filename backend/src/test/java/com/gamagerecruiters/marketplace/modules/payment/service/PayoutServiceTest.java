@@ -18,6 +18,7 @@ import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import com.gamagerecruiters.marketplace.common.exception.ApiException;
 import com.gamagerecruiters.marketplace.common.exception.ResourceNotFoundException;
 import com.gamagerecruiters.marketplace.modules.payment.domain.Payout;
 import com.gamagerecruiters.marketplace.modules.payment.repository.PayoutRepository;
@@ -139,7 +140,7 @@ class PayoutServiceTest {
         ReflectionTestUtils.setField(payout, "id", "payout-1");
         when(payoutRepository.findById("payout-1")).thenReturn(Optional.of(payout));
 
-        assertThrows(IllegalStateException.class,
+        assertThrows(ApiException.class,
                 () -> service.getMyPayout("user-1", "payout-1"));
     }
 
@@ -303,6 +304,47 @@ class PayoutServiceTest {
                 penaltyRecoveryService, transactionService, payoutRepository);
     }
 
+    @Test
+    void providerDetailsRejectsForeignPayout() {
+        when(providerProfileRepository.findByUserId("user-1"))
+                .thenReturn(Optional.of(profile("provider-profile-1")));
+
+        Payout foreignPayout = new Payout(
+                "request-key-2", "user-2",
+                new BigDecimal("5000.00"), "LKR");
+        when(payoutRepository.findById("payout-2"))
+                .thenReturn(Optional.of(foreignPayout));
+
+        ApiException error = assertThrows(ApiException.class,
+                () -> service.getMyPayout("user-1", "payout-2"));
+
+        assertEquals(404, error.getStatus().value());
+        assertEquals("PAYOUT_NOT_FOUND", error.getErrorCode());
+    }
+    @Test
+    void providerDetailsRejectsMissingPayout() {
+        when(providerProfileRepository.findByUserId("user-1"))
+                .thenReturn(Optional.of(profile("provider-profile-1")));
+        when(payoutRepository.findById("missing-payout"))
+                .thenReturn(Optional.empty());
+
+        ApiException error = assertThrows(ApiException.class,
+                () -> service.getMyPayout("user-1", "missing-payout"));
+
+        assertEquals(404, error.getStatus().value());
+        assertEquals("PAYOUT_NOT_FOUND", error.getErrorCode());
+    }
+    @Test
+    void adminDetailsRejectsMissingPayout() {
+        when(payoutRepository.findById("missing-admin-payout"))
+                .thenReturn(Optional.empty());
+
+        ApiException error = assertThrows(ApiException.class,
+                () -> service.getAdminPayout("missing-admin-payout"));
+
+        assertEquals(404, error.getStatus().value());
+        assertEquals("PAYOUT_NOT_FOUND", error.getErrorCode());
+    }
     private ProviderProfile profile(String id) {
         ProviderProfile profile = new ProviderProfile();
         profile.setId(id);

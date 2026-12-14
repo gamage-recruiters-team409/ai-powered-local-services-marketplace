@@ -89,7 +89,7 @@ public class PaymentReceiptDetailsService {
                 null,
                 null,
                 booking.providerId(),
-                null,
+                receipt.paymentMethod(),
                 items);
     }
 }

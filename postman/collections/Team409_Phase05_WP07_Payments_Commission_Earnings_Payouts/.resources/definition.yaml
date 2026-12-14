@@ -1,0 +1,8 @@
+$kind: collection
+description: Initial read-only QA and negative validation suite. Run login requests individually first. Keep credentials and tokens local; clear before export. No payment mutations.
+variables:
+  baseUrl: http://localhost:8082/api/v1
+  bookingId: 6b17ce7f131d37b50bda8bac
+  paymentId: wp07-initial-d53c2765-2080-3b00-b6d2-d033f3957486
+  from: 2026-11-30T18:30:00Z
+  to: 2026-12-08T18:30:00Z

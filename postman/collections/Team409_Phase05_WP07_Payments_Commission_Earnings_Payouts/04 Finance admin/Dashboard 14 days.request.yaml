@@ -1,0 +1,14 @@
+$kind: http-request
+url: "{{baseUrl}}/admin/finance/dashboard?window=14"
+method: GET
+queryParams:
+  window: "14"
+auth:
+  type: bearer
+  credentials:
+    token: "{{financeToken}}"
+scripts:
+  - type: afterResponse
+    code: pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    language: text/javascript
+order: 5000

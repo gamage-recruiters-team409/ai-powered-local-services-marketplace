@@ -90,6 +90,19 @@ public class StripeWebhookTransactionService {
             BigDecimal amount,
             String currency) {
 
+        return captureVerifiedPayment(eventId, paymentId, sessionId,
+                paymentIntentId, amount, currency, null);
+    }
+
+    public boolean captureVerifiedPayment(
+            String eventId,
+            String paymentId,
+            String sessionId,
+            String paymentIntentId,
+            BigDecimal amount,
+            String currency,
+            String paymentMethod) {
+
         String validatedEventId = requireText(eventId, "Event ID");
         String validatedPaymentId = requireText(paymentId, "Payment ID");
         String validatedSessionId = requireText(sessionId, "Session ID");
@@ -122,7 +135,7 @@ public class StripeWebhookTransactionService {
                 return captureRecurringEvent(event, validatedEventId,
                         new VerifiedCheckoutPayment(validatedSessionId,
                                 validatedPaymentId, validatedPaymentIntentId,
-                                amount, validatedCurrency));
+                                amount, validatedCurrency, paymentMethod));
             }
 
             if (event.getStatus()
@@ -240,6 +253,10 @@ public class StripeWebhookTransactionService {
                     .set("receiptReference", "RCT-" + validatedPaymentId)
                     .set("paidAt", now)
                     .set("updatedAt", now);
+
+            if (paymentMethod != null) {
+                paymentUpdate.set("paymentMethod", paymentMethod);
+            }
 
             if (!alreadyCaptured) {
                 if (mongoTemplate.updateFirst(

@@ -1,0 +1,15 @@
+$kind: http-request
+url: "{{baseUrl}}/admin/transactions?from={{to}}&to={{from}}"
+method: GET
+queryParams:
+  from: "{{to}}"
+  to: "{{from}}"
+auth:
+  type: bearer
+  credentials:
+    token: "{{financeToken}}"
+scripts:
+  - type: afterResponse
+    code: pm.test("HTTP 400", () => pm.response.to.have.status(400));
+    language: text/javascript
+order: 4000

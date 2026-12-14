@@ -26,7 +26,16 @@ public record PaymentReceiptResponse(
         String bookingId,
         BigDecimal amount,
         String currency,
-        Instant paidAt) {
+        Instant paidAt,
+        String paymentMethod) {
+
+    public PaymentReceiptResponse(
+            String receiptReference, String paymentId,
+            String bookingId, BigDecimal amount,
+            String currency, Instant paidAt) {
+        this(receiptReference, paymentId, bookingId,
+                amount, currency, paidAt, null);
+    }
 
     /**
      * Maps an authorized payment with verified receipt metadata.
@@ -46,6 +55,7 @@ public record PaymentReceiptResponse(
                 payment.getBookingId(),
                 payment.getAmount(),
                 payment.getCurrency(),
-                payment.getPaidAt());
+                payment.getPaidAt(),
+                payment.getPaymentMethod());
     }
 }

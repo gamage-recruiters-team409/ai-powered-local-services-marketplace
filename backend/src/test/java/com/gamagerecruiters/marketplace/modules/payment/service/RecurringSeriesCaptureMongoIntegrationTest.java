@@ -65,8 +65,7 @@ class RecurringSeriesCaptureMongoIntegrationTest {
                 + UUID.randomUUID().toString().replace("-", "");
 
         client = MongoClients.create(
-                "mongodb://127.0.0.1:27018/"
-                + "?replicaSet=wp07test"
+                System.getProperty("wp07.test.mongo.uri", "mongodb://127.0.0.1:27018/?replicaSet=wp07test")
                 + "&directConnection=true"
                 + "&serverSelectionTimeoutMS=5000");
 
@@ -187,6 +186,7 @@ class RecurringSeriesCaptureMongoIntegrationTest {
                     visit.getRecurringSeriesPaymentId());
 
             assertEquals(stored.paidAt(), visit.getPaidAt());
+            assertEquals("CARD", visit.getPaymentMethod());
 
             assertNull(visit.getGatewayRef());
             assertNull(visit.getGatewayPaymentIntentId());
@@ -218,6 +218,22 @@ class RecurringSeriesCaptureMongoIntegrationTest {
 
         verify(confirmation, times(3))
                 .confirmVerifiedPayment(any(Payment.class));
+    }
+
+    @Test
+    void nullPaymentMethodPreservesExistingVisitMethods() {
+        for (Payment visit : mongoTemplate.findAll(Payment.class)) {
+            visit.setPaymentMethod("CARD");
+            mongoTemplate.save(visit);
+        }
+
+        assertTrue(capture(verifiedWithPaymentMethod(null)));
+
+        List<Payment> capturedVisits = mongoTemplate.findAll(Payment.class);
+        assertEquals(3, capturedVisits.size());
+        for (Payment visit : capturedVisits) {
+            assertEquals("CARD", visit.getPaymentMethod());
+        }
     }
 
     @Test
@@ -871,6 +887,18 @@ class RecurringSeriesCaptureMongoIntegrationTest {
                 "LKR");
     }
 
+    private VerifiedCheckoutPayment verifiedWithPaymentMethod(
+            String paymentMethod) {
+
+        return new VerifiedCheckoutPayment(
+                SESSION_ID,
+                series.id(),
+                INTENT_ID,
+                new BigDecimal("15000.00"),
+                "LKR",
+                paymentMethod);
+    }
+
     private VerifiedCheckoutPayment evidence(
             String sessionId,
             String intentId,
@@ -882,7 +910,8 @@ class RecurringSeriesCaptureMongoIntegrationTest {
                 series.id(),
                 intentId,
                 new BigDecimal(amount),
-                currency);
+                currency,
+                "CARD");
     }
 
     private RecurringSeriesPayment storedSeries() {
