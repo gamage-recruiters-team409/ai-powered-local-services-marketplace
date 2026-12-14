@@ -45,14 +45,22 @@ import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.Indexes;
 
 /**
- * admin_audit_logs against a real MongoDB in a throw-away Testcontainers instance (never the shared database).
+ * admin_audit_logs against a real MongoDB in a throw-away Testcontainers
+ * instance (never the shared database).
  *
- * <p>Covers: fresh index creation, a second start with compatible indexes, a start with an incompatible
- * index of the same name (startup fails; the index is neither dropped nor changed), PENDING to SUCCESS,
- * PENDING to FAILED, reconciliation records and their filter, strict completion, and stable order for
- * identical createdAt values.</p>
+ * <p>
+ * Covers: fresh index creation, a second start with compatible indexes, a start
+ * with an incompatible
+ * index of the same name (startup fails; the index is neither dropped nor
+ * changed), PENDING to SUCCESS,
+ * PENDING to FAILED, reconciliation records and their filter, strict
+ * completion, and stable order for
+ * identical createdAt values.
+ * </p>
  *
- * <p>Refuses to run if the connected database is named exactly "marketplace".</p>
+ * <p>
+ * Refuses to run if the connected database is named exactly "marketplace".
+ * </p>
  */
 @SpringBootTest
 @ActiveProfiles("integration-test")
@@ -66,12 +74,16 @@ class AdminAuditLogMongoIntegrationTest {
     private static final String TEST_DATABASE = "admin_audit_it";
     private static final String FORBIDDEN_DATABASE = "marketplace";
 
-    /** The four indexes the initializer must create: name -> key document. */
+    /** The unique correlation/action index the initializer creates alongside the query indexes. */
+    private static final String CORRELATION_INDEX = "ux_admin_audit_correlation_action";
+
+    /** The indexes the initializer must create: name -> key document. */
     private static final Map<String, Document> EXPECTED_INDEXES = Map.of(
             "createdAt_-1", new Document("createdAt", -1),
             "actorId_1_createdAt_-1", new Document("actorId", 1).append("createdAt", -1),
             "targetUserId_1_createdAt_-1", new Document("targetUserId", 1).append("createdAt", -1),
-            "action_1_createdAt_-1", new Document("action", 1).append("createdAt", -1));
+            "action_1_createdAt_-1", new Document("action", 1).append("createdAt", -1),
+            CORRELATION_INDEX, new Document("correlationId", 1).append("action", 1));
 
     static MongoDBContainer mongoDBContainer = new MongoDBContainer("mongo:7.0");
 
@@ -131,7 +143,9 @@ class AdminAuditLogMongoIntegrationTest {
         return mongoTemplate.getCollection(COLLECTION);
     }
 
-    /** name -> full index description (as listIndexes returns it), excluding _id_. */
+    /**
+     * name -> full index description (as listIndexes returns it), excluding _id_.
+     */
     private Map<String, Document> indexes() {
         Map<String, Document> byName = new TreeMap<>();
         for (Document index : logs().listIndexes()) {
@@ -144,23 +158,32 @@ class AdminAuditLogMongoIntegrationTest {
 
     private static AdminAuditLog pending(String correlationId, AdminAuditAction action, String targetUserId) {
         return AdminAuditLog.pending(correlationId, "super-it", Role.SUPER_ADMIN, action, targetUserId, Role.MODERATOR,
-                UserStatus.ACTIVE, UserStatus.SUSPENDED, "Integration test reason", Instant.parse("2026-11-16T08:00:00Z"));
+                UserStatus.ACTIVE, UserStatus.SUSPENDED, "Integration test reason",
+                Instant.parse("2026-11-16T08:00:00Z"));
     }
 
     // ------------------------------------------------------------------ indexes
 
     @Test
-    @DisplayName("Fresh collection: the initializer creates exactly the four expected indexes")
+    @DisplayName("Fresh collection: the initializer creates the four query indexes and the unique correlation/action index")
     void freshInitializationCreatesIndexes() {
         Map<String, Document> indexes = indexes();
 
         assertThat(indexes.keySet()).containsExactlyInAnyOrderElementsOf(EXPECTED_INDEXES.keySet());
         EXPECTED_INDEXES.forEach((name, key) -> {
             Document actual = (Document) indexes.get(name).get("key");
-            assertThat(new ArrayList<>(actual.keySet())).as(name + " key order").containsExactlyElementsOf(key.keySet());
-            key.forEach((field, direction) ->
-                    assertThat(((Number) actual.get(field)).intValue()).as(name + "." + field).isEqualTo(direction));
-            assertThat(indexes.get(name).get("unique")).as(name + " is not unique").isNull();
+            assertThat(new ArrayList<>(actual.keySet())).as(name + " key order")
+                    .containsExactlyElementsOf(key.keySet());
+            key.forEach((field, direction) -> assertThat(((Number) actual.get(field)).intValue()).as(name + "." + field)
+                    .isEqualTo(direction));
+            if (CORRELATION_INDEX.equals(name)) {
+                assertThat(indexes.get(name).getBoolean("unique")).as(name + " is unique").isTrue();
+                Document partial = (Document) indexes.get(name).get("partialFilterExpression");
+                assertThat(partial).as(name + " partial filter expression").isNotNull();
+                assertThat(partial).as(name + " partial filter expression keys").containsKey("correlationId");
+            } else {
+                assertThat(indexes.get(name).get("unique")).as(name + " is not unique").isNull();
+            }
         });
     }
 
@@ -189,16 +212,19 @@ class AdminAuditLogMongoIntegrationTest {
         Map<String, Document> after = indexes();
         assertThat(after.get("createdAt_-1")).as("incompatible index left exactly as it was").isEqualTo(before);
         assertThat(after.get("createdAt_-1").getBoolean("unique")).isTrue();
-        // The initializer stops at the first conflict, so the indexes after it were not created on this run.
+        // The initializer stops at the first conflict, so the indexes after it were not
+        // created on this run.
         assertThat(after.keySet()).containsExactly("createdAt_-1");
     }
 
-    // ------------------------------------------------------------------ persistence
+    // ------------------------------------------------------------------
+    // persistence
 
     @Test
     @DisplayName("PENDING -> SUCCESS (markCreated sets the new account id); completing again throws, record unchanged")
     void pendingToSuccess() {
-        AdminAuditLog saved = auditLogService.recordPending(pending("corr-ok", AdminAuditAction.ADMIN_ACCOUNT_CREATED, null));
+        AdminAuditLog saved = auditLogService
+                .recordPending(pending("corr-ok", AdminAuditAction.ADMIN_ACCOUNT_CREATED, null));
         assertThat(saved.getId()).isNotBlank();
 
         auditLogService.markCreated(saved.getId(), "new-admin-it");
@@ -213,13 +239,15 @@ class AdminAuditLogMongoIntegrationTest {
                 .isInstanceOf(AuditCompletionException.class)
                 .extracting(e -> ((AuditCompletionException) e).getReason())
                 .isEqualTo(AuditCompletionException.Reason.NOT_PENDING);
-        assertThat(mongoTemplate.findById(saved.getId(), AdminAuditLog.class).getOutcome()).isEqualTo(AuditOutcome.SUCCESS);
+        assertThat(mongoTemplate.findById(saved.getId(), AdminAuditLog.class).getOutcome())
+                .isEqualTo(AuditOutcome.SUCCESS);
     }
 
     @Test
     @DisplayName("PENDING -> FAILED with the failure code")
     void pendingToFailed() {
-        AdminAuditLog saved = auditLogService.recordPending(pending("corr-fail", AdminAuditAction.ADMIN_STATUS_CHANGED, "admin-it"));
+        AdminAuditLog saved = auditLogService
+                .recordPending(pending("corr-fail", AdminAuditAction.ADMIN_STATUS_CHANGED, "admin-it"));
 
         auditLogService.markFailed(saved.getId(), "CANNOT_MODIFY_SELF");
 
@@ -241,7 +269,8 @@ class AdminAuditLogMongoIntegrationTest {
         AdminAuditLog original = auditLogService.recordPending(
                 pending("corr-recon", AdminAuditAction.ADMIN_ACCOUNT_CREATED, null));
 
-        AdminAuditLog recon = auditLogService.recordReconciliation(original, "new-admin-recon", "AUDIT_COMPLETION_FAILED");
+        AdminAuditLog recon = auditLogService.recordReconciliation(original, "new-admin-recon",
+                "AUDIT_COMPLETION_FAILED");
 
         List<AdminAuditLogResponse> byAction = auditLogService
                 .search(null, null, "AUDIT_RECONCILIATION_REQUIRED", null, null, 0, 20).content();
@@ -257,7 +286,8 @@ class AdminAuditLogMongoIntegrationTest {
         assertThat(auditLogService.search(null, "new-admin-recon", null, null, null, 0, 20).content())
                 .extracting(AdminAuditLogResponse::id).containsExactly(recon.getId());
         // The original stays PENDING; the reconciliation record did not update it.
-        assertThat(mongoTemplate.findById(original.getId(), AdminAuditLog.class).getOutcome()).isEqualTo(AuditOutcome.PENDING);
+        assertThat(mongoTemplate.findById(original.getId(), AdminAuditLog.class).getOutcome())
+                .isEqualTo(AuditOutcome.PENDING);
     }
 
     @Test
@@ -265,7 +295,8 @@ class AdminAuditLogMongoIntegrationTest {
     void identicalCreatedAtIsStable() {
         List<String> ids = new ArrayList<>();
         for (int i = 0; i < 5; i++) {
-            ids.add(auditLogService.recordPending(pending("corr-" + i, AdminAuditAction.ADMIN_STATUS_CHANGED, "t-" + i)).getId());
+            ids.add(auditLogService.recordPending(pending("corr-" + i, AdminAuditAction.ADMIN_STATUS_CHANGED, "t-" + i))
+                    .getId());
         }
         List<String> expected = ids.stream().sorted((a, b) -> b.compareTo(a)).toList();
 
