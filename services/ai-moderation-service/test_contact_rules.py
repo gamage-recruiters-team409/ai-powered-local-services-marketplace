@@ -79,6 +79,9 @@ def test_number_word_phone_flagged():
     "Let's talk on WhatsApp",
     "Add me on IG testuser123",
     "dm me on tiktok john_doe99",
+    "Add me on IG: testuser123",
+    "Add me on IG:testuser123",
+    "message me on telegram - kamalfix",
 ])
 def test_app_handles_flagged(text):
     assert "off_platform" in hits(text)

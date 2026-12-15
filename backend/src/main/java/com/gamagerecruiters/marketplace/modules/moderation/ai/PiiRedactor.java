@@ -104,10 +104,12 @@ public class PiiRedactor {
     private static final String HANDLE_CTX =
             "(?:@[A-Za-z0-9._]+|[A-Za-z0-9]+[._][A-Za-z0-9._]+|(?!" + ID_STOPWORDS + "\\b)[A-Za-z0-9]{2,})";
     private static final List<Pattern> APP_CONTEXT = List.of(
-            // contact verb [me/us] [on/at/via/over/through] <app> [handle or plain username]
+            // contact verb [me/us] [on/at/via/over/through] <app> [sep] [handle or plain username], where the
+            // separator may be whitespace, a colon or a dash ("Add me on IG: testuser123", "telegram - kamalfix").
+            // The app's trailing \b stops a plain handle from gluing onto the app name without a separator.
             Pattern.compile("(?i)(?<pre>\\b" + CONTACT_VERB + "\\s+(?:me\\s+|us\\s+)?"
                     + "(?:on\\s+|at\\s+|via\\s+|over\\s+|through\\s+)?)(?<app>" + APP + ")\\b"
-                    + "(?:\\s+(?<handle>" + HANDLE_CTX + "))?"),
+                    + "(?:[\\s:\\-]*(?<handle>" + HANDLE_CTX + "))?"),
             // <app> <handle>, e.g. "Telegram @kamalfix", "facebook kamal.fix"
             Pattern.compile("(?i)\\b(?<app>" + APP + ")\\s+(?<handle>" + HANDLE + ")\\b"),
             // my <app> is/number/id/handle/username/account <identifier>

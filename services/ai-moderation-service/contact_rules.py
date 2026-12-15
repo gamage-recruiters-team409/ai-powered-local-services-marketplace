@@ -52,9 +52,9 @@ _ID_STOPWORDS = (r'(?:please|now|today|tonight|tomorrow|asap|thanks|thx|ok|okay|
                  r'again|here|there|me|us|you|app|too|also|first|then|anytime|whenever)')
 _HANDLE_CTX = r'(?:@[A-Za-z0-9._]+|[A-Za-z0-9]+[._][A-Za-z0-9._]+|(?!' + _ID_STOPWORDS + r'\b)[A-Za-z0-9]{2,})'
 APP_CONTEXT = [
-    # contact verb [me/us] [on/at/via/over/through] <app> [handle or plain username]
+    # contact verb [me/us] [on/at/via/over/through] <app> [sep] [handle or plain username]
     re.compile(r'\b' + _VERB + r'\s+(?:me\s+|us\s+)?'
-               r'(?:on\s+|at\s+|via\s+|over\s+|through\s+)?' + _APP + r'\b(?:\s+' + _HANDLE_CTX + r')?', re.I),
+               r'(?:on\s+|at\s+|via\s+|over\s+|through\s+)?' + _APP + r'\b(?:[\s:\-]*' + _HANDLE_CTX + r')?', re.I),
     # <app> <handle>, e.g. "Telegram @kamalfix", "facebook kamal.fix"
     re.compile(r'\b' + _APP + r'\s+' + _HANDLE + r'\b', re.I),
     # my <app> is/number/id/handle/username/account <identifier>

@@ -138,6 +138,23 @@ class PiiRedactorTest {
         assertThat(redactor.redact("message me on telegram kamalfix").maskedText()).doesNotContain("kamalfix");
     }
 
+    // F2 (re-review): a plain username after an explicit contact verb must be masked even with a colon/dash separator.
+    @Test
+    void masksPlainUsernameWithSeparator() {
+        for (String text : new String[] {
+                "Add me on IG: testuser123",
+                "Add me on IG:testuser123",
+                "message me on telegram - kamalfix",
+                "contact me on tiktok @john_doe99"}) {
+            PiiRedactor.RedactionResult result = redactor.redact(text);
+            assertThat(result.matchedPatterns()).as(text).contains("WHATSAPP");
+            assertThat(result.maskedText()).as(text).contains("[app]").contains("[handle]");
+        }
+        assertThat(redactor.redact("Add me on IG: testuser123").maskedText()).doesNotContain("testuser123");
+        assertThat(redactor.redact("Add me on IG:testuser123").maskedText()).doesNotContain("testuser123");
+        assertThat(redactor.redact("message me on telegram - kamalfix").maskedText()).doesNotContain("kamalfix");
+    }
+
     // A common trailing word after a contact verb + app is NOT an identifier: it stays in the text, only the app is masked.
     @Test
     void doesNotMaskNeutralTrailingWordAsUsername() {
