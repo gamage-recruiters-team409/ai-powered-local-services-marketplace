@@ -51,6 +51,82 @@ public final class StripeCheckoutGateway implements PaymentCheckoutGateway {
     private static final Set<String> SUPPORTED_CURRENCIES =
             Set.of("USD", "EUR", "GBP", "LKR");
 
+    /**
+     * Resolves non-sensitive payment method metadata for an authenticated
+     * paid Checkout event without changing capture eligibility.
+     */
+    public String resolveCapturedPaymentMethod(
+            String intentId, BigDecimal amount, String currency) {
+
+        if (intentId == null
+                || !intentId.matches("pi_[A-Za-z0-9]+")
+                || amount == null || amount.signum() <= 0
+                || currency == null
+                || !SUPPORTED_CURRENCIES.contains(currency.toUpperCase(Locale.ROOT))) {
+            return null;
+        }
+
+        try {
+            long minorUnits = amount.movePointRight(2).longValueExact();
+
+            PaymentIntent intent = paymentIntentRetriever.retrieve(
+                    properties.getSecretKey(), intentId);
+
+            if (intent == null
+                    || !intentId.equals(intent.getId())
+                    || !"succeeded".equals(intent.getStatus())
+                    || !Objects.equals(intent.getAmount(), minorUnits)
+                    || !Objects.equals(intent.getAmountReceived(), minorUnits)
+                    || !currency.equalsIgnoreCase(intent.getCurrency())) {
+                return null;
+            }
+
+            String chargeId = intent.getLatestCharge();
+
+            if (chargeId == null
+                    || !chargeId.matches("ch_[A-Za-z0-9]+")) {
+                return null;
+            }
+
+            Charge charge = chargeRetriever.retrieve(
+                    properties.getSecretKey(), chargeId);
+
+            if (charge == null
+                    || !chargeId.equals(charge.getId())
+                    || !intentId.equals(charge.getPaymentIntent())
+                    || !"succeeded".equals(charge.getStatus())
+                    || !Boolean.TRUE.equals(charge.getPaid())
+                    || !Boolean.TRUE.equals(charge.getCaptured())
+                    || !Objects.equals(charge.getAmount(), minorUnits)
+                    || !Objects.equals(charge.getAmountCaptured(), minorUnits)
+                    || !currency.equalsIgnoreCase(charge.getCurrency())) {
+                return null;
+            }
+
+            var details = charge.getPaymentMethodDetails();
+            String method = details == null ? null : details.getType();
+
+            return method != null && method.matches("[a-zA-Z0-9_]{1,64}")
+                    ? method.toUpperCase(Locale.ROOT) : null;
+
+        } catch (StripeException | RuntimeException exception) {
+            org.slf4j.LoggerFactory.getLogger(StripeCheckoutGateway.class)
+                    .warn("Stripe payment method metadata unavailable");
+            return null;
+        }
+    }
+
+    private static final int METADATA_CONNECT_TIMEOUT_MS = 5_000;
+    private static final int METADATA_READ_TIMEOUT_MS = 5_000;
+
+    private static StripeClient metadataStripeClient(String secretKey) {
+        return StripeClient.builder()
+                .setApiKey(secretKey)
+                .setConnectTimeout(METADATA_CONNECT_TIMEOUT_MS)
+                .setReadTimeout(METADATA_READ_TIMEOUT_MS)
+                .setMaxNetworkRetries(0)
+                .build();
+    }
     private static final int MAX_RECOVERY_PAGES = 20;
     private static final long RECOVERY_PAGE_SIZE = 100L;
 
@@ -89,7 +165,7 @@ public final class StripeCheckoutGateway implements PaymentCheckoutGateway {
 
         this(properties, sessionCreator, sessionLister, sessionRetriever,
                 (secretKey, intentId) ->
-                        new StripeClient(secretKey)
+                        metadataStripeClient(secretKey)
                                 .paymentIntents().retrieve(intentId));
     }
 
@@ -104,7 +180,7 @@ public final class StripeCheckoutGateway implements PaymentCheckoutGateway {
         this(properties, sessionCreator, sessionLister,
                 sessionRetriever, paymentIntentRetriever,
                 (secretKey, chargeId) ->
-                        new StripeClient(secretKey).charges().retrieve(chargeId));
+                        metadataStripeClient(secretKey).charges().retrieve(chargeId));
     }
 
     // Injectable Charge retrieval boundary for reconciliation tests.
@@ -911,12 +987,23 @@ public final class StripeCheckoutGateway implements PaymentCheckoutGateway {
             // Reject payments with existing or uncertain external refund history.
             requireNoExternalRefunds(intentId);
 
+            var methodDetails = charge.getPaymentMethodDetails();
+            String paymentMethod = methodDetails == null
+                    ? null : methodDetails.getType();
+
+            if (paymentMethod != null) {
+                paymentMethod = paymentMethod.matches("[a-zA-Z0-9_]{1,64}")
+                        ? paymentMethod.toUpperCase(java.util.Locale.ROOT)
+                        : null;
+            }
+
             return Optional.of(new VerifiedCheckoutPayment(
                     sessionId,
                     paymentId,
                     intentId,
                     amount,
-                    normalizedCurrency));
+                    normalizedCurrency,
+                    paymentMethod));
 
         } catch (StripeException exception) {
             throw new IllegalStateException(

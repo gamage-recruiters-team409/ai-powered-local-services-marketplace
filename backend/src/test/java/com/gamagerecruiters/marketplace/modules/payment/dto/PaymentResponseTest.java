@@ -128,7 +128,7 @@ class PaymentResponseTest {
     void excludesInternalPaymentFieldsFromResponseRecord() {
         var recordComponents = PaymentResponse.class.getRecordComponents();
 
-        assertEquals(11, recordComponents.length);
+        assertEquals(12, recordComponents.length);
 
         for (var component : recordComponents) {
             String fieldName = component.getName();
@@ -140,6 +140,18 @@ class PaymentResponseTest {
                             || fieldName.equals("updatedAt"),
                     "Internal field must not be exposed: " + fieldName);
         }
+    }
+
+    @Test
+    void mapsVerifiedPaymentMethod() {
+        Payment payment = new Payment();
+        payment.setPaymentMethod("CARD");
+
+        assertEquals("CARD", PaymentResponse.from(payment).paymentMethod());
+
+        payment.setPaymentMethod(null);
+
+        assertNull(PaymentResponse.from(payment).paymentMethod());
     }
 
     @Test

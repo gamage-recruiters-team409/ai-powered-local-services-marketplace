@@ -36,7 +36,19 @@ public record PaymentResponse(
         String receiptReference,
         String refundReference,
         String refundStatus,
-        Instant paidAt) {
+        Instant paidAt,
+        String paymentMethod) {
+
+    public PaymentResponse(
+            String paymentId, String bookingId, BigDecimal amount,
+            String currency, PaymentStatus status,
+            BigDecimal refundedAmount, Instant createdAt,
+            String receiptReference, String refundReference,
+            String refundStatus, Instant paidAt) {
+        this(paymentId, bookingId, amount, currency, status,
+                refundedAmount, createdAt, receiptReference,
+                refundReference, refundStatus, paidAt, null);
+    }
 
     /**
      * Converts a payment entity into a customer-facing response.
@@ -66,7 +78,8 @@ public record PaymentResponse(
                 payment.getReceiptReference(),
                 payment.getRefundReference(),
                 mapCustomerRefundStatus(payment.getRefundStatus()),
-                payment.getPaidAt());
+                payment.getPaidAt(),
+                payment.getPaymentMethod());
     }
 
     /**
