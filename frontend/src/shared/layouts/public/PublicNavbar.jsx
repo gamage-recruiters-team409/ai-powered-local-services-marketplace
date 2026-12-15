@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { PUBLIC_BRAND, PUBLIC_CITIES } from './publicBrand'
 import styles from './PublicNavbar.module.css'
@@ -69,7 +69,13 @@ export function PublicNavbar({
   const accountTriggerRef = useRef(null)
   const mobileMenuBtnRef = useRef(null)
   const mobileDrawerRef = useRef(null)
+  const restoreMobileFocusRef = useRef(false)
   const menuStateRef = useRef({ cityMenuOpen: false, accountMenuOpen: false, mobileMenuOpen: false })
+
+  const closeMobileDrawer = useCallback(({ restoreFocus = false } = {}) => {
+    restoreMobileFocusRef.current = Boolean(restoreFocus)
+    setMobileMenuOpen(false)
+  }, [])
 
   useEffect(() => {
     menuStateRef.current = { cityMenuOpen, accountMenuOpen, mobileMenuOpen }
@@ -107,9 +113,8 @@ export function PublicNavbar({
         } = menuStateRef.current
         setCityMenuOpen(false)
         setAccountMenuOpen(false)
-        setMobileMenuOpen(false)
         if (wasMobileOpen) {
-          mobileMenuBtnRef.current?.focus()
+          closeMobileDrawer({ restoreFocus: true })
         } else if (wasAccountOpen) {
           accountTriggerRef.current?.focus()
         } else if (wasCityOpen) {
@@ -123,14 +128,14 @@ export function PublicNavbar({
       document.removeEventListener('mousedown', handleClickOutside)
       document.removeEventListener('keydown', handleEscape)
     }
-  }, [])
+  }, [closeMobileDrawer])
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
     const desktopQuery = window.matchMedia('(min-width: 769px)')
     const closeOnDesktop = (event) => {
       if (event.matches) {
-        setMobileMenuOpen(false)
+        closeMobileDrawer({ restoreFocus: false })
       }
     }
     if (typeof desktopQuery.addEventListener === 'function') {
@@ -139,10 +144,11 @@ export function PublicNavbar({
     }
     desktopQuery.addListener?.(closeOnDesktop)
     return () => desktopQuery.removeListener?.(closeOnDesktop)
-  }, [])
+  }, [closeMobileDrawer])
 
   useEffect(() => {
     if (!mobileMenuOpen || typeof document === 'undefined') return
+    const triggerEl = mobileMenuBtnRef.current
     const previousOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
 
@@ -204,6 +210,12 @@ export function PublicNavbar({
       }
       document.removeEventListener('keydown', handleTrapTab)
       document.body.style.overflow = previousOverflow
+      if (restoreMobileFocusRef.current) {
+        restoreMobileFocusRef.current = false
+        if (triggerEl?.isConnected) {
+          triggerEl.focus()
+        }
+      }
     }
   }, [mobileMenuOpen])
 
@@ -215,7 +227,7 @@ export function PublicNavbar({
   const handleLogoutClick = async () => {
     if (loggingOut) return
     setAccountMenuOpen(false)
-    setMobileMenuOpen(false)
+    closeMobileDrawer({ restoreFocus: false })
     if (typeof onLogout !== 'function') return
     setLoggingOut(true)
     try {
@@ -462,7 +474,14 @@ export function PublicNavbar({
             className={styles.mobileMenuBtn}
             aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
             aria-expanded={mobileMenuOpen}
-            onClick={() => setMobileMenuOpen((prev) => !prev)}
+            aria-controls="public-navbar-mobile-drawer"
+            onClick={() => {
+              if (mobileMenuOpen) {
+                closeMobileDrawer({ restoreFocus: true })
+              } else {
+                setMobileMenuOpen(true)
+              }
+            }}
           >
             {mobileMenuOpen ? (
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
@@ -484,9 +503,10 @@ export function PublicNavbar({
             className={styles.mobileBackdrop}
             data-testid="public-navbar-mobile-backdrop"
             aria-hidden="true"
-            onClick={() => setMobileMenuOpen(false)}
+            onClick={() => closeMobileDrawer({ restoreFocus: true })}
           />
           <div
+            id="public-navbar-mobile-drawer"
             ref={mobileDrawerRef}
             className={styles.mobileDrawer}
             role="dialog"
@@ -494,13 +514,35 @@ export function PublicNavbar({
             aria-label="Mobile navigation menu"
             tabIndex={-1}
           >
+          <div className={styles.mobileDrawerHeader}>
+            <span className={styles.mobileDrawerTitle}>Navigation</span>
+            <button
+              type="button"
+              className={styles.mobileDrawerCloseBtn}
+              aria-label="Close mobile navigation menu"
+              onClick={() => closeMobileDrawer({ restoreFocus: true })}
+            >
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <path d="M18 6 6 18M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
           <nav className={styles.mobileNavLinks} aria-label="Mobile navigation">
             {PUBLIC_BRAND.navLinks.map((item) => (
               <Link
                 key={item.to}
                 to={item.to}
                 className={styles.mobileNavLink}
-                onClick={() => setMobileMenuOpen(false)}
+                onClick={() => closeMobileDrawer({ restoreFocus: false })}
               >
                 {item.label}
               </Link>
@@ -517,7 +559,7 @@ export function PublicNavbar({
                   className={`${styles.mobileCityPill} ${city.id === selectedCity ? styles.mobileCityPillActive : ''}`}
                   onClick={() => {
                     handleSelectCity(city.id)
-                    setMobileMenuOpen(false)
+                    closeMobileDrawer({ restoreFocus: true })
                   }}
                 >
                   {city.label}
@@ -531,7 +573,7 @@ export function PublicNavbar({
               <Link
                 to="/register?role=provider"
                 className={styles.mobileProviderBtn}
-                onClick={() => setMobileMenuOpen(false)}
+                onClick={() => closeMobileDrawer({ restoreFocus: false })}
               >
                 Become a Provider
               </Link>
@@ -563,7 +605,7 @@ export function PublicNavbar({
                         key={item.id || item.to}
                         to={item.to}
                         className={styles.mobileAccountLink}
-                        onClick={() => setMobileMenuOpen(false)}
+                        onClick={() => closeMobileDrawer({ restoreFocus: false })}
                       >
                         {item.label}
                       </Link>
@@ -587,14 +629,14 @@ export function PublicNavbar({
                 <Link
                   to="/login"
                   className={styles.mobileLoginBtn}
-                  onClick={() => setMobileMenuOpen(false)}
+                  onClick={() => closeMobileDrawer({ restoreFocus: false })}
                 >
                   Log in
                 </Link>
                 <Link
                   to="/register"
                   className={styles.mobileSignupBtn}
-                  onClick={() => setMobileMenuOpen(false)}
+                  onClick={() => closeMobileDrawer({ restoreFocus: false })}
                 >
                   Sign up
                 </Link>

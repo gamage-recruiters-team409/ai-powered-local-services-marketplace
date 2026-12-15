@@ -705,12 +705,22 @@ export function CreateEditListingWizardPage() {
     }
   }, [submittingMode])
 
-  const handleBlockerChange = useCallback((blocker) => {
-    navBlockerRef.current = blocker
-    if (blocker?.state === 'blocked') {
-      setShowCancelConfirm(true)
-    }
-  }, [])
+  const handleBlockerChange = useCallback(
+    (blocker) => {
+      navBlockerRef.current = blocker
+      if (blocker?.state === 'blocked') {
+        if (submitLockRef.current) {
+          blocker.reset()
+          toast.info('Your listing is currently being saved. Please wait a moment.', {
+            title: 'Save in Progress',
+          })
+          return
+        }
+        setShowCancelConfirm(true)
+      }
+    },
+    [toast],
+  )
 
   useEffect(() => {
     const onKeyDown = (event) => {
@@ -1738,6 +1748,11 @@ export function CreateEditListingWizardPage() {
     }
 
     submitLockRef.current = true
+    allowNavigationRef.current = false
+    shouldBlockNavRef.current = true
+    if (navBlockerRef.current?.state === 'blocked') {
+      navBlockerRef.current.reset()
+    }
     setSubmittingMode(saveAsDraft ? 'draft' : 'publish')
     setShowCancelConfirm(false)
     try {
@@ -1850,18 +1865,18 @@ export function CreateEditListingWizardPage() {
 
   useEffect(() => {
     shouldBlockNavRef.current =
-      (isDirty || anyPhotoUploading) && !submittingMode && !allowNavigationRef.current
+      (isDirty || anyPhotoUploading || Boolean(submittingMode)) && !allowNavigationRef.current
   }, [anyPhotoUploading, isDirty, submittingMode])
 
   useEffect(() => {
     const handleBeforeUnload = (event) => {
-      if ((!isDirty && !anyPhotoUploading) || allowNavigationRef.current) return
+      if ((!isDirty && !anyPhotoUploading && !submittingMode) || allowNavigationRef.current) return
       event.preventDefault()
       event.returnValue = ''
     }
     window.addEventListener('beforeunload', handleBeforeUnload)
     return () => window.removeEventListener('beforeunload', handleBeforeUnload)
-  }, [anyPhotoUploading, isDirty])
+  }, [anyPhotoUploading, isDirty, submittingMode])
 
   if (loadingInit) {
     return <WizardLoadingSkeleton />

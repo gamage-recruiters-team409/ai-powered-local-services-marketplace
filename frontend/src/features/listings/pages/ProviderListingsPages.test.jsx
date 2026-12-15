@@ -1423,4 +1423,133 @@ describe('WP03 Provider Listings Dashboard & 4-Step Wizard UI', () => {
       expect(router.state.location.pathname).toBe('/provider/listings')
     })
   })
+
+  it('blocks Browser Back during a pending Save Draft request and redirects cleanly after success (PR #112 F1 / WP03-DEF-007)', async () => {
+    let resolvePost
+    listingHttp.post.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePost = resolve
+        }),
+    )
+
+    const router = createMemoryRouter(
+      [
+        { path: '/provider/listings', element: <ProviderListingsDashboardPage /> },
+        { path: '/provider/listings/new', element: <CreateEditListingWizardPage /> },
+      ],
+      { initialEntries: ['/provider/listings', '/provider/listings/new'], initialIndex: 1 },
+    )
+
+    render(
+      <ToastProvider>
+        <RouterProvider router={router} />
+      </ToastProvider>,
+    )
+
+    expect(await screen.findByText('Create Service Listing')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText(/Service Title/i), {
+      target: { value: 'Pending Save Success Guard Listing' },
+    })
+
+    // Start async Save Draft submission (stays pending)
+    fireEvent.click(screen.getByRole('button', { name: 'Save Draft' }))
+    await waitFor(() => {
+      expect(listingHttp.post).toHaveBeenCalledTimes(1)
+    })
+
+    // Attempt Browser Back while request is still in flight -> must stay on wizard
+    router.navigate(-1)
+    expect(await screen.findByText(/currently being saved/i)).toBeTruthy()
+    expect(router.state.location.pathname).toBe('/provider/listings/new')
+
+    // beforeunload must also stay armed during pending submit
+    const beforeUnloadEvent = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(beforeUnloadEvent)
+    expect(beforeUnloadEvent.defaultPrevented).toBe(true)
+
+    // Complete persistence -> intended redirect to /provider/listings succeeds with replace: true
+    resolvePost({
+      data: {
+        id: 'lst-pending-ok',
+        providerId: 'prov-1',
+        categoryId: 'cat-leak-repair',
+        categoryName: 'Emergency Leak Repair',
+        title: 'Pending Save Success Guard Listing',
+        status: 'DRAFT',
+        availableForBooking: false,
+        categoryActive: true,
+        addOns: [],
+        moderationFlags: [],
+      },
+    })
+
+    expect(await screen.findByText('My Service Listings')).toBeTruthy()
+    expect(router.state.location.pathname).toBe('/provider/listings')
+
+    // Back after successful redirect must not reopen /provider/listings/new
+    router.navigate(-1)
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/provider/listings')
+    })
+  })
+
+  it('blocks Browser Back during a pending Save Draft request and preserves wizard context after failure (PR #112 F1 / WP03-DEF-007)', async () => {
+    let rejectPost
+    listingHttp.post.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectPost = reject
+        }),
+    )
+
+    const router = createMemoryRouter(
+      [
+        { path: '/provider/listings', element: <ProviderListingsDashboardPage /> },
+        { path: '/provider/listings/new', element: <CreateEditListingWizardPage /> },
+      ],
+      { initialEntries: ['/provider/listings', '/provider/listings/new'], initialIndex: 1 },
+    )
+
+    render(
+      <ToastProvider>
+        <RouterProvider router={router} />
+      </ToastProvider>,
+    )
+
+    expect(await screen.findByText('Create Service Listing')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText(/Service Title/i), {
+      target: { value: 'Pending Save Failure Context Listing' },
+    })
+
+    // Start async Save Draft submission (stays pending)
+    fireEvent.click(screen.getByRole('button', { name: 'Save Draft' }))
+    await waitFor(() => {
+      expect(listingHttp.post).toHaveBeenCalledTimes(1)
+    })
+
+    // Attempt Browser Back while pending -> blocked on wizard
+    router.navigate(-1)
+    expect(await screen.findByText(/currently being saved/i)).toBeTruthy()
+    expect(router.state.location.pathname).toBe('/provider/listings/new')
+
+    // Fail the submission -> wizard preserves all entered edits and shows error toast
+    rejectPost({
+      response: {
+        status: 500,
+        data: { message: 'Temporary database timeout while saving draft.' },
+      },
+    })
+
+    expect(await screen.findByText(/Temporary database timeout while saving draft/i)).toBeTruthy()
+    expect(router.state.location.pathname).toBe('/provider/listings/new')
+    expect(screen.getByLabelText(/Service Title/i).value).toBe(
+      'Pending Save Failure Context Listing',
+    )
+
+    // After failure, Browser Back still triggers Unsaved Listing Changes confirmation modal
+    router.navigate(-1)
+    expect(await screen.findByText('Unsaved Listing Changes')).toBeTruthy()
+    expect(router.state.location.pathname).toBe('/provider/listings/new')
+  })
 })
