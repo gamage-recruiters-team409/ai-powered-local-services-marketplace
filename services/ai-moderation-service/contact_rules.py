@@ -17,8 +17,10 @@ import re
 # patterns are defence in depth for when redaction is off.
 PHONE = re.compile(r'\b\d[\d\s.\-]{6,}\d\b')
 EMAIL = re.compile(r'\S+@\S+')
+# Off-platform phrases. NOTE: a bare app name (whatsapp/facebook/...) is deliberately NOT here — F1 (SEC-024): an app
+# name alone is not a contact signal. App names are handled by APP_CONTEXT below, only with contact-sharing context.
 OFFPLATFORM = re.compile(
-    r'(whatsapp|outside the platform|off platform|pay cash|cash outside|'
+    r'(outside the platform|off platform|pay cash|cash outside|'
     r'bank transfer|call me|my number|contact me directly|direct discount)', re.I)
 
 # DEF-003: platform booking references and ISO dates look like long digit runs and
@@ -37,11 +39,22 @@ OBFUSCATED_EMAIL = re.compile(
 NUMBER_WORD_PHONE = re.compile(
     r'\b(?:(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)[\s,\-]+){6,}'
     r'(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)\b', re.I)
-# App/social handles, matched as whole words. Mirrors the Java PiiRedactor WHATSAPP rule
-# (whats app / w.a.p / telegram / viber / imo) plus the DEF-004 social handles.
-APP_HANDLES = re.compile(
-    r'\b(whats\s?app|w\.?a\.?p|telegram|viber|imo|'
-    r'facebook|fb|instagram|insta|ig|tiktok)\b', re.I)
+# F1/F2 (SEC-024): an app/social name is a contact signal ONLY in a contact-sharing context. Mirrors the Java
+# PiiRedactor.APP_CONTEXT patterns exactly, so Java and Python agree on what flags. A bare app name does NOT match.
+_APP = (r'(?:whats\s?app|w\.?a\.?p|telegram|viber|imo|'
+        r'facebook|fb|instagram|insta|ig|tiktok)')
+# A handle/identifier: @-prefixed, or containing a dot/underscore, so a plain following word is not a handle.
+_HANDLE = r'(?:@[A-Za-z0-9._]+|[A-Za-z0-9]+[._][A-Za-z0-9._]+)'
+_VERB = r'(?:add|message|msg|dm|text|call|chat|contact|reach|find|follow|ping|talk)'
+APP_CONTEXT = [
+    # contact verb [me/us] [on/at/via/over/through] <app> [handle]
+    re.compile(r'\b' + _VERB + r'\s+(?:me\s+|us\s+)?'
+               r'(?:on\s+|at\s+|via\s+|over\s+|through\s+)?' + _APP + r'\b(?:\s+' + _HANDLE + r')?', re.I),
+    # <app> <handle>, e.g. "Telegram @kamalfix", "facebook kamal.fix"
+    re.compile(r'\b' + _APP + r'\s+' + _HANDLE + r'\b', re.I),
+    # my <app> is/number/id/handle/username/account <identifier>
+    re.compile(r'\bmy\s+' + _APP + r'\s+(?:is|number|id|handle|username|account)\s*:?\s*@?[A-Za-z0-9._]+\b', re.I),
+]
 # Payment-off-platform phrases (flagged, not masked).
 PHRASES = re.compile(
     r"(transfer (it |the money )?to my (bank|account)|"
@@ -68,7 +81,7 @@ def regex_score(text):
         hits.append('phone')
     if EMAIL.search(text) or OBFUSCATED_EMAIL.search(text) or '[email]' in text:
         hits.append('email')
-    if (OFFPLATFORM.search(text) or APP_HANDLES.search(text)
+    if (OFFPLATFORM.search(text) or any(p.search(text) for p in APP_CONTEXT)
             or PHRASES.search(text) or '[app]' in text):
         hits.append('off_platform')
     if hits:

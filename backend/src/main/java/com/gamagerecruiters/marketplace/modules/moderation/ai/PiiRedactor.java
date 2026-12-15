@@ -57,11 +57,6 @@ public class PiiRedactor {
             new Rule("URL",
                     Pattern.compile("(?i)\\b(?:https?://|www\\.)\\S+"),
                     "[link]", false),
-            // WhatsApp/Telegram/Viber/imo plus (DEF-004) social/app handles, matched as whole words.
-            new Rule("WHATSAPP",
-                    Pattern.compile("(?i)\\b(whats\\s?app|w\\.?a\\.?p|telegram|viber|imo|"
-                            + "facebook|fb|instagram|insta|ig|tiktok)\\b"),
-                    "[app]", true),
             // DEF-003: neutralise the platform's own booking references and ISO dates BEFORE the phone rule, so their
             // digit runs are never mistaken for phone numbers. These are platform data, not a contact signal.
             new Rule("BOOKING_REF",
@@ -84,6 +79,30 @@ public class PiiRedactor {
     private static final Pattern PHONE_DIGITS =
             Pattern.compile("(?<!\\d)(?:\\+?\\d[\\d\\-.\\s]{7,}\\d)(?!\\d)");
     private static final int MIN_PHONE_DIGITS = 9;
+
+    // F1/F2 (SEC-024): an app/social name is a contact signal ONLY in a contact-sharing context — a contact verb near
+    // it ("message me on telegram"), an accompanying handle/identifier ("Telegram @kamalfix", "facebook kamal.fix"), or
+    // "my <app> is <id>". A bare app name ("the Facebook app is not working", "WhatsApp keeps crashing") is neither
+    // flagged nor masked. When it IS a signal, BOTH the app name and the identifier are masked ("[app] [handle]") so no
+    // raw account identifier is ever passed to the scorer. The signal name stays "WHATSAPP" (unchanged scorer contract).
+    private static final String APP =
+            "(?:whats\\s?app|w\\.?a\\.?p|telegram|viber|imo|facebook|fb|instagram|insta|ig|tiktok)";
+    // A handle/identifier: @-prefixed, or containing a dot/underscore — so a plain word following an app name ("app",
+    // "login", "keeps") is never mistaken for a handle and never masked.
+    private static final String HANDLE = "(?:@[A-Za-z0-9._]+|[A-Za-z0-9]+[._][A-Za-z0-9._]+)";
+    private static final String CONTACT_VERB =
+            "(?:add|message|msg|dm|text|call|chat|contact|reach|find|follow|ping|talk)";
+    private static final String APP_SIGNAL = "WHATSAPP";
+    private static final List<Pattern> APP_CONTEXT = List.of(
+            // contact verb [me/us] [on/at/via/over/through] <app> [handle]
+            Pattern.compile("(?i)(?<pre>\\b" + CONTACT_VERB + "\\s+(?:me\\s+|us\\s+)?"
+                    + "(?:on\\s+|at\\s+|via\\s+|over\\s+|through\\s+)?)(?<app>" + APP + ")\\b"
+                    + "(?:\\s+(?<handle>" + HANDLE + "))?"),
+            // <app> <handle>, e.g. "Telegram @kamalfix", "facebook kamal.fix"
+            Pattern.compile("(?i)\\b(?<app>" + APP + ")\\s+(?<handle>" + HANDLE + ")\\b"),
+            // my <app> is/number/id/handle/username/account <identifier>
+            Pattern.compile("(?i)(?<pre>\\bmy\\s+)(?<app>" + APP + ")"
+                    + "(?<mid>\\s+(?:is|number|id|handle|username|account)\\s*:?\\s*)(?<handle>@?[A-Za-z0-9._]+)\\b"));
 
     // Phrases that indicate taking the deal off-platform. Detected on the lower-cased text; not masked token-by-token.
     private static final List<Rule> PHRASE_RULES = List.of(
@@ -131,6 +150,23 @@ public class PiiRedactor {
             }
         }
 
+        // F1/F2: mask app + identifier, but only where there is contact-sharing context (see APP_CONTEXT). Each pattern
+        // keeps the surrounding non-PII words (verb, "me", "is") and replaces only the app name and any handle.
+        for (Pattern p : APP_CONTEXT) {
+            Matcher am = p.matcher(working);
+            StringBuilder ab = new StringBuilder();
+            boolean appMatched = false;
+            while (am.find()) {
+                appMatched = true;
+                am.appendReplacement(ab, Matcher.quoteReplacement(appReplacement(am)));
+            }
+            if (appMatched) {
+                am.appendTail(ab);
+                working = ab.toString();
+                matched.add(APP_SIGNAL);
+            }
+        }
+
         // DEF-003: digit-run phones. Only a run with at least MIN_PHONE_DIGITS actual digits counts and is masked;
         // shorter runs (prices, unit numbers, codes) and the already-neutralised booking refs/dates are left intact.
         Matcher pm = PHONE_DIGITS.matcher(working);
@@ -162,5 +198,31 @@ public class PiiRedactor {
         }
 
         return new RedactionResult(working, new ArrayList<>(matched));
+    }
+
+    /**
+     * Builds the replacement for one app-context match: keeps the captured non-PII context (the {@code pre} verb phrase
+     * and the {@code mid} connector such as " is ") and masks the app name to {@code [app]} and any {@code handle} to
+     * {@code [handle]}, so the raw identifier never survives into the masked text.
+     */
+    private static String appReplacement(Matcher m) {
+        String pre = namedOrEmpty(m, "pre");
+        String mid = namedOrEmpty(m, "mid");
+        String handle = namedOrNull(m, "handle");
+        return pre + "[app]" + mid + (handle == null ? "" : " [handle]");
+    }
+
+    /** The named group's text, or null when the pattern has no such group or it did not participate in the match. */
+    private static String namedOrNull(Matcher m, String name) {
+        try {
+            return m.group(name);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    private static String namedOrEmpty(Matcher m, String name) {
+        String value = namedOrNull(m, name);
+        return value == null ? "" : value;
     }
 }

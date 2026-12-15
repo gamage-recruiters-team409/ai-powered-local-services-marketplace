@@ -74,6 +74,9 @@ def test_number_word_phone_flagged():
     "Add me on IG kamal.repairs",
     "find me on facebook",
     "message me on tiktok",
+    "on facebook kamal.fix",
+    "my telegram is kamalfix",
+    "Let's talk on WhatsApp",
 ])
 def test_app_handles_flagged(text):
     assert "off_platform" in hits(text)
@@ -82,6 +85,17 @@ def test_app_handles_flagged(text):
 def test_app_handles_not_matched_inside_words():
     # "ig"/"fb" must not match inside words like "big"/"figure".
     assert not is_flagged("that is a big figure for the job")
+
+
+# --- F1 (SEC-024): a bare app name, with no contact-sharing context, must stay SAFE -------------
+@pytest.mark.parametrize("text", [
+    "The Facebook app is not working",
+    "The technician fixed my Instagram login",
+    "I saw your reviews on TikTok",
+    "WhatsApp keeps crashing on my phone",
+])
+def test_bare_app_name_not_flagged(text):
+    assert not is_flagged(text)
 
 
 @pytest.mark.parametrize("text", [

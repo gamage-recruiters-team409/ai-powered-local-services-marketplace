@@ -9,7 +9,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
+import org.bson.BsonDocument;
+import org.bson.BsonType;
 import org.bson.Document;
+import org.bson.conversions.Bson;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -40,7 +43,9 @@ import com.gamagerecruiters.marketplace.modules.admin.service.AuditCompletionExc
 import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
 import com.gamagerecruiters.marketplace.modules.auth.domain.UserStatus;
 import com.gamagerecruiters.marketplace.modules.auth.security.UserPrincipal;
+import com.mongodb.MongoClientSettings;
 import com.mongodb.client.MongoCollection;
+import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.Indexes;
 
@@ -76,6 +81,16 @@ class AdminAuditLogMongoIntegrationTest {
 
     /** The unique correlation/action index the initializer creates alongside the query indexes. */
     private static final String CORRELATION_INDEX = "ux_admin_audit_correlation_action";
+
+    /**
+     * The exact partial filter expression the production initializer
+     * ({@link AdminAuditLogIndexInitializer}) attaches to {@link #CORRELATION_INDEX}:
+     * {@code Filters.type("correlationId", BsonType.STRING)}. The index only enforces uniqueness over documents whose
+     * correlationId is a string, so reconciliation records without one never collide. This mirrors the production source
+     * verbatim and is compared (via the driver's own serialization) against what the server stores, so the test fails
+     * if that expression ever changes — not only that a correlationId key is present.
+     */
+    private static final Bson EXPECTED_PARTIAL_FILTER = Filters.type("correlationId", BsonType.STRING);
 
     /** The indexes the initializer must create: name -> key document. */
     private static final Map<String, Document> EXPECTED_INDEXES = Map.of(
@@ -156,6 +171,11 @@ class AdminAuditLogMongoIntegrationTest {
         return byName;
     }
 
+    /** Normalises an index filter (a stored {@link Document} or a driver {@link Bson}) for exact comparison. */
+    private static BsonDocument toBson(Bson filter) {
+        return filter.toBsonDocument(BsonDocument.class, MongoClientSettings.getDefaultCodecRegistry());
+    }
+
     private static AdminAuditLog pending(String correlationId, AdminAuditAction action, String targetUserId) {
         return AdminAuditLog.pending(correlationId, "super-it", Role.SUPER_ADMIN, action, targetUserId, Role.MODERATOR,
                 UserStatus.ACTIVE, UserStatus.SUSPENDED, "Integration test reason",
@@ -180,7 +200,9 @@ class AdminAuditLogMongoIntegrationTest {
                 assertThat(indexes.get(name).getBoolean("unique")).as(name + " is unique").isTrue();
                 Document partial = (Document) indexes.get(name).get("partialFilterExpression");
                 assertThat(partial).as(name + " partial filter expression").isNotNull();
-                assertThat(partial).as(name + " partial filter expression keys").containsKey("correlationId");
+                // F3: assert the FULL expression equals production's, not only that correlationId is present.
+                assertThat(toBson(partial)).as(name + " full partial filter expression")
+                        .isEqualTo(toBson(EXPECTED_PARTIAL_FILTER));
             } else {
                 assertThat(indexes.get(name).get("unique")).as(name + " is not unique").isNull();
             }
