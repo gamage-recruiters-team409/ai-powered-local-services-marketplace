@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { PublicNavbar } from './PublicNavbar'
@@ -135,5 +135,115 @@ describe('PublicNavbar (guest & auth-aware navigation)', () => {
     await user.click(screen.getByRole('button', { name: 'Account menu: Ops User' }))
     const menu = screen.getByRole('menu', { name: 'Account navigation' })
     expect(within(menu).getByText(expectedLabel)).toBeTruthy()
+  })
+
+  it('closes mobile drawer on backdrop click, locks/restores body scroll, and auto-closes on desktop resize (WP03-DEF-002)', async () => {
+    const user = userEvent.setup()
+    let changeHandler = null
+    const originalMatchMedia = window.matchMedia
+    window.matchMedia = vi.fn().mockImplementation((query) => ({
+      matches: false,
+      media: query,
+      addEventListener: (_event, cb) => {
+        changeHandler = cb
+      },
+      removeEventListener: vi.fn(),
+    }))
+
+    try {
+      renderNavbar()
+
+      await user.click(screen.getByRole('button', { name: 'Open navigation menu' }))
+      expect(screen.getByTestId('public-navbar-mobile-backdrop')).toBeTruthy()
+      expect(document.body.style.overflow).toBe('hidden')
+
+      // Clicking dimmed backdrop closes drawer & restores body scroll
+      await user.click(screen.getByTestId('public-navbar-mobile-backdrop'))
+      expect(screen.queryByTestId('public-navbar-mobile-backdrop')).toBeNull()
+      expect(document.body.style.overflow).toBe('')
+
+      // Re-open drawer, then simulate desktop viewport transition (768px -> 1440px)
+      await user.click(screen.getByRole('button', { name: 'Open navigation menu' }))
+      expect(screen.getByTestId('public-navbar-mobile-backdrop')).toBeTruthy()
+
+      act(() => {
+        changeHandler?.({ matches: true })
+      })
+
+      expect(screen.queryByTestId('public-navbar-mobile-backdrop')).toBeNull()
+      expect(document.body.style.overflow).toBe('')
+    } finally {
+      window.matchMedia = originalMatchMedia
+    }
+  })
+
+  it('traps keyboard focus inside mobile drawer dialog, restores focus consistently via internal close control, backdrop, city select and Escape, and uses valid city listbox ARIA (WP03-DEF-010 / PR #112 F2)', async () => {
+    const user = userEvent.setup()
+    const onCityChange = vi.fn()
+    renderNavbar({ onCityChange })
+
+    // City dropdown renders role="option" directly on buttons and restores focus on Escape
+    const cityTrigger = screen.getByRole('button', { name: /Selected city: Colombo/i })
+    await user.click(cityTrigger)
+    const options = screen.getAllByRole('option')
+    expect(options.length).toBeGreaterThan(0)
+    expect(options[0].tagName).toBe('BUTTON')
+
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(document.activeElement).toBe(cityTrigger)
+
+    // 1. Open mobile drawer -> verify modal dialog, internal close button & Tab/Shift+Tab trap
+    const menuTrigger = screen.getByRole('button', { name: 'Open navigation menu' })
+    await user.click(menuTrigger)
+
+    const drawer = screen.getByRole('dialog', { name: 'Mobile navigation menu' })
+    expect(drawer.getAttribute('aria-modal')).toBe('true')
+    const internalCloseBtn = within(drawer).getByRole('button', {
+      name: 'Close mobile navigation menu',
+    })
+    expect(internalCloseBtn).toBeTruthy()
+
+    const focusables = drawer.querySelectorAll('a[href], button:not([disabled])')
+    expect(focusables.length).toBeGreaterThan(1)
+    const firstEl = focusables[0]
+    const lastEl = focusables[focusables.length - 1]
+
+    await waitFor(() => {
+      expect(document.activeElement).toBe(firstEl)
+    })
+
+    await user.keyboard('{Shift>}{Tab}{/Shift}')
+    expect(document.activeElement).toBe(lastEl)
+
+    await user.keyboard('{Tab}')
+    expect(document.activeElement).toBe(firstEl)
+
+    // 2. Dismiss via internal close button inside the dialog -> restores focus to menuTrigger
+    await user.click(internalCloseBtn)
+    expect(screen.queryByRole('dialog', { name: 'Mobile navigation menu' })).toBeNull()
+    expect(document.activeElement).toBe(menuTrigger)
+
+    // 3. Dismiss via dimmed backdrop click -> restores focus to menuTrigger
+    await user.click(menuTrigger)
+    expect(screen.getByRole('dialog', { name: 'Mobile navigation menu' })).toBeTruthy()
+    await user.click(screen.getByTestId('public-navbar-mobile-backdrop'))
+    expect(screen.queryByRole('dialog', { name: 'Mobile navigation menu' })).toBeNull()
+    expect(document.activeElement).toBe(menuTrigger)
+
+    // 4. Dismiss via Escape key -> restores focus to menuTrigger
+    await user.click(menuTrigger)
+    expect(screen.getByRole('dialog', { name: 'Mobile navigation menu' })).toBeTruthy()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog', { name: 'Mobile navigation menu' })).toBeNull()
+    expect(document.activeElement).toBe(menuTrigger)
+
+    // 5. Selecting a Service City pill inside drawer (non-navigation dismiss) -> restores focus to menuTrigger
+    await user.click(menuTrigger)
+    const openDrawer = screen.getByRole('dialog', { name: 'Mobile navigation menu' })
+    await user.click(within(openDrawer).getByRole('button', { name: 'Kandy' }))
+    expect(onCityChange).toHaveBeenCalledWith('Kandy')
+    expect(screen.queryByRole('dialog', { name: 'Mobile navigation menu' })).toBeNull()
+    expect(document.activeElement).toBe(menuTrigger)
   })
 })

@@ -7,6 +7,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.bson.Document;
 import org.junit.jupiter.api.AfterAll;
@@ -214,6 +220,57 @@ class CategoryMongoIntegrationTest {
                     assertThat(node.slug()).isEqualTo("private-beta-category");
                     assertThat(node.active()).isFalse();
                 });
+    }
+
+    @Test
+    @DisplayName("Concurrent identical-slug category creation returns 1 success, 7 ResourceConflictException, and 0 unexpected errors")
+    void concurrentCreateCategoryWithSameSlug_returnsSingleSuccessAndResourceConflictsOnly() throws Exception {
+        int threads = 8;
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        AtomicInteger successCount = new AtomicInteger();
+        AtomicInteger conflictCount = new AtomicInteger();
+        AtomicInteger unexpectedErrorCount = new AtomicInteger();
+
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        try {
+            List<Future<?>> futures = new ArrayList<>();
+            for (int i = 0; i < threads; i++) {
+                int idx = i;
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    try {
+                        start.await();
+                        categoryService.createCategory(new CreateCategoryRequest(
+                                "Concurrent Electrical " + idx,
+                                "concurrent-electrical-slug",
+                                "Concurrency regression test",
+                                "wrench",
+                                null,
+                                new BigDecimal("0.10"),
+                                false));
+                        successCount.incrementAndGet();
+                    } catch (ResourceConflictException ex) {
+                        conflictCount.incrementAndGet();
+                    } catch (Throwable ex) {
+                        unexpectedErrorCount.incrementAndGet();
+                    }
+                }));
+            }
+
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            for (Future<?> future : futures) {
+                future.get(15, TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(successCount.get()).isEqualTo(1);
+        assertThat(conflictCount.get()).isEqualTo(threads - 1);
+        assertThat(unexpectedErrorCount.get()).isEqualTo(0);
+        assertThat(categoryRepository.count()).isEqualTo(1);
     }
 
     private void assertStoredCategoryIndexes() {

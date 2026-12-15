@@ -1,0 +1,14 @@
+$kind: http-request
+url: "{{baseUrl}}/payments/{{paymentId}}"
+method: GET
+auth:
+  type: bearer
+  credentials:
+    token: "{{customerToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("Captured LKR 10000 payment", () => { const j=pm.response.json(); pm.expect(j.status).to.eql("CAPTURED"); pm.expect(Number(j.amount)).to.eql(10000); pm.expect(j.currency).to.eql("LKR"); pm.expect(j.bookingId).to.eql(pm.variables.get("bookingId")); });
+    language: text/javascript
+order: 1000

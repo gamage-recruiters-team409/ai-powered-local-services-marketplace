@@ -125,10 +125,37 @@ class StripePaymentReconciliationMongoIntegrationTest {
             assertNotNull(confirmed);
             assertEquals(PaymentStatus.CAPTURED, payment.getStatus());
             assertEquals(INTENT_ID, payment.getGatewayPaymentIntentId());
+            assertEquals("CARD", payment.getPaymentMethod());
             assertNotNull(payment.getPaidAt());
             assertEquals(BookingStatus.CONFIRMED, confirmed.getStatus());
 
             assertFalse(service.finalizeVerifiedPayment(verifiedPayment()));
+        });
+    }
+
+    @Test
+    void nullPaymentMethodPreservesExistingPaymentMethod() {
+        withDatabase(context -> {
+            Booking booking = seedBooking(
+                    context,
+                    BookingStatus.AWAITING_PAYMENT,
+                    NOW.plusSeconds(600));
+
+            seedPayment(context, booking.getId(), AMOUNT);
+            Payment initiated = context.template()
+                    .findById(PAYMENT_ID, Payment.class);
+            assertNotNull(initiated);
+            initiated.setPaymentMethod("CARD");
+            context.template().save(initiated);
+
+            assertTrue(reconciliationService(context)
+                    .finalizeVerifiedPayment(verifiedPayment(null)));
+
+            Payment captured = context.template()
+                    .findById(PAYMENT_ID, Payment.class);
+            assertNotNull(captured);
+            assertEquals(PaymentStatus.CAPTURED, captured.getStatus());
+            assertEquals("CARD", captured.getPaymentMethod());
         });
     }
 
@@ -1168,13 +1195,21 @@ class StripePaymentReconciliationMongoIntegrationTest {
     private com.gamagerecruiters.marketplace.modules.payment.gateway
             .PaymentCheckoutGateway.VerifiedCheckoutPayment verifiedPayment() {
 
+        return verifiedPayment("CARD");
+    }
+
+    private com.gamagerecruiters.marketplace.modules.payment.gateway
+            .PaymentCheckoutGateway.VerifiedCheckoutPayment verifiedPayment(
+                    String paymentMethod) {
+
         return new com.gamagerecruiters.marketplace.modules.payment.gateway
                 .PaymentCheckoutGateway.VerifiedCheckoutPayment(
                         SESSION_ID,
                         PAYMENT_ID,
                         INTENT_ID,
                         AMOUNT,
-                        CURRENCY);
+                        CURRENCY,
+                        paymentMethod);
     }
 
     private void withDatabase(Consumer<TestContext> action) {

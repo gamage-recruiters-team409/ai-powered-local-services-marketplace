@@ -54,8 +54,7 @@ class AdminTransactionReportMongoIntegrationTest {
                 + UUID.randomUUID().toString().replace("-", "");
 
         mongoClient = MongoClients.create(
-                "mongodb://127.0.0.1:27017/"
-                        + "?serverSelectionTimeoutMS=5000");
+                System.getProperty("wp07.test.mongo.uri", "mongodb://127.0.0.1:27017/?serverSelectionTimeoutMS=5000"));
 
         mongoTemplate = new MongoTemplate(
                 mongoClient, databaseName);
@@ -325,6 +324,27 @@ class AdminTransactionReportMongoIntegrationTest {
 
         verify(bookingFacade)
                 .getBookingParticipants("booking-p1");
+    }
+
+    @Test
+    void mapsStoredPaymentMethod() {
+
+        Document document = payment(
+                "payment-method-p1",
+                "CAPTURED",
+                "1000.00",
+                "0.00",
+                "100.00",
+                "LKR",
+                CREATED,
+                true).append("paymentMethod", "CARD");
+
+        insert(document);
+
+        var row = service.getReport(
+                FROM, TO, 0, 10).rows().get(0);
+
+        assertEquals("CARD", row.paymentMethod());
     }
 
     @Test
