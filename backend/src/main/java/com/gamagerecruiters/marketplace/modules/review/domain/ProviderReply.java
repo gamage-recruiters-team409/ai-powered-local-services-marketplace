@@ -12,11 +12,15 @@ import java.util.List;
  * <p>A reply with contact details, a link, blocked words or a high AI-004 score is held when it is posted
  * ({@code awaitingModeration}, with the {@code flags} found): only the provider and moderators see it until a
  * moderator approves it (shown) or hides it. A flag never decides by itself (BR-016).
+ *
+ * <p>The provider may edit the reply (TL decision RC-03, 15/12/2026): an edit replaces the text, keeps the first
+ * {@code repliedAt}, sets {@code editedAt} and goes through the same automatic checks again.
  */
 public class ProviderReply {
 
     private String text;
     private Instant repliedAt;
+    private Instant editedAt;
     private boolean hidden;
     private Instant hiddenAt;
     private String hiddenBy;
@@ -58,6 +62,15 @@ public class ProviderReply {
 
     public Instant getRepliedAt() {
         return repliedAt;
+    }
+
+    /** When the provider last edited the reply; null when it was never edited. */
+    public Instant getEditedAt() {
+        return editedAt;
+    }
+
+    public void setEditedAt(Instant editedAt) {
+        this.editedAt = editedAt;
     }
 
     public void setRepliedAt(Instant repliedAt) {

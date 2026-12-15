@@ -200,7 +200,12 @@ export async function replyToReview(reviewId, { text }) {
   if (review.status !== REVIEW_STATUS.PUBLISHED) {
     throw apiError(409, 'REVIEW_NOT_PUBLISHED', 'You can only reply to a published review')
   }
-  review.providerReply = { text: text.trim(), repliedAt: new Date().toISOString() }
+  const now = new Date().toISOString()
+  const previous = review.providerReply
+  // One reply per review; editing keeps the first reply time and records when it was edited (RC-03)
+  review.providerReply = previous
+    ? { text: text.trim(), repliedAt: previous.repliedAt ?? now, editedAt: now }
+    : { text: text.trim(), repliedAt: now }
   return wait(copy(review))
 }
 

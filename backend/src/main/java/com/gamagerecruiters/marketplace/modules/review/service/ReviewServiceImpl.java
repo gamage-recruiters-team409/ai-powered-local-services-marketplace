@@ -290,9 +290,16 @@ public class ReviewServiceImpl implements ReviewService {
         }
 
         Instant now = clock.instant();
+        // One reply per review (FR-REV-005); the provider may edit it (TL decision RC-03): an edit keeps the first
+        // reply time and records when it was edited
+        ProviderReply previous = review.getProviderReply();
+        boolean wasPublic = previous != null && previous.isPublic();
         ProviderReply reply = new ProviderReply();
         reply.setText(request.text().trim());
-        reply.setRepliedAt(now);
+        reply.setRepliedAt(previous != null && previous.getRepliedAt() != null ? previous.getRepliedAt() : now);
+        if (previous != null) {
+            reply.setEditedAt(now);
+        }
         // Same automatic checks as a review: a reply with contact details, a link, blocked words or a high AI
         // score waits for a moderator and is not shown to customers until it is approved (BR-016)
         List<ModerationFlag> flags = contentChecker.check(reply.getText());
@@ -306,6 +313,9 @@ public class ReviewServiceImpl implements ReviewService {
                 .orElseThrow(() -> replyRejectedByConcurrentChange(reviewId));
         if (reply.isAwaitingModeration()) {
             log.info("event=REVIEW_REPLY_HELD reviewId={} flags={}", reviewId, flags);
+        } else if (wasPublic) {
+            // The customer was already told about this reply: an edit is not announced again
+            log.info("event=REVIEW_REPLY_EDITED reviewId={}", reviewId);
         } else {
             notifier.replyPosted(replied);
         }

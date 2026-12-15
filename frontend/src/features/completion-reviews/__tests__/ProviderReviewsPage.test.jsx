@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 
 import ProviderReviewsPage from '../pages/ProviderReviewsPage'
-import { filterProviderReviews, initials, notRepliedCount, ratingDistribution } from '../utils/reviewUtils'
+import { canEditReply, filterProviderReviews, initials, notRepliedCount, ratingDistribution } from '../utils/reviewUtils'
 
 // These screen tests open dialogs and type text; slower PCs need more than the 5 s default.
 vi.setConfig({ testTimeout: 20000 })
@@ -122,6 +122,47 @@ describe('S11 Provider My Reviews', () => {
     expect(screen.getByRole('button', { name: 'Post reply' })).toBeTruthy()
   })
 
+  it('DEF-001: edits an existing reply with the form filled in, then shows it as edited', async () => {
+    const user = userEvent.setup()
+    const api = fakeApi({
+      replyToReview: vi.fn().mockImplementation(async (id, { text }) => ({
+        ...reviews.find((r) => r.id === id),
+        providerReply: { text, repliedAt: '2026-11-17T09:00:00Z', editedAt: '2026-11-18T09:00:00Z' },
+      })),
+    })
+    renderPage(api)
+
+    // No Edit button where there is no reply yet; one where there is
+    expect(await screen.findByRole('button', { name: 'Edit your reply to Ravi Silva' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Edit your reply to Amaya Rathnayake' })).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: 'Edit your reply to Ravi Silva' }))
+    const box = screen.getByRole('textbox', { name: /Your public reply/ })
+    expect(box.value).toBe('Sorry for the delay!')
+
+    await user.clear(box)
+    await user.type(box, 'Sorry for the delay, Ravi!')
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    await waitFor(() => expect(api.replyToReview).toHaveBeenCalledWith('r2', { text: 'Sorry for the delay, Ravi!' }))
+    expect(await screen.findByText('Your reply has been updated.')).toBeTruthy()
+    expect(screen.getByText('Sorry for the delay, Ravi!')).toBeTruthy()
+    expect(screen.queryByText('Sorry for the delay!')).toBeNull()
+    expect(screen.getAllByText('Edited').length).toBeGreaterThan(0)
+  })
+
+  it('DEF-001: cancelling an edit keeps the old reply', async () => {
+    const user = userEvent.setup()
+    const api = fakeApi()
+    renderPage(api)
+
+    await user.click(await screen.findByRole('button', { name: 'Edit your reply to Ravi Silva' }))
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    expect(screen.getByText('Sorry for the delay!')).toBeTruthy()
+    expect(api.replyToReview).not.toHaveBeenCalled()
+  })
+
   it('shows the empty state and does not ask for a summary without reviews', async () => {
     const api = fakeApi({ getProviderReviews: vi.fn().mockResolvedValue({ reviews: [], total: 0, complete: true }) })
     renderPage(api)
@@ -134,6 +175,7 @@ describe('S11 Provider My Reviews', () => {
 describe('provider review helpers', () => {
   it('counts not-replied published reviews and sorts/filters', () => {
     expect(notRepliedCount(reviews)).toBe(2)
+    expect(reviews.map(canEditReply)).toEqual([false, true, false, false])
     expect(filterProviderReviews(reviews, { sort: 'lowest' }).map((r) => r.id)).toEqual(['r3', 'r4', 'r2', 'r1'])
     expect(filterProviderReviews(reviews, { rating: '5' }).map((r) => r.id)).toEqual(['r1'])
   })
