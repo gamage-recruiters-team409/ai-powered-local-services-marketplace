@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { PUBLIC_BRAND, PUBLIC_CITIES } from './publicBrand'
 import styles from './PublicNavbar.module.css'
@@ -34,6 +34,15 @@ const ROLE_LABELS = Object.freeze({
   CUSTOMER: 'Customer',
 })
 
+const DRAWER_FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled]):not([type="hidden"])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(', ')
+
 function formatRoleLabel(role) {
   if (!role) return null
   return ROLE_LABELS[role] || null
@@ -55,7 +64,22 @@ export function PublicNavbar({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [loggingOut, setLoggingOut] = useState(false)
   const cityRef = useRef(null)
+  const cityTriggerRef = useRef(null)
   const accountRef = useRef(null)
+  const accountTriggerRef = useRef(null)
+  const mobileMenuBtnRef = useRef(null)
+  const mobileDrawerRef = useRef(null)
+  const restoreMobileFocusRef = useRef(false)
+  const menuStateRef = useRef({ cityMenuOpen: false, accountMenuOpen: false, mobileMenuOpen: false })
+
+  const closeMobileDrawer = useCallback(({ restoreFocus = false } = {}) => {
+    restoreMobileFocusRef.current = Boolean(restoreFocus)
+    setMobileMenuOpen(false)
+  }, [])
+
+  useEffect(() => {
+    menuStateRef.current = { cityMenuOpen, accountMenuOpen, mobileMenuOpen }
+  }, [cityMenuOpen, accountMenuOpen, mobileMenuOpen])
 
   const displayName = getUserDisplayName(user)
   const initials = getUserInitials(displayName)
@@ -82,9 +106,20 @@ export function PublicNavbar({
     }
     const handleEscape = (event) => {
       if (event.key === 'Escape') {
+        const {
+          cityMenuOpen: wasCityOpen,
+          accountMenuOpen: wasAccountOpen,
+          mobileMenuOpen: wasMobileOpen,
+        } = menuStateRef.current
         setCityMenuOpen(false)
         setAccountMenuOpen(false)
-        setMobileMenuOpen(false)
+        if (wasMobileOpen) {
+          closeMobileDrawer({ restoreFocus: true })
+        } else if (wasAccountOpen) {
+          accountTriggerRef.current?.focus()
+        } else if (wasCityOpen) {
+          cityTriggerRef.current?.focus()
+        }
       }
     }
     document.addEventListener('mousedown', handleClickOutside)
@@ -93,7 +128,96 @@ export function PublicNavbar({
       document.removeEventListener('mousedown', handleClickOutside)
       document.removeEventListener('keydown', handleEscape)
     }
-  }, [])
+  }, [closeMobileDrawer])
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const desktopQuery = window.matchMedia('(min-width: 769px)')
+    const closeOnDesktop = (event) => {
+      if (event.matches) {
+        closeMobileDrawer({ restoreFocus: false })
+      }
+    }
+    if (typeof desktopQuery.addEventListener === 'function') {
+      desktopQuery.addEventListener('change', closeOnDesktop)
+      return () => desktopQuery.removeEventListener('change', closeOnDesktop)
+    }
+    desktopQuery.addListener?.(closeOnDesktop)
+    return () => desktopQuery.removeListener?.(closeOnDesktop)
+  }, [closeMobileDrawer])
+
+  useEffect(() => {
+    if (!mobileMenuOpen || typeof document === 'undefined') return
+    const triggerEl = mobileMenuBtnRef.current
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+
+    const getFocusable = () => {
+      const drawer = mobileDrawerRef.current
+      if (!drawer) return []
+      return Array.from(drawer.querySelectorAll(DRAWER_FOCUSABLE_SELECTOR)).filter(
+        (el) => el instanceof HTMLElement && !el.hasAttribute('disabled') && el.getAttribute('aria-hidden') !== 'true',
+      )
+    }
+
+    const focusInitial = () => {
+      const drawer = mobileDrawerRef.current
+      if (!drawer) return
+      const focusables = getFocusable()
+      if (focusables.length > 0) {
+        focusables[0].focus()
+      } else {
+        drawer.focus()
+      }
+    }
+
+    const frameId =
+      typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'
+        ? window.requestAnimationFrame(focusInitial)
+        : 0
+    if (!frameId) {
+      focusInitial()
+    }
+
+    const handleTrapTab = (event) => {
+      if (event.key !== 'Tab') return
+      const drawer = mobileDrawerRef.current
+      if (!drawer) return
+      const focusables = getFocusable()
+      if (focusables.length === 0) {
+        event.preventDefault()
+        drawer.focus()
+        return
+      }
+      const first = focusables[0]
+      const last = focusables[focusables.length - 1]
+      const active = document.activeElement
+      if (event.shiftKey) {
+        if (active === first || !drawer.contains(active)) {
+          event.preventDefault()
+          last.focus()
+        }
+      } else if (active === last || !drawer.contains(active)) {
+        event.preventDefault()
+        first.focus()
+      }
+    }
+
+    document.addEventListener('keydown', handleTrapTab)
+    return () => {
+      if (frameId && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(frameId)
+      }
+      document.removeEventListener('keydown', handleTrapTab)
+      document.body.style.overflow = previousOverflow
+      if (restoreMobileFocusRef.current) {
+        restoreMobileFocusRef.current = false
+        if (triggerEl?.isConnected) {
+          triggerEl.focus()
+        }
+      }
+    }
+  }, [mobileMenuOpen])
 
   const handleSelectCity = (cityId) => {
     onCityChange?.(cityId)
@@ -103,7 +227,7 @@ export function PublicNavbar({
   const handleLogoutClick = async () => {
     if (loggingOut) return
     setAccountMenuOpen(false)
-    setMobileMenuOpen(false)
+    closeMobileDrawer({ restoreFocus: false })
     if (typeof onLogout !== 'function') return
     setLoggingOut(true)
     try {
@@ -157,6 +281,7 @@ export function PublicNavbar({
         <div className={styles.rightGroup}>
           <div className={styles.cityDropdownWrap} ref={cityRef}>
             <button
+              ref={cityTriggerRef}
               type="button"
               className={styles.cityTrigger}
               aria-haspopup="listbox"
@@ -208,9 +333,11 @@ export function PublicNavbar({
                 {cities.map((city) => {
                   const active = city.id === selectedCity
                   return (
-                    <li key={city.id} role="option" aria-selected={active}>
+                    <li key={city.id} role="presentation">
                       <button
                         type="button"
+                        role="option"
+                        aria-selected={active}
                         className={`${styles.cityOption} ${active ? styles.cityOptionActive : ''}`}
                         onClick={() => handleSelectCity(city.id)}
                       >
@@ -233,6 +360,7 @@ export function PublicNavbar({
           {user ? (
             <div className={styles.accountDropdownWrap} ref={accountRef}>
               <button
+                ref={accountTriggerRef}
                 type="button"
                 className={styles.accountTrigger}
                 aria-haspopup="menu"
@@ -341,11 +469,19 @@ export function PublicNavbar({
           )}
 
           <button
+            ref={mobileMenuBtnRef}
             type="button"
             className={styles.mobileMenuBtn}
             aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
             aria-expanded={mobileMenuOpen}
-            onClick={() => setMobileMenuOpen((prev) => !prev)}
+            aria-controls="public-navbar-mobile-drawer"
+            onClick={() => {
+              if (mobileMenuOpen) {
+                closeMobileDrawer({ restoreFocus: true })
+              } else {
+                setMobileMenuOpen(true)
+              }
+            }}
           >
             {mobileMenuOpen ? (
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
@@ -362,14 +498,51 @@ export function PublicNavbar({
 
       {/* Mobile Drawer */}
       {mobileMenuOpen && (
-        <div className={styles.mobileDrawer}>
+        <>
+          <div
+            className={styles.mobileBackdrop}
+            data-testid="public-navbar-mobile-backdrop"
+            aria-hidden="true"
+            onClick={() => closeMobileDrawer({ restoreFocus: true })}
+          />
+          <div
+            id="public-navbar-mobile-drawer"
+            ref={mobileDrawerRef}
+            className={styles.mobileDrawer}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Mobile navigation menu"
+            tabIndex={-1}
+          >
+          <div className={styles.mobileDrawerHeader}>
+            <span className={styles.mobileDrawerTitle}>Navigation</span>
+            <button
+              type="button"
+              className={styles.mobileDrawerCloseBtn}
+              aria-label="Close mobile navigation menu"
+              onClick={() => closeMobileDrawer({ restoreFocus: true })}
+            >
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <path d="M18 6 6 18M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
           <nav className={styles.mobileNavLinks} aria-label="Mobile navigation">
             {PUBLIC_BRAND.navLinks.map((item) => (
               <Link
                 key={item.to}
                 to={item.to}
                 className={styles.mobileNavLink}
-                onClick={() => setMobileMenuOpen(false)}
+                onClick={() => closeMobileDrawer({ restoreFocus: false })}
               >
                 {item.label}
               </Link>
@@ -386,7 +559,7 @@ export function PublicNavbar({
                   className={`${styles.mobileCityPill} ${city.id === selectedCity ? styles.mobileCityPillActive : ''}`}
                   onClick={() => {
                     handleSelectCity(city.id)
-                    setMobileMenuOpen(false)
+                    closeMobileDrawer({ restoreFocus: true })
                   }}
                 >
                   {city.label}
@@ -400,7 +573,7 @@ export function PublicNavbar({
               <Link
                 to="/register?role=provider"
                 className={styles.mobileProviderBtn}
-                onClick={() => setMobileMenuOpen(false)}
+                onClick={() => closeMobileDrawer({ restoreFocus: false })}
               >
                 Become a Provider
               </Link>
@@ -432,7 +605,7 @@ export function PublicNavbar({
                         key={item.id || item.to}
                         to={item.to}
                         className={styles.mobileAccountLink}
-                        onClick={() => setMobileMenuOpen(false)}
+                        onClick={() => closeMobileDrawer({ restoreFocus: false })}
                       >
                         {item.label}
                       </Link>
@@ -456,21 +629,22 @@ export function PublicNavbar({
                 <Link
                   to="/login"
                   className={styles.mobileLoginBtn}
-                  onClick={() => setMobileMenuOpen(false)}
+                  onClick={() => closeMobileDrawer({ restoreFocus: false })}
                 >
                   Log in
                 </Link>
                 <Link
                   to="/register"
                   className={styles.mobileSignupBtn}
-                  onClick={() => setMobileMenuOpen(false)}
+                  onClick={() => closeMobileDrawer({ restoreFocus: false })}
                 >
                   Sign up
                 </Link>
               </div>
             )}
           </div>
-        </div>
+          </div>
+        </>
       )}
     </header>
   )
