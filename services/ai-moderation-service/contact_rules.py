@@ -46,10 +46,15 @@ _APP = (r'(?:whats\s?app|w\.?a\.?p|telegram|viber|imo|'
 # A handle/identifier: @-prefixed, or containing a dot/underscore, so a plain following word is not a handle.
 _HANDLE = r'(?:@[A-Za-z0-9._]+|[A-Za-z0-9]+[._][A-Za-z0-9._]+)'
 _VERB = r'(?:add|message|msg|dm|text|call|chat|contact|reach|find|follow|ping|talk)'
+# After an explicit contact verb, a plain alphanumeric username counts as an identifier too (mirrors Java HANDLE_CTX),
+# except for common trailing words so neutral closings are not treated as identifiers.
+_ID_STOPWORDS = (r'(?:please|now|today|tonight|tomorrow|asap|thanks|thx|ok|okay|soon|later|directly|instead|quickly|'
+                 r'again|here|there|me|us|you|app|too|also|first|then|anytime|whenever)')
+_HANDLE_CTX = r'(?:@[A-Za-z0-9._]+|[A-Za-z0-9]+[._][A-Za-z0-9._]+|(?!' + _ID_STOPWORDS + r'\b)[A-Za-z0-9]{2,})'
 APP_CONTEXT = [
-    # contact verb [me/us] [on/at/via/over/through] <app> [handle]
+    # contact verb [me/us] [on/at/via/over/through] <app> [handle or plain username]
     re.compile(r'\b' + _VERB + r'\s+(?:me\s+|us\s+)?'
-               r'(?:on\s+|at\s+|via\s+|over\s+|through\s+)?' + _APP + r'\b(?:\s+' + _HANDLE + r')?', re.I),
+               r'(?:on\s+|at\s+|via\s+|over\s+|through\s+)?' + _APP + r'\b(?:\s+' + _HANDLE_CTX + r')?', re.I),
     # <app> <handle>, e.g. "Telegram @kamalfix", "facebook kamal.fix"
     re.compile(r'\b' + _APP + r'\s+' + _HANDLE + r'\b', re.I),
     # my <app> is/number/id/handle/username/account <identifier>

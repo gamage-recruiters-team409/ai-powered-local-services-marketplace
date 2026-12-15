@@ -93,11 +93,21 @@ public class PiiRedactor {
     private static final String CONTACT_VERB =
             "(?:add|message|msg|dm|text|call|chat|contact|reach|find|follow|ping|talk)";
     private static final String APP_SIGNAL = "WHATSAPP";
+    // In an explicit contact-verb context ("add me on IG testuser123"), the token after the app is an account
+    // identifier even when it is a plain alphanumeric username, so it must be masked too (F2). Common trailing words
+    // ("please", "now", "thanks"...) are excluded so a neutral closing is never mistaken for an identifier. This plain
+    // form is allowed ONLY after a contact verb, never in the bare "<app> <handle>" or "my <app> ..." paths, so neutral
+    // app references ("the Facebook app", "my Instagram login") stay safe.
+    private static final String ID_STOPWORDS =
+            "(?:please|now|today|tonight|tomorrow|asap|thanks|thx|ok|okay|soon|later|directly|instead|quickly|again|"
+            + "here|there|me|us|you|app|too|also|first|then|anytime|whenever)";
+    private static final String HANDLE_CTX =
+            "(?:@[A-Za-z0-9._]+|[A-Za-z0-9]+[._][A-Za-z0-9._]+|(?!" + ID_STOPWORDS + "\\b)[A-Za-z0-9]{2,})";
     private static final List<Pattern> APP_CONTEXT = List.of(
-            // contact verb [me/us] [on/at/via/over/through] <app> [handle]
+            // contact verb [me/us] [on/at/via/over/through] <app> [handle or plain username]
             Pattern.compile("(?i)(?<pre>\\b" + CONTACT_VERB + "\\s+(?:me\\s+|us\\s+)?"
                     + "(?:on\\s+|at\\s+|via\\s+|over\\s+|through\\s+)?)(?<app>" + APP + ")\\b"
-                    + "(?:\\s+(?<handle>" + HANDLE + "))?"),
+                    + "(?:\\s+(?<handle>" + HANDLE_CTX + "))?"),
             // <app> <handle>, e.g. "Telegram @kamalfix", "facebook kamal.fix"
             Pattern.compile("(?i)\\b(?<app>" + APP + ")\\s+(?<handle>" + HANDLE + ")\\b"),
             // my <app> is/number/id/handle/username/account <identifier>

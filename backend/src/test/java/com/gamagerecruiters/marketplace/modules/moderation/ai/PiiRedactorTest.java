@@ -120,6 +120,32 @@ class PiiRedactorTest {
         assertThat(redactor.redact("message me on tiktok").matchedPatterns()).contains("WHATSAPP");
     }
 
+    // F2 (re-review): a PLAIN alphanumeric username after an explicit contact verb is also an identifier and must be
+    // masked out of the text sent to the scorer.
+    @Test
+    void masksPlainUsernameAfterContactVerb() {
+        for (String text : new String[] {
+                "Add me on IG testuser123",
+                "message me on telegram kamalfix",
+                "dm me on tiktok john_doe99",
+                "reach me on facebook kamal.repairs"}) {
+            PiiRedactor.RedactionResult result = redactor.redact(text);
+            assertThat(result.matchedPatterns()).as(text).contains("WHATSAPP");
+            assertThat(result.maskedText()).as(text).contains("[app] [handle]");
+        }
+        // The specific raw identifiers must be gone from the masked text.
+        assertThat(redactor.redact("Add me on IG testuser123").maskedText()).doesNotContain("testuser123");
+        assertThat(redactor.redact("message me on telegram kamalfix").maskedText()).doesNotContain("kamalfix");
+    }
+
+    // A common trailing word after a contact verb + app is NOT an identifier: it stays in the text, only the app is masked.
+    @Test
+    void doesNotMaskNeutralTrailingWordAsUsername() {
+        PiiRedactor.RedactionResult result = redactor.redact("message me on whatsapp please");
+        assertThat(result.matchedPatterns()).contains("WHATSAPP");
+        assertThat(result.maskedText()).contains("[app]").contains("please").doesNotContain("[handle]");
+    }
+
     // F1: a bare app name with no contact-sharing context must stay SAFE — no signal, no [app] token, text unchanged.
     @Test
     void doesNotFlagBareAppNames() {
