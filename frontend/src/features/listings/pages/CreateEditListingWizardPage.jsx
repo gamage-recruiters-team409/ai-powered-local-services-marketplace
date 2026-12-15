@@ -2517,8 +2517,10 @@ export function CreateEditListingWizardPage() {
                     Covered Cities &amp; Zones * ({form.serviceAreas.length}/{MAX_SERVICE_AREAS})
                   </span>
                   <div className={styles.zoneHeaderActions}>
-                    <label className={styles.autoSyncToggle}>
+                    <label htmlFor="wizard-auto-sync-zones" className={styles.autoSyncToggle}>
                       <input
+                        id="wizard-auto-sync-zones"
+                        name="autoSyncZones"
                         type="checkbox"
                         checked={autoSyncZones}
                         onChange={(event) => handleToggleAutoSyncZones(event.target.checked)}
@@ -2584,6 +2586,8 @@ export function CreateEditListingWizardPage() {
                       <div className={styles.zoneDrawerBox}>
                         <div className={styles.controlsGroup}>
                           <input
+                            id="wizard-new-service-area"
+                            name="newServiceArea"
                             type="text"
                             maxLength={MAX_SERVICE_AREA_LENGTH}
                             list="wp03-suburb-suggestions"
@@ -3113,6 +3117,8 @@ export function CreateEditListingWizardPage() {
                 </p>
                 <input
                   ref={fileInputRef}
+                  id="wizard-portfolio-upload"
+                  name="portfolioPhotos"
                   type="file"
                   multiple
                   accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"

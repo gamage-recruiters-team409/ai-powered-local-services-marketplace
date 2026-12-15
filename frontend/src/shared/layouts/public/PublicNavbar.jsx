@@ -34,6 +34,15 @@ const ROLE_LABELS = Object.freeze({
   CUSTOMER: 'Customer',
 })
 
+const DRAWER_FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled]):not([type="hidden"])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(', ')
+
 function formatRoleLabel(role) {
   if (!role) return null
   return ROLE_LABELS[role] || null
@@ -55,7 +64,16 @@ export function PublicNavbar({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [loggingOut, setLoggingOut] = useState(false)
   const cityRef = useRef(null)
+  const cityTriggerRef = useRef(null)
   const accountRef = useRef(null)
+  const accountTriggerRef = useRef(null)
+  const mobileMenuBtnRef = useRef(null)
+  const mobileDrawerRef = useRef(null)
+  const menuStateRef = useRef({ cityMenuOpen: false, accountMenuOpen: false, mobileMenuOpen: false })
+
+  useEffect(() => {
+    menuStateRef.current = { cityMenuOpen, accountMenuOpen, mobileMenuOpen }
+  }, [cityMenuOpen, accountMenuOpen, mobileMenuOpen])
 
   const displayName = getUserDisplayName(user)
   const initials = getUserInitials(displayName)
@@ -82,9 +100,21 @@ export function PublicNavbar({
     }
     const handleEscape = (event) => {
       if (event.key === 'Escape') {
+        const {
+          cityMenuOpen: wasCityOpen,
+          accountMenuOpen: wasAccountOpen,
+          mobileMenuOpen: wasMobileOpen,
+        } = menuStateRef.current
         setCityMenuOpen(false)
         setAccountMenuOpen(false)
         setMobileMenuOpen(false)
+        if (wasMobileOpen) {
+          mobileMenuBtnRef.current?.focus()
+        } else if (wasAccountOpen) {
+          accountTriggerRef.current?.focus()
+        } else if (wasCityOpen) {
+          cityTriggerRef.current?.focus()
+        }
       }
     }
     document.addEventListener('mousedown', handleClickOutside)
@@ -115,7 +145,64 @@ export function PublicNavbar({
     if (!mobileMenuOpen || typeof document === 'undefined') return
     const previousOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
+
+    const getFocusable = () => {
+      const drawer = mobileDrawerRef.current
+      if (!drawer) return []
+      return Array.from(drawer.querySelectorAll(DRAWER_FOCUSABLE_SELECTOR)).filter(
+        (el) => el instanceof HTMLElement && !el.hasAttribute('disabled') && el.getAttribute('aria-hidden') !== 'true',
+      )
+    }
+
+    const focusInitial = () => {
+      const drawer = mobileDrawerRef.current
+      if (!drawer) return
+      const focusables = getFocusable()
+      if (focusables.length > 0) {
+        focusables[0].focus()
+      } else {
+        drawer.focus()
+      }
+    }
+
+    const frameId =
+      typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'
+        ? window.requestAnimationFrame(focusInitial)
+        : 0
+    if (!frameId) {
+      focusInitial()
+    }
+
+    const handleTrapTab = (event) => {
+      if (event.key !== 'Tab') return
+      const drawer = mobileDrawerRef.current
+      if (!drawer) return
+      const focusables = getFocusable()
+      if (focusables.length === 0) {
+        event.preventDefault()
+        drawer.focus()
+        return
+      }
+      const first = focusables[0]
+      const last = focusables[focusables.length - 1]
+      const active = document.activeElement
+      if (event.shiftKey) {
+        if (active === first || !drawer.contains(active)) {
+          event.preventDefault()
+          last.focus()
+        }
+      } else if (active === last || !drawer.contains(active)) {
+        event.preventDefault()
+        first.focus()
+      }
+    }
+
+    document.addEventListener('keydown', handleTrapTab)
     return () => {
+      if (frameId && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(frameId)
+      }
+      document.removeEventListener('keydown', handleTrapTab)
       document.body.style.overflow = previousOverflow
     }
   }, [mobileMenuOpen])
@@ -182,6 +269,7 @@ export function PublicNavbar({
         <div className={styles.rightGroup}>
           <div className={styles.cityDropdownWrap} ref={cityRef}>
             <button
+              ref={cityTriggerRef}
               type="button"
               className={styles.cityTrigger}
               aria-haspopup="listbox"
@@ -233,9 +321,11 @@ export function PublicNavbar({
                 {cities.map((city) => {
                   const active = city.id === selectedCity
                   return (
-                    <li key={city.id} role="option" aria-selected={active}>
+                    <li key={city.id} role="presentation">
                       <button
                         type="button"
+                        role="option"
+                        aria-selected={active}
                         className={`${styles.cityOption} ${active ? styles.cityOptionActive : ''}`}
                         onClick={() => handleSelectCity(city.id)}
                       >
@@ -258,6 +348,7 @@ export function PublicNavbar({
           {user ? (
             <div className={styles.accountDropdownWrap} ref={accountRef}>
               <button
+                ref={accountTriggerRef}
                 type="button"
                 className={styles.accountTrigger}
                 aria-haspopup="menu"
@@ -366,6 +457,7 @@ export function PublicNavbar({
           )}
 
           <button
+            ref={mobileMenuBtnRef}
             type="button"
             className={styles.mobileMenuBtn}
             aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
@@ -394,7 +486,14 @@ export function PublicNavbar({
             aria-hidden="true"
             onClick={() => setMobileMenuOpen(false)}
           />
-          <div className={styles.mobileDrawer}>
+          <div
+            ref={mobileDrawerRef}
+            className={styles.mobileDrawer}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Mobile navigation menu"
+            tabIndex={-1}
+          >
           <nav className={styles.mobileNavLinks} aria-label="Mobile navigation">
             {PUBLIC_BRAND.navLinks.map((item) => (
               <Link

@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react'
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { AdminPage } from '../../../shared/layouts/admin'
 import { ConfirmDialog, useToast } from '../../../shared/components/feedback'
 import { useAreaAccess } from '../../disputes-admin/access/useAdminAccess'
@@ -31,6 +31,8 @@ import {
 } from '../assets'
 import styles from '../styles/adminCategories.module.css'
 
+const MAX_NAME_LENGTH = 100
+const MAX_SLUG_LENGTH = 100
 const MAX_DESCRIPTION_LENGTH = 500
 
 const PREDEFINED_ICONS = [
@@ -195,6 +197,8 @@ function slugify(text) {
     .replace(/&/g, 'and')
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
+    .slice(0, MAX_SLUG_LENGTH)
+    .replace(/-+$/g, '')
 }
 
 function toCommissionPercentString(rate) {
@@ -236,6 +240,13 @@ export default function AdminCategoriesPage({ entry } = {}) {
   const [formVisiblePublic, setFormVisiblePublic] = useState(true)
   const [formLoading, setFormLoading] = useState(false)
   const [formError, setFormError] = useState(null)
+  const formErrorRef = useRef(null)
+
+  useEffect(() => {
+    if (formError && formErrorRef.current && typeof formErrorRef.current.scrollIntoView === 'function') {
+      formErrorRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }
+  }, [formError])
 
   const isEditing = Boolean(selectedId)
   const selectedCategory = useMemo(() => {
@@ -498,8 +509,12 @@ export default function AdminCategoriesPage({ entry } = {}) {
     const ratePct = formCommission.trim() === '' ? NaN : parseFloat(formCommission)
     const rateDecimal = Number.isFinite(ratePct) ? Number((ratePct / 100).toFixed(4)) : NaN
 
-    if (trimmedName.length < 2 || trimmedName.length > 100) {
-      setFormError('Category name must be between 2 and 100 characters')
+    if (trimmedName.length < 2 || trimmedName.length > MAX_NAME_LENGTH) {
+      setFormError(`Category name must be between 2 and ${MAX_NAME_LENGTH} characters`)
+      return
+    }
+    if (cleanSlug.length < 2 || cleanSlug.length > MAX_SLUG_LENGTH) {
+      setFormError(`URL slug must be between 2 and ${MAX_SLUG_LENGTH} characters`)
       return
     }
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(cleanSlug)) {
@@ -853,9 +868,12 @@ export default function AdminCategoriesPage({ entry } = {}) {
                 <line x1="21" y1="21" x2="16.65" y2="16.65" />
               </svg>
               <input
+                id="admin-category-search"
+                name="categorySearch"
                 type="text"
                 className={styles.treeSearchInput}
                 placeholder="Filter categories by name, slug, or description..."
+                aria-label="Filter categories by name, slug, or description"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
               />
@@ -1206,7 +1224,7 @@ export default function AdminCategoriesPage({ entry } = {}) {
             </div>
 
             {formError && (
-              <div className={styles.formErrorBox} role="alert">
+              <div ref={formErrorRef} className={styles.formErrorBox} role="alert">
                 ⚠️ {formError}
               </div>
             )}
@@ -1220,7 +1238,9 @@ export default function AdminCategoriesPage({ entry } = {}) {
                   </label>
                   <input
                     id="category-name-input"
+                    name="categoryName"
                     type="text"
+                    maxLength={MAX_NAME_LENGTH}
                     className={styles.textInput}
                     placeholder="e.g. Solar & Renewable Energy, Pest Control, Painting..."
                     value={formName}
@@ -1239,7 +1259,9 @@ export default function AdminCategoriesPage({ entry } = {}) {
                     <span className={styles.slugPrefix}>localserve.lk/categories/</span>
                     <input
                       id="category-slug-input"
+                      name="categorySlug"
                       type="text"
+                      maxLength={MAX_SLUG_LENGTH}
                       className={styles.slugInput}
                       placeholder="auto-generated-from-name"
                       value={formSlug}

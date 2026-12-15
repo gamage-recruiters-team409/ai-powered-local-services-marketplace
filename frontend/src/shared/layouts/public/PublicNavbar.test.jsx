@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi } from 'vitest'
-import { act, render, screen, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { PublicNavbar } from './PublicNavbar'
@@ -175,5 +175,47 @@ describe('PublicNavbar (guest & auth-aware navigation)', () => {
     } finally {
       window.matchMedia = originalMatchMedia
     }
+  })
+
+  it('traps keyboard focus inside mobile drawer dialog, restores focus on Escape, and uses valid city listbox ARIA (WP03-DEF-010)', async () => {
+    const user = userEvent.setup()
+    renderNavbar()
+
+    // City dropdown renders role="option" directly on buttons and restores focus on Escape
+    const cityTrigger = screen.getByRole('button', { name: /Selected city: Colombo/i })
+    await user.click(cityTrigger)
+    const options = screen.getAllByRole('option')
+    expect(options.length).toBeGreaterThan(0)
+    expect(options[0].tagName).toBe('BUTTON')
+
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(document.activeElement).toBe(cityTrigger)
+
+    // Mobile drawer acts as modal dialog, traps Tab cycling, and returns focus to toggle button on Escape
+    const menuTrigger = screen.getByRole('button', { name: 'Open navigation menu' })
+    await user.click(menuTrigger)
+
+    const drawer = screen.getByRole('dialog', { name: 'Mobile navigation menu' })
+    expect(drawer.getAttribute('aria-modal')).toBe('true')
+
+    const focusables = drawer.querySelectorAll('a[href], button:not([disabled])')
+    expect(focusables.length).toBeGreaterThan(1)
+    const firstEl = focusables[0]
+    const lastEl = focusables[focusables.length - 1]
+
+    await waitFor(() => {
+      expect(document.activeElement).toBe(firstEl)
+    })
+
+    await user.keyboard('{Shift>}{Tab}{/Shift}')
+    expect(document.activeElement).toBe(lastEl)
+
+    await user.keyboard('{Tab}')
+    expect(document.activeElement).toBe(firstEl)
+
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog', { name: 'Mobile navigation menu' })).toBeNull()
+    expect(document.activeElement).toBe(menuTrigger)
   })
 })
