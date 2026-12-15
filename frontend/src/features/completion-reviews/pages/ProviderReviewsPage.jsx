@@ -80,7 +80,10 @@ export default function ProviderReviewsPage({ api = reviewApi }) {
       const updated = await api.replyToReview(review.id, { text })
       setState((prev) => ({
         ...prev,
-        reviews: prev.reviews.map((r) => (r.id === review.id ? { ...r, ...updated } : r)),
+        // The reply response carries no customer name: keep the one already shown (QA WP08-DEF-003)
+        reviews: prev.reviews.map((r) =>
+          r.id === review.id ? { ...r, ...updated, customerName: updated?.customerName ?? r.customerName } : r,
+        ),
       }))
       setReplyingTo(null)
       setEditingReply(false)

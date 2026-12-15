@@ -151,6 +151,24 @@ describe('S11 Provider My Reviews', () => {
     expect(screen.getAllByText('Edited').length).toBeGreaterThan(0)
   })
 
+  it('DEF-003: keeps the customer name when the reply response has no name', async () => {
+    const user = userEvent.setup()
+    const api = fakeApi({
+      replyToReview: vi.fn().mockImplementation(async (id, { text }) => ({
+        ...reviews.find((r) => r.id === id),
+        customerName: null,
+        providerReply: { text, repliedAt: '2026-11-17T09:00:00Z', editedAt: '2026-11-18T09:00:00Z' },
+      })),
+    })
+    renderPage(api)
+
+    await user.click(await screen.findByRole('button', { name: 'Edit your reply to Ravi Silva' }))
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    expect(await screen.findByText('Your reply has been updated.')).toBeTruthy()
+    expect(screen.getByText('Ravi Silva')).toBeTruthy()
+  })
+
   it('DEF-001: cancelling an edit keeps the old reply', async () => {
     const user = userEvent.setup()
     const api = fakeApi()
