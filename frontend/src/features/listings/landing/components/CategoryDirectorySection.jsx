@@ -248,6 +248,8 @@ export function CategoryDirectorySection({
               <div className={styles.directorySearchWrap}>
                 <SearchIcon size={16} className={styles.directorySearchIcon} />
                 <input
+                  id="landing-category-filter"
+                  name="categoryFilter"
                   type="search"
                   className={styles.directorySearchInput}
                   placeholder="Filter categories or services..."

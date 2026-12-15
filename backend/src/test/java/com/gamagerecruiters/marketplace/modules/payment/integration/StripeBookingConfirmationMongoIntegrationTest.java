@@ -7,6 +7,11 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.UUID;
 import java.util.function.Consumer;
 
@@ -121,9 +126,100 @@ class StripeBookingConfirmationMongoIntegrationTest {
     }
 
     /**
-     * Repeated delivery of the same Stripe event must not
-     * duplicate capture or booking timeline entries.
+     * Concurrent delivery of the same Stripe event must capture
+     * the payment and confirm the booking only once.
      */
+    @Test
+    void concurrentDuplicateWebhookDeliveryCapturesPaymentOnlyOnce() {
+        withDatabase(context -> {
+            Booking booking = seedBooking(
+                    context,
+                    BookingStatus.AWAITING_PAYMENT,
+                    NOW.plusSeconds(600));
+
+            seedPayment(context, booking.getId(), AMOUNT);
+            seedEvent(context, EVENT_ID);
+
+            ExecutorService executor = Executors.newFixedThreadPool(2);
+            CountDownLatch ready = new CountDownLatch(2);
+            CountDownLatch start = new CountDownLatch(1);
+
+            try {
+                java.util.concurrent.Callable<Boolean> attempt = () -> {
+                    ready.countDown();
+                    if (!start.await(10, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("Webhook workers did not start");
+                    }
+                    return capture(context.service(), EVENT_ID);
+                };
+
+                Future<Boolean> first = executor.submit(attempt);
+                Future<Boolean> second = executor.submit(attempt);
+
+                assertTrue(ready.await(10, TimeUnit.SECONDS),
+                        "Both webhook workers must be ready");
+                start.countDown();
+
+                boolean firstResult = false;
+                boolean secondResult = false;
+                Throwable firstFailure = null;
+                Throwable secondFailure = null;
+
+                try {
+                    firstResult = first.get(20, TimeUnit.SECONDS);
+                } catch (java.util.concurrent.ExecutionException exception) {
+                    firstFailure = exception.getCause();
+                }
+
+                try {
+                    secondResult = second.get(20, TimeUnit.SECONDS);
+                } catch (java.util.concurrent.ExecutionException exception) {
+                    secondFailure = exception.getCause();
+                }
+
+                assertTrue(firstResult || secondResult,
+                        "At least one concurrent delivery must capture the payment");
+
+                Throwable concurrentFailure = firstFailure != null
+                        ? firstFailure : secondFailure;
+
+                if (concurrentFailure != null) {
+                    boolean transientConflict = false;
+                    Throwable cause = concurrentFailure;
+
+                    while (cause != null) {
+                        if (cause instanceof com.mongodb.MongoException mongoException
+                                && mongoException.hasErrorLabel(
+                                        "TransientTransactionError")) {
+                            transientConflict = true;
+                            break;
+                        }
+                        cause = cause.getCause();
+                    }
+
+                    assertTrue(transientConflict,
+                            "A failed concurrent delivery must be a MongoDB transient transaction conflict");
+
+                    assertFalse(capture(context.service(), EVENT_ID),
+                            "Retry after the winning transaction commits must be idempotent");
+                } else {
+                    assertFalse(firstResult && secondResult,
+                            "Only one concurrent delivery may capture the payment");
+                }
+
+                assertCommitted(context, booking.getId(), EVENT_ID);
+
+            } catch (Exception exception) {
+                throw new AssertionError(
+                        "Concurrent webhook delivery and retry did not complete safely",
+                        exception);
+            } finally {
+                start.countDown();
+                executor.shutdownNow();
+            }
+        });
+    }
+
     @Test
     void repeatedWebhookIsIdempotent() {
         withDatabase(context -> {

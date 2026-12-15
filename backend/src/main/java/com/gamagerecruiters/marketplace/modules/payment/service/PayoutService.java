@@ -3,6 +3,9 @@ package com.gamagerecruiters.marketplace.modules.payment.service;
 import java.math.BigDecimal;
 import java.util.Objects;
 
+import org.springframework.http.HttpStatus;
+import com.gamagerecruiters.marketplace.common.exception.ApiException;
+
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -70,7 +73,10 @@ public class PayoutService {
         String providerId = resolveFinancialProviderId(authenticatedUserId);
         Payout payout = requirePayout(payoutId);
         if (!providerId.equals(payout.getProviderId())) {
-            throw new IllegalStateException("Payout is not owned by the authenticated provider");
+            throw new ApiException(
+                    HttpStatus.NOT_FOUND,
+                    "PAYOUT_NOT_FOUND",
+                    "Payout not found");
         }
         return payout;
     }
@@ -124,7 +130,10 @@ public class PayoutService {
 
     private Payout requirePayout(String payoutId) {
         return payoutRepository.findById(requireText(payoutId, "Payout ID"))
-                .orElseThrow(() -> new IllegalStateException("Payout was not found"));
+                .orElseThrow(() -> new ApiException(
+                        HttpStatus.NOT_FOUND,
+                        "PAYOUT_NOT_FOUND",
+                        "Payout not found"));
     }
 
     private static Pageable payoutPage(int page, int size) {

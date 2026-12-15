@@ -590,6 +590,8 @@ export function ProviderListingsDashboardPage() {
               <IconSearch size={15} />
             </span>
             <input
+              id="provider-listings-search"
+              name="listingSearch"
               type="search"
               className={styles.searchInput}
               placeholder="Search services..."
@@ -618,6 +620,8 @@ export function ProviderListingsDashboardPage() {
           <label className={styles.sortSelectWrap}>
             <span>Sort by:</span>
             <select
+              id="provider-listings-sort"
+              name="listingSort"
               className={styles.sortSelect}
               aria-label="Sort listings"
               value={sortBy}

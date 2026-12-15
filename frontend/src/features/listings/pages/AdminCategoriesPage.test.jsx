@@ -414,4 +414,35 @@ describe('AdminCategoriesPage backend integration & UI safeguards', () => {
     expect(screen.queryByRole('button', { name: /add new category/i })).toBeNull()
     expect(screen.queryByRole('button', { name: /create & publish/i })).toBeNull()
   })
+
+  it('enforces maxLength=100 on name/slug, scrolls error banner into view, and exposes accessible search label (WP03-DEF-009 & WP03-DEF-011)', async () => {
+    const user = userEvent.setup()
+    mockGetAdminCategories.mockResolvedValueOnce(MOCK_TREE)
+    const scrollIntoViewMock = vi.fn()
+    Element.prototype.scrollIntoView = scrollIntoViewMock
+
+    renderPage()
+    await screen.findAllByText('Solar & Renewable Energy')
+
+    const searchInput = screen.getByRole('textbox', {
+      name: /filter categories by name, slug, or description/i,
+    })
+    expect(searchInput.id).toBe('admin-category-search')
+    expect(searchInput.name).toBe('categorySearch')
+
+    const nameInput = screen.getByLabelText(/category name/i)
+    const slugInput = screen.getByLabelText(/url slug canonical path/i)
+    expect(nameInput.maxLength).toBe(100)
+    expect(slugInput.maxLength).toBe(100)
+
+    await user.type(nameInput, 'Valid Name')
+    await user.clear(slugInput)
+    await user.type(slugInput, 'x')
+    await user.click(screen.getByRole('button', { name: /create & publish category/i }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toMatch(/URL slug must be between 2 and 100 characters/i)
+    expect(scrollIntoViewMock).toHaveBeenCalled()
+    expect(mockCreateCategory).not.toHaveBeenCalled()
+  })
 })

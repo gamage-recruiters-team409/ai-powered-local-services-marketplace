@@ -360,7 +360,7 @@ function IndividualPaymentResult() {
 
             <div>
               <dt>Payment method</dt>
-              <dd className={styles.muted}>Not available</dd>
+              <dd className={!payment?.paymentMethod ? styles.muted : undefined}>{payment?.paymentMethod ?? "Not available"}</dd>
             </div>
 
             <div>

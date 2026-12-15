@@ -1,0 +1,19 @@
+$kind: http-request
+url: "{{baseUrl}}/admin/transactions?from={{from}}&to={{to}}&page=0&size=10"
+method: GET
+queryParams:
+  from: "{{from}}"
+  to: "{{to}}"
+  page: "0"
+  size: "10"
+auth:
+  type: bearer
+  credentials:
+    token: "{{financeToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("Captured transaction present", () => {const j=pm.response.json(); pm.expect(j.rows).to.be.an("array"); pm.expect(j.totalElements).to.be.at.least(1);});
+    language: text/javascript
+order: 1000

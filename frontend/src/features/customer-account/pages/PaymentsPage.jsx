@@ -220,7 +220,7 @@ export function PaymentsPage() {
                     return (
                       <tr key={p.paymentId} className={styles.tableRow}>
                         <td style={{ fontWeight: 600 }}>{formatBookingId(p.bookingId)}</td>
-                        <td style={{ color: '#475569' }}>{formatDate(p.paidAt)}</td>
+                        <td style={{ color: '#475569' }}>{formatDate(p.paidAt || p.createdAt)}</td>
                         <td style={{ fontWeight: 600 }}>
                           {formatAmount(p.amount)} <span style={{ fontSize: '12px', color: '#64748b', fontWeight: 400 }}>{p.currency || 'LKR'}</span>
                         </td>

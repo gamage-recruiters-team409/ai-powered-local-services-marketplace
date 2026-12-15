@@ -121,6 +121,28 @@ class StripeWebhookTransactionServiceTest {
     }
 
     @Test
+    void nullPaymentMethodIsOmittedFromPaymentUpdate() {
+        Payment payment = initiatedPayment();
+        payment.setPaymentMethod("CARD");
+        mockEventAndPayment(receivedEvent(), payment);
+        mockSuccessfulUpdates();
+
+        assertTrue(service.captureVerifiedPayment(
+                "evt_test_123", "pay_123", "cs_test_123",
+                "pi_test123", new BigDecimal("100.00"), "USD", null));
+
+        org.mockito.ArgumentCaptor<Update> updateCaptor =
+                org.mockito.ArgumentCaptor.forClass(Update.class);
+        verify(mongoTemplate).updateFirst(
+                any(Query.class), updateCaptor.capture(), eq(Payment.class));
+
+        org.bson.Document setFields = updateCaptor.getValue()
+                .getUpdateObject().get("$set", org.bson.Document.class);
+        assertFalse(setFields.containsKey("paymentMethod"));
+        assertEquals("CARD", payment.getPaymentMethod());
+    }
+
+    @Test
     void alreadyProcessedEventIsNotCapturedAgain() {
         StripeWebhookEvent event = mock(StripeWebhookEvent.class);
 
@@ -132,6 +154,7 @@ class StripeWebhookTransactionServiceTest {
         Payment payment = initiatedPayment();
         payment.setStatus(PaymentStatus.CAPTURED);
         payment.setGatewayPaymentIntentId("pi_test123");
+        payment.setPaymentMethod("CARD");
 
         mockEventAndPayment(event, payment);
 
@@ -140,7 +163,9 @@ class StripeWebhookTransactionServiceTest {
                 "cs_test_123",
                 "pi_test123",
                 new BigDecimal("100.00"),
-                "USD"));
+                "USD", null));
+
+        assertEquals("CARD", payment.getPaymentMethod());
 
         verify(mongoTemplate, never()).updateFirst(
                 any(Query.class), any(Update.class), any(Class.class));

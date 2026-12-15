@@ -625,6 +625,9 @@
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .cardPriceRow {
@@ -649,6 +652,9 @@
   color: #92400e;
   font-size: 12px;
   line-height: 1.4;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   animation: wp03SlideDownFade 0.18s ease-out both;
 }
 
@@ -790,6 +796,14 @@
   display: flex;
   align-items: center;
   gap: 12px;
+  min-width: 0;
+}
+
+.tableServiceCell > div {
+  min-width: 0;
+  max-width: 360px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .tableThumb {
@@ -923,6 +937,13 @@
   display: flex;
   align-items: flex-start;
   gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.modalTitleGroup > div {
+  min-width: 0;
+  flex: 1;
 }
 
 .modalIconAmber {
@@ -954,12 +975,16 @@
   font-size: 17px;
   font-weight: 700;
   color: #0f172a;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .modalSubtitle {
   margin: 2px 0 0;
   font-size: 12.5px;
   color: #64748b;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .modalBodyText {
@@ -1734,15 +1759,26 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  min-width: 0;
+  max-width: 100%;
   background: #ffffff;
   animation: wp03FadeScaleIn 0.18s ease-out both;
 }
 
 .addOnLeftGroup {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 12px;
+  flex: 1 1 220px;
   min-width: 0;
+  max-width: 100%;
+}
+
+.addOnLeftGroup > div {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .addOnIconBadge {
@@ -2501,6 +2537,15 @@
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.8);
   border: 1px solid #ccfbf1;
+  min-width: 0;
+}
+
+.payoutAddOnSimRow button {
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .payoutRows {

@@ -1,0 +1,12 @@
+$kind: http-request
+url: "{{baseUrl}}/admin/payouts/summary"
+method: GET
+auth:
+  type: bearer
+  credentials:
+    token: "{{financeToken}}"
+scripts:
+  - type: afterResponse
+    code: pm.test("HTTP 200", () => pm.response.to.have.status(200));
+    language: text/javascript
+order: 4000

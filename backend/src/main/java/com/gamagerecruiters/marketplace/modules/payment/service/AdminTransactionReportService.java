@@ -377,7 +377,7 @@ public class AdminTransactionReportService {
                 grossAmount,
                 refunded,
                 CURRENCY,
-                null,
+                payment.getPaymentMethod(),
                 commission,
                 status,
                 createdAt,

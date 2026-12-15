@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 import tensorflow as tf, json, re
 from tensorflow.keras.preprocessing.text import tokenizer_from_json
 from tensorflow.keras.preprocessing.sequence import pad_sequences
+from contact_rules import regex_score
 
 # Inference only: load the artifacts produced by the Kaggle training notebook.
 # Training lives ONLY in the notebook (docs/ai-004); this service never trains.
@@ -50,26 +51,9 @@ def clean(t):
     t = re.sub(r'\s+', ' ', t).strip()
     return t
 
-PHONE = re.compile(r'\b\d[\d\s.\-]{6,}\d\b')
-EMAIL = re.compile(r'\S+@\S+')
-OFFPLATFORM = re.compile(
-    r'(whatsapp|outside the platform|off platform|pay cash|cash outside|'
-    r'bank transfer|call me|my number|contact me directly|direct discount)', re.I)
-
-def regex_score(text):
-    # The caller (Java PiiRedactor, SEC-024) masks contact data to tokens BEFORE sending, so the
-    # original phone/email/app values never arrive. Match both the raw patterns (defence in depth,
-    # e.g. when redaction is off) AND the redaction tokens [phone]/[email]/[app] so a redacted
-    # contact message still keeps its deterministic contact signal. Off-platform phrases are flagged
-    # but not masked upstream, so they still match as text.
-    hits = []
-    if PHONE.search(text) or '[phone]' in text: hits.append('phone')
-    if EMAIL.search(text) or '[email]' in text: hits.append('email')
-    if OFFPLATFORM.search(text) or '[app]' in text: hits.append('off_platform')
-    if hits:
-        return 0.95, hits
-    return 0.0, hits
-
+# The deterministic contact-sharing layer (PHONE/EMAIL/OFFPLATFORM + regex_score) lives in
+# contact_rules.py so it can be unit-tested without loading TensorFlow. Behaviour is unchanged:
+# a hit still yields a 0.95 score and the same hit names ('phone'/'email'/'off_platform').
 app = FastAPI()
 
 MAX_TEXT_LENGTH = 4000

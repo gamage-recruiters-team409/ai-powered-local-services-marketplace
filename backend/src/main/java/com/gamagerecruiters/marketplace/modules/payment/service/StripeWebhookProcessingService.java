@@ -36,6 +36,15 @@ public class StripeWebhookProcessingService {
 
     private StripePaymentReconciliationService recurringReconciliation;
 
+    private com.gamagerecruiters.marketplace.modules.payment.gateway.StripeCheckoutGateway
+            paymentMethodGateway;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setPaymentMethodGateway(
+            com.gamagerecruiters.marketplace.modules.payment.gateway.StripeCheckoutGateway gateway) {
+        this.paymentMethodGateway = java.util.Objects.requireNonNull(gateway);
+    }
+
     @org.springframework.beans.factory.annotation.Autowired
     void setRecurringReconciliation(
             StripePaymentReconciliationService reconciliation) {
@@ -122,8 +131,8 @@ public class StripeWebhookProcessingService {
 
         registrationService.register(event);
 
-        // The transaction service must additionally validate the
-        // persisted Payment ID against the verified payment reference.
+        // Capture and booking confirmation must complete before optional
+        // Stripe metadata enrichment is attempted.
         boolean captured = transactionService.captureVerifiedPayment(
                 eventId,
                 paymentId,
@@ -131,6 +140,20 @@ public class StripeWebhookProcessingService {
                 paymentIntentId,
                 amount,
                 currency);
+
+        if (paymentMethodGateway != null) {
+            try {
+                String paymentMethod =
+                        paymentMethodGateway.resolveCapturedPaymentMethod(
+                                paymentIntentId, amount, currency);
+                if (paymentMethod != null && !paymentMethod.isBlank()) {
+                    transactionService.enrichCapturedPaymentMethod(
+                            paymentId, sessionId, paymentIntentId, paymentMethod);
+                }
+            } catch (RuntimeException enrichmentFailure) {
+                // Optional metadata must never compromise verified capture.
+            }
+        }
 
         if (paymentId.startsWith("wp07-series-")
                 && recurringReconciliation != null) {

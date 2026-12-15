@@ -156,7 +156,7 @@ public class RecurringSeriesCaptureService {
 
         for (Payment visit : visits) {
 
-            captureVisit(series, visit, now);
+            captureVisit(series, visit, now, verified.paymentMethod());
 
             Payment captured = mongoTemplate.findById(
                     visit.getId(), Payment.class);
@@ -316,7 +316,8 @@ public class RecurringSeriesCaptureService {
     private void captureVisit(
             RecurringSeriesPayment series,
             Payment visit,
-            Instant now) {
+            Instant now,
+            String paymentMethod) {
 
         Query query = Query.query(
                 Criteria.where("_id").is(visit.getId())
@@ -348,6 +349,10 @@ public class RecurringSeriesCaptureService {
                 .set("receiptReference", "RCT-" + visit.getId())
                 .set("paidAt", now)
                 .set("updatedAt", now);
+
+        if (paymentMethod != null) {
+            update.set("paymentMethod", paymentMethod);
+        }
 
         if (mongoTemplate.updateFirst(
                 query, update, Payment.class).getModifiedCount() != 1) {

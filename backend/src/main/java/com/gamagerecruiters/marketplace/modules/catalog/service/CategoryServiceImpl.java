@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 
 import com.gamagerecruiters.marketplace.common.exception.ResourceConflictException;
@@ -70,8 +71,9 @@ public class CategoryServiceImpl implements CategoryService {
 
     @Override
     public CategoryResponse createCategory(CreateCategoryRequest request) {
-        if (categoryRepository.existsBySlug(request.slug())) {
-            throw new ResourceConflictException("Category with slug '" + request.slug() + "' already exists");
+        String normalizedSlug = request.slug().trim().toLowerCase();
+        if (categoryRepository.existsBySlug(normalizedSlug)) {
+            throw new ResourceConflictException("Category with slug '" + normalizedSlug + "' already exists");
         }
 
         String parentId = null;
@@ -93,7 +95,7 @@ public class CategoryServiceImpl implements CategoryService {
 
         Category category = new Category();
         category.setName(request.name().trim());
-        category.setSlug(request.slug().trim().toLowerCase());
+        category.setSlug(normalizedSlug);
         category.setDescription(request.description() != null ? request.description().trim() : null);
         category.setIcon(request.icon() != null ? request.icon().trim() : null);
         category.setParentId(parentId);
@@ -102,7 +104,7 @@ public class CategoryServiceImpl implements CategoryService {
         category.setCreatedAt(Instant.now());
         category.setUpdatedAt(Instant.now());
 
-        Category saved = categoryRepository.save(category);
+        Category saved = saveCategoryHandlingDuplicateSlug(category, normalizedSlug);
         return CategoryMapper.toResponse(saved);
     }
 
@@ -142,7 +144,7 @@ public class CategoryServiceImpl implements CategoryService {
         }
         category.setUpdatedAt(Instant.now());
 
-        Category updated = categoryRepository.save(category);
+        Category updated = saveCategoryHandlingDuplicateSlug(category, newSlug);
         return CategoryMapper.toResponse(updated);
     }
 
@@ -165,6 +167,17 @@ public class CategoryServiceImpl implements CategoryService {
     private void validateDeactivationAllowed(String categoryId) {
         if (categoryRepository.existsByParentIdAndActiveTrue(categoryId)) {
             throw new ResourceConflictException("Cannot deactivate category while it has active subcategories");
+        }
+    }
+
+    /**
+     * Maps MongoDB unique index (slug_1) DuplicateKeyException races to 409 RESOURCE_CONFLICT.
+     */
+    private Category saveCategoryHandlingDuplicateSlug(Category category, String slug) {
+        try {
+            return categoryRepository.save(category);
+        } catch (DuplicateKeyException ex) {
+            throw new ResourceConflictException("Category with slug '" + slug + "' already exists");
         }
     }
 }
