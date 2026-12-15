@@ -31,6 +31,10 @@ public class ReviewIndexInitializer {
     static final String BOOKING_ID_FIELD = "bookingId";
     static final String BOOKING_ID_INDEX = "bookingId_1";
     static final String PROVIDER_STATUS_CREATED_INDEX = "providerId_1_status_1_createdAt_-1";
+    /** S06 My Reviews: GET /reviews/me filters by customerId and sorts newest first (QA WP08-DEF-002). */
+    static final String CUSTOMER_CREATED_INDEX = "customerId_1_createdAt_-1";
+    /** Rating summary staleness check: providerId + updatedAt greater than computedAt (QA WP08-DEF-002). */
+    static final String PROVIDER_UPDATED_INDEX = "providerId_1_updatedAt_1";
 
     private static final Logger log = LoggerFactory.getLogger(ReviewIndexInitializer.class);
 
@@ -46,6 +50,14 @@ public class ReviewIndexInitializer {
 
         initBookingIdUniqueIndex();
         initProviderStatusCreatedAtIndex();
+        ensureSecondaryIndex(new Index()
+                .on("customerId", Sort.Direction.ASC)
+                .on("createdAt", Sort.Direction.DESC)
+                .named(CUSTOMER_CREATED_INDEX));
+        ensureSecondaryIndex(new Index()
+                .on("providerId", Sort.Direction.ASC)
+                .on("updatedAt", Sort.Direction.ASC)
+                .named(PROVIDER_UPDATED_INDEX));
 
         log.info("All required MongoDB indexes for {} verified successfully.", COLLECTION);
     }
@@ -97,6 +109,22 @@ public class ReviewIndexInitializer {
             throw new IllegalStateException(
                     "Startup failed: Unable to create required index '" + PROVIDER_STATUS_CREATED_INDEX + "' on "
                             + COLLECTION + ".", e);
+        }
+    }
+
+    /**
+     * Read-performance index (not a business rule): created if missing. ensureIndex is idempotent, so an
+     * existing index with the same key and name is kept as it is; nothing is ever dropped.
+     */
+    private void ensureSecondaryIndex(Index index) {
+        String expectedName = String.valueOf(index.getIndexOptions().get("name"));
+        try {
+            @SuppressWarnings("removal")
+            String name = mongoTemplate.indexOps(Review.class).ensureIndex(index);
+            log.info("Index ensured: {} -> {}", COLLECTION, name);
+        } catch (Exception e) {
+            throw new IllegalStateException(
+                    "Startup failed: Unable to create required index '" + expectedName + "' on " + COLLECTION + ".", e);
         }
     }
 
