@@ -158,6 +158,26 @@ class SemanticSearchServiceTest {
     }
 
     @Test
+    void keywordOnlyFallbackForwardsCategoryNameQueryToSearchContract() {
+        when(aiGateway.generate(any())).thenThrow(
+                new AiGatewayException(AiGatewayErrorCode.NOT_CONFIGURED, "not configured"));
+        when(searchService.search(any())).thenReturn(new SearchResponse(
+                List.of(result("listing-plumbing", null)), 0, 12, 1L, List.of()));
+
+        SemanticSearchResponse response = service.search(new SemanticSearchRequest(
+                "Plumbing", null, 0, 12));
+
+        assertThat(response.interpretation().status()).isEqualTo(SemanticSearchService.STATUS_FALLBACK);
+        assertThat(response.totalCount()).isEqualTo(1L);
+        assertThat(response.results()).extracting(ProviderSearchResult::listingId)
+                .containsExactly("listing-plumbing");
+        ArgumentCaptor<SearchRequest> captor = ArgumentCaptor.forClass(SearchRequest.class);
+        verify(searchService).search(captor.capture());
+        assertThat(captor.getValue().q()).isEqualTo("Plumbing");
+        assertThat(captor.getValue().category()).isNull();
+    }
+
+    @Test
     void mapsGatewayRateLimitToRateLimitedFallback() {
         when(aiGateway.generate(any())).thenThrow(
                 new AiGatewayException(AiGatewayErrorCode.RATE_LIMITED, "rate limited"));
