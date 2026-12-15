@@ -9,6 +9,7 @@ import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 
 import com.gamagerecruiters.marketplace.modules.payment.gateway.StripeCheckoutGateway;
 import com.gamagerecruiters.marketplace.modules.payment.gateway.StripeWebhookVerifier;
@@ -89,30 +90,22 @@ class StripeWebhookProcessingServiceTest {
         when(paymentMethodGateway.resolveCapturedPaymentMethod(
                 "pi_test123", new BigDecimal("100.00"), "USD"))
                 .thenReturn("CARD");
-
         when(transactionService.captureVerifiedPayment(
                 anyString(), anyString(), anyString(),
-                anyString(), any(BigDecimal.class), anyString(), eq("CARD")))
+                anyString(), any(BigDecimal.class), anyString()))
                 .thenReturn(true);
 
-        boolean result = service.process("raw-payload", "signature");
+        assertTrue(service.process("raw-payload", "signature"));
 
-        assertTrue(result);
-
-        verify(registrationService).register(any(Event.class));
-
-        verify(transactionService).captureVerifiedPayment(
-                eq("evt_test_123"),
-                eq("pay_123"),
-                eq("cs_test_123"),
-                eq("pi_test123"),
-                eq(new BigDecimal("100.00")),
-                eq("USD"), eq("CARD"));
-
-        verify(paymentMethodGateway).resolveCapturedPaymentMethod(
+        InOrder order = inOrder(transactionService, paymentMethodGateway);
+        order.verify(transactionService).captureVerifiedPayment(
+                eq("evt_test_123"), eq("pay_123"), eq("cs_test_123"),
+                eq("pi_test123"), eq(new BigDecimal("100.00")), eq("USD"));
+        order.verify(paymentMethodGateway).resolveCapturedPaymentMethod(
                 "pi_test123", new BigDecimal("100.00"), "USD");
+        order.verify(transactionService).enrichCapturedPaymentMethod(
+                "pay_123", "cs_test_123", "pi_test123", "CARD");
     }
-
     @Test
     void missingPaymentMethodDoesNotPreventCapture() throws Exception {
         mockEvent("checkout.session.completed", paidSession());
@@ -121,18 +114,37 @@ class StripeWebhookProcessingServiceTest {
                 .thenReturn(null);
         when(transactionService.captureVerifiedPayment(
                 anyString(), anyString(), anyString(),
-                anyString(), any(BigDecimal.class), anyString(),
-                org.mockito.ArgumentMatchers.isNull()))
+                anyString(), any(BigDecimal.class), anyString()))
                 .thenReturn(true);
 
         assertTrue(service.process("raw-payload", "signature"));
 
         verify(transactionService).captureVerifiedPayment(
                 eq("evt_test_123"), eq("pay_123"), eq("cs_test_123"),
-                eq("pi_test123"), eq(new BigDecimal("100.00")),
-                eq("USD"), org.mockito.ArgumentMatchers.isNull());
+                eq("pi_test123"), eq(new BigDecimal("100.00")), eq("USD"));
+        verify(transactionService, never()).enrichCapturedPaymentMethod(
+                anyString(), anyString(), anyString(), anyString());
     }
+    @Test
+    void metadataRetrievalFailureDoesNotPreventSuccessfulCapture()
+            throws Exception {
+        mockEvent("checkout.session.completed", paidSession());
+        when(transactionService.captureVerifiedPayment(
+                anyString(), anyString(), anyString(),
+                anyString(), any(BigDecimal.class), anyString()))
+                .thenReturn(true);
+        when(paymentMethodGateway.resolveCapturedPaymentMethod(
+                "pi_test123", new BigDecimal("100.00"), "USD"))
+                .thenThrow(new IllegalStateException("Stripe metadata unavailable"));
 
+        assertTrue(service.process("raw-payload", "signature"));
+
+        verify(transactionService).captureVerifiedPayment(
+                eq("evt_test_123"), eq("pay_123"), eq("cs_test_123"),
+                eq("pi_test123"), eq(new BigDecimal("100.00")), eq("USD"));
+        verify(transactionService, never()).enrichCapturedPaymentMethod(
+                anyString(), anyString(), anyString(), anyString());
+    }
     @Test
     void unsupportedEventTypeIsIgnored() throws Exception {
         mockEvent("customer.created", null);
@@ -201,7 +213,7 @@ class StripeWebhookProcessingServiceTest {
 
         when(transactionService.captureVerifiedPayment(
                 anyString(), anyString(), anyString(),
-                anyString(), any(BigDecimal.class), anyString(), org.mockito.ArgumentMatchers.isNull()))
+                anyString(), any(BigDecimal.class), anyString()))
                 .thenReturn(true);
 
         assertTrue(service.process("raw-payload", "signature"));
@@ -213,7 +225,7 @@ class StripeWebhookProcessingServiceTest {
                 eq("cs_test_123"),
                 eq("pi_test123"),
                 eq(new BigDecimal("100.00")),
-                eq("USD"), org.mockito.ArgumentMatchers.isNull());
+                eq("USD"));
     }
 
     /**
@@ -290,9 +302,8 @@ class StripeWebhookProcessingServiceTest {
     }
 
     @Test
-    void duplicateCaptureResultIsReturnedWithoutNewCapture()
+    void duplicateCaptureRemainsIdempotentWhenMetadataRetrievalFails()
             throws Exception {
-
         mockEvent("checkout.session.completed", paidSession());
 
         when(transactionService.captureVerifiedPayment(
@@ -301,22 +312,29 @@ class StripeWebhookProcessingServiceTest {
                 eq("cs_test_123"),
                 eq("pi_test123"),
                 eq(new BigDecimal("100.00")),
-                eq("USD"), org.mockito.ArgumentMatchers.isNull()))
+                eq("USD")))
                 .thenReturn(false);
+
+        when(paymentMethodGateway.resolveCapturedPaymentMethod(
+                "pi_test123", new BigDecimal("100.00"), "USD"))
+                .thenThrow(new IllegalStateException(
+                        "Stripe metadata retrieval timed out"));
 
         assertFalse(service.process("raw-payload", "signature"));
 
         verify(registrationService).register(any(Event.class));
-
-        verify(transactionService).captureVerifiedPayment(
+        verify(transactionService, times(1)).captureVerifiedPayment(
                 eq("evt_test_123"),
                 eq("pay_123"),
                 eq("cs_test_123"),
                 eq("pi_test123"),
                 eq(new BigDecimal("100.00")),
-                eq("USD"), org.mockito.ArgumentMatchers.isNull());
+                eq("USD"));
+        verify(paymentMethodGateway).resolveCapturedPaymentMethod(
+                "pi_test123", new BigDecimal("100.00"), "USD");
+        verify(transactionService, never()).enrichCapturedPaymentMethod(
+                anyString(), anyString(), anyString(), anyString());
     }
-
     @Test
     void invalidSignatureStopsProcessing() throws Exception {
         when(verifier.verify(anyString(), anyString()))
@@ -377,7 +395,7 @@ class StripeWebhookProcessingServiceTest {
 
         when(transactionService.captureVerifiedPayment(
                 "evt_test_123", "pay_123", "cs_test_123",
-                "pi_test123", new BigDecimal("19500.00"), "LKR", null))
+                "pi_test123", new BigDecimal("19500.00"), "LKR"))
                 .thenReturn(true);
 
         assertTrue(service.process(
@@ -387,7 +405,7 @@ class StripeWebhookProcessingServiceTest {
 
         verify(transactionService).captureVerifiedPayment(
                 "evt_test_123", "pay_123", "cs_test_123",
-                "pi_test123", new BigDecimal("19500.00"), "LKR", null);
+                "pi_test123", new BigDecimal("19500.00"), "LKR");
     }
 
     @Test

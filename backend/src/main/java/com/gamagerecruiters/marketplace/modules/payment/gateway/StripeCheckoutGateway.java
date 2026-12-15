@@ -116,6 +116,17 @@ public final class StripeCheckoutGateway implements PaymentCheckoutGateway {
         }
     }
 
+    private static final int METADATA_CONNECT_TIMEOUT_MS = 5_000;
+    private static final int METADATA_READ_TIMEOUT_MS = 5_000;
+
+    private static StripeClient metadataStripeClient(String secretKey) {
+        return StripeClient.builder()
+                .setApiKey(secretKey)
+                .setConnectTimeout(METADATA_CONNECT_TIMEOUT_MS)
+                .setReadTimeout(METADATA_READ_TIMEOUT_MS)
+                .setMaxNetworkRetries(0)
+                .build();
+    }
     private static final int MAX_RECOVERY_PAGES = 20;
     private static final long RECOVERY_PAGE_SIZE = 100L;
 
@@ -154,7 +165,7 @@ public final class StripeCheckoutGateway implements PaymentCheckoutGateway {
 
         this(properties, sessionCreator, sessionLister, sessionRetriever,
                 (secretKey, intentId) ->
-                        new StripeClient(secretKey)
+                        metadataStripeClient(secretKey)
                                 .paymentIntents().retrieve(intentId));
     }
 
@@ -169,7 +180,7 @@ public final class StripeCheckoutGateway implements PaymentCheckoutGateway {
         this(properties, sessionCreator, sessionLister,
                 sessionRetriever, paymentIntentRetriever,
                 (secretKey, chargeId) ->
-                        new StripeClient(secretKey).charges().retrieve(chargeId));
+                        metadataStripeClient(secretKey).charges().retrieve(chargeId));
     }
 
     // Injectable Charge retrieval boundary for reconciliation tests.

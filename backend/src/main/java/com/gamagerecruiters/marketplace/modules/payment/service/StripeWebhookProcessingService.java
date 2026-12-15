@@ -131,21 +131,29 @@ public class StripeWebhookProcessingService {
 
         registrationService.register(event);
 
-        // The transaction service must additionally validate the
-        // persisted Payment ID against the verified payment reference.
-        String paymentMethod = paymentMethodGateway == null
-                ? null
-                : paymentMethodGateway.resolveCapturedPaymentMethod(
-                        paymentIntentId, amount, currency);
-
+        // Capture and booking confirmation must complete before optional
+        // Stripe metadata enrichment is attempted.
         boolean captured = transactionService.captureVerifiedPayment(
                 eventId,
                 paymentId,
                 sessionId,
                 paymentIntentId,
                 amount,
-                currency,
-                paymentMethod);
+                currency);
+
+        if (paymentMethodGateway != null) {
+            try {
+                String paymentMethod =
+                        paymentMethodGateway.resolveCapturedPaymentMethod(
+                                paymentIntentId, amount, currency);
+                if (paymentMethod != null && !paymentMethod.isBlank()) {
+                    transactionService.enrichCapturedPaymentMethod(
+                            paymentId, sessionId, paymentIntentId, paymentMethod);
+                }
+            } catch (RuntimeException enrichmentFailure) {
+                // Optional metadata must never compromise verified capture.
+            }
+        }
 
         if (paymentId.startsWith("wp07-series-")
                 && recurringReconciliation != null) {

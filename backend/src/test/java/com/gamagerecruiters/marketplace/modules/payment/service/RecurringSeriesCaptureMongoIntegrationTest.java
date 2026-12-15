@@ -7,6 +7,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -21,6 +22,8 @@ import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import com.mongodb.ConnectionString;
+import com.mongodb.MongoClientSettings;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
 
@@ -64,10 +67,17 @@ class RecurringSeriesCaptureMongoIntegrationTest {
         databaseName = PREFIX
                 + UUID.randomUUID().toString().replace("-", "");
 
-        client = MongoClients.create(
-                System.getProperty("wp07.test.mongo.uri", "mongodb://127.0.0.1:27018/?replicaSet=wp07test")
-                + "&directConnection=true"
-                + "&serverSelectionTimeoutMS=5000");
+        String mongoUri = System.getProperty(
+                "wp07.test.mongo.uri",
+                "mongodb://127.0.0.1:27018/?replicaSet=wp07test");
+
+        MongoClientSettings mongoSettings = MongoClientSettings.builder()
+                .applyConnectionString(new ConnectionString(mongoUri))
+                .applyToClusterSettings(cluster ->
+                        cluster.serverSelectionTimeout(5, TimeUnit.SECONDS))
+                .build();
+
+        client = MongoClients.create(mongoSettings);
 
         var factory = new SimpleMongoClientDatabaseFactory(
                 client, databaseName);

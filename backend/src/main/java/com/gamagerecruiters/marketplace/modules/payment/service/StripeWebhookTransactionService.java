@@ -135,7 +135,7 @@ public class StripeWebhookTransactionService {
                 return captureRecurringEvent(event, validatedEventId,
                         new VerifiedCheckoutPayment(validatedSessionId,
                                 validatedPaymentId, validatedPaymentIntentId,
-                                amount, validatedCurrency, paymentMethod));
+                                amount, validatedCurrency, null));
             }
 
             if (event.getStatus()
@@ -254,9 +254,6 @@ public class StripeWebhookTransactionService {
                     .set("paidAt", now)
                     .set("updatedAt", now);
 
-            if (paymentMethod != null) {
-                paymentUpdate.set("paymentMethod", paymentMethod);
-            }
 
             if (!alreadyCaptured) {
                 if (mongoTemplate.updateFirst(
@@ -348,6 +345,59 @@ public class StripeWebhookTransactionService {
         }
     }
 
+    /**
+     * Enriches an already-captured payment with optional Stripe metadata.
+     * This operation is deliberately separate from the capture transaction.
+     */
+    public void enrichCapturedPaymentMethod(
+            String paymentId,
+            String sessionId,
+            String paymentIntentId,
+            String paymentMethod) {
+
+        String method = requireText(paymentMethod, "Payment method");
+
+        Criteria missingMethod = new Criteria().orOperator(
+                Criteria.where("paymentMethod").exists(false),
+                Criteria.where("paymentMethod").is(null),
+                Criteria.where("paymentMethod").is(""));
+
+        if (paymentId.startsWith("wp07-series-")) {
+            Query seriesQuery = Query.query(new Criteria().andOperator(
+                    Criteria.where("_id").is(paymentId),
+                    Criteria.where("gatewayRef").is(sessionId),
+                    Criteria.where("gatewayPaymentIntentId").is(paymentIntentId),
+                    Criteria.where("status").is(RecurringSeriesPayment.Status.CAPTURED)));
+
+            RecurringSeriesPayment series = mongoTemplate.findOne(
+                    seriesQuery, RecurringSeriesPayment.class);
+
+            if (series == null) {
+                return;
+            }
+
+            Query visitsQuery = Query.query(new Criteria().andOperator(
+                    Criteria.where("recurringSeriesPaymentId").is(paymentId),
+                    Criteria.where("status").is(PaymentStatus.CAPTURED),
+                    missingMethod));
+
+            mongoTemplate.updateMulti(
+                    visitsQuery, new Update().set("paymentMethod", method),
+                    Payment.class);
+            return;
+        }
+
+        Query paymentQuery = Query.query(new Criteria().andOperator(
+                Criteria.where("_id").is(paymentId),
+                Criteria.where("gatewayRef").is(sessionId),
+                Criteria.where("gatewayPaymentIntentId").is(paymentIntentId),
+                Criteria.where("status").is(PaymentStatus.CAPTURED),
+                missingMethod));
+
+        mongoTemplate.updateFirst(
+                paymentQuery, new Update().set("paymentMethod", method),
+                Payment.class);
+    }
     private boolean captureRecurringEvent(StripeWebhookEvent event,
             String eventId, VerifiedCheckoutPayment verified) {
         RecurringSeriesCaptureService captureService =
