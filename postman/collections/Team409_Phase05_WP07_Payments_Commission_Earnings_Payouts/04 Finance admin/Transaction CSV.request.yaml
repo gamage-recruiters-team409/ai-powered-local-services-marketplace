@@ -1,0 +1,17 @@
+$kind: http-request
+url: "{{baseUrl}}/admin/transactions/export?from={{from}}&to={{to}}"
+method: GET
+queryParams:
+  from: "{{from}}"
+  to: "{{to}}"
+auth:
+  type: bearer
+  credentials:
+    token: "{{financeToken}}"
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      pm.test("CSV response", () => pm.expect(pm.response.headers.get("Content-Type")).to.include("text/csv"));
+    language: text/javascript
+order: 6000

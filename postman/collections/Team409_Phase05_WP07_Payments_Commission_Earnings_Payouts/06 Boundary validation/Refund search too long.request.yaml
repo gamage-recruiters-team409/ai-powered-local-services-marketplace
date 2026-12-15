@@ -1,0 +1,14 @@
+$kind: http-request
+url: "{{baseUrl}}/admin/refunds?search=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+method: GET
+queryParams:
+  search: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+auth:
+  type: bearer
+  credentials:
+    token: "{{financeToken}}"
+scripts:
+  - type: afterResponse
+    code: pm.test("HTTP 400", () => pm.response.to.have.status(400));
+    language: text/javascript
+order: 6000

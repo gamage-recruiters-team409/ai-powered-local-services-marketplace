@@ -9,7 +9,9 @@ import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 
+import com.gamagerecruiters.marketplace.modules.payment.gateway.StripeCheckoutGateway;
 import com.gamagerecruiters.marketplace.modules.payment.gateway.StripeWebhookVerifier;
 import com.stripe.exception.SignatureVerificationException;
 import com.stripe.model.Event;
@@ -25,6 +27,7 @@ import com.stripe.model.checkout.Session;
 class StripeWebhookProcessingServiceTest {
 
     private StripeWebhookVerifier verifier;
+    private StripeCheckoutGateway paymentMethodGateway;
     private StripeWebhookEventRegistrationService registrationService;
     private StripeWebhookTransactionService transactionService;
     private StripeWebhookProcessingService service;
@@ -32,6 +35,7 @@ class StripeWebhookProcessingServiceTest {
     @BeforeEach
     void setUp() {
         verifier = mock(StripeWebhookVerifier.class);
+        paymentMethodGateway = mock(StripeCheckoutGateway.class);
         registrationService =
                 mock(StripeWebhookEventRegistrationService.class);
         transactionService =
@@ -39,6 +43,7 @@ class StripeWebhookProcessingServiceTest {
 
         service = new StripeWebhookProcessingService(
                 verifier, registrationService, transactionService);
+        service.setPaymentMethodGateway(paymentMethodGateway);
     }
 
     private Event mockEvent(String type, Session session)
@@ -82,27 +87,64 @@ class StripeWebhookProcessingServiceTest {
     @Test
     void validPaidSessionIsRegisteredAndCaptured() throws Exception {
         mockEvent("checkout.session.completed", paidSession());
-
+        when(paymentMethodGateway.resolveCapturedPaymentMethod(
+                "pi_test123", new BigDecimal("100.00"), "USD"))
+                .thenReturn("CARD");
         when(transactionService.captureVerifiedPayment(
                 anyString(), anyString(), anyString(),
                 anyString(), any(BigDecimal.class), anyString()))
                 .thenReturn(true);
 
-        boolean result = service.process("raw-payload", "signature");
+        assertTrue(service.process("raw-payload", "signature"));
 
-        assertTrue(result);
+        InOrder order = inOrder(transactionService, paymentMethodGateway);
+        order.verify(transactionService).captureVerifiedPayment(
+                eq("evt_test_123"), eq("pay_123"), eq("cs_test_123"),
+                eq("pi_test123"), eq(new BigDecimal("100.00")), eq("USD"));
+        order.verify(paymentMethodGateway).resolveCapturedPaymentMethod(
+                "pi_test123", new BigDecimal("100.00"), "USD");
+        order.verify(transactionService).enrichCapturedPaymentMethod(
+                "pay_123", "cs_test_123", "pi_test123", "CARD");
+    }
+    @Test
+    void missingPaymentMethodDoesNotPreventCapture() throws Exception {
+        mockEvent("checkout.session.completed", paidSession());
+        when(paymentMethodGateway.resolveCapturedPaymentMethod(
+                "pi_test123", new BigDecimal("100.00"), "USD"))
+                .thenReturn(null);
+        when(transactionService.captureVerifiedPayment(
+                anyString(), anyString(), anyString(),
+                anyString(), any(BigDecimal.class), anyString()))
+                .thenReturn(true);
 
-        verify(registrationService).register(any(Event.class));
+        assertTrue(service.process("raw-payload", "signature"));
 
         verify(transactionService).captureVerifiedPayment(
-                eq("evt_test_123"),
-                eq("pay_123"),
-                eq("cs_test_123"),
-                eq("pi_test123"),
-                eq(new BigDecimal("100.00")),
-                eq("USD"));
+                eq("evt_test_123"), eq("pay_123"), eq("cs_test_123"),
+                eq("pi_test123"), eq(new BigDecimal("100.00")), eq("USD"));
+        verify(transactionService, never()).enrichCapturedPaymentMethod(
+                anyString(), anyString(), anyString(), anyString());
     }
+    @Test
+    void metadataRetrievalFailureDoesNotPreventSuccessfulCapture()
+            throws Exception {
+        mockEvent("checkout.session.completed", paidSession());
+        when(transactionService.captureVerifiedPayment(
+                anyString(), anyString(), anyString(),
+                anyString(), any(BigDecimal.class), anyString()))
+                .thenReturn(true);
+        when(paymentMethodGateway.resolveCapturedPaymentMethod(
+                "pi_test123", new BigDecimal("100.00"), "USD"))
+                .thenThrow(new IllegalStateException("Stripe metadata unavailable"));
 
+        assertTrue(service.process("raw-payload", "signature"));
+
+        verify(transactionService).captureVerifiedPayment(
+                eq("evt_test_123"), eq("pay_123"), eq("cs_test_123"),
+                eq("pi_test123"), eq(new BigDecimal("100.00")), eq("USD"));
+        verify(transactionService, never()).enrichCapturedPaymentMethod(
+                anyString(), anyString(), anyString(), anyString());
+    }
     @Test
     void unsupportedEventTypeIsIgnored() throws Exception {
         mockEvent("customer.created", null);
@@ -260,9 +302,8 @@ class StripeWebhookProcessingServiceTest {
     }
 
     @Test
-    void duplicateCaptureResultIsReturnedWithoutNewCapture()
+    void duplicateCaptureRemainsIdempotentWhenMetadataRetrievalFails()
             throws Exception {
-
         mockEvent("checkout.session.completed", paidSession());
 
         when(transactionService.captureVerifiedPayment(
@@ -274,19 +315,26 @@ class StripeWebhookProcessingServiceTest {
                 eq("USD")))
                 .thenReturn(false);
 
+        when(paymentMethodGateway.resolveCapturedPaymentMethod(
+                "pi_test123", new BigDecimal("100.00"), "USD"))
+                .thenThrow(new IllegalStateException(
+                        "Stripe metadata retrieval timed out"));
+
         assertFalse(service.process("raw-payload", "signature"));
 
         verify(registrationService).register(any(Event.class));
-
-        verify(transactionService).captureVerifiedPayment(
+        verify(transactionService, times(1)).captureVerifiedPayment(
                 eq("evt_test_123"),
                 eq("pay_123"),
                 eq("cs_test_123"),
                 eq("pi_test123"),
                 eq(new BigDecimal("100.00")),
                 eq("USD"));
+        verify(paymentMethodGateway).resolveCapturedPaymentMethod(
+                "pi_test123", new BigDecimal("100.00"), "USD");
+        verify(transactionService, never()).enrichCapturedPaymentMethod(
+                anyString(), anyString(), anyString(), anyString());
     }
-
     @Test
     void invalidSignatureStopsProcessing() throws Exception {
         when(verifier.verify(anyString(), anyString()))

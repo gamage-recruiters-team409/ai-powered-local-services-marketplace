@@ -270,6 +270,10 @@ public class StripePaymentReconciliationTransactionService {
                 .set("paidAt", now)
                 .set("updatedAt", now);
 
+        if (verified.paymentMethod() != null) {
+            update.set("paymentMethod", verified.paymentMethod());
+        }
+
         if (mongoTemplate.updateFirst(
                 query, update, Payment.class).getModifiedCount() != 1) {
 
