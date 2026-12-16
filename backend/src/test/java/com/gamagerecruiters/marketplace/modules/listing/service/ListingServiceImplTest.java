@@ -15,10 +15,13 @@ import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import org.bson.Document;
 import org.bson.types.Decimal128;
@@ -124,8 +127,21 @@ class ListingServiceImplTest {
 
     private ListingServiceImpl listingService;
 
+    private ListingServiceImpl searchService;
+
     @BeforeEach
     void setUp() {
+        searchService = new ListingServiceImpl(
+                listingRepository,
+                new ListingMapper(),
+                new ListingMediaValidator(),
+                new ListingContentScreeningService(),
+                providerEligibilityChecker,
+                new SriLankaDistrictGeoService(districtCatalog),
+                categoryLookupPortProvider,
+                rateLimitServiceProvider,
+                mongoTemplate
+        );
         listingService = new ListingServiceImpl(
                 listingRepository,
                 new ListingMapper(),
@@ -1240,17 +1256,6 @@ class ListingServiceImplTest {
         when(mongoTemplate.find(any(Query.class), eq(ServiceListing.class))).thenReturn(List.of(listing));
         when(mongoTemplate.count(any(Query.class), eq(ServiceListing.class))).thenReturn(9L);
 
-        ListingServiceImpl searchService = new ListingServiceImpl(
-                listingRepository,
-                new ListingMapper(),
-                new ListingMediaValidator(),
-                new ListingContentScreeningService(),
-                providerEligibilityChecker,
-                new SriLankaDistrictGeoService(districtCatalog),
-                categoryLookupPortProvider,
-                rateLimitServiceProvider,
-                mongoTemplate
-        );
         Pageable pageable = PageRequest.of(1, 2,
                 Sort.by(Sort.Order.desc("basePrice"), Sort.Order.asc("id")));
 
@@ -1294,6 +1299,159 @@ class ListingServiceImplTest {
     }
 
     @Test
+    @DisplayName("Public keyword search matches active category names partially and case-insensitively")
+    void searchPublicListingsMatchesActiveCategoryNamePartiallyCaseInsensitive() {
+        when(categoryLookupPortProvider.getIfAvailable()).thenReturn(categoryLookupPort);
+        when(categoryLookupPort.findActiveCategories()).thenReturn(List.of(
+                new CategorySnapshot(ROOT_CAT_ID, "Electrical", null, true, new BigDecimal("0.10")),
+                new CategorySnapshot(SUB_CAT_ID, "Wiring Repair", ROOT_CAT_ID, true, new BigDecimal("0.12"))));
+        when(mongoTemplate.find(any(Query.class), eq(ServiceListing.class)))
+                .thenReturn(List.of(persistedListing("search-wiring", ListingStatus.ACTIVE)));
+        when(mongoTemplate.count(any(Query.class), eq(ServiceListing.class))).thenReturn(2L);
+
+        Page<ListingResponse> page = searchService.searchPublicListings(
+                "wIrInG", null, null, null, null, PageRequest.of(0, 1));
+
+        assertThat(page.getTotalElements()).isEqualTo(2L);
+        assertThat(page.getContent()).extracting(ListingResponse::id).containsExactly("search-wiring");
+        ArgumentCaptor<Query> findCaptor = ArgumentCaptor.forClass(Query.class);
+        verify(mongoTemplate).find(findCaptor.capture(), eq(ServiceListing.class));
+        assertThat(keywordCategoryIds(findCaptor.getValue().getQueryObject())).containsExactly(SUB_CAT_ID);
+    }
+
+    @Test
+    @DisplayName("Public keyword search matches only listings directly in the matched category")
+    void searchPublicListingsDoesNotExpandMatchedParentCategoryToDescendants() {
+        when(categoryLookupPortProvider.getIfAvailable()).thenReturn(categoryLookupPort);
+        when(categoryLookupPort.findActiveCategories()).thenReturn(List.of(
+                new CategorySnapshot(ROOT_CAT_ID, "Electrical", null, true, new BigDecimal("0.10")),
+                new CategorySnapshot(SUB_CAT_ID, "Wiring Repair", ROOT_CAT_ID, true, new BigDecimal("0.12"))));
+        when(mongoTemplate.find(any(Query.class), eq(ServiceListing.class))).thenReturn(List.of());
+        when(mongoTemplate.count(any(Query.class), eq(ServiceListing.class))).thenReturn(0L);
+
+        searchService.searchPublicListings(
+                "Electrical", null, null, null, null, PageRequest.of(0, 10));
+
+        ArgumentCaptor<Query> findCaptor = ArgumentCaptor.forClass(Query.class);
+        verify(mongoTemplate).find(findCaptor.capture(), eq(ServiceListing.class));
+        assertThat(keywordCategoryIds(findCaptor.getValue().getQueryObject()))
+                .containsExactly(ROOT_CAT_ID)
+                .doesNotContain(SUB_CAT_ID);
+    }
+
+    @Test
+    @DisplayName("Public keyword search excludes inactive categories from category-name matching")
+    void searchPublicListingsExcludesInactiveCategoriesFromKeywordMatching() {
+        when(categoryLookupPortProvider.getIfAvailable()).thenReturn(categoryLookupPort);
+        when(categoryLookupPort.findActiveCategories()).thenReturn(List.of(
+                new CategorySnapshot(ROOT_CAT_ID, "Electrical", null, true, new BigDecimal("0.10")),
+                new CategorySnapshot(SUB_CAT_ID, "Wiring Repair", ROOT_CAT_ID, false, new BigDecimal("0.12"))));
+        when(mongoTemplate.find(any(Query.class), eq(ServiceListing.class))).thenReturn(List.of());
+        when(mongoTemplate.count(any(Query.class), eq(ServiceListing.class))).thenReturn(0L);
+
+        searchService.searchPublicListings(
+                "Wiring", null, null, null, null, PageRequest.of(0, 10));
+
+        ArgumentCaptor<Query> findCaptor = ArgumentCaptor.forClass(Query.class);
+        verify(mongoTemplate).find(findCaptor.capture(), eq(ServiceListing.class));
+        assertThat(keywordCategoryIds(findCaptor.getValue().getQueryObject())).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Public keyword search treats category regex metacharacters literally")
+    void searchPublicListingsTreatsRegexMetacharactersInCategoryNamesLiterally() {
+        when(categoryLookupPortProvider.getIfAvailable()).thenReturn(categoryLookupPort);
+        when(categoryLookupPort.findActiveCategories()).thenReturn(List.of(
+                new CategorySnapshot(ROOT_CAT_ID, "Electrical", null, true, new BigDecimal("0.10")),
+                new CategorySnapshot(SUB_CAT_ID, "Wiring Repair", ROOT_CAT_ID, true, new BigDecimal("0.12"))));
+        when(mongoTemplate.find(any(Query.class), eq(ServiceListing.class))).thenReturn(List.of());
+        when(mongoTemplate.count(any(Query.class), eq(ServiceListing.class))).thenReturn(0L);
+
+        searchService.searchPublicListings(
+                ".*", null, null, null, null, PageRequest.of(0, 10));
+
+        ArgumentCaptor<Query> findCaptor = ArgumentCaptor.forClass(Query.class);
+        verify(mongoTemplate).find(findCaptor.capture(), eq(ServiceListing.class));
+        Document findQuery = findCaptor.getValue().getQueryObject();
+        assertThat(keywordCategoryIds(findQuery)).isEmpty();
+        assertThat(keywordTitleRegex(findQuery)).isEqualTo(Pattern.quote(".*"));
+    }
+
+    @Test
+    @DisplayName("Public category keyword search keeps total count and pagination consistent")
+    void searchPublicListingsCategoryKeywordUsesConsistentCountAndPagination() {
+        when(categoryLookupPortProvider.getIfAvailable()).thenReturn(categoryLookupPort);
+        when(categoryLookupPort.findActiveCategories()).thenReturn(List.of(
+                new CategorySnapshot(ROOT_CAT_ID, "Plumbing", null, true, new BigDecimal("0.10"))));
+        when(mongoTemplate.find(any(Query.class), eq(ServiceListing.class)))
+                .thenReturn(List.of(persistedListing("search-plumbing", ListingStatus.ACTIVE)));
+        when(mongoTemplate.count(any(Query.class), eq(ServiceListing.class))).thenReturn(3L);
+
+        Page<ListingResponse> page = searchService.searchPublicListings(
+                "Plumbing", null, null, null, null, PageRequest.of(1, 1));
+
+        assertThat(page.getTotalElements()).isEqualTo(3L);
+        assertThat(page.getNumber()).isEqualTo(1);
+        assertThat(page.getSize()).isEqualTo(1);
+        ArgumentCaptor<Query> findCaptor = ArgumentCaptor.forClass(Query.class);
+        verify(mongoTemplate).find(findCaptor.capture(), eq(ServiceListing.class));
+        assertThat(findCaptor.getValue().getSkip()).isEqualTo(1);
+        assertThat(findCaptor.getValue().getLimit()).isEqualTo(1);
+        assertThat(keywordCategoryIds(findCaptor.getValue().getQueryObject())).containsExactly(ROOT_CAT_ID);
+        ArgumentCaptor<Query> countCaptor = ArgumentCaptor.forClass(Query.class);
+        verify(mongoTemplate).count(countCaptor.capture(), eq(ServiceListing.class));
+        assertThat(countCaptor.getValue().getSkip()).isZero();
+        assertThat(countCaptor.getValue().getLimit()).isZero();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Set<String> keywordCategoryIds(Document findQuery) {
+        List<Document> andFilters = (List<Document>) findQuery.get("$and");
+        if (andFilters == null) {
+            return Set.of();
+        }
+        for (Document filter : andFilters) {
+            List<Document> orFilters = (List<Document>) filter.get("$or");
+            if (orFilters == null) {
+                continue;
+            }
+            for (Document orFilter : orFilters) {
+                Document categoryFilter = (Document) orFilter.get("categoryId");
+                if (categoryFilter != null) {
+                    Collection<?> inIds = (Collection<?>) categoryFilter.get("$in");
+                    Set<String> ids = new LinkedHashSet<>();
+                    for (Object id : inIds) {
+                        ids.add((String) id);
+                    }
+                    return ids;
+                }
+            }
+        }
+        return Set.of();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static String keywordTitleRegex(Document findQuery) {
+        List<Document> andFilters = (List<Document>) findQuery.get("$and");
+        for (Document filter : andFilters) {
+            List<Document> orFilters = (List<Document>) filter.get("$or");
+            if (orFilters == null) {
+                continue;
+            }
+            for (Document orFilter : orFilters) {
+                Object titleFilter = orFilter.get("title");
+                if (titleFilter instanceof Pattern pattern) {
+                    return pattern.pattern();
+                }
+                if (titleFilter instanceof Document document) {
+                    return (String) document.get("$regex");
+                }
+            }
+        }
+        return null;
+    }
+
+    @Test
     @DisplayName("Public search fails closed when the active catalog is empty")
     void searchPublicListingsFailsClosedWithoutActiveCategories() {
         when(categoryLookupPortProvider.getIfAvailable()).thenReturn(categoryLookupPort);
@@ -1301,17 +1459,6 @@ class ListingServiceImplTest {
         when(mongoTemplate.find(any(Query.class), eq(ServiceListing.class))).thenReturn(List.of());
         when(mongoTemplate.count(any(Query.class), eq(ServiceListing.class))).thenReturn(0L);
 
-        ListingServiceImpl searchService = new ListingServiceImpl(
-                listingRepository,
-                new ListingMapper(),
-                new ListingMediaValidator(),
-                new ListingContentScreeningService(),
-                providerEligibilityChecker,
-                new SriLankaDistrictGeoService(districtCatalog),
-                categoryLookupPortProvider,
-                rateLimitServiceProvider,
-                mongoTemplate
-        );
 
         Page<ListingResponse> page = searchService.searchPublicListings(
                 null, null, null, null, null, PageRequest.of(0, 12));
@@ -1325,17 +1472,6 @@ class ListingServiceImplTest {
     @Test
     @DisplayName("Public search fails closed and returns empty page when providerIds filter is empty")
     void searchPublicListingsReturnsEmptyPageWhenProviderIdsEmpty() {
-        ListingServiceImpl searchService = new ListingServiceImpl(
-                listingRepository,
-                new ListingMapper(),
-                new ListingMediaValidator(),
-                new ListingContentScreeningService(),
-                providerEligibilityChecker,
-                new SriLankaDistrictGeoService(districtCatalog),
-                categoryLookupPortProvider,
-                rateLimitServiceProvider,
-                mongoTemplate
-        );
 
         Page<ListingResponse> page = searchService.searchPublicListings(
                 null, null, null, null, Set.of(), PageRequest.of(0, 12));
@@ -1364,17 +1500,6 @@ class ListingServiceImplTest {
         when(mongoTemplate.find(any(Query.class), eq(ServiceListing.class))).thenReturn(List.of());
         when(mongoTemplate.count(any(Query.class), eq(ServiceListing.class))).thenReturn(0L);
 
-        ListingServiceImpl searchService = new ListingServiceImpl(
-                listingRepository,
-                new ListingMapper(),
-                new ListingMediaValidator(),
-                new ListingContentScreeningService(),
-                providerEligibilityChecker,
-                new SriLankaDistrictGeoService(districtCatalog),
-                categoryLookupPortProvider,
-                rateLimitServiceProvider,
-                mongoTemplate
-        );
 
         searchService.searchPublicListings(null, null, null, null, null, PageRequest.of(0, 12));
         searchService.getPublicListingsByProviderId(PROVIDER_ID);

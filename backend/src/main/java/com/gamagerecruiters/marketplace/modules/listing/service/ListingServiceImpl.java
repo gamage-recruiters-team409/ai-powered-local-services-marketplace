@@ -632,10 +632,7 @@ public class ListingServiceImpl implements ListingService {
         }
 
         List<CategorySnapshot> activeCategories = findActiveCategoriesOrNull();
-        Set<String> activeCategoryIds = activeCategories == null
-                ? null
-                : activeCategoryIds(activeCategories);
-        Criteria criteria = buildPublicListingCriteria(search, activeCategoryIds);
+        Criteria criteria = buildPublicListingCriteria(search, activeCategories);
 
         boolean sortByDistance = effectivePageable.getSort().getOrderFor("distance") != null;
         boolean radiusFilter = search != null && search.latitude() != null && search.longitude() != null
@@ -734,12 +731,9 @@ public class ListingServiceImpl implements ListingService {
         }
 
         List<CategorySnapshot> activeCategories = findActiveCategoriesOrNull();
-        Set<String> activeCategoryIds = activeCategories == null
-                ? null
-                : activeCategoryIds(activeCategories);
         Criteria criteria = buildPublicListingCriteria(
                 new PublicListingSearch(null, null, null, null, null, null, null, null, null, null),
-                activeCategoryIds)
+                activeCategories)
                 .and("providerId").is(trimmedProviderId);
         List<ServiceListing> listings = mongoTemplate.find(
                 new Query(criteria).with(RECOMMENDED_LISTING_SORT), ServiceListing.class);
@@ -1423,11 +1417,14 @@ public class ListingServiceImpl implements ListingService {
 
     private Criteria buildPublicListingCriteria(
             PublicListingSearch search,
-            Collection<String> activeCategoryIds
+            List<CategorySnapshot> activeCategories
     ) {
         PublicListingSearch safeSearch = search == null
                 ? new PublicListingSearch(null, null, null, null, null, null, null, null, null, null)
                 : search;
+        Set<String> activeCategoryIds = activeCategories == null
+                ? null
+                : activeCategoryIds(activeCategories);
         List<Criteria> filters = new ArrayList<>();
         filters.add(Criteria.where("status").in(ListingStatus.PUBLIC_DISCOVERY_STATUSES));
         filters.add(Criteria.where("hiddenByProviderSuspension").ne(true));
@@ -1435,10 +1432,14 @@ public class ListingServiceImpl implements ListingService {
         String queryText = trimToNull(safeSearch.q());
         if (queryText != null) {
             String regex = Pattern.quote(queryText);
-            filters.add(new Criteria().orOperator(
-                    Criteria.where("title").regex(regex, "i"),
-                    Criteria.where("description").regex(regex, "i")
-            ));
+            List<Criteria> keywordMatches = new ArrayList<>();
+            keywordMatches.add(Criteria.where("title").regex(regex, "i"));
+            keywordMatches.add(Criteria.where("description").regex(regex, "i"));
+            Set<String> matchingCategoryIds = matchingCategoryIds(queryText, activeCategories);
+            if (!matchingCategoryIds.isEmpty()) {
+                keywordMatches.add(Criteria.where("categoryId").in(matchingCategoryIds));
+            }
+            filters.add(new Criteria().orOperator(keywordMatches.toArray(Criteria[]::new)));
         }
 
         String locationText = trimToNull(safeSearch.location());
@@ -1493,9 +1494,32 @@ public class ListingServiceImpl implements ListingService {
     private Set<String> activeCategoryIds(List<CategorySnapshot> activeCategories) {
         Set<String> ids = new LinkedHashSet<>();
         for (CategorySnapshot category : activeCategories) {
-            if (category != null && category.id() != null && !category.id().isBlank()) {
+            if (category != null
+                    && category.active()
+                    && category.id() != null
+                    && !category.id().isBlank()) {
                 ids.add(category.id());
             }
+        }
+        return ids;
+    }
+
+    private Set<String> matchingCategoryIds(String queryText, List<CategorySnapshot> activeCategories) {
+        if (activeCategories == null || activeCategories.isEmpty()) {
+            return Set.of();
+        }
+        Pattern literalPattern = Pattern.compile(Pattern.quote(queryText), Pattern.CASE_INSENSITIVE);
+        Set<String> ids = new LinkedHashSet<>();
+        for (CategorySnapshot category : activeCategories) {
+            if (category == null
+                    || !category.active()
+                    || category.id() == null
+                    || category.id().isBlank()
+                    || category.name() == null
+                    || !literalPattern.matcher(category.name()).find()) {
+                continue;
+            }
+            ids.add(category.id());
         }
         return ids;
     }

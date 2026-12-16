@@ -128,9 +128,19 @@ public class SemanticSearchService {
         if (intent != null) {
             assumptions.addAll(intent.assumptions());
             unsupported.addAll(intent.unsupported());
+        } else {
+            FallbackIntent fallbackIntent = fallbackIntent(query, categories);
+            if (categoryId == null && fallbackIntent.categoryId() != null) {
+                categoryId = fallbackIntent.categoryId();
+                categoryLabel = canonicalCategoryName(categoryId, categories);
+                assumptions.add("Category was inferred from the search text.");
+            }
+            if (fallbackIntent.query() != null) {
+                normalizedQuery = fallbackIntent.query();
+            }
         }
 
-        SearchPage page = searchPage(
+        SearchPage page = searchPageOnce(
                 normalizedQuery,
                 location,
                 categoryId,
@@ -140,6 +150,22 @@ public class SemanticSearchService {
                 request.size(),
                 assumptions
         );
+        if (intent == null) {
+            FallbackRelaxation relaxed = relaxFallbackSearch(
+                    page,
+                    query,
+                    normalizedQuery,
+                    location,
+                    categoryId,
+                    parsedFilters.maxPrice(),
+                    parsedFilters.minRating(),
+                    request.page(),
+                    request.size(),
+                    assumptions
+            );
+            page = relaxed.page();
+            normalizedQuery = relaxed.normalizedQuery();
+        }
 
         SemanticFilters filters = new SemanticFilters(
                 categoryId == null ? null : categoryLabel,
@@ -176,19 +202,44 @@ public class SemanticSearchService {
         String location = normalizedLocation(request.location());
         List<String> assumptions = new ArrayList<>();
         assumptions.add("Only verified providers are included.");
-        SearchPage page = searchPage(
-                query,
+        List<CategoryLookupPort.CategorySnapshot> categories = activeCategories();
+        FallbackIntent fallbackIntent = fallbackIntent(query, categories);
+        String normalizedQuery = fallbackIntent.query() != null ? fallbackIntent.query() : query;
+        String categoryId = fallbackIntent.categoryId();
+        String categoryLabel = categoryId == null ? null : canonicalCategoryName(categoryId, categories);
+        if (categoryId != null) {
+            assumptions.add("Category was inferred from the search text.");
+        }
+        if (fallbackIntent.query() != null && !fallbackIntent.query().equalsIgnoreCase(query)) {
+            assumptions.add("Keyword text was simplified for fallback search.");
+        }
+        SearchPage page = searchPageOnce(
+                normalizedQuery,
                 location,
-                null,
+                categoryId,
                 null,
                 null,
                 request.page(),
                 request.size(),
                 assumptions
         );
-        SemanticFilters filters = new SemanticFilters(null, location, null, true, null, null);
+        FallbackRelaxation relaxed = relaxFallbackSearch(
+                page,
+                query,
+                normalizedQuery,
+                location,
+                categoryId,
+                null,
+                null,
+                request.page(),
+                request.size(),
+                assumptions
+        );
+        page = relaxed.page();
+        normalizedQuery = relaxed.normalizedQuery();
+        SemanticFilters filters = new SemanticFilters(categoryLabel, location, null, true, null, null);
         ProviderRankingService.RankedResults ranked = rankingService.rankDeterministic(
-                page.results(), query, null, location);
+                page.results(), normalizedQuery, null, location);
         return new SemanticSearchResponse(
                 ranked.results(),
                 page.page(),
@@ -196,7 +247,7 @@ public class SemanticSearchService {
                 page.totalCount(),
                 new SemanticInterpretation(
                         status,
-                        query,
+                        normalizedQuery,
                         filters,
                         dedupe(assumptions),
                         dedupe(UNSUPPORTED)
@@ -259,26 +310,46 @@ public class SemanticSearchService {
         return false;
     }
 
-    private SearchPage searchPage(
-            String query,
+    /**
+     * Applies controlled query relaxation strictly on AI-unavailable fallback paths
+     * and keeps the returned normalizedQuery aligned with the strategy that produced results.
+     */
+    private FallbackRelaxation relaxFallbackSearch(
+            SearchPage initialPage,
+            String originalQuery,
+            String normalizedQuery,
             String location,
             String categoryId,
             BigDecimal maxPrice,
-            Integer minRating,
-            int page,
+            Double minRating,
+            int pageNumber,
             int size,
             List<String> assumptions
     ) {
-        SearchPage result = searchPageOnce(query, location, categoryId, maxPrice, minRating, page, size, assumptions);
-        if (result.totalCount() == 0 && query != null && categoryId != null) {
-            SearchPage broadened = searchPageOnce(
-                    null, location, categoryId, maxPrice, minRating, page, size, assumptions);
-            if (broadened.totalCount() > 0) {
-                assumptions.add("Keyword text was too narrow; the matched category was used instead.");
-                return broadened;
+        SearchPage page = initialPage;
+        String effectiveQuery = normalizedQuery;
+        if (page.totalCount() == 0 && effectiveQuery != null && !effectiveQuery.equalsIgnoreCase(originalQuery)) {
+            SearchPage originalPage = searchPageOnce(
+                    originalQuery, location, categoryId, maxPrice, minRating, pageNumber, size, assumptions);
+            if (originalPage.totalCount() > 0) {
+                page = originalPage;
+                effectiveQuery = originalQuery;
+                assumptions.add("Original query text was used after simplified search returned no results.");
             }
         }
-        return result;
+        if (page.totalCount() == 0 && categoryId != null && effectiveQuery != null && !effectiveQuery.isBlank()) {
+            SearchPage categoryOnlyPage = searchPageOnce(
+                    null, location, categoryId, maxPrice, minRating, pageNumber, size, assumptions);
+            if (categoryOnlyPage.totalCount() > 0) {
+                page = categoryOnlyPage;
+                effectiveQuery = null;
+                assumptions.add("Keyword text was too narrow; the matched category was used instead.");
+            }
+        }
+        return new FallbackRelaxation(page, effectiveQuery);
+    }
+
+    private record FallbackRelaxation(SearchPage page, String normalizedQuery) {
     }
 
     private SearchPage searchPageOnce(
@@ -286,7 +357,7 @@ public class SemanticSearchService {
             String location,
             String categoryId,
             BigDecimal maxPrice,
-            Integer minRating,
+            Double minRating,
             int page,
             int size,
             List<String> assumptions
@@ -417,6 +488,177 @@ public class SemanticSearchService {
             }
         }
         return null;
+    }
+
+    private FallbackIntent fallbackIntent(String query, List<CategoryLookupPort.CategorySnapshot> categories) {
+        if (query == null || query.isBlank()) {
+            return new FallbackIntent(null, null);
+        }
+        String loweredQuery = query.toLowerCase(Locale.ROOT);
+        String matchedCategoryId = null;
+        String matchedCategoryName = null;
+        if (categories != null) {
+            for (CategoryLookupPort.CategorySnapshot category : categories) {
+                if (category == null || !category.active() || category.id() == null || category.name() == null) {
+                    continue;
+                }
+                String name = category.name().trim();
+                if (name.isEmpty()) {
+                    continue;
+                }
+                if (containsCategoryName(loweredQuery, name.toLowerCase(Locale.ROOT))) {
+                    if (matchedCategoryName == null || name.length() > matchedCategoryName.length()) {
+                        matchedCategoryId = category.id();
+                        matchedCategoryName = name;
+                    }
+                }
+            }
+        }
+
+        String working = query;
+        if (matchedCategoryName != null) {
+            // Remove the matched category name/token when categoryId is inferred to avoid redundant query text.
+            working = removeCategoryName(working, matchedCategoryName);
+            working = removeCategoryTokens(working, matchedCategoryName);
+        }
+        String simplified = simplifyFallbackQuery(working);
+        if (simplified == null && matchedCategoryId == null) {
+            // No category inferred: only strip obvious filler/stop words from the original query.
+            simplified = simplifyFallbackQuery(query);
+        }
+        if (simplified != null && simplified.equalsIgnoreCase(query.trim())) {
+            simplified = null;
+        }
+        return new FallbackIntent(matchedCategoryId, simplified);
+    }
+
+    private boolean containsCategoryName(String loweredQuery, String loweredCategoryName) {
+        String pattern = "\\b" + java.util.regex.Pattern.quote(loweredCategoryName) + "\\b";
+        if (java.util.regex.Pattern.compile(pattern).matcher(loweredQuery).find()) {
+            return true;
+        }
+        List<String> categoryTokens = new ArrayList<>();
+        for (String token : loweredCategoryName.split("[^a-z0-9]+")) {
+            if (token.length() >= 4) {
+                categoryTokens.add(token);
+            }
+        }
+        if (categoryTokens.isEmpty()) {
+            return false;
+        }
+        String[] queryTokens = loweredQuery.split("[^a-z0-9]+");
+        // Multi-word categories: require all significant tokens present to avoid false positives (e.g. "home" != "Home Cleaning").
+        if (categoryTokens.size() > 1) {
+            for (String categoryToken : categoryTokens) {
+                boolean found = false;
+                for (String queryToken : queryTokens) {
+                    if (queryToken.length() < 4) {
+                        continue;
+                    }
+                    if (categoryToken.equals(queryToken)
+                            || (categoryToken.length() >= 5 && queryToken.startsWith(categoryToken.substring(0, 5)))
+                            || (queryToken.length() >= 5 && categoryToken.startsWith(queryToken.substring(0, 5)))) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        // Single-word category: allow a conservative token/prefix match.
+        String categoryToken = categoryTokens.get(0);
+        for (String queryToken : queryTokens) {
+            if (queryToken.length() < 4) {
+                continue;
+            }
+            if (categoryToken.equals(queryToken)
+                    || (categoryToken.length() >= 5 && queryToken.startsWith(categoryToken.substring(0, 5)))
+                    || (queryToken.length() >= 5 && categoryToken.startsWith(queryToken.substring(0, 5)))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private String removeCategoryName(String query, String categoryName) {
+        String pattern = "(?i)\\b" + java.util.regex.Pattern.quote(categoryName) + "\\b";
+        return query.replaceAll(pattern, " ");
+    }
+
+    private String removeCategoryTokens(String query, String categoryName) {
+        if (query == null || categoryName == null) {
+            return query;
+        }
+        String[] categoryTokens = categoryName.toLowerCase(Locale.ROOT).split("[^a-z0-9]+");
+        String[] queryTokens = query.split("\\s+");
+        List<String> kept = new ArrayList<>();
+        for (String queryToken : queryTokens) {
+            String lowered = queryToken.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
+            boolean categoryTokenMatch = false;
+            for (String categoryToken : categoryTokens) {
+                if (categoryToken.length() < 4 || lowered.length() < 4) {
+                    continue;
+                }
+                if (lowered.equals(categoryToken)
+                        || (categoryToken.length() >= 5 && lowered.startsWith(categoryToken.substring(0, 5)))
+                        || (lowered.length() >= 5 && categoryToken.startsWith(lowered.substring(0, 5)))) {
+                    categoryTokenMatch = true;
+                    break;
+                }
+            }
+            if (!categoryTokenMatch) {
+                kept.add(queryToken);
+            }
+        }
+        return String.join(" ", kept);
+    }
+
+    private String simplifyFallbackQuery(String value) {
+        if (value == null) {
+            return null;
+        }
+        // Preserve sanitized/redacted placeholders and avoid guessing intent.
+        if (value.indexOf('[') >= 0 || value.indexOf(']') >= 0) {
+            return null;
+        }
+        String cleaned = value.toLowerCase(Locale.ROOT)
+                .replaceAll("[^a-z0-9\\s]", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
+        if (cleaned.isEmpty()) {
+            return null;
+        }
+        String[] rawTokens = cleaned.split(" ");
+        Set<String> stopwords = Set.of(
+                "a", "an", "and", "any", "anyone", "around", "asap", "at", "be", "can",
+                "find", "for", "get", "help", "i", "in", "is", "looking", "me", "my",
+                "near", "need", "needed", "please", "provider", "providers", "service",
+                "services", "someone", "somebody", "the", "to", "urgently", "want", "wanted", "with");
+        List<String> tokens = new ArrayList<>();
+        boolean removedNoise = false;
+        for (String token : rawTokens) {
+            if (token.isBlank()) {
+                continue;
+            }
+            if (token.length() < 2 || stopwords.contains(token) || tokens.contains(token)) {
+                removedNoise = true;
+                continue;
+            }
+            tokens.add(token);
+            if (tokens.size() == 6) {
+                break;
+            }
+        }
+        if (tokens.isEmpty() || !removedNoise) {
+            return null;
+        }
+        return String.join(" ", tokens);
+    }
+
+    private record FallbackIntent(String categoryId, String query) {
     }
 
     private List<String> dedupe(List<String> values) {

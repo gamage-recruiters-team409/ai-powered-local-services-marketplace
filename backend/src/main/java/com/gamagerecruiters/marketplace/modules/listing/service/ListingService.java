@@ -70,7 +70,7 @@ public interface ListingService {
             String categoryId,
             BigDecimal minPrice,
             BigDecimal maxPrice,
-            Integer minRating,
+            Double minRating,
             Double latitude,
             Double longitude,
             Double radiusKm,
