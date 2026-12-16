@@ -9,6 +9,7 @@ import {
   ISSUE_DESCRIPTION_MAX_LENGTH,
   ISSUE_DESCRIPTION_MIN_LENGTH,
   ISSUE_REASONS,
+  bookingLabel,
 } from '../utils/completionUtils'
 
 /**
@@ -63,7 +64,7 @@ export default function RaiseIssueModal({
       closeOnBackdrop={!loading}
       className="sc-modal sc-modal--danger-icon"
       title={<ModalTitle icon="flag">Raise an issue</ModalTitle>}
-      description={`Booking #${booking.ref} · ${booking.title}`}
+      description={bookingLabel(booking, booking.title)}
       footer={
         <>
           <Button variant="outline" onClick={close} disabled={loading}>Cancel</Button>

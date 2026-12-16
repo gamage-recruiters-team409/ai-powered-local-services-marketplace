@@ -15,6 +15,7 @@ import {
   RATING_FILTERS,
   REVIEW_STATUS,
   SORT_OPTIONS,
+  canEditReply,
   canReportReview,
   filterProviderReviews,
   initials,
@@ -32,13 +33,15 @@ const EMPTY_SUMMARY = { averageRating: 0, reviewCount: 0, ratingCounts: {} }
 /**
  * S11 – Reviews_Provider_MyReviews (/provider/reviews), inside the Provider Common Layout.
  * Stat cards, rating distribution (published reviews only), filters and review cards
- * with the inline S12 reply form. Providers cannot delete reviews (BR-012); they can report a published
- * review to a moderator instead (S10).
+ * with the inline S12 reply form. A posted reply can be edited (TL decision RC-03, QA WP08-DEF-001); the edit is
+ * marked "Edited". Providers cannot delete reviews (BR-012); they can report a published review to a moderator
+ * instead (S10).
  */
 export default function ProviderReviewsPage({ api = reviewApi }) {
   const [state, setState] = useState({ loading: true, error: null, reviews: [], summary: EMPTY_SUMMARY, partial: null })
   const [filters, setFilters] = useState({ rating: 'all', sort: 'newest', notReplied: false })
   const [replyingTo, setReplyingTo] = useState(null)
+  const [editingReply, setEditingReply] = useState(false) // true when the open form edits an existing reply
   const [replyError, setReplyError] = useState(null)
   const [flash, setFlash] = useState(null)
   const [reporting, setReporting] = useState(null) // review being reported (S10)
@@ -71,18 +74,25 @@ export default function ProviderReviewsPage({ api = reviewApi }) {
   )
 
   const submitReply = async (review, text) => {
+    const wasEdit = Boolean(review.providerReply)
     setReplyError(null)
     try {
       const updated = await api.replyToReview(review.id, { text })
       setState((prev) => ({
         ...prev,
-        reviews: prev.reviews.map((r) => (r.id === review.id ? { ...r, ...updated } : r)),
+        // The reply response carries no customer name: keep the one already shown (QA WP08-DEF-003)
+        reviews: prev.reviews.map((r) =>
+          r.id === review.id ? { ...r, ...updated, customerName: updated?.customerName ?? r.customerName } : r,
+        ),
       }))
       setReplyingTo(null)
+      setEditingReply(false)
       setFlash(
         updated?.providerReply?.awaitingModeration
           ? 'Your reply is waiting for a moderator because it may contain contact details, a link or other blocked content. Customers will see it once it is approved.'
-          : 'Your reply has been posted.',
+          : wasEdit
+            ? 'Your reply has been updated.'
+            : 'Your reply has been posted.',
       )
     } catch (error) {
       setReplyError(reviewErrorMessage(error))
@@ -189,13 +199,24 @@ export default function ProviderReviewsPage({ api = reviewApi }) {
                       key={review.id}
                       review={review}
                       replying={replyingTo === review.id}
+                      editing={replyingTo === review.id && editingReply}
                       replyError={replyingTo === review.id ? replyError : null}
                       onReply={() => {
                         setFlash(null)
                         setReplyError(null)
+                        setEditingReply(false)
                         setReplyingTo(review.id)
                       }}
-                      onCancelReply={() => setReplyingTo(null)}
+                      onEditReply={() => {
+                        setFlash(null)
+                        setReplyError(null)
+                        setEditingReply(true)
+                        setReplyingTo(review.id)
+                      }}
+                      onCancelReply={() => {
+                        setReplyingTo(null)
+                        setEditingReply(false)
+                      }}
                       onSubmitReply={(text) => submitReply(review, text)}
                       reported={reportedIds.has(review.id)}
                       onReport={() => {
@@ -267,7 +288,18 @@ function RatingSummary({ summary }) {
   )
 }
 
-function ProviderReviewCard({ review, replying, replyError, onReply, onCancelReply, onSubmitReply, reported, onReport }) {
+function ProviderReviewCard({
+  review,
+  replying,
+  editing,
+  replyError,
+  onReply,
+  onEditReply,
+  onCancelReply,
+  onSubmitReply,
+  reported,
+  onReport,
+}) {
   const removed = review.status === REVIEW_STATUS.REMOVED
   const name = review.customerName ?? 'Customer'
   const meta = [formatShortDate(review.createdAt), review.serviceTitle].filter(Boolean).join(' · ')
@@ -305,10 +337,11 @@ function ProviderReviewCard({ review, replying, replyError, onReply, onCancelRep
           review.comment && <p className="rv-comment">{review.comment}</p>
         )}
 
-        {review.providerReply && !removed && (
+        {review.providerReply && !removed && !editing && (
           <div className="rv-reply">
             <p className="rv-reply-title">
               <CompletionIcon name="message" size={16} /> Your reply
+              {review.providerReply.editedAt && <span className="rv-edited">Edited</span>}
               {review.providerReply.awaitingModeration && (
                 <Badge variant="warning" size="small">Waiting for a moderator</Badge>
               )}
@@ -321,9 +354,15 @@ function ProviderReviewCard({ review, replying, replyError, onReply, onCancelRep
         )}
 
         {replying ? (
-          <ReplyForm reviewId={review.id} onCancel={onCancelReply} onSubmit={onSubmitReply} serverError={replyError} />
+          <ReplyForm
+            reviewId={review.id}
+            onCancel={onCancelReply}
+            onSubmit={onSubmitReply}
+            serverError={replyError}
+            initialText={editing ? (review.providerReply?.text ?? '') : ''}
+          />
         ) : (
-          (needsReply(review) || canReportReview(review)) && (
+          (needsReply(review) || canEditReply(review) || canReportReview(review)) && (
             <div className="rv-card-actions">
               {needsReply(review) && (
                 <Button
@@ -335,6 +374,18 @@ function ProviderReviewCard({ review, replying, replyError, onReply, onCancelRep
                   aria-label={`Reply to ${name}`}
                 >
                   Reply
+                </Button>
+              )}
+              {canEditReply(review) && (
+                <Button
+                  variant="outline"
+                  size="small"
+                  className="rv-reply-btn"
+                  icon={<CompletionIcon name="message" size={14} />}
+                  onClick={onEditReply}
+                  aria-label={`Edit your reply to ${name}`}
+                >
+                  Edit reply
                 </Button>
               )}
               {canReportReview(review) &&

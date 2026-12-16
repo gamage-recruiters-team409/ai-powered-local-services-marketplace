@@ -67,6 +67,28 @@ describe('ServiceCompletionCard (for the WP05 Booking Details pages)', () => {
     expect(props.dispute).toEqual({ url: '/provider/disputes/d-9', id: 'd-9', status: 'OPEN' })
   })
 
+  it('OBS-005: passes the optional booking reference, service title and names on to the completion dialogs', () => {
+    renderCard({
+      status: 'CONFIRMED',
+      role: 'PROVIDER',
+      bookingRef: 'BK-1024',
+      serviceTitle: 'Deep house cleaning',
+      customerName: 'Nimal Perera',
+      providerName: 'Kamal Silva',
+    })
+
+    expect(calls.provider.at(-1).booking).toEqual({
+      id: 'bk-1',
+      status: 'CONFIRMED',
+      slotStart: '2026-11-21T04:00:00Z',
+      slotEnd: null,
+      ref: 'BK-1024',
+      title: 'Deep house cleaning',
+      customerName: 'Nimal Perera',
+      providerName: 'Kamal Silva',
+    })
+  })
+
   it('renders nothing without a bookingId or with an unknown role', () => {
     expect(renderCard({ bookingId: '', status: 'COMPLETED', role: 'CUSTOMER' }).container.textContent).toBe('')
     cleanup()

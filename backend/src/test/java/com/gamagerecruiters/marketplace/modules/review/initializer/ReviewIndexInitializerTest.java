@@ -22,11 +22,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.stubbing.OngoingStubbing;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.index.IndexDefinition;
 import org.springframework.data.mongodb.core.index.IndexOperations;
 
 import com.gamagerecruiters.marketplace.modules.review.domain.Review;
@@ -66,7 +68,7 @@ class ReviewIndexInitializerTest {
 
         assertDoesNotThrow(() -> initializer.initializeIndexes());
 
-        verify(indexOps, times(1)).ensureIndex(any()); // provider+status+createdAt only
+        verify(indexOps, times(3)).ensureIndex(any()); // provider+status+createdAt, customer+createdAt, provider+updatedAt
         verify(collection, never()).dropIndex(anyString());
     }
 
@@ -122,7 +124,7 @@ class ReviewIndexInitializerTest {
 
         assertDoesNotThrow(() -> initializer.initializeIndexes());
 
-        verify(indexOps, times(2)).ensureIndex(any()); // bookingId_1 + provider index
+        verify(indexOps, times(4)).ensureIndex(any()); // bookingId_1 + the three read indexes
         verify(collection, times(2)).listIndexes();
         verify(collection, never()).dropIndex(anyString());
     }
@@ -185,6 +187,38 @@ class ReviewIndexInitializerTest {
         assertTrue(ex.getMessage().contains("unable to create required collection 'reviews'"));
         verify(collection, never()).listIndexes();
         verify(collection, never()).dropIndex(anyString());
+    }
+
+    @Test
+    @DisplayName("DEF-002: creates the customer list and rating-staleness indexes with the expected keys")
+    @SuppressWarnings("removal")
+    void shouldEnsureReadPerformanceIndexes() {
+        stubListIndexes(List.of(idIndex(), bookingIndex(1, true)));
+        ArgumentCaptor<IndexDefinition> created = ArgumentCaptor.forClass(IndexDefinition.class);
+
+        assertDoesNotThrow(() -> initializer.initializeIndexes());
+
+        verify(indexOps, times(3)).ensureIndex(created.capture());
+        List<Document> keys = created.getAllValues().stream().map(IndexDefinition::getIndexKeys).toList();
+        assertTrue(keys.contains(new Document("customerId", 1).append("createdAt", -1)));
+        assertTrue(keys.contains(new Document("providerId", 1).append("updatedAt", 1)));
+        List<Object> names = created.getAllValues().stream().map(d -> d.getIndexOptions().get("name")).toList();
+        assertTrue(names.contains("customerId_1_createdAt_-1"));
+        assertTrue(names.contains("providerId_1_updatedAt_1"));
+        verify(collection, never()).dropIndex(anyString());
+    }
+
+    @Test
+    @DisplayName("DEF-002: fails startup with a clear message when a read index cannot be created")
+    @SuppressWarnings("removal")
+    void shouldFailWhenReadIndexCannotBeCreated() {
+        stubListIndexes(List.of(idIndex(), bookingIndex(1, true)));
+        when(indexOps.ensureIndex(any()))
+                .thenReturn("providerId_1_status_1_createdAt_-1")
+                .thenThrow(new RuntimeException("not authorized"));
+
+        IllegalStateException ex = assertThrows(IllegalStateException.class, () -> initializer.initializeIndexes());
+        assertTrue(ex.getMessage().contains("customerId_1_createdAt_-1"));
     }
 
     // ----------------------------------------------------------------- helpers

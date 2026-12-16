@@ -5,7 +5,8 @@ import { formatSlot } from '../utils/completionUtils'
 
 /** S01 – "Start this service?" confirmation. */
 export default function StartServiceModal({ isOpen, onClose, onConfirm, booking, loading = false, error = null }) {
-  const details = [`#${booking.ref}`, formatSlot(booking.slotStart, booking.slotEnd), booking.customerName]
+  // Parts the booking page did not pass are left out (QA WP05-OBS-005)
+  const details = [booking.ref ? `#${booking.ref}` : null, formatSlot(booking.slotStart, booking.slotEnd), booking.customerName]
     .filter(Boolean)
     .join(' · ')
 
@@ -24,7 +25,7 @@ export default function StartServiceModal({ isOpen, onClose, onConfirm, booking,
       }
     >
       <div className="sc-summary-card">
-        <p className="sc-summary-card__title">{booking.title}</p>
+        {booking.title && <p className="sc-summary-card__title">{booking.title}</p>}
         <p className="sc-summary-card__meta">{details}</p>
       </div>
 
