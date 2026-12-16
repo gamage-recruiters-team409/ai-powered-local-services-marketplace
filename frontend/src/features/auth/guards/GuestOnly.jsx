@@ -1,11 +1,12 @@
-import { Navigate } from 'react-router-dom';
+import { Navigate, useLocation } from 'react-router-dom';
 
 import Spinner from '../../../shared/components/feedback/Spinner';
 import { useAuth } from '../hooks/useAuth';
-import { getRoleHomePath } from '../utils/roleRedirect';
+import { resolvePostLoginRedirect } from '../utils/roleRedirect';
 
 export default function GuestOnly({ children }) {
   const { isAuthenticated, isLoading, user } = useAuth();
+  const location = useLocation();
 
   if (isLoading) {
     return (
@@ -16,7 +17,7 @@ export default function GuestOnly({ children }) {
   }
 
   if (isAuthenticated) {
-    return <Navigate to={getRoleHomePath(user?.role)} replace />;
+    return <Navigate to={resolvePostLoginRedirect(user, location.state?.from)} replace />;
   }
 
   return children;
