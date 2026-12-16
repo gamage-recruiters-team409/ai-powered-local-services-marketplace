@@ -505,7 +505,8 @@ public class ReviewModerationService implements ReviewModerationFacade {
         Review approved = reviewUpdates.applyReplyApproval(reviewId, expectedRevision, entry, now)
                 .orElseThrow(ReviewModerationService::staleRevision);
         log.info("event=REVIEW_REPLY_APPROVED reviewId={} moderatorId={}", reviewId, moderatorId);
-        notifier.replyPosted(approved);
+        // Notified only if the customer has never been told about this reply (e.g. not after public -> held -> approved)
+        reviewUpdates.claimReplyNotification(reviewId, now).ifPresent(notifier::replyPosted);
         return toModerationResponses(List.of(approved)).get(0);
     }
 

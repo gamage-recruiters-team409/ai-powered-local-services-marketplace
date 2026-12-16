@@ -280,6 +280,7 @@ function ReviewCard({ review, booking, now, onEdit }) {
           <div className="rv-reply">
             <p className="rv-reply-title">
               <CompletionIcon name="message" size={16} /> Provider reply
+              {review.providerReply.editedAt && <span className="rv-edited">Edited</span>}
             </p>
             <p>{review.providerReply.text}</p>
           </div>

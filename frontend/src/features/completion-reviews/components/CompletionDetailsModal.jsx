@@ -4,7 +4,7 @@ import { Button, Modal } from '../../../shared/components/forms'
 import CompletionIcon from './CompletionIcons'
 import ModalTitle from './ModalTitle'
 import PhotoThumb from './PhotoThumb'
-import { formatDateTime, formatShortDate, payoutReleaseDate } from '../utils/completionUtils'
+import { bookingLabel, formatDateTime, formatShortDate, payoutReleaseDate } from '../utils/completionUtils'
 
 /** S03 – read-only completion details: note, photos and completion timeline. */
 export default function CompletionDetailsModal({ isOpen, onClose, booking, completion }) {
@@ -46,7 +46,7 @@ export default function CompletionDetailsModal({ isOpen, onClose, booking, compl
       onClose={onClose}
       className="sc-modal sc-modal--wide"
       title={<ModalTitle icon="checkCircle">Completion details</ModalTitle>}
-      description={[`Booking #${booking.ref}`, booking.title, booking.customerName].filter(Boolean).join(' · ')}
+      description={bookingLabel(booking, booking.title, booking.customerName)}
       footer={<Button variant="outline" onClick={onClose}>Close</Button>}
     >
       <div className="sc-details">
