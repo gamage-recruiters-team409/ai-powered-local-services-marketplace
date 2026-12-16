@@ -323,6 +323,7 @@ class MessagingMongoIntegrationTest {
     }
 
     private String insertLegacyMessage(String id, boolean flagged) {
+        conversationRepository.save(conversation("conversation-1", "booking-legacy-message"));
         Document document = new Document("_id", id)
                 .append("conversationId", "conversation-1")
                 .append("senderId", "customer-1")

@@ -4,10 +4,18 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
+import com.gamagerecruiters.marketplace.modules.booking.domain.Booking;
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingAddress;
+import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
+import com.gamagerecruiters.marketplace.modules.booking.service.BookingNotifier;
 import com.gamagerecruiters.marketplace.modules.notification.domain.NotificationReason;
 import com.gamagerecruiters.marketplace.modules.notification.domain.NotificationType;
 
@@ -30,6 +38,89 @@ class NotificationTextBuilderTest {
                 Map.of("district", "Kandy", "slotStart", "Monday", "reference", "R1", "reason", "Rain", "other", "hidden"));
         assertTrue(text.message().contains("Kandy"));
         assertFalse(text.message().contains("hidden"));
+    }
+
+    @Test
+    void bookingConfirmedFormatsDateInColomboAndHidesInternalFieldNames() {
+        NotificationText text = builder.build(NotificationType.BOOKING_CONFIRMED,
+                Map.of("district", "Kandy", "slotStart", "2026-12-29T03:30:00Z"));
+
+        assertEquals("Your booking is confirmed for Tue, 29 Dec, 9:00 AM (Kandy).", text.message());
+        assertFalse(text.message().contains("district"));
+        assertFalse(text.message().contains("slotStart"));
+        assertFalse(text.message().contains("2026-12-29T03:30:00Z"));
+    }
+
+    @Test
+    void missingDistrictLeavesReadableDate() {
+        NotificationText text = builder.build(NotificationType.BOOKING_CONFIRMED,
+                Map.of("slotStart", "2026-12-29T03:30:00Z"));
+
+        assertEquals("Your booking is confirmed for Tue, 29 Dec, 9:00 AM.", text.message());
+    }
+
+    @Test
+    void missingSlotStartUsesDistrictWithoutInternalFieldName() {
+        NotificationText text = builder.build(NotificationType.BOOKING_CONFIRMED,
+                Map.of("district", "Kandy"));
+
+        assertEquals("Your booking is confirmed in Kandy.", text.message());
+    }
+
+    @Test
+    void invalidTimestampIsOmittedAndDoesNotHideDistrict() {
+        NotificationText text = builder.build(NotificationType.BOOKING_CONFIRMED,
+                Map.of("district", "Kandy", "slotStart", "not-a-timestamp"));
+
+        assertEquals("Your booking is confirmed in Kandy.", text.message());
+        assertFalse(text.message().contains("not-a-timestamp"));
+    }
+
+    @Test
+    void nullAndBlankOptionalBookingFieldsLeaveBaseMessage() {
+        Map<String, String> data = new HashMap<>();
+        data.put("district", null);
+        data.put("slotStart", null);
+        data.put("reference", null);
+        data.put("reason", null);
+
+        assertEquals("Your booking is confirmed.",
+                builder.build(NotificationType.BOOKING_CONFIRMED, data).message());
+        assertEquals("Your booking is confirmed.",
+                builder.build(NotificationType.BOOKING_CONFIRMED,
+                        Map.of("district", " ", "slotStart", " ")).message());
+    }
+
+    @Test
+    void unrelatedNotificationFormattingRemainsUnchanged() {
+        NotificationText text = builder.build(NotificationType.PAYMENT_FAILED, Map.of());
+
+        assertEquals("Your payment failed.", text.message());
+    }
+
+    @Test
+    void confirmedBookingFormatsTheSameDataForCustomerAndProvider() {
+        List<NotificationEvent> events = new ArrayList<>();
+        BookingNotifier notifier = new BookingNotifier(events::add);
+        Booking booking = new Booking();
+        booking.setId("booking-1");
+        booking.setCustomerId("customer-1");
+        booking.setProviderId("provider-1");
+        booking.setStatus(BookingStatus.CONFIRMED);
+        booking.setSlotStart(Instant.parse("2026-12-29T03:30:00Z"));
+        booking.setAddress(new BookingAddress("private street", null, "Kandy", "Kandy", "20000"));
+
+        notifier.confirmed(booking);
+
+        assertEquals(List.of("customer-1", "provider-1"),
+                events.stream().map(NotificationEvent::recipientUserId).toList());
+        assertEquals(List.of(
+                        "Your booking is confirmed for Tue, 29 Dec, 9:00 AM (Kandy).",
+                        "Your booking is confirmed for Tue, 29 Dec, 9:00 AM (Kandy)."),
+                events.stream().map(event -> builder.build(event.type(), event.data()).message()).toList());
+        assertTrue(events.stream().allMatch(event ->
+                "2026-12-29T03:30:00Z".equals(event.data().get("slotStart"))
+                        && "Kandy".equals(event.data().get("district"))));
     }
 
     @Test

@@ -103,11 +103,27 @@ describe('ConversationPage', () => {
   });
   it('rep5bAlreadyReported', async () => {
     listMessages.mockResolvedValue(messagePage([incomingMessage('other-1', '2026-01-01T10:00:00Z')]));
-    reportMessage.mockRejectedValue({ response: { data: { error: 'MODERATION_ALREADY_REPORTED' } } });
+    reportMessage.mockRejectedValue(Object.assign(new Error('You already have an open report on this content'), {
+      code: 'MODERATION_ALREADY_REPORTED',
+      status: 409,
+    }));
     renderPage();
     fireEvent.click(await screen.findByRole('button', { name: 'Report message' }));
     fireEvent.click(screen.getByRole('button', { name: 'Report', exact: true }));
     expect(await screen.findByText('You have already reported this message. A moderator will review it.')).toBeTruthy();
+    expect(screen.queryByText('Could not report this message. Please try again.')).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+  it('rep5cAxiosAlreadyReported', async () => {
+    listMessages.mockResolvedValue(messagePage([incomingMessage('other-1', '2026-01-01T10:00:00Z')]));
+    reportMessage.mockRejectedValue({
+      response: { data: { error: 'MODERATION_ALREADY_REPORTED' } },
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Report message' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Report', exact: true }));
+    expect(await screen.findByText('You have already reported this message. A moderator will review it.')).toBeTruthy();
+    expect(screen.queryByText('Could not report this message. Please try again.')).toBeNull();
     expect(screen.queryByRole('dialog')).toBeNull();
   });
   it('rep6Dbl', async () => {

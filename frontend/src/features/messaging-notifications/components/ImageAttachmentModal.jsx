@@ -52,19 +52,18 @@ function ImageAttachmentDialogBody({ initialFile = null, onClose, onSend }) {
   const [uploadProgress, setUploadProgress] = useState(0);
   const [loadingTick, setLoadingTick] = useState(0);
   const [uploadSucceeded, setUploadSucceeded] = useState(false);
+  const finalizingRef = useRef(false);
   const toast = useToast();
 
   useEffect(() => {
     if (!uploading || uploadSucceeded) return undefined;
-
-    setLoadingTick(0);
 
     const timer = window.setInterval(() => {
       setLoadingTick((tick) => tick + 1);
     }, 500);
 
     return () => window.clearInterval(timer);
-  }, [uploading, uploadProgress >= 100, uploadSucceeded]);
+  }, [uploading, uploadSucceeded]);
 
   const loadingDots = '.'.repeat((loadingTick % 3) + 1);
 
@@ -146,6 +145,8 @@ function ImageAttachmentDialogBody({ initialFile = null, onClose, onSend }) {
       setValidationError(clientError);
       return;
     }
+    finalizingRef.current = false;
+    setLoadingTick(0);
     setUploadSucceeded(false);
     setUploading(true);
     setUploadError(null);
@@ -159,7 +160,12 @@ function ImageAttachmentDialogBody({ initialFile = null, onClose, onSend }) {
           const total = Number(event?.total);
           const loaded = Number(event?.loaded);
           if (Number.isFinite(total) && total > 0 && Number.isFinite(loaded)) {
-            setUploadProgress(Math.min(100, Math.max(0, Math.floor((loaded / total) * 100))));
+            const progress = Math.min(100, Math.max(0, Math.floor((loaded / total) * 100)));
+            if (progress >= 100 && !finalizingRef.current) {
+              finalizingRef.current = true;
+              setLoadingTick(0);
+            }
+            setUploadProgress(progress);
           }
         },
       });
