@@ -12,7 +12,9 @@
 }
 
 .ai-search-page {
+  box-sizing: border-box;
   width: min(1320px, 100%);
+  max-width: 100%;
   margin: 0 auto;
   padding: 28px 28px 80px;
 }

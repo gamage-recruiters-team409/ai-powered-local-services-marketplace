@@ -111,13 +111,17 @@ class SearchControllerTest {
 
         mockMvc.perform(get("/api/v1/search")
                         .param("minPrice", "1000.00")
-                        .param("minRating", "4")
+                        .param("minRating", "4.5")
                         .param("latitude", "6.9271")
                         .param("longitude", "79.8612")
                         .param("radiusKm", "10")
                         .param("availableDate", LocalDate.now().plusDays(3).toString())
                         .param("sort", "distance"))
                 .andExpect(status().isOk());
+
+        ArgumentCaptor<SearchRequest> secondCaptor = ArgumentCaptor.forClass(SearchRequest.class);
+        verify(searchService, org.mockito.Mockito.times(2)).search(secondCaptor.capture());
+        assertThat(secondCaptor.getAllValues().get(1).minRating()).isEqualTo(4.5);
     }
 
     @Test

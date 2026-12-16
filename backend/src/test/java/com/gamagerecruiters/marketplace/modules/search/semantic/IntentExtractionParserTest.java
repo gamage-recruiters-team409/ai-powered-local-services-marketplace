@@ -30,7 +30,7 @@ class IntentExtractionParserTest {
                     "location": "ignored",
                     "maxPrice": 5000.50,
                     "verified": true,
-                    "minRating": 4,
+                    "minRating": 4.5,
                     "date": "2026-12-01"
                   },
                   "assumptions": ["Used active categories"],
@@ -42,7 +42,7 @@ class IntentExtractionParserTest {
         assertThat(intent.filters().category()).isEqualTo("Electrical");
         assertThat(intent.filters().maxPrice()).isEqualByComparingTo(new BigDecimal("5000.50"));
         assertThat(intent.filters().verified()).isTrue();
-        assertThat(intent.filters().minRating()).isEqualTo(4);
+        assertThat(intent.filters().minRating()).isEqualTo(4.5);
         assertThat(intent.filters().date()).isEqualTo("2026-12-01");
         assertThat(intent.assumptions()).containsExactly("Used active categories");
         assertThat(intent.unsupported()).containsExactly("distance");

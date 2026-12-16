@@ -50,7 +50,7 @@ class IntentExtractionParser {
                 optionalText(filtersNode, "location", MAX_TEXT_CHARS),
                 decimal(filtersNode, "maxPrice"),
                 booleanValue(filtersNode, "verified"),
-                integer(filtersNode, "minRating"),
+                rating(filtersNode, "minRating"),
                 date(filtersNode, "date")
         );
         List<String> assumptions = textList(root.get("assumptions"));
@@ -133,7 +133,7 @@ class IntentExtractionParser {
         return value.asBoolean();
     }
 
-    private Integer integer(JsonNode node, String field) {
+    private Double rating(JsonNode node, String field) {
         if (node == null) {
             return null;
         }
@@ -141,11 +141,11 @@ class IntentExtractionParser {
         if (value == null || value.isNull()) {
             return null;
         }
-        if (!value.isIntegralNumber() || !value.canConvertToInt()) {
+        if (!value.isNumber()) {
             throw invalid();
         }
-        int number = value.asInt();
-        if (number < 1 || number > 5) {
+        double number = value.asDouble();
+        if (!Double.isFinite(number) || number < 1.0 || number > 5.0) {
             throw invalid();
         }
         return number;
