@@ -7,9 +7,11 @@ import { REPLY_MAX_LENGTH } from '../utils/reviewUtils'
 /**
  * S12 – Reviews_Provider_ReplyToReview: inline reply form under a review.
  * onSubmit(text) returns a promise; a rejected promise keeps the form open with the error.
+ * With initialText the form edits the existing reply (TL decision RC-03): it starts filled in and saves changes.
  */
-export default function ReplyForm({ reviewId, onCancel, onSubmit, serverError }) {
-  const [text, setText] = useState('')
+export default function ReplyForm({ reviewId, onCancel, onSubmit, serverError, initialText = '' }) {
+  const editing = Boolean(initialText)
+  const [text, setText] = useState(initialText)
   const [error, setError] = useState(null)
   const [submitting, setSubmitting] = useState(false)
 
@@ -30,7 +32,7 @@ export default function ReplyForm({ reviewId, onCancel, onSubmit, serverError })
   }
 
   return (
-    <form className="rv-reply-form" onSubmit={submit} noValidate aria-label="Reply to review">
+    <form className="rv-reply-form" onSubmit={submit} noValidate aria-label={editing ? 'Edit your reply' : 'Reply to review'}>
       <Textarea
         id={`reply-${reviewId}`}
         label="Your public reply"
@@ -48,13 +50,17 @@ export default function ReplyForm({ reviewId, onCancel, onSubmit, serverError })
         </p>
       )}
       <div className="rv-reply-form-foot">
-        <p className="rv-muted">One reply per review · Everyone can see it · You can't delete reviews.</p>
+        <p className="rv-muted">
+          {editing
+            ? 'Your edited reply replaces the old one and is marked as edited.'
+            : "One reply per review · Everyone can see it · You can't delete reviews."}
+        </p>
         <div className="rv-actions">
           <Button variant="outline" size="small" onClick={onCancel} disabled={submitting}>
             Cancel
           </Button>
           <Button type="submit" size="small" loading={submitting}>
-            Post reply
+            {editing ? 'Save changes' : 'Post reply'}
           </Button>
         </div>
       </div>
