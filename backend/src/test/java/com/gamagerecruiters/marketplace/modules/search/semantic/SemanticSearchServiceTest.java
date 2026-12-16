@@ -158,6 +158,84 @@ class SemanticSearchServiceTest {
     }
 
     @Test
+    void fallbackSimplifiesNaturalLanguageAndInfersCategoryWhenAiUnavailable() {
+        CategoryLookupPort categoryLookupPort = mock(CategoryLookupPort.class);
+        when(categoryProvider.getIfAvailable()).thenReturn(categoryLookupPort);
+        when(categoryLookupPort.findActiveCategories()).thenReturn(List.of(
+                new CategoryLookupPort.CategorySnapshot("cat-plumbing", "Plumbing", null, true, null)));
+        when(aiGateway.generate(any())).thenThrow(
+                new AiGatewayException(AiGatewayErrorCode.NOT_CONFIGURED, "not configured"));
+        when(searchService.search(any())).thenReturn(new SearchResponse(
+                List.of(result("listing-plumbing", null)), 0, 12, 1L, List.of()));
+
+        SemanticSearchResponse response = service.search(new SemanticSearchRequest(
+                "I need someone to fix a leaking pipe plumber", "Colombo", 0, 12));
+
+        assertThat(response.interpretation().status()).isEqualTo(SemanticSearchService.STATUS_FALLBACK);
+        assertThat(response.totalCount()).isEqualTo(1L);
+        ArgumentCaptor<SearchRequest> captor = ArgumentCaptor.forClass(SearchRequest.class);
+        verify(searchService).search(captor.capture());
+        // Category inferred => category filter set; query simplified to meaningful words (filler removed).
+        // Category token removed from q because categoryId already carries that constraint.
+        assertThat(captor.getValue().q()).isEqualTo("fix leaking pipe");
+        assertThat(captor.getValue().category()).isEqualTo("cat-plumbing");
+        assertThat(response.interpretation().filters().category()).isEqualTo("Plumbing");
+        assertThat(response.interpretation().normalizedQuery()).isEqualTo("fix leaking pipe");
+        assertThat(response.interpretation().assumptions())
+                .contains("Category was inferred from the search text.");
+    }
+
+    @Test
+    void timeoutFallsBackWithoutError() {
+        // Configure a 1s timeout so a slow AI parse triggers fallback deterministically.
+        SemanticSearchService timeoutService = new SemanticSearchService(
+                aiGateway,
+                searchService,
+                new IntentPromptBuilder(),
+                new IntentExtractionParser(new ObjectMapper()),
+                categoryProvider,
+                new ProviderRankingService(aiGateway, new ObjectMapper(), false),
+                1);
+        when(aiGateway.generate(any())).thenAnswer(invocation -> {
+            Thread.sleep(1500);
+            return generated("{\"normalizedQuery\":\"plumber\"}");
+        });
+        when(searchService.search(any())).thenReturn(new SearchResponse(
+                List.of(), 0, 12, 0L, List.of()));
+
+        SemanticSearchResponse response = timeoutService.search(new SemanticSearchRequest(
+                "I need someone to fix a leaking pipe plumber", "Colombo", 0, 12));
+
+        assertThat(response.interpretation().status()).isEqualTo(SemanticSearchService.STATUS_FALLBACK);
+        assertThat(response.totalCount()).isEqualTo(0L);
+        assertThat(response.results()).isNotNull();
+    }
+
+    @Test
+    void fallbackRetriesOriginalQueryWhenSimplifiedQueryReturnsNoResults() {
+        when(aiGateway.generate(any())).thenThrow(
+                new AiGatewayException(AiGatewayErrorCode.NOT_CONFIGURED, "not configured"));
+        when(searchService.search(any())).thenAnswer(invocation -> {
+            SearchRequest request = invocation.getArgument(0);
+            // Simplified query returns nothing; original query returns a result.
+            if ("I need someone to fix a leaking pipe plumber".equals(request.q())) {
+                return new SearchResponse(List.of(result("listing-plumbing", null)), 0, 12, 1L, List.of());
+            }
+            return new SearchResponse(List.of(), 0, 12, 0L, List.of());
+        });
+
+        SemanticSearchResponse response = service.search(new SemanticSearchRequest(
+                "I need someone to fix a leaking pipe plumber", "Colombo", 0, 12));
+
+        assertThat(response.interpretation().status()).isEqualTo(SemanticSearchService.STATUS_FALLBACK);
+        assertThat(response.totalCount()).isEqualTo(1L);
+        assertThat(response.interpretation().normalizedQuery())
+                .isEqualTo("I need someone to fix a leaking pipe plumber");
+        assertThat(response.interpretation().assumptions())
+                .contains("Original query text was used after simplified search returned no results.");
+    }
+
+    @Test
     void keywordOnlyFallbackForwardsCategoryNameQueryToSearchContract() {
         when(aiGateway.generate(any())).thenThrow(
                 new AiGatewayException(AiGatewayErrorCode.NOT_CONFIGURED, "not configured"));
