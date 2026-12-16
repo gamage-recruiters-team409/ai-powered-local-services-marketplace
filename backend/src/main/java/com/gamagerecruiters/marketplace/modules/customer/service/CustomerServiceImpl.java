@@ -682,7 +682,8 @@ public class CustomerServiceImpl implements CustomerService {
                 user.getRole(),
                 user.getStatus(),
                 user.isEmailVerified(),
-                user.getProfileImageUrl()
+                user.getProfileImageUrl(),
+                user.getPasswordHash() != null && !user.getPasswordHash().isBlank()
         );
     }
 }

@@ -25,6 +25,7 @@ describe('ImageAttachmentModal', () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     URL.createObjectURL = originalCreateObjectUrl;
     URL.revokeObjectURL = originalRevokeObjectUrl;
   });
@@ -97,6 +98,34 @@ describe('ImageAttachmentModal', () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:mock-preview-url');
   });
 
+  it('does not reset finalization when upload progress repeatedly reaches 100%', async () => {
+    vi.useFakeTimers();
+    const onSend = vi.fn(() => new Promise(() => {}));
+    const onClose = vi.fn();
+    const validFile = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'photo.jpg', { type: 'image/jpeg' });
+
+    render(<ImageAttachmentModal open initialFile={validFile} onClose={onClose} onSend={onSend} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Send image' }));
+
+    const { onUploadProgress } = onSend.mock.calls[0][0];
+    await act(async () => {
+      onUploadProgress({ loaded: 100, total: 100 });
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+
+    expect(screen.getByText('Still processing...')).toBeTruthy();
+
+    await act(async () => {
+      onUploadProgress({ loaded: 100, total: 100 });
+      onUploadProgress({ loaded: 100, total: 100 });
+    });
+
+    expect(screen.getByText('Still processing...')).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(screen.getByText('Still processing.')).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it('shows upload error and supports retry without discarding the image', async () => {
     const onSend = vi.fn()
       .mockRejectedValueOnce(new Error('Image storage temporarily unavailable'))
@@ -114,6 +143,49 @@ describe('ImageAttachmentModal', () => {
     const retryButton = screen.getByRole('button', { name: 'Retry send' });
     fireEvent.click(retryButton);
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1), { timeout: 2000 });
+  });
+
+  it('resets upload progress and finalization state when retrying after a 100% upload fails', async () => {
+    let rejectFirstUpload;
+    let resolveRetry;
+    const onSend = vi.fn()
+      .mockImplementationOnce(() => new Promise((resolve, reject) => { rejectFirstUpload = reject; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveRetry = resolve; }));
+    const onClose = vi.fn();
+    const validFile = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'photo.jpg', { type: 'image/jpeg' });
+    render(<ImageAttachmentModal open initialFile={validFile} onClose={onClose} onSend={onSend} />);
+
+    fireEvent.change(screen.getByLabelText('Caption (optional)'), { target: { value: 'Pipe leak' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send image' }));
+    const firstAttempt = onSend.mock.calls[0][0];
+    await act(async () => { firstAttempt.onUploadProgress({ loaded: 100, total: 100 }); });
+    expect(screen.getByRole('status', { name: '' }).textContent).toBe('Finalizing image');
+
+    await act(async () => { rejectFirstUpload(new Error('Image storage temporarily unavailable')); });
+    expect((await screen.findByRole('alert')).textContent).toBe('Image storage temporarily unavailable');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry send' }));
+
+    expect(onSend).toHaveBeenCalledTimes(2);
+    const retryAttempt = onSend.mock.calls[1][0];
+    expect(retryAttempt).toEqual(expect.objectContaining({ file: validFile, body: 'Pipe leak' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('status', { name: '' }).textContent).toBe('Uploading image');
+    expect(screen.getByRole('progressbar').getAttribute('aria-label')).toBe('Image upload in progress');
+    expect(screen.getByRole('progressbar').hasAttribute('aria-valuenow')).toBe(false);
+
+    await act(async () => { retryAttempt.onUploadProgress({ loaded: 25, total: 100 }); });
+    expect(screen.getByRole('status', { name: '' }).textContent).toBe('Uploading image');
+
+    await act(async () => { retryAttempt.onUploadProgress({ loaded: 100, total: 100 }); });
+    expect(screen.getByRole('status', { name: '' }).textContent).toBe('Finalizing image');
+
+    await act(async () => { resolveRetry({ id: 'm1' }); });
+
+    expect(screen.getByRole('status', { name: '' }).textContent).toBe('Image sent successfully!');
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('100');
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1), { timeout: 2000 });
+    expect(mockToastSuccess).toHaveBeenCalledWith('Image sent successfully.');
   });
 
   it('explains uncertain delivery after a timeout and sends the user back to the conversation', async () => {

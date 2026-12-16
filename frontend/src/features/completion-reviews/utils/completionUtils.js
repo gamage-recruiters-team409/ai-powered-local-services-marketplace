@@ -101,6 +101,15 @@ function sameDay(a, b) {
     === parts(b, { year: 'numeric', month: '2-digit', day: '2-digit' })
 }
 
+/**
+ * Modal subtitle such as "Booking #BK-1024 · Deep house cleaning". Parts the booking page did not pass are left out,
+ * so a modal never shows "#undefined" (QA WP05-OBS-005); undefined when nothing is known.
+ */
+export function bookingLabel(booking, ...extra) {
+  const label = [booking?.ref ? `Booking #${booking.ref}` : null, ...extra].filter(Boolean).join(' · ')
+  return label || undefined
+}
+
 /** "today, 10:00 – 12:00" or "Thu, 23 Oct 2026, 10:00 – 12:00" */
 export function formatSlot(slotStart, slotEnd, now = new Date()) {
   if (!slotStart) {

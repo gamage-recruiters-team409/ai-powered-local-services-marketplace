@@ -1,11 +1,14 @@
 package com.gamagerecruiters.marketplace.modules.review.integration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
@@ -16,8 +19,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -33,6 +38,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIfEnvironmentVariable;
 import org.junit.jupiter.api.condition.DisabledIfSystemProperty;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.data.mongodb.core.MongoTemplate;
@@ -43,10 +49,17 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.testcontainers.containers.MongoDBContainer;
 
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
 import com.gamagerecruiters.marketplace.modules.auth.domain.Role;
+import com.gamagerecruiters.marketplace.modules.auth.domain.User;
+import com.gamagerecruiters.marketplace.modules.auth.domain.UserStatus;
+import com.gamagerecruiters.marketplace.modules.notification.domain.Notification;
+import com.gamagerecruiters.marketplace.modules.notification.domain.NotificationType;
+import com.gamagerecruiters.marketplace.modules.notification.service.NotificationService;
+import com.gamagerecruiters.marketplace.modules.notification.service.NotificationServiceImpl;
 import com.gamagerecruiters.marketplace.modules.review.domain.ModerationAction;
 import com.gamagerecruiters.marketplace.modules.review.domain.ModerationFlag;
 import com.gamagerecruiters.marketplace.modules.review.domain.RemovalReason;
@@ -78,6 +91,7 @@ import com.gamagerecruiters.marketplace.modules.review.service.ReviewRatingQuery
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewNotifier;
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewRatingStatsService;
 import com.gamagerecruiters.marketplace.modules.review.service.ReviewService;
+import com.gamagerecruiters.marketplace.modules.review.service.ReviewServiceImpl;
 
 /**
  * Real MongoDB (replica set, transactions) checks for review moderation (FR-REV-003) and the stored
@@ -141,6 +155,13 @@ class ReviewModerationIntegrationTest {
     private ReviewService reviewService;
 
     @Autowired
+    private NotificationService notificationService;
+
+    @Autowired
+    @Qualifier("notificationExecutor")
+    private Executor notificationExecutor;
+
+    @Autowired
     private ReviewRatingStatsService ratingStats;
 
     @Autowired
@@ -178,6 +199,31 @@ class ReviewModerationIntegrationTest {
         review.setCreatedAt(Instant.now().minus(Duration.ofHours(1)));
         review.setUpdatedAt(review.getCreatedAt());
         return reviewRepository.save(review);
+    }
+
+    private String activeUser(Role role) {
+        String id = "it-review-user-" + UUID.randomUUID();
+        User user = new User();
+        user.setId(id);
+        user.setName("Review integration " + role.name().toLowerCase());
+        user.setEmail(id + "@example.test");
+        user.setRole(role);
+        user.setStatus(UserStatus.ACTIVE);
+        user.setEmailVerified(true);
+        user.setCreatedAt(Instant.now());
+        mongoTemplate.insert(user);
+        return id;
+    }
+
+    private List<Notification> notificationsFor(String bookingId) {
+        return mongoTemplate.find(Query.query(Criteria.where("bookingId").is(bookingId)), Notification.class);
+    }
+
+    private void awaitNotificationWrites() throws InterruptedException {
+        CountDownLatch executorBarrier = new CountDownLatch(1);
+        notificationExecutor.execute(executorBarrier::countDown);
+        assertTrue(executorBarrier.await(15, TimeUnit.SECONDS),
+                "notification executor should finish previously queued saves");
     }
 
     private Review stored(String reviewId) {
@@ -751,6 +797,67 @@ class ReviewModerationIntegrationTest {
         long stale = rev(held.getId()) - 1;
         assertThrows(ApiException.class, () -> moderationFacade.hideReview(MODERATOR, held.getId(), RemovalReason.SPAM, null, stale));
         verify(reviewNotifier, never()).removed(org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    @DisplayName("WP08 moderation and direct review notifications persist through WP06")
+    void wp08ReviewNotificationDocumentsPersistAcrossModerationAndDirectReply() throws InterruptedException {
+        assertInstanceOf(NotificationServiceImpl.class, notificationService);
+        assertInstanceOf(ReviewServiceImpl.class, reviewService);
+
+        String customerId = activeUser(Role.CUSTOMER);
+        String providerId = activeUser(Role.PROVIDER);
+        String moderationBookingId = "it-review-moderation-" + UUID.randomUUID();
+
+        Review held = save(moderationBookingId, customerId, 4, ReviewStatus.AWAITING_MODERATION);
+        held.setProviderId(providerId);
+        Review heldReview = reviewRepository.save(held);
+
+        doAnswer(invocation -> {
+            assertFalse(TransactionSynchronizationManager.isActualTransactionActive(),
+                    "moderation notifications must run after their Mongo transaction returns");
+            return invocation.callRealMethod();
+        }).when(reviewNotifier).published(any(Review.class));
+
+        moderationService.publish(MODERATOR, heldReview.getId(),
+                new PublishReviewRequest(PublishReason.NO_POLICY_VIOLATION, null, rev(heldReview.getId())));
+        awaitNotificationWrites();
+
+        List<Notification> moderationNotifications = notificationsFor(moderationBookingId);
+        assertEquals(2, moderationNotifications.size());
+        assertTrue(moderationNotifications.stream()
+                .allMatch(notification -> notification.getType() == NotificationType.REVIEW_PUBLISHED));
+        assertTrue(moderationNotifications.stream()
+                .anyMatch(notification -> customerId.equals(notification.getUserId())));
+        assertTrue(moderationNotifications.stream()
+                .anyMatch(notification -> providerId.equals(notification.getUserId())));
+
+        long staleRevision = rev(heldReview.getId()) - 1;
+        assertThrows(ApiException.class, () -> moderationFacade.hideReview(
+                MODERATOR, heldReview.getId(), RemovalReason.SPAM, null, staleRevision));
+        awaitNotificationWrites();
+        assertEquals(2, notificationsFor(moderationBookingId).size());
+        verify(reviewNotifier, never()).removed(any(Review.class));
+
+        String directBookingId = "it-review-reply-" + UUID.randomUUID();
+        Review directReview = save(directBookingId, customerId, 5, ReviewStatus.PUBLISHED);
+        directReview.setProviderId(providerId);
+        directReview = reviewRepository.save(directReview);
+
+        doAnswer(invocation -> {
+            assertFalse(TransactionSynchronizationManager.isActualTransactionActive(),
+                    "direct review notifications are sent after the review update");
+            return invocation.callRealMethod();
+        }).when(reviewNotifier).replyPosted(any(Review.class));
+
+        reviewService.replyToReview(providerId, directReview.getId(),
+                new ProviderReplyRequest("Thank you for your feedback."));
+        awaitNotificationWrites();
+
+        List<Notification> directNotifications = notificationsFor(directBookingId);
+        assertEquals(1, directNotifications.size());
+        assertEquals(NotificationType.REVIEW_REPLY_POSTED, directNotifications.get(0).getType());
+        assertEquals(customerId, directNotifications.get(0).getUserId());
     }
 
     // ------------------------------------------------------------------ WP09 facade: provider replies ("comments")

@@ -484,6 +484,9 @@ export function ProviderBookingDetailsPage() {
               status={booking.status}
               slotStart={booking.slotStart}
               slotEnd={booking.slotEnd}
+              bookingRef={booking.ref}
+              serviceTitle={booking.serviceTitle}
+              customerName={name ?? undefined}
               role="PROVIDER"
               onStatusChange={reload}
             />

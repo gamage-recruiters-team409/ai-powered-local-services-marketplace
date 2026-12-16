@@ -6,6 +6,7 @@ import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingCancellationInfo;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingParticipants;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingPaymentSnapshot;
+import com.gamagerecruiters.marketplace.modules.booking.dto.BookingReceiptDetails;
 
 /**
  * The only entry point other modules use to read or change booking information.
@@ -126,6 +127,13 @@ public interface BookingFacade {
      * 404 BOOKING_NOT_FOUND; 409 PRICE_SNAPSHOT_MISSING for bookings created before price snapshots.
      */
     BookingPaymentSnapshot getPaymentSnapshot(String bookingId);
+
+    /**
+     * Read-only receipt display details (service title, slot, duration, base price, add-ons, total) from the
+     * booking's own price snapshot, for the WP07 customer receipt (WP05-DEF-007). Changes nothing.
+     * Same caller rule as {@link #getPaymentSnapshot}. 404 BOOKING_NOT_FOUND; 409 PRICE_SNAPSHOT_MISSING.
+     */
+    BookingReceiptDetails getReceiptDetails(String bookingId);
 
     /**
      * Recurring booking (one checkout for the series): the payment snapshot of every visit still

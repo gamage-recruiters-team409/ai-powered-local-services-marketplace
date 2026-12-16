@@ -245,13 +245,23 @@ public class BookingNotifier {
         }
     }
 
-    /** Delivers now, or after the commit when a transaction is open (a rolled-back change notifies nobody). */
+    /**
+     * Delivers now, or once the open transaction has committed (a rolled-back change notifies nobody).
+     *
+     * <p>Uses {@code afterCompletion(STATUS_COMMITTED)}, not {@code afterCommit()}: Spring clears the transaction
+     * synchronization before {@code afterCompletion} runs, so WP06 {@code NotificationService.notify()} saves the
+     * notification straight away. Called from {@code afterCommit()}, WP06 would see an active synchronization and
+     * register its own after-commit save, which Spring never runs at that point, so the notification was lost
+     * (WP05-DEF-002, e.g. BOOKING_CONFIRMED from the WP07 payment transaction).
+     */
     private void dispatch(NotificationEvent event) {
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
-                public void afterCommit() {
-                    deliver(event);
+                public void afterCompletion(int status) {
+                    if (status == STATUS_COMMITTED) {
+                        deliver(event);
+                    }
                 }
             });
         } else {

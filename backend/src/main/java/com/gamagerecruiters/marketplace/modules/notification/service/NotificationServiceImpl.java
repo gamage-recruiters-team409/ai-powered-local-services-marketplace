@@ -105,7 +105,12 @@ public class NotificationServiceImpl implements NotificationService {
             notification.setReadAt(null);
             if (TransactionSynchronizationManager.isSynchronizationActive()) {
                 TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                    @Override public void afterCommit() { submitSave(notification); }
+                    @Override
+                    public void afterCompletion(int status) {
+                        if (status == STATUS_COMMITTED) {
+                            submitSave(notification);
+                        }
+                    }
                 });
             } else {
                 submitSave(notification);

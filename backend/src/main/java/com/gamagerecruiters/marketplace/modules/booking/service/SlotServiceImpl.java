@@ -27,6 +27,7 @@ import com.gamagerecruiters.marketplace.modules.availability.dto.WeeklyHoursResp
 import com.gamagerecruiters.marketplace.modules.availability.service.AvailabilityFacade;
 import com.gamagerecruiters.marketplace.modules.booking.domain.Booking;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
+import com.gamagerecruiters.marketplace.modules.booking.domain.RescheduleRequest;
 import com.gamagerecruiters.marketplace.modules.booking.dto.AvailableSlotsResponse;
 import com.gamagerecruiters.marketplace.modules.booking.dto.TimeSlot;
 import com.gamagerecruiters.marketplace.modules.booking.repository.BookingRepository;
@@ -34,6 +35,8 @@ import com.gamagerecruiters.marketplace.modules.booking.repository.BookingReposi
 /**
  * Builds bookable slots from: the provider's weekly hours for that day, blocked dates,
  * the 3-hour minimum notice (C-01), and existing bookings plus the provider's buffer (C-03).
+ * The proposed time of a pending, unexpired reschedule request is held like a booking (C-03, WP05-DEF-004), so
+ * nobody else can take it while the other party decides; it is released on approve, reject, withdraw or expiry.
  */
 @Service
 public class SlotServiceImpl implements SlotService {
@@ -115,11 +118,16 @@ public class SlotServiceImpl implements SlotService {
         Duration bufferDuration = Duration.ofMinutes(buffer);
 
         // Bookings that could touch this day once the buffer is added on both sides.
+        Instant from = workStart.minus(bufferDuration);
+        Instant to = workEnd.plus(bufferDuration);
         List<Booking> existing = bookingRepository
                 .findByProviderIdAndStatusInAndSlotStartLessThanAndSlotEndGreaterThan(
-                        providerId, TIME_BLOCKING_STATUSES, workEnd.plus(bufferDuration),
-                        workStart.minus(bufferDuration));
-        return buildSlots(providerId, date, duration, schedule, false, existing, excludeBookingId);
+                        providerId, TIME_BLOCKING_STATUSES, to, from);
+        // WP05-DEF-004: proposed times of pending reschedule requests that touch this day are held too.
+        List<Booking> withPendingReschedule = bookingRepository.findWithPendingRescheduleInRange(
+                List.of(providerId), TIME_BLOCKING_STATUSES, to, from, Instant.now(clock));
+        return buildSlots(providerId, date, duration, schedule, false,
+                busyIntervals(existing, withPendingReschedule), excludeBookingId);
     }
 
     @Override
@@ -155,12 +163,11 @@ public class SlotServiceImpl implements SlotService {
         Instant to = last.plusDays(1).atStartOfDay(BUSINESS_ZONE).toInstant().plus(Duration.ofDays(1));
         List<Booking> bookings = bookingRepository.findOpenBookingsForProvidersInRange(
                 providerIds, TIME_BLOCKING_STATUSES, to, from);
-        Map<String, List<Booking>> bookingsByProvider = new HashMap<>();
-        for (Booking booking : bookings) {
-            if (booking.getProviderId() != null) {
-                bookingsByProvider.computeIfAbsent(booking.getProviderId(), ignored -> new ArrayList<>())
-                        .add(booking);
-            }
+        List<Booking> withPendingReschedule = bookingRepository.findWithPendingRescheduleInRange(
+                providerIds, TIME_BLOCKING_STATUSES, to, from, Instant.now(clock));
+        Map<String, List<BusyInterval>> busyByProvider = new HashMap<>();
+        for (BusyInterval busy : busyIntervals(bookings, withPendingReschedule)) {
+            busyByProvider.computeIfAbsent(busy.providerId(), ignored -> new ArrayList<>()).add(busy);
         }
 
         Map<NextAvailableQuery, Instant> result = new LinkedHashMap<>();
@@ -170,7 +177,7 @@ public class SlotServiceImpl implements SlotService {
                 continue;
             }
             Set<LocalDate> blocked = blockedDates.getOrDefault(query.providerId(), Set.of());
-            List<Booking> existing = bookingsByProvider.getOrDefault(query.providerId(), List.of());
+            List<BusyInterval> existing = busyByProvider.getOrDefault(query.providerId(), List.of());
             int duration = BookingDurationPolicy.toScheduledMinutes(query.durationMinutes());
             for (int day = 0; day < horizon; day++) {
                 LocalDate date = today.plusDays(day);
@@ -187,7 +194,7 @@ public class SlotServiceImpl implements SlotService {
 
     private AvailableSlotsResponse buildSlots(String providerId, LocalDate date, int duration,
                                               ProviderSchedule schedule, boolean blocked,
-                                              List<Booking> existing, String excludeBookingId) {
+                                              List<BusyInterval> existing, String excludeBookingId) {
         int buffer = schedule == null ? 0 : schedule.bufferMinutes();
         if (schedule == null) {
             return response(providerId, date, duration, buffer, "DAY_OFF", List.of());
@@ -204,10 +211,11 @@ public class SlotServiceImpl implements SlotService {
         Instant workEnd = endOf(date, hours);
         Instant earliestStart = Instant.now(clock).plus(MIN_NOTICE);
         Duration bufferDuration = Duration.ofMinutes(buffer);
-        List<Booking> relevant = existing == null
+        // The excluded booking (the one being rescheduled) frees both its own slot and its own pending proposal.
+        List<BusyInterval> relevant = existing == null
                 ? List.of()
                 : existing.stream()
-                        .filter(b -> excludeBookingId == null || !excludeBookingId.equals(b.getId()))
+                        .filter(b -> excludeBookingId == null || !excludeBookingId.equals(b.bookingId()))
                         .toList();
 
         List<TimeSlot> slots = new ArrayList<>();
@@ -259,19 +267,48 @@ public class SlotServiceImpl implements SlotService {
         return available.slots().stream().anyMatch(slot -> slot.start().equals(slotStart));
     }
 
-    /** A slot conflicts if it is closer than the buffer to any existing booking. */
-    private boolean overlapsExisting(Instant start, Instant end, List<Booking> existing, Duration buffer) {
-        for (Booking booking : existing) {
-            if (booking.getSlotStart() == null || booking.getSlotEnd() == null) {
-                continue;
-            }
-            Instant blockedFrom = booking.getSlotStart().minus(buffer);
-            Instant blockedTo = booking.getSlotEnd().plus(buffer);
+    /** A slot conflicts if it is closer than the buffer to any busy time (booking or held reschedule proposal). */
+    private boolean overlapsExisting(Instant start, Instant end, List<BusyInterval> existing, Duration buffer) {
+        for (BusyInterval busy : existing) {
+            Instant blockedFrom = busy.start().minus(buffer);
+            Instant blockedTo = busy.end().plus(buffer);
             if (start.isBefore(blockedTo) && end.isAfter(blockedFrom)) {
                 return true;
             }
         }
         return false;
+    }
+
+    /** Time the provider cannot be booked for: a booking's own slot, or a held reschedule proposal of it. */
+    record BusyInterval(String bookingId, String providerId, Instant start, Instant end) {
+    }
+
+    /**
+     * Busy times from the open bookings (their own slots) and, for bookings with a pending unexpired reschedule
+     * request, the proposed time as well (WP05-DEF-004). Bookings without a full slot are ignored.
+     */
+    private List<BusyInterval> busyIntervals(List<Booking> bookings, List<Booking> withPendingReschedule) {
+        List<BusyInterval> busy = new ArrayList<>();
+        if (bookings != null) {
+            for (Booking booking : bookings) {
+                if (booking.getSlotStart() != null && booking.getSlotEnd() != null) {
+                    busy.add(new BusyInterval(booking.getId(), booking.getProviderId(),
+                            booking.getSlotStart(), booking.getSlotEnd()));
+                }
+            }
+        }
+        if (withPendingReschedule != null) {
+            Instant now = Instant.now(clock);
+            for (Booking booking : withPendingReschedule) {
+                RescheduleRequest held = booking.pendingReschedule().orElse(null);
+                if (held != null && held.getProposedSlotStart() != null && held.getProposedSlotEnd() != null
+                        && held.getExpiresAt() != null && held.getExpiresAt().isAfter(now)) {
+                    busy.add(new BusyInterval(booking.getId(), booking.getProviderId(),
+                            held.getProposedSlotStart(), held.getProposedSlotEnd()));
+                }
+            }
+        }
+        return busy;
     }
 
     private AvailableSlotsResponse response(String providerId, LocalDate date, int duration, int buffer,

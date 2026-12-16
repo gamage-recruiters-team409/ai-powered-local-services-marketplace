@@ -98,6 +98,111 @@ describe('Auth Guards', () => {
       expect(screen.getByText('Customer Home')).toBeTruthy();
     });
 
+    it('redirects authenticated customer to saved state.from destination (/customer/bookings)', () => {
+      useAuthModule.useAuth.mockReturnValue({
+        isAuthenticated: true,
+        isLoading: false,
+        user: { role: 'CUSTOMER' },
+      });
+
+      render(
+        <MemoryRouter initialEntries={[{ pathname: '/login', state: { from: { pathname: '/customer/bookings' } } }]}>
+          <Routes>
+            <Route
+              path="/login"
+              element={
+                <GuestOnly>
+                  <div>Login Form</div>
+                </GuestOnly>
+              }
+            />
+            <Route path="/customer/bookings" element={<div>Customer Bookings</div>} />
+            <Route path="/" element={<div>Customer Home</div>} />
+          </Routes>
+        </MemoryRouter>
+      );
+
+      expect(screen.getByText('Customer Bookings')).toBeTruthy();
+    });
+
+    it('falls back to customer home (/) when state.from is disallowed for CUSTOMER', () => {
+      useAuthModule.useAuth.mockReturnValue({
+        isAuthenticated: true,
+        isLoading: false,
+        user: { role: 'CUSTOMER' },
+      });
+
+      render(
+        <MemoryRouter initialEntries={[{ pathname: '/login', state: { from: '/admin/disputes' } }]}>
+          <Routes>
+            <Route
+              path="/login"
+              element={
+                <GuestOnly>
+                  <div>Login Form</div>
+                </GuestOnly>
+              }
+            />
+            <Route path="/" element={<div>Customer Home</div>} />
+          </Routes>
+        </MemoryRouter>
+      );
+
+      expect(screen.getByText('Customer Home')).toBeTruthy();
+    });
+
+    it('falls back to customer home (/) when state.from is an unsafe open redirect', () => {
+      useAuthModule.useAuth.mockReturnValue({
+        isAuthenticated: true,
+        isLoading: false,
+        user: { role: 'CUSTOMER' },
+      });
+
+      render(
+        <MemoryRouter initialEntries={[{ pathname: '/login', state: { from: '//evil.example.com' } }]}>
+          <Routes>
+            <Route
+              path="/login"
+              element={
+                <GuestOnly>
+                  <div>Login Form</div>
+                </GuestOnly>
+              }
+            />
+            <Route path="/" element={<div>Customer Home</div>} />
+          </Routes>
+        </MemoryRouter>
+      );
+
+      expect(screen.getByText('Customer Home')).toBeTruthy();
+    });
+
+    it('redirects authenticated provider with no state to /provider/profile', () => {
+      useAuthModule.useAuth.mockReturnValue({
+        isAuthenticated: true,
+        isLoading: false,
+        user: { role: 'PROVIDER' },
+      });
+
+      render(
+        <MemoryRouter initialEntries={['/login']}>
+          <Routes>
+            <Route
+              path="/login"
+              element={
+                <GuestOnly>
+                  <div>Login Form</div>
+                </GuestOnly>
+              }
+            />
+            <Route path="/provider/profile" element={<div>Provider Home</div>} />
+          </Routes>
+        </MemoryRouter>
+      );
+
+      expect(screen.getByText('Provider Home')).toBeTruthy();
+    });
+
     it('renders login form for unauthenticated users', () => {
       useAuthModule.useAuth.mockReturnValue({
         isAuthenticated: false,
