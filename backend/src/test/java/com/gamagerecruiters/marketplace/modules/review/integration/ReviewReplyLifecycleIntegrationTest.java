@@ -247,6 +247,72 @@ class ReviewReplyLifecycleIntegrationTest {
         assertTrue(reviewUpdates.claimReplyNotification(id, Instant.now()).isEmpty());
     }
 
+    @Test
+    @DisplayName("F1 gap: an edit between the first reply's write and its claim still leads to exactly one notification")
+    void editBetweenFirstWriteAndClaimNotifiesOnce() {
+        String id = published("b7").getId();
+        // Request A has written its first public reply but has not claimed the notification yet
+        ProviderReply first = new ProviderReply();
+        first.setText(CLEAN);
+        first.setRepliedAt(Instant.now());
+        first.setNotificationTracked(true);
+        assertTrue(reviewUpdates.applyProviderReply(id, PROVIDER, first, null, Instant.now()).isPresent());
+        assertNull(stored(id).getProviderReply().getCustomerNotifiedAt());
+
+        // Request B edits the reply in that interval: it must not mark the reply as already notified
+        reply(id, CLEAN + " - edited");
+        assertNotifiedTimes(id, 1);
+        assertNotNull(stored(id).getProviderReply().getCustomerNotifiedAt());
+
+        // Request A now tries its claim: already recorded, so it sends nothing
+        assertTrue(reviewUpdates.claimReplyNotification(id, Instant.now()).isEmpty());
+        assertNotifiedTimes(id, 1);
+    }
+
+    @Test
+    @DisplayName("F1 gap: first reply and an edit at the same moment (10 rounds): the customer is always notified exactly once")
+    void concurrentFirstReplyAndEditNotifyExactlyOnce() throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            for (int i = 0; i < ROUNDS; i++) {
+                final int round = i;
+                String id = published("first-" + round).getId();
+                CountDownLatch start = new CountDownLatch(1);
+
+                Future<Boolean> first = pool.submit(attempt(start, () -> reply(id, CLEAN)));
+                Future<Boolean> edit = pool.submit(attempt(start, () -> reply(id, "Edited " + round)));
+                start.countDown();
+                boolean firstOk = first.get(30, TimeUnit.SECONDS);
+                boolean editOk = edit.get(30, TimeUnit.SECONDS);
+
+                assertTrue(firstOk || editOk, "at least one reply must be written (round " + round + ")");
+                ProviderReply after = stored(id).getProviderReply();
+                assertNotNull(after.getCustomerNotifiedAt(), "the customer must be notified (round " + round + ")");
+                assertNotifiedTimes(id, 1);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("F1 gap: a genuinely legacy public reply (stored before tracking) is treated as already announced")
+    void legacyPublicReplyNotAnnouncedOnEdit() {
+        Review review = published("b8");
+        ProviderReply legacy = new ProviderReply(); // notificationTracked false, no customerNotifiedAt
+        legacy.setText(CLEAN);
+        legacy.setRepliedAt(Instant.now().minus(Duration.ofDays(1)));
+        review.setProviderReply(legacy);
+        String id = reviewRepository.save(review).getId();
+
+        reply(id, CLEAN + " - edited");
+
+        ProviderReply after = stored(id).getProviderReply();
+        assertNotNull(after.getCustomerNotifiedAt());
+        assertTrue(after.isNotificationTracked());
+        assertNotifiedTimes(id, 0);
+    }
+
     // ------------------------------------------------------------------ F2: hidden reply is never overwritten
 
     @Test

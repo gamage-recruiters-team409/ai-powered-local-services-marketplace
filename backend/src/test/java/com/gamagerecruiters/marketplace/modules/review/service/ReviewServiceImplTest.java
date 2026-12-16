@@ -608,6 +608,25 @@ class ReviewServiceImplTest {
         }
 
         @Test
+        @DisplayName("TL F1 gap: a new public reply still waiting for its first claim is not treated as legacy")
+        void trackedReplyWaitingForClaimIsNotLegacy() {
+            Review review = review(NOW.minus(Duration.ofDays(3)));
+            ProviderReply waiting = existingReply("Thank you!", NOW.minus(Duration.ofSeconds(1)));
+            waiting.setNotificationTracked(true); // written by a request that has not claimed the notification yet
+            review.setProviderReply(waiting);
+            when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review));
+            ArgumentCaptor<ProviderReply> written = ArgumentCaptor.forClass(ProviderReply.class);
+            when(reviewUpdates.applyProviderReply(eq("rev-1"), eq(PROVIDER), written.capture(), any(), eq(NOW)))
+                    .thenAnswer(inv -> Optional.of(stored(inv.getArgument(2))));
+
+            service.replyToReview(PROVIDER, "rev-1", new ProviderReplyRequest("Thanks again"));
+
+            assertNull(written.getValue().getCustomerNotifiedAt());
+            assertTrue(written.getValue().isNotificationTracked());
+            verify(reviewUpdates).claimReplyNotification("rev-1", NOW);
+        }
+
+        @Test
         @DisplayName("DEF-001: a first reply has no editedAt")
         void firstReplyIsNotMarkedEdited() {
             when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review(NOW.minus(Duration.ofDays(1)))));
@@ -619,6 +638,7 @@ class ReviewServiceImplTest {
 
             assertEquals(NOW, written.getValue().getRepliedAt());
             assertNull(written.getValue().getEditedAt());
+            assertTrue(written.getValue().isNotificationTracked());
             assertNull(response.providerReply().editedAt());
         }
 

@@ -263,6 +263,30 @@ class ReviewNotificationsTest {
         assertTrue(sent.isEmpty());
     }
 
+    @Test
+    @DisplayName("TL F1 gap: an edit of a new reply whose first request has not claimed yet sends the one notification")
+    void editBeforeFirstClaimStillNotifiesOnce() {
+        Review stored = review();
+        ProviderReply first = new ProviderReply();
+        first.setText("Thank you!");
+        first.setRepliedAt(NOW.minus(Duration.ofSeconds(1)));
+        first.setNotificationTracked(true); // public, tracked, customerNotifiedAt not set yet
+        stored.setProviderReply(first);
+        when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(stored));
+        when(reviewUpdates.applyProviderReply(eq("rev-1"), eq(PROVIDER), any(ProviderReply.class), any(), eq(NOW)))
+                .thenAnswer(inv -> {
+                    Review replied = review();
+                    replied.setProviderReply(inv.getArgument(2));
+                    return Optional.of(replied);
+                });
+        when(reviewUpdates.claimReplyNotification("rev-1", NOW)).thenReturn(Optional.of(review()));
+
+        service.replyToReview(PROVIDER, "rev-1", new ProviderReplyRequest("Thank you, see you again!"));
+
+        assertEquals(1, sent.size());
+        assertEquals(NotificationType.REVIEW_REPLY_POSTED, sent.get(0).type());
+    }
+
     private static Review copyOf(Review source) {
         Review copy = review();
         copy.setProviderReply(source.getProviderReply());

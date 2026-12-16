@@ -19,6 +19,11 @@ import java.util.List;
  * <p>{@code customerNotifiedAt}: when the customer was told about the reply (REVIEW_REPLY_POSTED). It is set once,
  * atomically, the first time the reply is public, and is kept through every later edit, hold and approval, so the
  * customer is notified only once in the reply's whole lifetime (TL review F1 on PR #115).
+ *
+ * <p>{@code notificationTracked}: true on every reply written since {@code customerNotifiedAt} exists. A reply
+ * without it (false / missing) was stored before, when a public reply was announced at once; only such a legacy reply
+ * may be treated as already notified. A tracked public reply with no {@code customerNotifiedAt} is still waiting for
+ * its first notification claim (TL review F1, remaining gap).
  */
 public class ProviderReply {
 
@@ -26,6 +31,7 @@ public class ProviderReply {
     private Instant repliedAt;
     private Instant editedAt;
     private Instant customerNotifiedAt;
+    private boolean notificationTracked;
     private boolean hidden;
     private Instant hiddenAt;
     private String hiddenBy;
@@ -85,6 +91,15 @@ public class ProviderReply {
 
     public void setCustomerNotifiedAt(Instant customerNotifiedAt) {
         this.customerNotifiedAt = customerNotifiedAt;
+    }
+
+    /** True when the reply was written with notification tracking; false for a reply stored before it existed. */
+    public boolean isNotificationTracked() {
+        return notificationTracked;
+    }
+
+    public void setNotificationTracked(boolean notificationTracked) {
+        this.notificationTracked = notificationTracked;
     }
 
     public void setRepliedAt(Instant repliedAt) {
