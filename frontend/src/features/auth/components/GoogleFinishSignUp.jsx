@@ -63,7 +63,7 @@ export default function GoogleFinishSignUp({
             disabled={loading}
           >
             <div className="auth-role-card__info">
-              <h4>Customer</h4>
+              <span className="auth-role-card__title">Customer</span>
             </div>
           </button>
 
@@ -75,7 +75,7 @@ export default function GoogleFinishSignUp({
             disabled={loading}
           >
             <div className="auth-role-card__info">
-              <h4>Service Provider</h4>
+              <span className="auth-role-card__title">Service Provider</span>
             </div>
           </button>
         </div>

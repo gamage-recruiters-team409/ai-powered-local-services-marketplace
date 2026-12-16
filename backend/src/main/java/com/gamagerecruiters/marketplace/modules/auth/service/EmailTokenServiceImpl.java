@@ -5,10 +5,13 @@ import java.time.Instant;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -39,6 +42,7 @@ public class EmailTokenServiceImpl implements EmailTokenService {
     private final TokenService tokenService;
     private final PasswordEncoder passwordEncoder;
     private final EmailSender emailSender;
+    private final Executor emailExecutor;
 
     private final int emailVerificationExpiryMinutes;
     private final int passwordResetExpiryMinutes;
@@ -51,6 +55,7 @@ public class EmailTokenServiceImpl implements EmailTokenService {
             TokenService tokenService,
             PasswordEncoder passwordEncoder,
             EmailSender emailSender,
+            @Qualifier("authEmailExecutor") Executor emailExecutor,
             @Value("${app.auth.email-verification-expiry-minutes:1440}") int emailVerificationExpiryMinutes,
             @Value("${app.auth.password-reset-expiry-minutes:30}") int passwordResetExpiryMinutes,
             @Value("${app.auth.resend-verification-wait-seconds:60}") int resendVerificationWaitSeconds,
@@ -61,6 +66,7 @@ public class EmailTokenServiceImpl implements EmailTokenService {
         this.tokenService = tokenService;
         this.passwordEncoder = passwordEncoder;
         this.emailSender = emailSender;
+        this.emailExecutor = emailExecutor;
         this.emailVerificationExpiryMinutes = emailVerificationExpiryMinutes;
         this.passwordResetExpiryMinutes = passwordResetExpiryMinutes;
         this.resendVerificationWaitSeconds = resendVerificationWaitSeconds;
@@ -163,6 +169,10 @@ public class EmailTokenServiceImpl implements EmailTokenService {
         sendVerificationEmail(user);
     }
 
+    /**
+     * Lookup is the only synchronous work; all outcomes submit one task to {@code emailExecutor}
+     * so response time does not depend on account state or email-provider speed.
+     */
     @Override
     public void forgotPassword(String email) {
         String normalizedEmail = email != null ? email.trim().toLowerCase(Locale.ROOT) : "";
@@ -171,40 +181,42 @@ public class EmailTokenServiceImpl implements EmailTokenService {
         }
 
         Optional<User> userOpt = userRepository.findByEmail(normalizedEmail);
-        if (userOpt.isEmpty()) {
-            return;
-        }
+        boolean eligible = userOpt.isPresent()
+                && (userOpt.get().getStatus() == UserStatus.ACTIVE || userOpt.get().getStatus() == UserStatus.LOCKED);
 
-        User user = userOpt.get();
-        // Only ACTIVE or LOCKED users are eligible. Do NOT send to SUSPENDED, DEACTIVATED, PENDING_VERIFICATION.
-        if (user.getStatus() != UserStatus.ACTIVE && user.getStatus() != UserStatus.LOCKED) {
-            return;
-        }
+        Runnable task = eligible ? () -> {
+            User user = userOpt.get();
+            try {
+                authTokenRepository.revokeAllUnusedTokensByUserIdAndType(user.getId(), TokenType.PASSWORD_RESET);
 
-        authTokenRepository.revokeAllUnusedTokensByUserIdAndType(user.getId(), TokenType.PASSWORD_RESET);
+                String rawToken = tokenService.generateOpaqueToken();
+                String tokenHash = tokenService.hashToken(rawToken);
+                Instant now = Instant.now();
+                Instant expiresAt = now.plus(Duration.ofMinutes(passwordResetExpiryMinutes));
 
-        String rawToken = tokenService.generateOpaqueToken();
-        String tokenHash = tokenService.hashToken(rawToken);
-        Instant now = Instant.now();
-        Instant expiresAt = now.plus(Duration.ofMinutes(passwordResetExpiryMinutes));
+                AuthToken authToken = new AuthToken(user.getId(), TokenType.PASSWORD_RESET, tokenHash, expiresAt, now);
+                authTokenRepository.save(authToken);
 
-        AuthToken authToken = new AuthToken(user.getId(), TokenType.PASSWORD_RESET, tokenHash, expiresAt, now);
-        authTokenRepository.save(authToken);
+                String resetLink = frontendBaseUrl + "/reset-password?token=" + rawToken;
+                Map<String, Object> data = Map.of(
+                        "name", user.getName() != null ? user.getName() : "",
+                        "resetLink", resetLink,
+                        "expiresInMinutes", Integer.valueOf(passwordResetExpiryMinutes)
+                );
 
-        String resetLink = frontendBaseUrl + "/reset-password?token=" + rawToken;
-        Map<String, Object> data = Map.of(
-                "name", user.getName() != null ? user.getName() : "",
-                "resetLink", resetLink,
-                "expiresInMinutes", Integer.valueOf(passwordResetExpiryMinutes)
-        );
+                EmailResult result = emailSender.sendEmail(EmailType.PASSWORD_RESET, user.getEmail(), data);
+                if (result == null || !result.success()) {
+                    log.warn("Failed to send password reset email for userId={}", user.getId());
+                }
+            } catch (Exception ex) {
+                log.warn("Exception while sending password reset email for userId={}", user.getId());
+            }
+        } : () -> {};
 
         try {
-            EmailResult result = emailSender.sendEmail(EmailType.PASSWORD_RESET, user.getEmail(), data);
-            if (result == null || !result.success()) {
-                log.warn("Failed to send password reset email for userId={}", user.getId());
-            }
-        } catch (Exception ex) {
-            log.warn("Exception while sending password reset email for userId={}", user.getId());
+            emailExecutor.execute(task);
+        } catch (RejectedExecutionException ex) {
+            log.warn("Password reset task rejected: executor saturated");
         }
     }
 

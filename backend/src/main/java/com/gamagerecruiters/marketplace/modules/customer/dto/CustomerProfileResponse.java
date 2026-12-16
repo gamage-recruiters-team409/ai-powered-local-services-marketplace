@@ -11,7 +11,8 @@ public record CustomerProfileResponse(
         Role role,
         UserStatus status,
         boolean emailVerified,
-        String profileImageUrl
+        String profileImageUrl,
+        boolean passwordSet
 ) {
     public CustomerProfileResponse(
             String id,
@@ -22,6 +23,19 @@ public record CustomerProfileResponse(
             UserStatus status,
             boolean emailVerified
     ) {
-        this(id, fullName, email, phone, role, status, emailVerified, null);
+        this(id, fullName, email, phone, role, status, emailVerified, null, true);
+    }
+
+    public CustomerProfileResponse(
+            String id,
+            String fullName,
+            String email,
+            String phone,
+            Role role,
+            UserStatus status,
+            boolean emailVerified,
+            String profileImageUrl
+    ) {
+        this(id, fullName, email, phone, role, status, emailVerified, profileImageUrl, true);
     }
 }

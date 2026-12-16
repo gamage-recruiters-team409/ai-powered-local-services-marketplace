@@ -1200,4 +1200,18 @@ class AuthServiceTest {
         assertNull(googleUser.getLockStartedAt());
         verify(userRepository, never()).save(any());
     }
+
+    @Test
+    @DisplayName("WP01-DEF-005: login throws 503 SERVICE_UNAVAILABLE when userRepository.findByEmail throws DataAccessException")
+    void login_dataAccessException_throws503ServiceUnavailable() {
+        when(userRepository.findByEmail("user@example.com"))
+                .thenThrow(new org.springframework.dao.DataAccessResourceFailureException("MongoDB unreachable"));
+
+        com.gamagerecruiters.marketplace.common.exception.ApiException ex = assertThrows(
+                com.gamagerecruiters.marketplace.common.exception.ApiException.class,
+                () -> authService.login(new LoginRequest("user@example.com", "AnyPass123!"))
+        );
+        assertEquals(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE, ex.getStatus());
+        assertEquals("SERVICE_UNAVAILABLE", ex.getErrorCode());
+    }
 }

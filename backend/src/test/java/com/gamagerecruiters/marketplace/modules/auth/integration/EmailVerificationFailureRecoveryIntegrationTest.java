@@ -118,6 +118,7 @@ public class EmailVerificationFailureRecoveryIntegrationTest {
                 tokenService,
                 passwordEncoder,
                 emailSender,
+                Runnable::run,
                 emailVerificationExpiryMinutes,
                 passwordResetExpiryMinutes,
                 resendVerificationWaitSeconds,
