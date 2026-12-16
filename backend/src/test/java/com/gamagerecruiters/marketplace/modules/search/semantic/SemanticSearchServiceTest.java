@@ -110,35 +110,6 @@ class SemanticSearchServiceTest {
     }
 
     @Test
-    void broadensKeywordWhenMatchedCategoryHasNoDirectKeywordMatches() {
-        when(aiGateway.generate(any())).thenReturn(generated("""
-                {
-                  "normalizedQuery": "electrician",
-                  "filters": {"category": "Electrical", "location": "Colombo"},
-                  "assumptions": [],
-                  "unsupported": []
-                }
-                """));
-        when(searchService.search(any())).thenReturn(
-                new SearchResponse(List.of(), 0, 12, 0L, List.of()),
-                new SearchResponse(List.of(result("listing-1", 4.7)), 0, 12, 1L, List.of()));
-
-        SemanticSearchResponse response = service.search(new SemanticSearchRequest(
-                "electrician in Colombo", "Colombo", 0, 12));
-
-        assertThat(response.interpretation().status()).isEqualTo(SemanticSearchService.STATUS_APPLIED);
-        assertThat(response.totalCount()).isEqualTo(1L);
-        assertThat(response.results()).extracting(ProviderSearchResult::listingId).containsExactly("listing-1");
-        assertThat(response.interpretation().assumptions())
-                .contains("Keyword text was too narrow; the matched category was used instead.");
-
-        ArgumentCaptor<SearchRequest> captor = ArgumentCaptor.forClass(SearchRequest.class);
-        verify(searchService, times(2)).search(captor.capture());
-        assertThat(captor.getAllValues().get(0).q()).isEqualTo("electrician");
-        assertThat(captor.getAllValues().get(1).q()).isNull();
-    }
-
-    @Test
     void fallsBackWhenAiIsNotConfigured() {
         when(aiGateway.generate(any())).thenThrow(
                 new AiGatewayException(AiGatewayErrorCode.NOT_CONFIGURED, "not configured"));
@@ -386,6 +357,67 @@ class SemanticSearchServiceTest {
         assertThat(response.results()).extracting(ProviderSearchResult::listingId)
                 .containsExactly("listing-2", "listing-1");
         verify(aiGateway).generate(any());
+    }
+
+    @Test
+    void successfulAiInterpretationPreservesKeywordConstraintsWhenNoResultsMatch() {
+        when(aiGateway.generate(any())).thenReturn(generated("""
+                {
+                  "normalizedQuery": "emergency rewiring",
+                  "filters": {"category": "Electrical", "location": "Colombo", "maxPrice": 5000, "minRating": 4.0}
+                }
+                """));
+        when(searchService.search(any())).thenReturn(new SearchResponse(List.of(), 0, 12, 0L, List.of()));
+
+        SemanticSearchResponse response = service.search(
+                new SemanticSearchRequest("urgent electrical emergency rewiring", "Colombo", 0, 12));
+
+        assertThat(response.interpretation().status()).isEqualTo(SemanticSearchService.STATUS_APPLIED);
+        assertThat(response.interpretation().normalizedQuery()).isEqualTo("emergency rewiring");
+        assertThat(response.totalCount()).isEqualTo(0L);
+        assertThat(response.interpretation().assumptions())
+                .doesNotContain("Original query text was used after simplified search returned no results.")
+                .doesNotContain("Keyword text was too narrow; the matched category was used instead.");
+        ArgumentCaptor<SearchRequest> captor = ArgumentCaptor.forClass(SearchRequest.class);
+        verify(searchService, times(1)).search(captor.capture());
+        SearchRequest executed = captor.getValue();
+        assertThat(executed.q()).isEqualTo("emergency rewiring");
+        assertThat(executed.category()).isEqualTo("cat-electric");
+        assertThat(executed.location()).isEqualTo("Colombo");
+        assertThat(executed.maxPrice()).isEqualByComparingTo("5000");
+        assertThat(executed.verified()).isTrue();
+    }
+
+    @Test
+    void aiUnavailableFallbackPerformsControlledCategoryRelaxationAndUpdatesInterpretation() {
+        when(aiGateway.generate(any())).thenThrow(
+                new AiGatewayException(AiGatewayErrorCode.NOT_CONFIGURED, "not configured"));
+        when(searchService.search(any())).thenAnswer(invocation -> {
+            SearchRequest req = invocation.getArgument(0);
+            if (req.q() == null && "cat-electric".equals(req.category())) {
+                return new SearchResponse(List.of(result("listing-electric", 4.5)), 0, 12, 1L, List.of());
+            }
+            return new SearchResponse(List.of(), 0, 12, 0L, List.of());
+        });
+
+        SemanticSearchResponse response = service.search(
+                new SemanticSearchRequest("emergency rewiring electrical", "Colombo", 0, 12));
+
+        assertThat(response.interpretation().status()).isEqualTo(SemanticSearchService.STATUS_FALLBACK);
+        assertThat(response.totalCount()).isEqualTo(1L);
+        assertThat(response.interpretation().normalizedQuery()).isNull();
+        assertThat(response.interpretation().filters().category()).isEqualTo("Electrical");
+        assertThat(response.interpretation().filters().location()).isEqualTo("Colombo");
+        assertThat(response.interpretation().filters().verified()).isTrue();
+        assertThat(response.interpretation().assumptions())
+                .contains("Keyword text was too narrow; the matched category was used instead.");
+        ArgumentCaptor<SearchRequest> captor = ArgumentCaptor.forClass(SearchRequest.class);
+        verify(searchService, org.mockito.Mockito.atLeast(2)).search(captor.capture());
+        SearchRequest last = captor.getValue();
+        assertThat(last.q()).isNull();
+        assertThat(last.category()).isEqualTo("cat-electric");
+        assertThat(last.location()).isEqualTo("Colombo");
+        assertThat(last.verified()).isTrue();
     }
 
     private AiGenerationResult generated(String content) {

@@ -140,7 +140,7 @@ public class SemanticSearchService {
             }
         }
 
-        SearchPage page = searchPage(
+        SearchPage page = searchPageOnce(
                 normalizedQuery,
                 location,
                 categoryId,
@@ -150,9 +150,11 @@ public class SemanticSearchService {
                 request.size(),
                 assumptions
         );
-        if (page.totalCount() == 0 && !normalizedQuery.equalsIgnoreCase(query)) {
-            SearchPage originalPage = searchPage(
+        if (intent == null) {
+            FallbackRelaxation relaxed = relaxFallbackSearch(
+                    page,
                     query,
+                    normalizedQuery,
                     location,
                     categoryId,
                     parsedFilters.maxPrice(),
@@ -161,27 +163,8 @@ public class SemanticSearchService {
                     request.size(),
                     assumptions
             );
-            if (originalPage.totalCount() > 0) {
-                page = originalPage;
-                normalizedQuery = query;
-                assumptions.add("Original query text was used after simplified search returned no results.");
-            }
-        }
-        if (page.totalCount() == 0 && categoryId != null && normalizedQuery != null && !normalizedQuery.isBlank()) {
-            SearchPage categoryOnlyPage = searchPage(
-                    null,
-                    location,
-                    categoryId,
-                    parsedFilters.maxPrice(),
-                    parsedFilters.minRating(),
-                    request.page(),
-                    request.size(),
-                    assumptions
-            );
-            if (categoryOnlyPage.totalCount() > 0) {
-                page = categoryOnlyPage;
-                assumptions.add("Keyword text was too narrow; the matched category was used instead.");
-            }
+            page = relaxed.page();
+            normalizedQuery = relaxed.normalizedQuery();
         }
 
         SemanticFilters filters = new SemanticFilters(
@@ -230,7 +213,7 @@ public class SemanticSearchService {
         if (fallbackIntent.query() != null && !fallbackIntent.query().equalsIgnoreCase(query)) {
             assumptions.add("Keyword text was simplified for fallback search.");
         }
-        SearchPage page = searchPage(
+        SearchPage page = searchPageOnce(
                 normalizedQuery,
                 location,
                 categoryId,
@@ -240,39 +223,20 @@ public class SemanticSearchService {
                 request.size(),
                 assumptions
         );
-        if (page.totalCount() == 0 && !normalizedQuery.equalsIgnoreCase(query)) {
-            SearchPage originalPage = searchPage(
-                    query,
-                    location,
-                    categoryId,
-                    null,
-                    null,
-                    request.page(),
-                    request.size(),
-                    assumptions
-            );
-            if (originalPage.totalCount() > 0) {
-                page = originalPage;
-                normalizedQuery = query;
-                assumptions.add("Original query text was used after simplified search returned no results.");
-            }
-        }
-        if (page.totalCount() == 0 && categoryId != null && normalizedQuery != null && !normalizedQuery.isBlank()) {
-            SearchPage categoryOnlyPage = searchPage(
-                    null,
-                    location,
-                    categoryId,
-                    null,
-                    null,
-                    request.page(),
-                    request.size(),
-                    assumptions
-            );
-            if (categoryOnlyPage.totalCount() > 0) {
-                page = categoryOnlyPage;
-                assumptions.add("Keyword text was too narrow; the matched category was used instead.");
-            }
-        }
+        FallbackRelaxation relaxed = relaxFallbackSearch(
+                page,
+                query,
+                normalizedQuery,
+                location,
+                categoryId,
+                null,
+                null,
+                request.page(),
+                request.size(),
+                assumptions
+        );
+        page = relaxed.page();
+        normalizedQuery = relaxed.normalizedQuery();
         SemanticFilters filters = new SemanticFilters(categoryLabel, location, null, true, null, null);
         ProviderRankingService.RankedResults ranked = rankingService.rankDeterministic(
                 page.results(), normalizedQuery, null, location);
@@ -346,26 +310,46 @@ public class SemanticSearchService {
         return false;
     }
 
-    private SearchPage searchPage(
-            String query,
+    /**
+     * Applies controlled query relaxation strictly on AI-unavailable fallback paths
+     * and keeps the returned normalizedQuery aligned with the strategy that produced results.
+     */
+    private FallbackRelaxation relaxFallbackSearch(
+            SearchPage initialPage,
+            String originalQuery,
+            String normalizedQuery,
             String location,
             String categoryId,
             BigDecimal maxPrice,
             Double minRating,
-            int page,
+            int pageNumber,
             int size,
             List<String> assumptions
     ) {
-        SearchPage result = searchPageOnce(query, location, categoryId, maxPrice, minRating, page, size, assumptions);
-        if (result.totalCount() == 0 && query != null && categoryId != null) {
-            SearchPage broadened = searchPageOnce(
-                    null, location, categoryId, maxPrice, minRating, page, size, assumptions);
-            if (broadened.totalCount() > 0) {
-                assumptions.add("Keyword text was too narrow; the matched category was used instead.");
-                return broadened;
+        SearchPage page = initialPage;
+        String effectiveQuery = normalizedQuery;
+        if (page.totalCount() == 0 && effectiveQuery != null && !effectiveQuery.equalsIgnoreCase(originalQuery)) {
+            SearchPage originalPage = searchPageOnce(
+                    originalQuery, location, categoryId, maxPrice, minRating, pageNumber, size, assumptions);
+            if (originalPage.totalCount() > 0) {
+                page = originalPage;
+                effectiveQuery = originalQuery;
+                assumptions.add("Original query text was used after simplified search returned no results.");
             }
         }
-        return result;
+        if (page.totalCount() == 0 && categoryId != null && effectiveQuery != null && !effectiveQuery.isBlank()) {
+            SearchPage categoryOnlyPage = searchPageOnce(
+                    null, location, categoryId, maxPrice, minRating, pageNumber, size, assumptions);
+            if (categoryOnlyPage.totalCount() > 0) {
+                page = categoryOnlyPage;
+                effectiveQuery = null;
+                assumptions.add("Keyword text was too narrow; the matched category was used instead.");
+            }
+        }
+        return new FallbackRelaxation(page, effectiveQuery);
+    }
+
+    private record FallbackRelaxation(SearchPage page, String normalizedQuery) {
     }
 
     private SearchPage searchPageOnce(
