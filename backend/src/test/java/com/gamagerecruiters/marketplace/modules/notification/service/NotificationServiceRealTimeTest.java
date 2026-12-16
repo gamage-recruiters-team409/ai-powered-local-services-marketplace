@@ -21,6 +21,7 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionSynchronizationUtils;
 
@@ -94,6 +95,7 @@ class NotificationServiceRealTimeTest {
         verifyNoInteractions(realTimeDeliveryService);
 
         TransactionSynchronizationUtils.triggerAfterCommit();
+        TransactionSynchronizationUtils.triggerAfterCompletion(TransactionSynchronization.STATUS_COMMITTED);
 
         ArgumentCaptor<NotificationResponse> captor = ArgumentCaptor.forClass(NotificationResponse.class);
         verify(realTimeDeliveryService).pushNotification(eq("user-1"), captor.capture());
@@ -105,6 +107,7 @@ class NotificationServiceRealTimeTest {
 
         TransactionSynchronizationManager.initSynchronization();
         service.notify(new NotificationEvent(NotificationType.BOOKING_ACCEPTED, "user-1", "booking-2", Map.of()));
+        TransactionSynchronizationUtils.triggerAfterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
         TransactionSynchronizationManager.clearSynchronization();
         verify(realTimeDeliveryService).pushNotification(eq("user-1"), any());
     }

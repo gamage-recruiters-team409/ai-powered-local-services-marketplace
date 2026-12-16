@@ -32,6 +32,7 @@ import com.gamagerecruiters.marketplace.modules.customer.repository.ProfileImage
 import com.gamagerecruiters.marketplace.modules.dispute.repository.DisputeRepository;
 import com.gamagerecruiters.marketplace.modules.listing.repository.ListingMediaAssetRepository;
 import com.gamagerecruiters.marketplace.modules.listing.repository.ListingRepository;
+import com.gamagerecruiters.marketplace.modules.messaging.repository.AttachmentCleanupRecordRepository;
 import com.gamagerecruiters.marketplace.modules.messaging.repository.ConversationRepository;
 import com.gamagerecruiters.marketplace.modules.messaging.repository.MessageRepository;
 import com.gamagerecruiters.marketplace.modules.moderation.ai.AiInteractionLogRepository;
@@ -122,6 +123,9 @@ class ApplicationContextRealStartupTest {
 
     @MockitoBean
     private MessageRepository messageRepository;
+
+    @MockitoBean
+    private AttachmentCleanupRecordRepository attachmentCleanupRecordRepository;
 
     @MockitoBean
     private AiInteractionLogRepository aiInteractionLogRepository;
