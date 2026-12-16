@@ -293,13 +293,17 @@ public class ReviewServiceImpl implements ReviewService {
         // One reply per review (FR-REV-005); the provider may edit it (TL decision RC-03): an edit keeps the first
         // reply time and records when it was edited
         ProviderReply previous = review.getProviderReply();
-        boolean wasPublic = previous != null && previous.isPublic();
+        Instant previousNotifiedAt = previous == null ? null : previous.getCustomerNotifiedAt();
         ProviderReply reply = new ProviderReply();
         reply.setText(request.text().trim());
         reply.setRepliedAt(previous != null && previous.getRepliedAt() != null ? previous.getRepliedAt() : now);
         if (previous != null) {
             reply.setEditedAt(now);
         }
+        // The customer is notified once per reply (TL F1): the record is kept through edits. A public reply stored
+        // before this record existed was already announced when it was posted.
+        reply.setCustomerNotifiedAt(previousNotifiedAt != null ? previousNotifiedAt
+                : previous != null && previous.isPublic() ? reply.getRepliedAt() : null);
         // Same automatic checks as a review: a reply with contact details, a link, blocked words or a high AI
         // score waits for a moderator and is not shown to customers until it is approved (BR-016)
         List<ModerationFlag> flags = contentChecker.check(reply.getText());
@@ -309,15 +313,17 @@ public class ReviewServiceImpl implements ReviewService {
         }
 
         // Writes only the reply fields, and only while the review is still PUBLISHED
-        Review replied = reviewUpdates.applyProviderReply(reviewId, providerId, reply, now)
+        // Also only while the notification record is what this request read (a concurrent approval -> 409)
+        Review replied = reviewUpdates.applyProviderReply(reviewId, providerId, reply, previousNotifiedAt, now)
                 .orElseThrow(() -> replyRejectedByConcurrentChange(reviewId));
         if (reply.isAwaitingModeration()) {
             log.info("event=REVIEW_REPLY_HELD reviewId={} flags={}", reviewId, flags);
-        } else if (wasPublic) {
+        } else if (reply.getCustomerNotifiedAt() != null) {
             // The customer was already told about this reply: an edit is not announced again
             log.info("event=REVIEW_REPLY_EDITED reviewId={}", reviewId);
         } else {
-            notifier.replyPosted(replied);
+            // First time this reply is public: only the caller that records the notification sends it
+            reviewUpdates.claimReplyNotification(reviewId, now).ifPresent(notifier::replyPosted);
         }
         return ReviewMapper.toProviderResponse(replied, null);
     }

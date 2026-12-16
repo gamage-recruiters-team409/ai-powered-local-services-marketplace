@@ -15,12 +15,17 @@ import java.util.List;
  *
  * <p>The provider may edit the reply (TL decision RC-03, 15/12/2026): an edit replaces the text, keeps the first
  * {@code repliedAt}, sets {@code editedAt} and goes through the same automatic checks again.
+ *
+ * <p>{@code customerNotifiedAt}: when the customer was told about the reply (REVIEW_REPLY_POSTED). It is set once,
+ * atomically, the first time the reply is public, and is kept through every later edit, hold and approval, so the
+ * customer is notified only once in the reply's whole lifetime (TL review F1 on PR #115).
  */
 public class ProviderReply {
 
     private String text;
     private Instant repliedAt;
     private Instant editedAt;
+    private Instant customerNotifiedAt;
     private boolean hidden;
     private Instant hiddenAt;
     private String hiddenBy;
@@ -71,6 +76,15 @@ public class ProviderReply {
 
     public void setEditedAt(Instant editedAt) {
         this.editedAt = editedAt;
+    }
+
+    /** When the customer was notified about this reply; null while it has never been public. */
+    public Instant getCustomerNotifiedAt() {
+        return customerNotifiedAt;
+    }
+
+    public void setCustomerNotifiedAt(Instant customerNotifiedAt) {
+        this.customerNotifiedAt = customerNotifiedAt;
     }
 
     public void setRepliedAt(Instant repliedAt) {

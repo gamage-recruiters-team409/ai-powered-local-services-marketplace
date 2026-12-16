@@ -156,8 +156,9 @@ class ReviewNotificationsTest {
         reply.setText("Thank you!");
         reply.setRepliedAt(NOW);
         replied.setProviderReply(reply);
-        when(reviewUpdates.applyProviderReply(eq("rev-1"), eq(PROVIDER), any(ProviderReply.class), eq(NOW)))
+        when(reviewUpdates.applyProviderReply(eq("rev-1"), eq(PROVIDER), any(ProviderReply.class), any(), eq(NOW)))
                 .thenReturn(Optional.of(replied));
+        when(reviewUpdates.claimReplyNotification("rev-1", NOW)).thenReturn(Optional.of(replied));
 
         service.replyToReview(PROVIDER, "rev-1", new ProviderReplyRequest("Thank you!"));
 
@@ -175,7 +176,7 @@ class ReviewNotificationsTest {
         first.setRepliedAt(NOW.minus(Duration.ofMinutes(30)));
         review.setProviderReply(first);
         when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review));
-        when(reviewUpdates.applyProviderReply(eq("rev-1"), eq(PROVIDER), any(ProviderReply.class), eq(NOW)))
+        when(reviewUpdates.applyProviderReply(eq("rev-1"), eq(PROVIDER), any(ProviderReply.class), any(), eq(NOW)))
                 .thenAnswer(inv -> {
                     Review replied = review();
                     replied.setProviderReply(inv.getArgument(2));
@@ -197,12 +198,14 @@ class ReviewNotificationsTest {
         held.setAwaitingModeration(true);
         review.setProviderReply(held);
         when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review));
-        when(reviewUpdates.applyProviderReply(eq("rev-1"), eq(PROVIDER), any(ProviderReply.class), eq(NOW)))
+        when(reviewUpdates.applyProviderReply(eq("rev-1"), eq(PROVIDER), any(ProviderReply.class), any(), eq(NOW)))
                 .thenAnswer(inv -> {
                     Review replied = review();
                     replied.setProviderReply(inv.getArgument(2));
                     return Optional.of(replied);
                 });
+
+        when(reviewUpdates.claimReplyNotification("rev-1", NOW)).thenReturn(Optional.of(review()));
 
         service.replyToReview(PROVIDER, "rev-1", new ProviderReplyRequest("Thank you!"));
 
@@ -211,11 +214,67 @@ class ReviewNotificationsTest {
     }
 
     @Test
+    @DisplayName("TL F1: public -> held -> public by edits: the customer is notified only once (record kept, no new claim)")
+    void publicHeldPublicNotAnnouncedAgain() {
+        Instant notifiedAt = NOW.minus(Duration.ofHours(2));
+        // 1) the reply is public and the customer was already notified
+        Review stored = review();
+        ProviderReply first = new ProviderReply();
+        first.setText("Thank you!");
+        first.setRepliedAt(notifiedAt);
+        first.setCustomerNotifiedAt(notifiedAt);
+        stored.setProviderReply(first);
+        when(reviewRepository.findById("rev-1")).thenAnswer(inv -> Optional.of(copyOf(stored)));
+        when(contentChecker.check("Call me on 0771234567")).thenReturn(List.of(ModerationFlag.CONTACT_DETAILS));
+        org.mockito.ArgumentCaptor<Instant> expected = org.mockito.ArgumentCaptor.forClass(Instant.class);
+        when(reviewUpdates.applyProviderReply(eq("rev-1"), eq(PROVIDER), any(ProviderReply.class), expected.capture(),
+                eq(NOW))).thenAnswer(inv -> {
+                    stored.setProviderReply(inv.getArgument(2));
+                    return Optional.of(copyOf(stored));
+                });
+
+        // 2) edited into flagged content -> held; 3) edited into clean content -> public again
+        service.replyToReview(PROVIDER, "rev-1", new ProviderReplyRequest("Call me on 0771234567"));
+        assertTrue(stored.getProviderReply().isAwaitingModeration());
+        assertEquals(notifiedAt, stored.getProviderReply().getCustomerNotifiedAt());
+        service.replyToReview(PROVIDER, "rev-1", new ProviderReplyRequest("Thank you, see you again!"));
+
+        assertTrue(sent.isEmpty());
+        assertEquals(notifiedAt, stored.getProviderReply().getCustomerNotifiedAt());
+        // Both writes were guarded by the notification record they read
+        assertEquals(List.of(notifiedAt, notifiedAt), expected.getAllValues());
+        org.mockito.Mockito.verify(reviewUpdates, org.mockito.Mockito.never()).claimReplyNotification(any(), any());
+    }
+
+    @Test
+    @DisplayName("TL F1: when another request already recorded the notification (claim lost), nothing is sent")
+    void lostClaimSendsNothing() {
+        when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review()));
+        when(reviewUpdates.applyProviderReply(eq("rev-1"), eq(PROVIDER), any(ProviderReply.class), any(), eq(NOW)))
+                .thenAnswer(inv -> {
+                    Review replied = review();
+                    replied.setProviderReply(inv.getArgument(2));
+                    return Optional.of(replied);
+                });
+        when(reviewUpdates.claimReplyNotification("rev-1", NOW)).thenReturn(Optional.empty());
+
+        service.replyToReview(PROVIDER, "rev-1", new ProviderReplyRequest("Thank you!"));
+
+        assertTrue(sent.isEmpty());
+    }
+
+    private static Review copyOf(Review source) {
+        Review copy = review();
+        copy.setProviderReply(source.getProviderReply());
+        return copy;
+    }
+
+    @Test
     @DisplayName("A reply held by the automatic checks is not announced to the customer (only after approval)")
     void heldReplyNotAnnounced() {
         when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review()));
         when(contentChecker.check("Call me on 0771234567")).thenReturn(List.of(ModerationFlag.CONTACT_DETAILS));
-        when(reviewUpdates.applyProviderReply(eq("rev-1"), eq(PROVIDER), any(ProviderReply.class), eq(NOW)))
+        when(reviewUpdates.applyProviderReply(eq("rev-1"), eq(PROVIDER), any(ProviderReply.class), any(), eq(NOW)))
                 .thenAnswer(inv -> {
                     Review replied = review();
                     replied.setProviderReply(inv.getArgument(2));
