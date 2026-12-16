@@ -163,8 +163,8 @@ public class BookingRequestServiceImpl implements BookingRequestService {
 
     /**
      * Every check before booking requests are created (also used for a recurring series, with
-     * {@code newRequests} = number of visits): creation available, not self-booking, cancellation limit, listing
-     * bookable (WP03), provider approved (WP02), duration schedulable. Returns the listing price snapshot.
+     * {@code newRequests} = number of visits): creation available, not self-booking, cancellation limit, provider
+     * approved (WP02), listing bookable (WP03), duration schedulable. Returns the listing price snapshot.
      */
     PriceSnapshotResponse checkBookable(String customerId, String providerId, String listingId,
                                         List<String> addOnIds, int newRequests) {
@@ -181,16 +181,19 @@ public class BookingRequestServiceImpl implements BookingRequestService {
         // (claimCustomerAndCheckLimit), serialised per customer.
         assertNotLimitedByCancellations(customerId, newRequests);
 
+        // WP02 / BR-002: only APPROVED providers can receive bookings. Checked BEFORE the WP03 price snapshot
+        // (WP05-DEF-008): the snapshot applies WP03's listing-management eligibility check and would answer a
+        // customer with 403 PROVIDER_NOT_VERIFIED ("...before publishing listings") instead of this booking rule.
+        if (!providerVerification.isApprovedProvider(providerId)) {
+            throw new ResourceConflictException("PROVIDER_NOT_BOOKABLE",
+                    "This provider is not accepting bookings right now");
+        }
+
         // WP03: 404 when missing, 409 LISTING_NOT_BOOKABLE when not ACTIVE / hidden / inactive category.
         PriceSnapshotResponse listing = listingService.getListingPriceSnapshot(listingId, addOnIds);
         if (listing.providerId() == null || !listing.providerId().equals(providerId)) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "LISTING_PROVIDER_MISMATCH",
                     "This service does not belong to the selected provider");
-        }
-        // WP02 / BR-002: only APPROVED providers can receive bookings.
-        if (!providerVerification.isApprovedProvider(listing.providerId())) {
-            throw new ResourceConflictException("PROVIDER_NOT_BOOKABLE",
-                    "This provider is not accepting bookings right now");
         }
         if (listing.totalDurationMin() <= 0 || listing.totalPrice() == null) {
             throw new ResourceConflictException("LISTING_NOT_BOOKABLE",

@@ -16,16 +16,16 @@
   --auth-link-hover: #115e59;
 
   --auth-text-title: #0f172a;
-  --auth-text-subtitle: #64748b;
+  --auth-text-subtitle: #475569;
   --auth-text-body: #334155;
-  --auth-text-muted: #64748b;
-  --auth-text-caption: #94a3b8;
+  --auth-text-muted: #475569;
+  --auth-text-caption: #475569;
 
   --auth-input-bg: #ffffff;
   --auth-input-border: #e2e8f0;
   --auth-input-border-focus: #0f766e;
   --auth-input-border-error: #dc2626;
-  --auth-input-placeholder: #94a3b8;
+  --auth-input-placeholder: #64748b;
   --auth-input-focus-ring: rgba(15, 118, 110, 0.12);
   --auth-input-error-ring: rgba(220, 38, 38, 0.12);
   --auth-input-prefix-bg: #f8fafc;
@@ -588,7 +588,9 @@
   background-color: #f0fdfa;
 }
 
-.auth-role-card__info h4 {
+.auth-role-card__info h4,
+.auth-role-card__title {
+  display: block;
   font-size: 14px;
   font-weight: 600;
   color: var(--auth-text-title);

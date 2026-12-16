@@ -220,7 +220,7 @@ export default function RegisterPage({ previewState } = {}) {
               aria-pressed={role === 'CUSTOMER'}
             >
               <div className="auth-role-card__info">
-                <h4>Customer</h4>
+                <span className="auth-role-card__title">Customer</span>
                 <p>I want to book services</p>
               </div>
               <span className="auth-role-card__radio" aria-hidden="true" />
@@ -232,7 +232,7 @@ export default function RegisterPage({ previewState } = {}) {
               aria-pressed={role === 'PROVIDER'}
             >
               <div className="auth-role-card__info">
-                <h4>Provider</h4>
+                <span className="auth-role-card__title">Provider</span>
                 <p>I want to offer services</p>
               </div>
               <span className="auth-role-card__radio" aria-hidden="true" />

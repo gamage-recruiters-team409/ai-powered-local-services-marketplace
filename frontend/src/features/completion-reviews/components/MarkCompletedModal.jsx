@@ -4,7 +4,7 @@ import { Button, Modal, Textarea } from '../../../shared/components/forms'
 import CompletionIcon from './CompletionIcons'
 import ModalTitle from './ModalTitle'
 import PhotoPicker from './PhotoPicker'
-import { AUTO_CONFIRM_HOURS, NOTE_MAX_LENGTH } from '../utils/completionUtils'
+import { AUTO_CONFIRM_HOURS, NOTE_MAX_LENGTH, bookingLabel } from '../utils/completionUtils'
 
 /**
  * S02 – "Mark service as completed" form: optional note (max 500) and, when the API supports them, photos.
@@ -49,7 +49,7 @@ export default function MarkCompletedModal({
       closeOnBackdrop={!loading}
       className="sc-modal"
       title={<ModalTitle icon="checkCircle">Mark service as completed</ModalTitle>}
-      description={`Booking #${booking.ref} · ${booking.title}`}
+      description={bookingLabel(booking, booking.title)}
       footer={
         <>
           <Button variant="outline" onClick={close} disabled={loading}>Cancel</Button>

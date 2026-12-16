@@ -30,6 +30,7 @@ import com.gamagerecruiters.marketplace.modules.booking.dto.BookingCancellationI
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingPriceSnapshot;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingParticipants;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingPaymentSnapshot;
+import com.gamagerecruiters.marketplace.modules.booking.dto.BookingReceiptDetails;
 import com.gamagerecruiters.marketplace.modules.booking.repository.BookingRepository;
 
 @Service
@@ -240,6 +241,26 @@ public class BookingFacadeImpl implements BookingFacade {
             OwnershipChecker.assertOwner(CurrentUser.getUserId(), booking.getCustomerId());
         }
         return toPaymentSnapshot(booking);
+    }
+
+    @Override
+    public BookingReceiptDetails getReceiptDetails(String bookingId) {
+        boolean trusted = assertPaymentReader();
+        Booking booking = findBooking(bookingId);
+        if (!trusted && !PAYMENT_READ_ROLES.contains(CurrentUser.getRole())) {
+            OwnershipChecker.assertOwner(CurrentUser.getUserId(), booking.getCustomerId());
+        }
+        BookingPriceSnapshot price = booking.getPriceSnapshot();
+        if (price == null) {
+            throw new ResourceConflictException("PRICE_SNAPSHOT_MISSING",
+                    "This booking has no captured price");
+        }
+        List<BookingReceiptDetails.ReceiptAddOn> addOns = price.addOns().stream()
+                .map(addOn -> new BookingReceiptDetails.ReceiptAddOn(addOn.title(), addOn.extraPrice()))
+                .toList();
+        return new BookingReceiptDetails(booking.getId(), booking.getRef(), price.serviceTitle(),
+                booking.getSlotStart(), booking.getSlotEnd(), price.durationMinutes(), price.pricingModel(),
+                price.basePrice(), addOns, price.totalPrice(), price.currency());
     }
 
     @Override

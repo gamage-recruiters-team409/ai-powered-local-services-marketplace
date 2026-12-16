@@ -1488,6 +1488,8 @@
   list-style: none;
   margin: 0;
   padding: 0;
+  /* WP05-DEF-001: the rows below size themselves by the width of this list (their card), not the window. */
+  container-type: inline-size;
 }
 
 .weekRow {
@@ -1573,6 +1575,38 @@
 
 .weekRow > .badge {
   justify-self: start;
+}
+
+/* Grid children may shrink below their content width instead of pushing out of the card. */
+.timeRange > * {
+  min-width: 0;
+}
+
+/*
+ * WP05-DEF-001: between about 1024 px and 1300 px the window is wide enough for the two-column layout, but the
+ * weekly-hours card is narrower than one row (day 200 px + two time selects), so the selects overflowed into the
+ * side column (overlap seen at ~1087 px). The rows now follow their own card width: below 600 px the day sits
+ * above its times, below 420 px the times use the compact layout (same as the phone layout).
+ */
+@container (max-width: 600px) {
+  .weekRow {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .switchLabel {
+    min-width: 0;
+  }
+}
+
+@container (max-width: 420px) {
+  .timeRange {
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  }
+
+  .timeRange > span:last-child {
+    display: none;
+  }
 }
 
 /* block date */

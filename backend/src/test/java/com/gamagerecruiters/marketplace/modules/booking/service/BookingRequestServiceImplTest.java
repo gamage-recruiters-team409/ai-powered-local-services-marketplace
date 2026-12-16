@@ -421,31 +421,34 @@ class BookingRequestServiceImplTest {
     @DisplayName("Listing not found (WP03 404) → propagated, nothing saved")
     void listingNotFound() {
         loginAs(CUSTOMER, Role.CUSTOMER);
+        when(providerVerification.isApprovedProvider(PROVIDER)).thenReturn(true);
         when(listingService.getListingPriceSnapshot("listing-1", List.of()))
                 .thenThrow(new ResourceNotFoundException("LISTING_NOT_FOUND", "Listing not found"));
 
         assertThatThrownBy(() -> enabledService.createBookingRequest(request(PROVIDER)))
                 .isInstanceOf(ResourceNotFoundException.class);
-        verifyNoInteractions(providerVerification, providerBookingGuard, slotService, bookingRepository);
+        verifyNoInteractions(providerBookingGuard, slotService, bookingRepository);
     }
 
     @Test
     @DisplayName("Listing not bookable (WP03 409 LISTING_NOT_BOOKABLE) → propagated, nothing saved")
     void listingNotBookable() {
         loginAs(CUSTOMER, Role.CUSTOMER);
+        when(providerVerification.isApprovedProvider(PROVIDER)).thenReturn(true);
         when(listingService.getListingPriceSnapshot("listing-1", List.of()))
                 .thenThrow(new ResourceConflictException("LISTING_NOT_BOOKABLE", "not bookable"));
 
         assertThatThrownBy(() -> enabledService.createBookingRequest(request(PROVIDER)))
                 .isInstanceOf(ResourceConflictException.class)
                 .satisfies(e -> assertThat(((ApiException) e).getErrorCode()).isEqualTo("LISTING_NOT_BOOKABLE"));
-        verifyNoInteractions(providerVerification, providerBookingGuard, slotService, bookingRepository);
+        verifyNoInteractions(providerBookingGuard, slotService, bookingRepository);
     }
 
     @Test
     @DisplayName("Listing owned by another provider → 400 LISTING_PROVIDER_MISMATCH, nothing saved")
     void listingProviderMismatch() {
         loginAs(CUSTOMER, Role.CUSTOMER);
+        when(providerVerification.isApprovedProvider(PROVIDER)).thenReturn(true);
         when(listingService.getListingPriceSnapshot("listing-1", List.of()))
                 .thenReturn(listing("other-provider", List.of(), new BigDecimal("5000.00"), 60));
 
@@ -455,21 +458,23 @@ class BookingRequestServiceImplTest {
                     assertThat(((ApiException) e).getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
                     assertThat(((ApiException) e).getErrorCode()).isEqualTo("LISTING_PROVIDER_MISMATCH");
                 });
-        verifyNoInteractions(providerVerification, providerBookingGuard, slotService, bookingRepository);
+        verifyNoInteractions(providerBookingGuard, slotService, bookingRepository);
     }
 
     @Test
-    @DisplayName("Provider not APPROVED (WP02) → 409 PROVIDER_NOT_BOOKABLE, nothing saved")
+    @DisplayName("Provider not APPROVED (WP02) → 409 PROVIDER_NOT_BOOKABLE before the WP03 snapshot (WP05-DEF-008)")
     void providerNotApproved() {
         loginAs(CUSTOMER, Role.CUSTOMER);
-        when(listingService.getListingPriceSnapshot("listing-1", List.of()))
-                .thenReturn(listing(PROVIDER, List.of(), new BigDecimal("5000.00"), 60));
         when(providerVerification.isApprovedProvider(PROVIDER)).thenReturn(false);
 
         assertThatThrownBy(() -> enabledService.createBookingRequest(request(PROVIDER)))
                 .isInstanceOf(ResourceConflictException.class)
-                .satisfies(e -> assertThat(((ApiException) e).getErrorCode()).isEqualTo("PROVIDER_NOT_BOOKABLE"));
-        verifyNoInteractions(providerBookingGuard, slotService, bookingRepository);
+                .satisfies(e -> {
+                    assertThat(((ApiException) e).getStatus()).isEqualTo(HttpStatus.CONFLICT);
+                    assertThat(((ApiException) e).getErrorCode()).isEqualTo("PROVIDER_NOT_BOOKABLE");
+                });
+        // The WP03 snapshot (which would answer 403 PROVIDER_NOT_VERIFIED) is never reached.
+        verifyNoInteractions(listingService, providerBookingGuard, slotService, bookingRepository);
     }
 
     @Test

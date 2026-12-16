@@ -494,7 +494,7 @@ class ReviewServiceImplTest {
         void addsAndEditsReply() {
             Review review = review(NOW.minus(Duration.ofDays(1)));
             when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review));
-            when(reviewUpdates.applyProviderReply(eq("rev-1"), eq(PROVIDER), any(ProviderReply.class), eq(NOW)))
+            when(reviewUpdates.applyProviderReply(eq("rev-1"), eq(PROVIDER), any(ProviderReply.class), any(), eq(NOW)))
                     .thenAnswer(inv -> {
                         Review stored = review(NOW.minus(Duration.ofDays(1)));
                         stored.setProviderReply(inv.getArgument(2));
@@ -516,7 +516,7 @@ class ReviewServiceImplTest {
             when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review(NOW.minus(Duration.ofDays(1)))));
             when(contentChecker.check("Call me on 0771234567")).thenReturn(List.of(ModerationFlag.CONTACT_DETAILS));
             ArgumentCaptor<ProviderReply> written = ArgumentCaptor.forClass(ProviderReply.class);
-            when(reviewUpdates.applyProviderReply(eq("rev-1"), eq(PROVIDER), written.capture(), eq(NOW)))
+            when(reviewUpdates.applyProviderReply(eq("rev-1"), eq(PROVIDER), written.capture(), any(), eq(NOW)))
                     .thenAnswer(inv -> {
                         Review stored = review(NOW.minus(Duration.ofDays(1)));
                         stored.setProviderReply(inv.getArgument(2));
@@ -539,11 +539,148 @@ class ReviewServiceImplTest {
             return review;
         }
 
+        private ProviderReply existingReply(String text, Instant repliedAt) {
+            ProviderReply reply = new ProviderReply();
+            reply.setText(text);
+            reply.setRepliedAt(repliedAt);
+            return reply;
+        }
+
+        @Test
+        @DisplayName("DEF-001: editing a reply keeps the first reply time, sets editedAt and shows it to the provider")
+        void editKeepsFirstReplyTimeAndSetsEditedAt() {
+            Instant firstReply = NOW.minus(Duration.ofDays(2));
+            Review review = review(NOW.minus(Duration.ofDays(3)));
+            review.setProviderReply(existingReply("Thank you!", firstReply));
+            when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review));
+            ArgumentCaptor<ProviderReply> written = ArgumentCaptor.forClass(ProviderReply.class);
+            when(reviewUpdates.applyProviderReply(eq("rev-1"), eq(PROVIDER), written.capture(), any(), eq(NOW)))
+                    .thenAnswer(inv -> Optional.of(stored(inv.getArgument(2))));
+
+            ReviewResponse response = service.replyToReview(PROVIDER, "rev-1",
+                    new ProviderReplyRequest(" Thank you, see you again! "));
+
+            assertEquals("Thank you, see you again!", written.getValue().getText());
+            assertEquals(firstReply, written.getValue().getRepliedAt());
+            assertEquals(NOW, written.getValue().getEditedAt());
+            assertEquals(firstReply, response.providerReply().repliedAt());
+            assertEquals(NOW, response.providerReply().editedAt());
+            // Customers and public pages also see that it was edited
+            assertEquals(NOW, ReviewMapper.toResponse(stored(written.getValue())).providerReply().editedAt());
+            verify(reviewRepository, never()).save(any());
+        }
+
+        @Test
+        @DisplayName("TL F1: an edit keeps the customer-notified record and is written only while that record is unchanged")
+        void editKeepsNotificationRecord() {
+            Instant notifiedAt = NOW.minus(Duration.ofDays(2));
+            Review review = review(NOW.minus(Duration.ofDays(3)));
+            ProviderReply first = existingReply("Thank you!", notifiedAt);
+            first.setCustomerNotifiedAt(notifiedAt);
+            review.setProviderReply(first);
+            when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review));
+            when(contentChecker.check("Call me on 0771234567")).thenReturn(List.of(ModerationFlag.CONTACT_DETAILS));
+            ArgumentCaptor<ProviderReply> written = ArgumentCaptor.forClass(ProviderReply.class);
+            when(reviewUpdates.applyProviderReply(eq("rev-1"), eq(PROVIDER), written.capture(), eq(notifiedAt), eq(NOW)))
+                    .thenAnswer(inv -> Optional.of(stored(inv.getArgument(2))));
+
+            service.replyToReview(PROVIDER, "rev-1", new ProviderReplyRequest("Call me on 0771234567"));
+
+            assertTrue(written.getValue().isAwaitingModeration());
+            assertEquals(notifiedAt, written.getValue().getCustomerNotifiedAt());
+        }
+
+        @Test
+        @DisplayName("TL F1: a public reply stored before the notification record existed counts as already notified")
+        void legacyPublicReplyCountsAsNotified() {
+            Instant firstReply = NOW.minus(Duration.ofDays(2));
+            Review review = review(NOW.minus(Duration.ofDays(3)));
+            review.setProviderReply(existingReply("Thank you!", firstReply));
+            when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review));
+            ArgumentCaptor<ProviderReply> written = ArgumentCaptor.forClass(ProviderReply.class);
+            when(reviewUpdates.applyProviderReply(eq("rev-1"), eq(PROVIDER), written.capture(), any(), eq(NOW)))
+                    .thenAnswer(inv -> Optional.of(stored(inv.getArgument(2))));
+
+            service.replyToReview(PROVIDER, "rev-1", new ProviderReplyRequest("Thanks again"));
+
+            assertEquals(firstReply, written.getValue().getCustomerNotifiedAt());
+            verify(reviewUpdates, never()).claimReplyNotification(any(), any());
+        }
+
+        @Test
+        @DisplayName("TL F1 gap: a new public reply still waiting for its first claim is not treated as legacy")
+        void trackedReplyWaitingForClaimIsNotLegacy() {
+            Review review = review(NOW.minus(Duration.ofDays(3)));
+            ProviderReply waiting = existingReply("Thank you!", NOW.minus(Duration.ofSeconds(1)));
+            waiting.setNotificationTracked(true); // written by a request that has not claimed the notification yet
+            review.setProviderReply(waiting);
+            when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review));
+            ArgumentCaptor<ProviderReply> written = ArgumentCaptor.forClass(ProviderReply.class);
+            when(reviewUpdates.applyProviderReply(eq("rev-1"), eq(PROVIDER), written.capture(), any(), eq(NOW)))
+                    .thenAnswer(inv -> Optional.of(stored(inv.getArgument(2))));
+
+            service.replyToReview(PROVIDER, "rev-1", new ProviderReplyRequest("Thanks again"));
+
+            assertNull(written.getValue().getCustomerNotifiedAt());
+            assertTrue(written.getValue().isNotificationTracked());
+            verify(reviewUpdates).claimReplyNotification("rev-1", NOW);
+        }
+
+        @Test
+        @DisplayName("DEF-001: a first reply has no editedAt")
+        void firstReplyIsNotMarkedEdited() {
+            when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review(NOW.minus(Duration.ofDays(1)))));
+            ArgumentCaptor<ProviderReply> written = ArgumentCaptor.forClass(ProviderReply.class);
+            when(reviewUpdates.applyProviderReply(eq("rev-1"), eq(PROVIDER), written.capture(), any(), eq(NOW)))
+                    .thenAnswer(inv -> Optional.of(stored(inv.getArgument(2))));
+
+            ReviewResponse response = service.replyToReview(PROVIDER, "rev-1", new ProviderReplyRequest("Thanks"));
+
+            assertEquals(NOW, written.getValue().getRepliedAt());
+            assertNull(written.getValue().getEditedAt());
+            assertTrue(written.getValue().isNotificationTracked());
+            assertNull(response.providerReply().editedAt());
+        }
+
+        @Test
+        @DisplayName("DEF-001: an edited reply goes through the automatic checks again and waits for a moderator")
+        void editedReplyWithContactDetailsIsHeld() {
+            Review review = review(NOW.minus(Duration.ofDays(3)));
+            review.setProviderReply(existingReply("Thank you!", NOW.minus(Duration.ofDays(2))));
+            when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review));
+            when(contentChecker.check("Call me on 0771234567")).thenReturn(List.of(ModerationFlag.CONTACT_DETAILS));
+            ArgumentCaptor<ProviderReply> written = ArgumentCaptor.forClass(ProviderReply.class);
+            when(reviewUpdates.applyProviderReply(eq("rev-1"), eq(PROVIDER), written.capture(), any(), eq(NOW)))
+                    .thenAnswer(inv -> Optional.of(stored(inv.getArgument(2))));
+
+            service.replyToReview(PROVIDER, "rev-1", new ProviderReplyRequest("Call me on 0771234567"));
+
+            assertTrue(written.getValue().isAwaitingModeration());
+            assertEquals(NOW, written.getValue().getEditedAt());
+            assertNull(ReviewMapper.toResponse(stored(written.getValue())).providerReply());
+        }
+
+        @Test
+        @DisplayName("DEF-001: a reply hidden by a moderator cannot be edited (409 REPLY_HIDDEN, nothing written)")
+        void hiddenReplyCannotBeEdited() {
+            Review review = review(NOW.minus(Duration.ofDays(3)));
+            ProviderReply hidden = existingReply("Rude reply", NOW.minus(Duration.ofDays(2)));
+            hidden.setHidden(true);
+            review.setProviderReply(hidden);
+            when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review));
+
+            ApiException ex = assertThrows(ApiException.class,
+                    () -> service.replyToReview(PROVIDER, "rev-1", new ProviderReplyRequest("Sorry")));
+
+            assertConflict(ex, "REPLY_HIDDEN");
+            verify(reviewUpdates, never()).applyProviderReply(any(), any(), any(), any(), any());
+        }
+
         @Test
         @DisplayName("Review changed at the same moment (atomic update matched nothing) gets 409 REVIEW_UPDATE_CONFLICT")
         void raceLost() {
             when(reviewRepository.findById("rev-1")).thenReturn(Optional.of(review(NOW)));
-            when(reviewUpdates.applyProviderReply(eq("rev-1"), eq(PROVIDER), any(ProviderReply.class), eq(NOW)))
+            when(reviewUpdates.applyProviderReply(eq("rev-1"), eq(PROVIDER), any(ProviderReply.class), any(), eq(NOW)))
                     .thenReturn(Optional.empty());
 
             ApiException ex = assertThrows(ApiException.class,

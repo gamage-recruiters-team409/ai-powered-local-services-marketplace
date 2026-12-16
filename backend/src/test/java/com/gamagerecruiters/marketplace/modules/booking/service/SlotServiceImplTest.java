@@ -35,6 +35,8 @@ import com.gamagerecruiters.marketplace.modules.availability.dto.WeeklyHoursResp
 import com.gamagerecruiters.marketplace.modules.availability.service.AvailabilityFacade;
 import com.gamagerecruiters.marketplace.modules.booking.domain.Booking;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
+import com.gamagerecruiters.marketplace.modules.booking.domain.RescheduleRequest;
+import com.gamagerecruiters.marketplace.modules.booking.domain.RescheduleStatus;
 import com.gamagerecruiters.marketplace.modules.booking.dto.AvailableSlotsResponse;
 import com.gamagerecruiters.marketplace.modules.booking.dto.TimeSlot;
 import com.gamagerecruiters.marketplace.modules.booking.repository.BookingRepository;
@@ -285,6 +287,106 @@ class SlotServiceImplTest {
         assertThat(starts(service.getAvailableSlots(PROVIDER, MONDAY, "60", "b-self"))).contains("12:00", "11:30");
         assertThat(service.isSlotAvailable(PROVIDER, Instant.parse("2026-11-23T06:30:00Z"), 60, "b-self")).isTrue();
         assertThat(service.isSlotAvailable(PROVIDER, Instant.parse("2026-11-23T06:30:00Z"), 60, "b-other")).isFalse();
+    }
+
+    // ---------- WP05-DEF-004: a pending reschedule's proposed time is held ----------
+
+    private void givenPendingReschedules(List<Booking> bookings) {
+        when(bookingRepository.findWithPendingRescheduleInRange(any(), eq(SlotServiceImpl.TIME_BLOCKING_STATUSES),
+                any(Instant.class), any(Instant.class), any(Instant.class))).thenReturn(bookings);
+    }
+
+    /** A CONFIRMED booking on Tuesday 09:00–10:00 with a PENDING request to move to [proposedStart, proposedEnd). */
+    private static Booking withPendingProposal(String id, String proposedStartUtc, String proposedEndUtc,
+                                               String expiresAtUtc) {
+        Booking moving = booking("2026-11-24T03:30:00Z", "2026-11-24T04:30:00Z");
+        moving.setId(id);
+        RescheduleRequest request = new RescheduleRequest();
+        request.setId("r-1");
+        request.setStatus(RescheduleStatus.PENDING);
+        request.setProposedSlotStart(Instant.parse(proposedStartUtc));
+        request.setProposedSlotEnd(Instant.parse(proposedEndUtc));
+        request.setExpiresAt(Instant.parse(expiresAtUtc));
+        moving.setRescheduleRequests(new ArrayList<>(List.of(request)));
+        return moving;
+    }
+
+    @Test
+    @DisplayName("DEF-004: a pending reschedule proposal (Mon 12:00–13:00) is held like a booking, with the buffer")
+    void pendingRescheduleProposalIsHeld() {
+        givenWeekdaySchedule();
+        givenNotBlocked(MONDAY);
+        givenExistingBookings(List.of());
+        givenPendingReschedules(List.of(withPendingProposal("b-moving",
+                "2026-11-23T06:30:00Z", "2026-11-23T07:30:00Z", "2026-11-21T00:00:00Z")));
+
+        AvailableSlotsResponse response = service.getAvailableSlots(PROVIDER, MONDAY, "60");
+
+        assertThat(starts(response)).contains("10:30", "13:30")
+                .doesNotContain("11:00", "11:30", "12:00", "12:30", "13:00")
+                .hasSize(10);
+        assertThat(service.isSlotAvailable(PROVIDER, Instant.parse("2026-11-23T06:30:00Z"), 60)).isFalse();
+        verify(bookingRepository, org.mockito.Mockito.atLeastOnce()).findWithPendingRescheduleInRange(
+                eq(List.of(PROVIDER)), eq(SlotServiceImpl.TIME_BLOCKING_STATUSES), any(Instant.class),
+                any(Instant.class), eq(Instant.now(CLOCK)));
+    }
+
+    @Test
+    @DisplayName("DEF-004: an expired proposal is not held, even before the expiry job has marked it")
+    void expiredRescheduleProposalIsNotHeld() {
+        givenWeekdaySchedule();
+        givenNotBlocked(MONDAY);
+        givenExistingBookings(List.of());
+        givenPendingReschedules(List.of(withPendingProposal("b-moving",
+                "2026-11-23T06:30:00Z", "2026-11-23T07:30:00Z", "2026-11-20T02:00:00Z")));
+
+        assertThat(service.getAvailableSlots(PROVIDER, MONDAY, "60").slots()).hasSize(15);
+    }
+
+    @Test
+    @DisplayName("DEF-004: the booking being moved is not blocked by its own proposal (approval re-check)")
+    void ownProposalDoesNotBlockItsBooking() {
+        givenWeekdaySchedule();
+        givenNotBlocked(MONDAY);
+        givenExistingBookings(List.of());
+        givenPendingReschedules(List.of(withPendingProposal("b-moving",
+                "2026-11-23T06:30:00Z", "2026-11-23T07:30:00Z", "2026-11-21T00:00:00Z")));
+
+        assertThat(service.isSlotAvailable(PROVIDER, Instant.parse("2026-11-23T06:30:00Z"), 60, "b-moving")).isTrue();
+        assertThat(service.isSlotAvailable(PROVIDER, Instant.parse("2026-11-23T06:30:00Z"), 60, "b-other")).isFalse();
+    }
+
+    @Test
+    @DisplayName("DEF-004: a request that is no longer PENDING (e.g. rejected) holds nothing")
+    void resolvedRequestIsNotHeld() {
+        givenWeekdaySchedule();
+        givenNotBlocked(MONDAY);
+        givenExistingBookings(List.of());
+        Booking moving = withPendingProposal("b-moving",
+                "2026-11-23T06:30:00Z", "2026-11-23T07:30:00Z", "2026-11-21T00:00:00Z");
+        moving.getRescheduleRequests().get(0).setStatus(RescheduleStatus.REJECTED);
+        givenPendingReschedules(List.of(moving));
+
+        assertThat(service.getAvailableSlots(PROVIDER, MONDAY, "60").slots()).hasSize(15);
+    }
+
+    @Test
+    @DisplayName("DEF-004: next-available search also skips a held proposal")
+    void nextAvailableSkipsHeldProposal() {
+        when(availabilityFacade.getSchedules(Set.of(PROVIDER))).thenReturn(Map.of(PROVIDER, weekdaySchedule()));
+        when(availabilityFacade.getBlockedDates(eq(Set.of(PROVIDER)), any(LocalDate.class), any(LocalDate.class)))
+                .thenReturn(Map.of());
+        when(bookingRepository.findOpenBookingsForProvidersInRange(any(), any(), any(Instant.class),
+                any(Instant.class))).thenReturn(List.of());
+        // Today (Fri) from 11:00 is the first free time; hold today's whole afternoon 11:00–17:00 by a proposal.
+        givenPendingReschedules(List.of(withPendingProposal("b-moving",
+                "2026-11-20T05:30:00Z", "2026-11-20T11:30:00Z", "2026-11-21T00:00:00Z")));
+
+        SlotService.NextAvailableQuery query = new SlotService.NextAvailableQuery(PROVIDER, 60);
+        Map<SlotService.NextAvailableQuery, Instant> next = service.findNextAvailableStarts(List.of(query), 7);
+
+        // Friday is fully held, the weekend is off, so Monday 09:00 (03:30Z) is next.
+        assertThat(next).containsEntry(query, Instant.parse("2026-11-23T03:30:00Z"));
     }
 
     @ParameterizedTest(name = "providerId={0}, date={1}, duration={2} → 400 {3}")

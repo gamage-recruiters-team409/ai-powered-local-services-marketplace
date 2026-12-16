@@ -3,6 +3,7 @@ package com.gamagerecruiters.marketplace.modules.booking.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -21,6 +22,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
@@ -255,6 +257,67 @@ class BookingRescheduleServiceImplTest {
 
         when(bookingRepository.findById("nope")).thenReturn(Optional.empty());
         assertThatThrownBy(() -> service().approve("nope", "r-1")).isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    // ---------- request: serialised with booking creation (PR #116 review F2) ----------
+
+    @Test
+    @DisplayName("Request claims the provider guard inside the transaction before the slot check, then saves")
+    void requestClaimsGuardBeforeSlotCheck() {
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        givenStored();
+        when(slotService.isSlotAvailable(PROVIDER, NEW_START, 120, "b-1")).thenReturn(true);
+        givenSaveReturnsArgument();
+
+        service().request("b-1", new RescheduleBookingRequest(NEW_START, null));
+
+        InOrder order = inOrder(providerBookingGuard, slotService, bookingRepository, notifier);
+        order.verify(providerBookingGuard).ensureExists(PROVIDER, NOW);
+        order.verify(providerBookingGuard).claim(PROVIDER, NOW);
+        order.verify(slotService).isSlotAvailable(PROVIDER, NEW_START, 120, "b-1");
+        order.verify(bookingRepository).save(any(Booking.class));
+        order.verify(notifier).rescheduleRequested(any(Booking.class), any(RescheduleRequest.class));
+    }
+
+    @Test
+    @DisplayName("Request: transient transaction conflict (a booking for the provider committing) → retried")
+    void requestRetriesTransientConflict() {
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        givenStored();
+        when(slotService.isSlotAvailable(PROVIDER, NEW_START, 120, "b-1")).thenReturn(true);
+        givenSaveReturnsArgument();
+        AtomicInteger calls = new AtomicInteger();
+        TransactionOperations flaky = new TransactionOperations() {
+            @Override
+            public <T> T execute(TransactionCallback<T> action) {
+                if (calls.incrementAndGet() == 1) {
+                    MongoException conflict = new MongoException("WriteConflict");
+                    conflict.addLabel(MongoException.TRANSIENT_TRANSACTION_ERROR_LABEL);
+                    throw conflict;
+                }
+                return action.doInTransaction((TransactionStatus) null);
+            }
+        };
+
+        RescheduleResponse response = service(flaky).request("b-1", new RescheduleBookingRequest(NEW_START, null));
+
+        assertThat(response.reschedule().status()).isEqualTo(RescheduleStatus.PENDING);
+        assertThat(calls.get()).isEqualTo(2);
+        assertThat(booking.getRescheduleRequests()).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("No MongoDB transaction manager → request fails closed (503), nothing saved")
+    void requestFailsClosedWithoutTransactions() {
+        loginAs(CUSTOMER, Role.CUSTOMER);
+
+        assertThatThrownBy(() -> service(null).request("b-1", new RescheduleBookingRequest(NEW_START, null)))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+                    assertThat(e.getErrorCode()).isEqualTo("RESCHEDULE_UNAVAILABLE");
+                });
+        assertThat(booking.getRescheduleRequests()).isEmpty();
+        verifyNoInteractions(bookingRepository, providerBookingGuard, slotService, notifier);
     }
 
     // ---------- approve ----------

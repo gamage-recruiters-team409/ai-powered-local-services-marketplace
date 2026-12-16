@@ -1,5 +1,5 @@
 import { Skeleton } from '../../../shared/components/feedback'
-import { formatClock, formatDay, monthGrid, monthTitle, partOfDay } from '../utils/format'
+import { formatClock, formatDay, monthGrid, monthTitle, partOfDay, todayKey } from '../utils/format'
 import styles from '../booking.module.css'
 import { EmptyBox } from './BookingParts'
 import { BookingIcon } from './BookingIcon'
@@ -133,6 +133,17 @@ const PARTS = [
   { id: 'evening', label: 'Evening' },
 ]
 
+/**
+ * A working day without free times (WP05-DEF-005). The API does not say why, so the text must not claim
+ * "fully booked": today it is usually the 3-hour notice; on other days bookings, the buffer or gaps that are
+ * too short for this service.
+ */
+function noFreeTimesText(dateKey) {
+  return dateKey === todayKey()
+    ? "No times left today. Bookings need at least 3 hours' notice."
+    : 'There are no free times on this date.'
+}
+
 const DAY_STATUS_TEXT = {
   DAY_OFF: "The provider isn't working on this date.",
   BLOCKED: 'The provider is not available on this date.',
@@ -171,7 +182,7 @@ export function TimeSlotList({ dateKey, result, selectedStart, onSelect, nextAva
         <EmptyBox
           icon="calendar"
           title={`No times available on ${formatDay(dateKey, { withYear: false })}`}
-          message={DAY_STATUS_TEXT[result.data.dayStatus] ?? 'This date is fully booked.'}
+          message={DAY_STATUS_TEXT[result.data.dayStatus] ?? noFreeTimesText(dateKey)}
           actionLabel={nextAvailable ? `See next available: ${formatDay(nextAvailable, { withYear: false })}` : undefined}
           onAction={nextAvailable ? onShowNext : undefined}
         />

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { apiClient } from '../../../shared/services/apiClient'
+import { apiClient, normalizeError } from '../../../shared/services/apiClient'
 import {
   cancelBooking,
   clearProviderCache,
@@ -8,6 +8,7 @@ import {
   getDistricts,
   getProviderSummary,
   listCustomerBookings,
+  isRequestCancelled,
   parseBookingError,
 } from '../services/bookingApi'
 
@@ -80,5 +81,57 @@ describe('bookingApi', () => {
       fieldErrors: [],
     })
     expect(parseBookingError(new Error('Network Error'))).toMatchObject({ status: 0, code: null, message: null })
+  })
+
+  // WP05-DEF-006: the real apiClient rejects with normaliseError(axiosError), not the raw axios error.
+  it('reads the code and message from the error shape the shared apiClient really rejects with', () => {
+    const axiosError = {
+      message: 'Request failed with status code 409',
+      config: {},
+      request: {},
+      response: {
+        status: 409,
+        headers: {},
+        data: {
+          error: 'BOOKING_LIMIT_REACHED',
+          message: 'Because of recent cancellations you can have only 1 pending request until 22 Dec 2026 10:00.',
+          fieldErrors: [],
+        },
+      },
+    }
+
+    expect(parseBookingError(normalizeError(axiosError))).toEqual({
+      status: 409,
+      code: 'BOOKING_LIMIT_REACHED',
+      message: 'Because of recent cancellations you can have only 1 pending request until 22 Dec 2026 10:00.',
+      fieldErrors: [],
+    })
+  })
+
+  it('keeps field errors and status from a normalised 400, and gives no code for a normalised network error', () => {
+    const badRequest = normalizeError({
+      message: 'Request failed with status code 400',
+      request: {},
+      response: {
+        status: 400,
+        headers: {},
+        data: { error: 'VALIDATION_FAILED', message: 'Please check the form', fieldErrors: [{ field: 'notes' }] },
+      },
+    })
+    expect(parseBookingError(badRequest)).toMatchObject({
+      status: 400,
+      code: 'VALIDATION_FAILED',
+      fieldErrors: [{ field: 'notes' }],
+    })
+
+    const offline = normalizeError({ message: 'Network Error', request: {} })
+    expect(parseBookingError(offline)).toMatchObject({ status: 0, code: null, message: null })
+  })
+
+  it('recognises a cancelled request also after apiClient normalised it', () => {
+    const cancelled = normalizeError({ name: 'CanceledError', code: 'ERR_CANCELED', message: 'canceled', request: {} })
+    expect(isRequestCancelled(cancelled)).toBe(true)
+    expect(isRequestCancelled({ name: 'CanceledError' })).toBe(true)
+    expect(isRequestCancelled(normalizeError({ message: 'Network Error', request: {} }))).toBe(false)
   })
 })

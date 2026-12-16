@@ -124,6 +124,7 @@ public class PasswordResetFailureRecoveryIntegrationTest {
                 tokenService,
                 passwordEncoder,
                 emailSender,
+                Runnable::run,
                 emailVerificationExpiryMinutes,
                 passwordResetExpiryMinutes,
                 resendVerificationWaitSeconds,
