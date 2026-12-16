@@ -47,6 +47,8 @@ import com.gamagerecruiters.marketplace.modules.auth.security.UserPrincipal;
 import com.gamagerecruiters.marketplace.modules.booking.domain.Booking;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatus;
 import com.gamagerecruiters.marketplace.modules.booking.domain.BookingStatusChange;
+import com.gamagerecruiters.marketplace.modules.booking.domain.RescheduleRequest;
+import com.gamagerecruiters.marketplace.modules.booking.domain.RescheduleStatus;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingParticipants;
 import com.gamagerecruiters.marketplace.modules.booking.initializer.BookingIndexInitializer;
 import com.gamagerecruiters.marketplace.modules.booking.repository.BookingRepository;
@@ -129,6 +131,54 @@ class BookingMongoIntegrationTest {
         booking.setCreatedAt(Instant.now());
         booking.setUpdatedAt(Instant.now());
         return booking;
+    }
+
+    private static RescheduleRequest reschedule(RescheduleStatus status, String proposedStart, String proposedEnd,
+                                                Instant expiresAt) {
+        RescheduleRequest request = new RescheduleRequest();
+        request.setId(UUID.randomUUID().toString());
+        request.setStatus(status);
+        request.setProposedSlotStart(Instant.parse(proposedStart));
+        request.setProposedSlotEnd(Instant.parse(proposedEnd));
+        request.setRequestedAt(Instant.now());
+        request.setExpiresAt(expiresAt);
+        return request;
+    }
+
+    @Test
+    @DisplayName("Real MongoDB (WP05-DEF-004): only PENDING, unexpired proposals overlapping the range are held")
+    void pendingRescheduleQueryOnRealData() {
+        Instant now = Instant.now();
+        Instant future = now.plus(Duration.ofHours(6));
+        Instant past = now.minus(Duration.ofMinutes(1));
+        // Proposals on 2026-12-02 10:00-12:00 Colombo (04:30-06:30Z) unless stated otherwise.
+        Booking held = booking("customer-1", BookingStatus.CONFIRMED);
+        held.setRescheduleRequests(new ArrayList<>(List.of(
+                reschedule(RescheduleStatus.PENDING, "2026-12-02T04:30:00Z", "2026-12-02T06:30:00Z", future))));
+        Booking expired = booking("customer-2", BookingStatus.CONFIRMED);
+        expired.setRescheduleRequests(new ArrayList<>(List.of(
+                reschedule(RescheduleStatus.PENDING, "2026-12-02T04:30:00Z", "2026-12-02T06:30:00Z", past))));
+        Booking rejected = booking("customer-3", BookingStatus.CONFIRMED);
+        rejected.setRescheduleRequests(new ArrayList<>(List.of(
+                reschedule(RescheduleStatus.REJECTED, "2026-12-02T04:30:00Z", "2026-12-02T06:30:00Z", future))));
+        Booking otherDay = booking("customer-4", BookingStatus.CONFIRMED);
+        otherDay.setRescheduleRequests(new ArrayList<>(List.of(
+                reschedule(RescheduleStatus.PENDING, "2026-12-05T04:30:00Z", "2026-12-05T06:30:00Z", future))));
+        Booking cancelled = booking("customer-5", BookingStatus.CANCELLED_BY_CUSTOMER);
+        cancelled.setRescheduleRequests(new ArrayList<>(List.of(
+                reschedule(RescheduleStatus.PENDING, "2026-12-02T04:30:00Z", "2026-12-02T06:30:00Z", future))));
+        Booking otherProvider = booking("customer-6", BookingStatus.CONFIRMED);
+        otherProvider.setProviderId("provider-2");
+        otherProvider.setRescheduleRequests(new ArrayList<>(List.of(
+                reschedule(RescheduleStatus.PENDING, "2026-12-02T04:30:00Z", "2026-12-02T06:30:00Z", future))));
+        bookingRepository.saveAll(List.of(held, expired, rejected, otherDay, cancelled, otherProvider));
+
+        // 2026-12-02 working day 08:00-17:00 Colombo = 02:30-11:30Z
+        List<Booking> found = bookingRepository.findWithPendingRescheduleInRange(List.of("provider-1"),
+                SlotServiceImpl.TIME_BLOCKING_STATUSES, Instant.parse("2026-12-02T11:30:00Z"),
+                Instant.parse("2026-12-02T02:30:00Z"), now);
+
+        assertThat(found).extracting(Booking::getCustomerId).containsExactly("customer-1");
     }
 
     @Test

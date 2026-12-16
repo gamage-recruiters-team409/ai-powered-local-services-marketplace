@@ -26,11 +26,13 @@ import com.gamagerecruiters.marketplace.modules.booking.dto.BookingListItem;
 import com.gamagerecruiters.marketplace.modules.booking.dto.BookingPageResponse;
 import com.gamagerecruiters.marketplace.modules.booking.dto.RescheduleView;
 import com.gamagerecruiters.marketplace.modules.booking.repository.BookingRepository;
+import com.gamagerecruiters.marketplace.modules.messaging.service.ContactMasker;
 
 /**
  * Read side of bookings for their own customer and provider. Newest slot first.
- * The provider sees the customer's full address and notes only from CONFIRMED (C-08);
- * before that only the district.
+ * The provider sees the customer's full address and notes only from CONFIRMED (C-08). Before that the provider
+ * sees the district and the notes with contact details masked by WP06's {@link ContactMasker} (WP05-DEF-003),
+ * so the job details can be read before accepting without revealing phone numbers or e-mail addresses.
  */
 @Service
 public class BookingQueryServiceImpl implements BookingQueryService {
@@ -110,7 +112,8 @@ public class BookingQueryServiceImpl implements BookingQueryService {
                 booking.getProviderId(), booking.getSeriesId(), booking.getSlotStart(), booking.getSlotEnd(),
                 local(LOCAL_DATE, booking), localTime(booking.getSlotStart()), localTime(booking.getSlotEnd()),
                 booking.getDurationMinutes(), addressVisible, address,
-                addressVisible ? booking.getNotes() : null, price, booking.getResponseDeadline(),
+                addressVisible ? booking.getNotes() : ContactMasker.mask(booking.getNotes()), price,
+                booking.getResponseDeadline(),
                 booking.getAcceptedAt(), booking.getPaymentDueAt(), booking.getCreatedAt(), timeline,
                 RescheduleView.from(booking.pendingReschedule().orElse(null)),
                 reschedulePolicy.remaining(booking.approvedRescheduleCount()));

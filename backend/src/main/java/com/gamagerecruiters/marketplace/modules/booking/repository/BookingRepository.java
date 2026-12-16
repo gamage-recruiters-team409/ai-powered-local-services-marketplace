@@ -31,6 +31,17 @@ public interface BookingRepository extends MongoRepository<Booking, String> {
     List<Booking> findOpenBookingsForProvidersInRange(
             Collection<String> providerIds, Collection<BookingStatus> statuses, Instant to, Instant from);
 
+    /**
+     * WP05-DEF-004 (C-03): bookings of these providers that have a PENDING, not yet expired reschedule request whose
+     * proposed time overlaps [from, to): proposedSlotStart &lt; to AND proposedSlotEnd &gt; from AND expiresAt &gt; now.
+     * The proposed time is held for the provider until the request is approved, rejected, withdrawn or expires.
+     */
+    @Query("{ 'providerId': { $in: ?0 }, 'status': { $in: ?1 }, 'rescheduleRequests': { $elemMatch: {"
+            + " 'status': 'PENDING', 'expiresAt': { $gt: ?4 },"
+            + " 'proposedSlotStart': { $lt: ?2 }, 'proposedSlotEnd': { $gt: ?3 } } } }")
+    List<Booking> findWithPendingRescheduleInRange(
+            Collection<String> providerIds, Collection<BookingStatus> statuses, Instant to, Instant from, Instant now);
+
     /** Requests whose provider response deadline has passed (expiry job). */
     List<Booking> findTop100ByStatusAndResponseDeadlineBeforeOrderByResponseDeadlineAsc(
             BookingStatus status, Instant before);
