@@ -22,6 +22,12 @@
         <java.version>17</java.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
+        <!-- WP04 QA dependency hardening (verified Maven Central 2026-12-16): VUL-004/VUL-007/VUL-008 only.
+             VUL-003 spring-core>=6.2.20 and VUL-005 spring-security-core>=6.5.12 blocked (not on Central; Boot 3.5.16 latest 3.5.x).
+             VUL-006 mongodb-driver not overridden (compatibility risk). -->
+        <tomcat.version>10.1.60</tomcat.version>
+        <httpclient5.version>5.6.4</httpclient5.version>
+        <httpcore5.version>5.4.4</httpcore5.version>
     </properties>
 
     <dependencies>
