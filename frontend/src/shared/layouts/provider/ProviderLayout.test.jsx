@@ -54,7 +54,7 @@ function installMobileMatchMedia() {
 function renderMobileLayout() {
   return render(
     <MemoryRouter
-      initialEntries={['/provider']}
+      initialEntries={['/provider/profile']}
     >
       <ProviderLayout
         user={{
@@ -123,12 +123,17 @@ describe(
           ).toBe(true)
         })
 
+        expect(
+          within(drawer).queryByRole('link', { name: 'Dashboard' }),
+        ).toBeNull()
+        expect(drawer.querySelector('a[href="/provider"]')).toBeNull()
+
         const first =
           within(drawer).getByRole(
             'link',
             {
               name:
-                'Dashboard',
+                'My Profile',
             },
           )
 
@@ -306,7 +311,7 @@ describe(
             'link',
             {
               name:
-                'My Profile',
+                'Verification',
             },
           ),
         )

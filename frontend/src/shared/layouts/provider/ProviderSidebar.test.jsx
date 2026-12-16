@@ -19,33 +19,12 @@ import {
 import {
   ProviderSidebar,
 } from './ProviderSidebar'
+import { PROVIDER_NAV_SECTIONS } from './providerNavConfig'
 
 const user = {
   name: 'Nimal Perera',
   email: 'nimal@example.com',
 }
-
-const sections = [
-  {
-    id: 'provider',
-    title: 'MY PROVIDER',
-    items: [
-      {
-        id: 'dashboard',
-        label: 'Dashboard',
-        to: '/provider',
-        icon: 'dashboard',
-        end: true,
-      },
-      {
-        id: 'profile',
-        label: 'My Profile',
-        to: '/provider/profile',
-        icon: 'user',
-      },
-    ],
-  },
-]
 
 function renderSidebar({
   mobile = false,
@@ -54,7 +33,7 @@ function renderSidebar({
 } = {}) {
   return render(
     <MemoryRouter
-      initialEntries={['/provider']}
+      initialEntries={['/provider/profile']}
     >
       <ProviderSidebar
         id="provider-sidebar"
@@ -62,7 +41,7 @@ function renderSidebar({
         open={open}
         collapsed={collapsed}
         user={user}
-        sections={sections}
+        sections={PROVIDER_NAV_SECTIONS}
         drawerRef={createRef()}
         onNavigate={vi.fn()}
         onLogout={vi.fn()}
@@ -76,6 +55,25 @@ afterEach(() => {
 })
 
 describe('ProviderSidebar', () => {
+  it('renders the real navigation without the unsupported Dashboard link', () => {
+    const { container } = renderSidebar()
+
+    const links = [...container.querySelectorAll('nav a')]
+    expect(links.map((link) => link.getAttribute('href'))).toEqual([
+      '/provider/profile',
+      '/provider/verification',
+      '/provider/listings',
+      '/provider/bookings',
+      '/provider/disputes',
+      '/provider/availability',
+      '/provider/messages',
+      '/provider/earnings',
+      '/provider/reviews',
+    ])
+    expect(links.some((link) => link.textContent.trim() === 'Dashboard')).toBe(false)
+    expect(links[0].getAttribute('aria-current')).toBe('page')
+  })
+
   it(
     'removes collapsed desktop navigation from the tab order',
     () => {
@@ -90,9 +88,9 @@ describe('ProviderSidebar', () => {
           'aside',
         )
 
-      const dashboard =
+      const profile =
         container.querySelector(
-          'a[href="/provider"]',
+          'a[href="/provider/profile"]',
         )
 
       const logout =
@@ -113,7 +111,7 @@ describe('ProviderSidebar', () => {
       ).toBe('true')
 
       expect(
-        dashboard.tabIndex,
+        profile.tabIndex,
       ).toBe(-1)
 
       expect(
@@ -136,9 +134,9 @@ describe('ProviderSidebar', () => {
           'aside',
         )
 
-      const dashboard =
+      const profile =
         container.querySelector(
-          'a[href="/provider"]',
+          'a[href="/provider/profile"]',
         )
 
       const logout =
@@ -153,7 +151,7 @@ describe('ProviderSidebar', () => {
       ).toBe(false)
 
       expect(
-        dashboard.tabIndex,
+        profile.tabIndex,
       ).toBe(0)
 
       expect(

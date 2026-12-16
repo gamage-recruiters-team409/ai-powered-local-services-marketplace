@@ -4,13 +4,6 @@ export const PROVIDER_NAV_SECTIONS = Object.freeze([
     title: 'My Provider',
     items: [
       {
-        id: 'dashboard',
-        label: 'Dashboard',
-        to: '/provider',
-        icon: 'dashboard',
-        end: true,
-      },
-      {
         id: 'profile',
         label: 'My Profile',
         to: '/provider/profile',
@@ -75,13 +68,6 @@ export const PROVIDER_NAV_SECTIONS = Object.freeze([
 ])
 
 export const PROVIDER_BOTTOM_NAV_ITEMS = Object.freeze([
-  {
-    id: 'dashboard',
-    label: 'Dashboard',
-    to: '/provider',
-    icon: 'dashboard',
-    end: true,
-  },
   {
     id: 'listings',
     label: 'Listings',
