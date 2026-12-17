@@ -19,40 +19,7 @@ import {
 import {
   ProviderMobileBottomNav,
 } from './ProviderMobileBottomNav'
-
-const items = [
-  {
-    id: 'dashboard',
-    label: 'Dashboard',
-    to: '/provider',
-    icon: 'dashboard',
-    end: true,
-  },
-  {
-    id: 'listings',
-    label: 'Listings',
-    to: '/provider/listings',
-    icon: 'listings',
-  },
-  {
-    id: 'bookings',
-    label: 'Bookings',
-    to: '/provider/bookings',
-    icon: 'bookings',
-  },
-  {
-    id: 'messages',
-    label: 'Messages',
-    to: '/provider/messages',
-    icon: 'messages',
-  },
-  {
-    id: 'account',
-    label: 'Account',
-    to: '/provider/profile',
-    icon: 'account',
-  },
-]
+import { PROVIDER_BOTTOM_NAV_ITEMS } from './providerNavConfig'
 
 afterEach(() => {
   cleanup()
@@ -63,10 +30,10 @@ function renderNavigation(
 ) {
   return render(
     <MemoryRouter
-      initialEntries={['/provider']}
+      initialEntries={['/provider/profile']}
     >
       <ProviderMobileBottomNav
-        items={items}
+        items={PROVIDER_BOTTOM_NAV_ITEMS}
         messageCount={messageCount}
       />
     </MemoryRouter>,
@@ -82,11 +49,19 @@ describe(
         renderNavigation()
 
         expect(
-          screen.getByRole(
+          screen.queryByRole(
             'link',
             { name: 'Dashboard' },
           ),
-        ).toBeTruthy()
+        ).toBeNull()
+
+        const links = screen.getAllByRole('link')
+        expect(links.map((link) => link.getAttribute('href'))).toEqual([
+          '/provider/listings',
+          '/provider/bookings',
+          '/provider/messages',
+          '/provider/profile',
+        ])
 
         expect(
           screen.getByRole(
@@ -109,12 +84,11 @@ describe(
           ),
         ).toBeTruthy()
 
-        expect(
-          screen.getByRole(
-            'link',
-            { name: 'Account' },
-          ),
-        ).toBeTruthy()
+        const account = screen.getByRole(
+          'link',
+          { name: 'Account' },
+        )
+        expect(account.getAttribute('aria-current')).toBe('page')
       },
     )
 
