@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
@@ -30,35 +31,40 @@ public class VerificationUploadReservationRecovery implements DisposableBean {
     private static final long RECOVERY_INTERVAL_SECONDS = 60L;
 
     private final VerificationAtomicUpdates verificationAtomicUpdates;
+    private final boolean enabled;
 
     private final AtomicBoolean started = new AtomicBoolean(false);
 
-    private final ScheduledExecutorService recoveryExecutor =
-            Executors.newSingleThreadScheduledExecutor(
-                    new ThreadFactory() {
-                        @Override
-                        public Thread newThread(Runnable runnable) {
-                            Thread thread = new Thread(
-                                    runnable,
-                                    "verification-upload-reservation-recovery"
-                            );
-                            thread.setDaemon(true);
-                            return thread;
-                        }
-                    }
-            );
+    private ScheduledExecutorService recoveryExecutor;
 
     public VerificationUploadReservationRecovery(
-            VerificationAtomicUpdates verificationAtomicUpdates
+            VerificationAtomicUpdates verificationAtomicUpdates,
+            @Value("${app.verification.upload-reservation-recovery.enabled:true}")
+            boolean enabled
     ) {
         this.verificationAtomicUpdates = verificationAtomicUpdates;
+        this.enabled = enabled;
     }
 
     @EventListener(ApplicationReadyEvent.class)
     public void startRecovery() {
-        if (!started.compareAndSet(false, true)) {
+        if (!enabled || !started.compareAndSet(false, true)) {
             return;
         }
+
+        recoveryExecutor = Executors.newSingleThreadScheduledExecutor(
+                new ThreadFactory() {
+                    @Override
+                    public Thread newThread(Runnable runnable) {
+                        Thread thread = new Thread(
+                                runnable,
+                                "verification-upload-reservation-recovery"
+                        );
+                        thread.setDaemon(true);
+                        return thread;
+                    }
+                }
+        );
 
         // Recover expired leases immediately after the backend becomes ready.
         recoverSafely();
@@ -99,6 +105,8 @@ public class VerificationUploadReservationRecovery implements DisposableBean {
 
     @Override
     public void destroy() {
-        recoveryExecutor.shutdownNow();
+        if (recoveryExecutor != null) {
+            recoveryExecutor.shutdownNow();
+        }
     }
 }
