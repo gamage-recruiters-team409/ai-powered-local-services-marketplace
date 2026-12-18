@@ -3,7 +3,6 @@ package com.gamagerecruiters.marketplace.modules.operations.controller;
 import java.nio.charset.StandardCharsets;
 
 import org.springframework.http.CacheControl;
-import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -18,6 +17,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
+import com.gamagerecruiters.marketplace.common.http.ContentDispositionHeaders;
 import com.gamagerecruiters.marketplace.common.util.ApiPaths;
 import com.gamagerecruiters.marketplace.modules.auth.security.CurrentUser;
 import com.gamagerecruiters.marketplace.modules.operations.domain.OpsCaseType;
@@ -152,7 +152,7 @@ public class OperationsController {
         return ResponseEntity.ok()
                 .contentType(CSV)
                 .header(HttpHeaders.CONTENT_DISPOSITION,
-                        ContentDisposition.attachment().filename(export.filename()).build().toString())
+                        ContentDispositionHeaders.attachment(export.filename()))
                 .cacheControl(CacheControl.noStore())
                 .header("X-Export-Rows", String.valueOf(export.rows()))
                 .header("X-Export-Truncated", String.valueOf(export.truncated()))
