@@ -1,0 +1,14 @@
+{
+  "model_run": "cnn-only",
+  "model_version": "ai-004-cnn-v1.0.0",
+  "model_sha256": "7338a3656b99d8297ddeaf43a36a4733a60d2c59d84e6f7e205cbb94c9a3e861",
+  "threshold_flag": 0.6,
+  "threshold_high_risk": 0.85,
+  "accuracy": 0.8945,
+  "flag_precision": 0.9608,
+  "flag_recall": 0.8122,
+  "flag_f1": 0.8802,
+  "roc_auc": 0.9566,
+  "confusion_matrix": [[192, 6], [34, 147]],
+  "test_rows": 379
+}

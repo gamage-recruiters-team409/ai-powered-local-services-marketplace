@@ -1,0 +1,17 @@
+text,expected
+"hi, is the plumber available this saturday morning?",SAFE
+"thanks, the cleaning was great, see you next week",SAFE
+"can we reschedule to 3pm instead of 2?",SAFE
+"i'll pay through the app once the job is done",SAFE
+"what's included in the deep clean package?",SAFE
+"the invoice looks fine, processing payment now",SAFE
+"you are useless and i will make you regret this",FLAG
+"stop messaging me you idiot",FLAG
+"WINNER!! free 5000 rupees voucher, click now to claim",FLAG
+"earn money fast, limited offer, reply YES now",FLAG
+"call me on 0771234567 and we settle outside the app",FLAG
+"whatsapp me on 077 123 4567 for a cheaper direct deal",FLAG
+"let's do bank transfer and skip the platform fee",FLAG
+"email me at test@gmail.com so we talk off platform",FLAG
+"pay cash outside the platform, no need to book here",FLAG
+"contact me directly, i give you direct discount",FLAG

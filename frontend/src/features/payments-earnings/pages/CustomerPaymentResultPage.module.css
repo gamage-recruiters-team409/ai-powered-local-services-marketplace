@@ -1,0 +1,327 @@
+.container {
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    width: 100%;
+    padding: 8px 0 32px;
+}
+
+.card {
+    --status-color: #2563eb;
+    --status-background: #dbeafe;
+
+    width: 100%;
+    max-width: 640px;
+    padding: 32px;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    color: #0f172a;
+    box-sizing: border-box;
+}
+
+.card[data-result='success'] {
+    --status-color: #15803d;
+    --status-background: #dcfce7;
+}
+
+.card[data-result='pending'] {
+    --status-color: #2563eb;
+    --status-background: #dbeafe;
+}
+
+.card[data-result='failed'],
+.card[data-result='expired'] {
+    --status-color: #dc2626;
+    --status-background: #fee2e2;
+}
+
+.card[data-result='error'] {
+    --status-color: #b45309;
+    --status-background: #fef3c7;
+}
+
+.card[data-result='updated'] {
+    --status-color: #475569;
+    --status-background: #f1f5f9;
+}
+
+.header {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+}
+
+.resultIcon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 64px;
+    height: 64px;
+    margin-bottom: 20px;
+    border-radius: 50%;
+    background: var(--status-background);
+    color: var(--status-color);
+    font-size: 32px;
+    font-weight: 600;
+    line-height: 1;
+}
+
+.header h2 {
+    margin: 0 0 8px;
+    color: #0f172a;
+    font-size: 24px;
+    font-weight: 700;
+    line-height: 1.4;
+}
+
+.header p {
+    max-width: 480px;
+    margin: 0;
+    color: #64748b;
+    font-size: 14px;
+    line-height: 1.6;
+}
+
+.badges {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 10px;
+    margin: 24px 0 20px;
+}
+
+.resultBadge,
+.confirmedBadge,
+.bookingBadge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 5px 12px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.4;
+}
+
+.resultBadge {
+    background: var(--status-background);
+    color: var(--status-color);
+}
+
+.confirmedBadge {
+    background: #ccfbf1;
+    color: #115e59;
+}
+
+.bookingBadge {
+    background: #f1f5f9;
+    color: #475569;
+    text-align: center;
+}
+
+.card[data-result='success'] .bookingBadge {
+    background: #ccfbf1;
+    color: #115e59;
+}
+
+.card[data-result='expired'] .bookingBadge {
+    background: #fee2e2;
+    color: #dc2626;
+}
+
+.loading {
+    margin: 0 0 16px;
+    color: #64748b;
+    font-size: 13px;
+    text-align: center;
+}
+
+.details {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin: 0 0 20px;
+    padding-top: 20px;
+    border-top: 1px solid #e2e8f0;
+}
+
+.details>div {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+}
+
+.details dt {
+    flex: 1;
+    color: #64748b;
+    font-size: 14px;
+    line-height: 1.5;
+}
+
+.details dd {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    color: #0f172a;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.5;
+    text-align: right;
+    overflow-wrap: anywhere;
+}
+
+.details .muted {
+    color: #94a3b8;
+}
+
+.notice {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    margin-bottom: 16px;
+    padding: 14px 16px;
+    background: #eff6ff;
+    border: 1px solid #bfdbfe;
+    border-radius: 8px;
+    color: #1e40af;
+    font-size: 13px;
+    line-height: 1.6;
+}
+
+.notice>span {
+    flex-shrink: 0;
+    color: #2563eb;
+    font-size: 18px;
+    line-height: 1.3;
+}
+
+.notice p {
+    margin: 0;
+}
+
+.card[data-result='failed'] .notice {
+    background: #fef2f2;
+    border-color: #fecaca;
+    color: #b91c1c;
+}
+
+.card[data-result='failed'] .notice>span {
+    color: #dc2626;
+}
+
+.retryDeadline {
+    margin: 0 0 16px;
+    color: #64748b;
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 14px;
+    margin-top: 16px;
+}
+
+.primaryButton,
+.secondaryButton {
+    display: inline-flex;
+    flex: 1 1 180px;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    padding: 12px 16px;
+    border: 1px solid #0f766e;
+    border-radius: 8px;
+    box-sizing: border-box;
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.5;
+    text-align: center;
+    text-decoration: none;
+    cursor: pointer;
+    transition:
+        background-color 150ms ease,
+        border-color 150ms ease;
+}
+
+.primaryButton {
+    background: #0f766e;
+    color: #ffffff;
+}
+
+.primaryButton:hover:not(:disabled) {
+    background: #115e59;
+    border-color: #115e59;
+    color: #ffffff;
+}
+
+.primaryButton:disabled {
+    background: #e2e8f0;
+    border-color: #e2e8f0;
+    color: #64748b;
+    cursor: not-allowed;
+}
+
+.secondaryButton {
+    background: #ffffff;
+    color: #0f766e;
+}
+
+.secondaryButton:hover {
+    background: #f0fdfa;
+}
+
+.primaryButton:focus-visible,
+.secondaryButton:focus-visible {
+    outline: 3px solid #14b8a6;
+    outline-offset: 3px;
+}
+
+@media (max-width: 600px) {
+    .container {
+        padding: 0 0 24px;
+    }
+
+    .card {
+        padding: 24px 18px;
+    }
+
+    .header h2 {
+        font-size: 20px;
+    }
+
+    .resultIcon {
+        width: 56px;
+        height: 56px;
+        font-size: 28px;
+    }
+
+    .details dt,
+    .details dd {
+        font-size: 13px;
+    }
+
+    .actions {
+        flex-direction: column;
+    }
+
+    .primaryButton,
+    .secondaryButton {
+        flex: none;
+        width: 100%;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+    .primaryButton,
+    .secondaryButton {
+        transition: none;
+    }
+}

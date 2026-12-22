@@ -1,0 +1,133 @@
+.categories-page {
+  min-height: 100vh;
+  background: #f9fafb;
+}
+
+.categories-main {
+  width: min(1180px, calc(100% - 48px));
+  margin: 0 auto;
+  padding: 32px 0 64px;
+}
+
+.categories-eyebrow {
+  display: inline-block;
+  color: #0f766e;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  margin-bottom: 8px;
+}
+
+.categories-header h1 {
+  margin: 0;
+  font-size: 32px;
+  color: #111827;
+}
+
+.categories-header p {
+  margin: 10px 0 28px;
+  max-width: 680px;
+  color: #6b7280;
+  line-height: 1.6;
+}
+
+.categories-status {
+  padding: 16px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  color: #374151;
+}
+
+.categories-status-error {
+  color: #b91c1c;
+  background: #fef2f2;
+  border-color: #fecaca;
+}
+
+.categories-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+}
+
+.category-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
+  border: 1px solid #e5e7eb;
+  border-radius: 16px;
+  background: #ffffff;
+}
+
+.category-tile-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: baseline;
+}
+
+.category-tile h2 {
+  margin: 0;
+  font-size: 20px;
+  color: #111827;
+}
+
+.category-tile-header span {
+  font-size: 12px;
+  color: #6b7280;
+}
+
+.category-description {
+  margin: 0;
+  color: #6b7280;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.category-subchips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.category-subchip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #f3f4f6;
+  color: #374151;
+  font-size: 12px;
+}
+
+.category-find-link {
+  margin-top: auto;
+  width: fit-content;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #0f766e;
+  color: #ffffff;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.category-find-link:hover {
+  background: #115e59;
+}
+
+@media (max-width: 900px) {
+  .categories-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .categories-main {
+    width: min(100% - 32px, 1180px);
+  }
+
+  .categories-grid {
+    grid-template-columns: 1fr;
+  }
+}

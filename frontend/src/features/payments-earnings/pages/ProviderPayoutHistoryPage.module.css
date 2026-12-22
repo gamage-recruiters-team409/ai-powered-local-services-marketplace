@@ -1,0 +1,455 @@
+.container {
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+    width: 100%;
+    min-width: 0;
+}
+
+/* Breadcrumb and dashboard navigation */
+
+.toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 16px;
+}
+
+.breadcrumb {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 13px;
+    line-height: 1.5;
+    color: #64748b;
+}
+
+.breadcrumb a {
+    color: #64748b;
+    text-decoration: none;
+}
+
+.breadcrumb a:hover {
+    color: #0f766e;
+    text-decoration: underline;
+}
+
+.breadcrumb [aria-current="page"] {
+    color: #1e293b;
+    font-weight: 600;
+}
+
+.backLink {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 10px 16px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    background: #ffffff;
+    color: #334155;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.5;
+    text-decoration: none;
+    transition:
+        background-color 150ms ease,
+        border-color 150ms ease;
+}
+
+.backLink:hover {
+    background: #f8fafc;
+    border-color: #94a3b8;
+}
+
+/* Financial summary cards */
+
+.summaryGrid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 20px;
+}
+
+.summaryCard {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 14px;
+    min-width: 0;
+    min-height: 124px;
+    padding: 22px;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    background: #ffffff;
+    box-shadow: 0 1px 3px rgb(15 23 42 / 4%);
+}
+
+.summaryLabel {
+    margin: 0;
+    color: #64748b;
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 1.5;
+}
+
+.summaryValue {
+    margin: 0;
+    color: #0f172a;
+    font-size: clamp(20px, 2vw, 28px);
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+}
+
+.paidCard .summaryValue {
+    color: #0f766e;
+}
+
+.processingCard .summaryValue {
+    color: #b45309;
+}
+
+.failedCard .summaryValue {
+    color: #b91c1c;
+}
+
+/* Search and filter panel */
+
+.filterPanel {
+    min-width: 0;
+    padding: 24px;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    background: #ffffff;
+}
+
+.filterForm {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+}
+
+.filterGrid {
+    display: grid;
+    grid-template-columns:
+        minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+    gap: 20px;
+}
+
+.filterGrid>*,
+.dateGrid>* {
+    min-width: 0;
+}
+
+.dateGrid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 20px;
+}
+
+.filterActions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+
+/* Payout records table */
+
+.historyPanel {
+    min-width: 0;
+    overflow: hidden;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    background: #ffffff;
+}
+
+.sectionHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 20px 24px;
+}
+
+.sectionHeader h2 {
+    margin: 0;
+    color: #1e293b;
+    font-size: 17px;
+    font-weight: 600;
+    line-height: 1.5;
+}
+
+.recordCount {
+    color: #64748b;
+    font-size: 13px;
+    line-height: 1.5;
+    font-variant-numeric: tabular-nums;
+}
+
+.historyPanel :global(.shared-table-section) {
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+}
+
+.historyPanel :global(.shared-table__container) {
+    max-width: 100%;
+    overflow-x: auto;
+}
+
+.historyPanel :global(.shared-table) {
+    width: 100%;
+    min-width: 940px;
+}
+
+.historyPanel :global(.shared-table__heading) {
+    padding: 14px 16px;
+    background: #f8fafc;
+    color: #475569;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.historyPanel :global(.shared-table__cell) {
+    padding: 16px;
+    color: #334155;
+    font-size: 13px;
+    vertical-align: middle;
+}
+
+.reference {
+    display: inline-block;
+    max-width: 220px;
+    color: #1e293b;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.amount {
+    color: #0f172a;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.muted {
+    color: #64748b;
+    font-size: 12px;
+}
+
+.statementLink {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 8px 12px;
+    border: 1px solid #99cfc8;
+    border-radius: 7px;
+    background: #ffffff;
+    color: #0f766e;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.5;
+    text-decoration: none;
+    white-space: nowrap;
+    transition:
+        background-color 150ms ease,
+        border-color 150ms ease;
+}
+
+.statementLink:hover {
+    border-color: #0f766e;
+    background: #f0fdfa;
+}
+
+/* Empty and error states */
+
+.emptyState {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    min-height: 280px;
+    padding: 40px 24px;
+    text-align: center;
+}
+
+.emptyIcon {
+    color: #94a3b8;
+}
+
+.emptyState h3 {
+    margin: 0;
+    color: #1e293b;
+    font-size: 18px;
+    font-weight: 600;
+}
+
+.emptyState p {
+    max-width: 420px;
+    margin: 0 0 6px;
+    color: #64748b;
+    font-size: 14px;
+    line-height: 1.7;
+}
+
+.primaryLink {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 11px 18px;
+    border: 1px solid #0f766e;
+    border-radius: 8px;
+    background: #0f766e;
+    color: #ffffff;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.5;
+    text-decoration: none;
+}
+
+.primaryLink:hover {
+    border-color: #115e59;
+    background: #115e59;
+    color: #ffffff;
+}
+
+.errorState {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    min-height: 180px;
+    padding: 24px;
+    text-align: center;
+}
+
+.errorState p {
+    margin: 0;
+    color: #b91c1c;
+    font-size: 14px;
+    line-height: 1.6;
+}
+
+/* Pagination and supporting information */
+
+.paginationRow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 16px;
+    padding: 18px 24px;
+    border-top: 1px solid #e2e8f0;
+}
+
+.historyNote {
+    margin: 0;
+    color: #64748b;
+    font-size: 12px;
+    line-height: 1.7;
+}
+
+/* Keyboard navigation */
+
+.backLink:focus-visible,
+.statementLink:focus-visible,
+.primaryLink:focus-visible,
+.breadcrumb a:focus-visible {
+    outline: 2px solid #0f766e;
+    outline-offset: 3px;
+}
+
+/* Responsive layouts */
+
+@media (max-width: 1024px) {
+    .summaryGrid {
+        gap: 14px;
+    }
+
+    .summaryCard {
+        padding: 18px;
+    }
+
+    .filterGrid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 16px;
+    }
+
+    .filterGrid> :first-child {
+        grid-column: 1 / -1;
+    }
+}
+
+@media (max-width: 640px) {
+    .container {
+        gap: 18px;
+    }
+
+    .toolbar {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+
+    .summaryGrid {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 12px;
+    }
+
+    .summaryCard {
+        min-height: 100px;
+        padding: 18px;
+    }
+
+    .filterPanel {
+        padding: 16px;
+    }
+
+    .filterGrid,
+    .dateGrid {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 16px;
+    }
+
+    .filterActions {
+        justify-content: stretch;
+    }
+
+    .filterActions>button {
+        flex: 1;
+    }
+
+    .sectionHeader,
+    .paginationRow {
+        padding: 16px;
+    }
+
+    .paginationRow {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+
+    .emptyState {
+        padding: 32px 16px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+    .backLink,
+    .statementLink {
+        transition: none;
+    }
+}
