@@ -28,7 +28,7 @@ export function LandingFaqSection() {
             <span className={styles.sectionPill}>Common Questions</span>
             <h2 id="landing-faq-heading" className={styles.faqHeading}>
               Got A Question For{' '}
-              <span className={styles.faqHeadingAccent}>LocalServe?</span>
+              <span className={styles.faqHeadingAccent}>F Y X O?</span>
               <EditorialBurstAccent size={24} className={styles.editorialBurstInline} />
             </h2>
             <p className={styles.faqLead}>
@@ -38,7 +38,7 @@ export function LandingFaqSection() {
 
             <div className={styles.faqSupportCard}>
               <a
-                href={`mailto:${PUBLIC_BRAND.supportEmail}?subject=LocalServe%20Sri%20Lanka%20Inquiry`}
+                href={`mailto:${PUBLIC_BRAND.supportEmail}?subject=F Y X O%20Sri%20Lanka%20Inquiry`}
                 className={styles.faqSupportBtn}
               >
                 <MailIcon size={16} />

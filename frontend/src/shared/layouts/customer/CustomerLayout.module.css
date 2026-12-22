@@ -97,11 +97,16 @@
   color: #fff;
 }
 
+.logo:has(img) {
+  background: #fff;
+}
+
 .logo img {
   width: 100%;
   height: 100%;
-  object-fit: contain;
+  object-fit: cover;
   border-radius: inherit;
+  display: block;
 }
 
 .brandName {

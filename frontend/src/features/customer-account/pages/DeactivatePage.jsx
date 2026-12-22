@@ -112,7 +112,7 @@ export function DeactivatePage() {
       <div className={styles.accountContainer}>
         <div>
           <p className={styles.pageHeaderSubtitle} style={{ marginTop: '-12px', marginBottom: '20px' }}>
-            Close your LocalServe account.
+            Close your F Y X O account.
           </p>
         </div>
 
@@ -211,7 +211,7 @@ export function DeactivatePage() {
               </h2>
 
               <p className={styles.pageHeaderSubtitle} style={{ marginBottom: '20px', lineHeight: 1.5 }}>
-                This action will revoke access to current bookings, saved addresses, and provider communications across LocalServe.
+                This action will revoke access to current bookings, saved addresses, and provider communications across F Y X O.
               </p>
 
               {modalError && (

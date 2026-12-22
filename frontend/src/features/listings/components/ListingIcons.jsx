@@ -1,6 +1,6 @@
 /**
  * Crisp zero-dependency stroke SVG icons for WP03 Provider Listings UI.
- * Eliminates inconsistent OS emojis and aligns with LocalServe High-Fi Figma styling.
+ * Eliminates inconsistent OS emojis and aligns with F Y X O High-Fi Figma styling.
  */
 
 function SvgIcon({ size = 16, className = '', children, ...rest }) {

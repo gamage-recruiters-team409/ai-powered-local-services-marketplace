@@ -21,7 +21,7 @@ import { ProviderHeader } from './ProviderHeader'
 import { ProviderHeaderIconLink } from './ProviderHeaderIconLink'
 
 const brand = {
-  name: 'LocalServe',
+  name: 'F Y X O',
   logoSrc: null,
 }
 
@@ -58,7 +58,7 @@ describe('ProviderHeader', () => {
   it('renders the provider identity and brand', () => {
     renderHeader()
 
-    expect(screen.getByText('LocalServe')).toBeTruthy()
+    expect(screen.getByText('F Y X O')).toBeTruthy()
     expect(screen.getByText('Nimal Perera')).toBeTruthy()
     expect(screen.getByText('NP')).toBeTruthy()
   })

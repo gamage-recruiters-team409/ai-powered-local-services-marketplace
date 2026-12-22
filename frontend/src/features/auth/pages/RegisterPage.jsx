@@ -197,10 +197,11 @@ export default function RegisterPage({ previewState } = {}) {
 
   return (
     <div className="auth-card auth-card--wide">
+      <div className="auth-card__brand-mark">
+        <img src="/logo-with-brand-name.png" alt="F Y X O" className="auth-card__brand-logo" />
+      </div>
+      <hr className="auth-card__divider" />
       <h1 className="auth-card__title">Create your account</h1>
-      <p className="auth-card__description" style={{ marginBottom: '20px' }}>
-        Local Services Marketplace (Sri Lanka)
-      </p>
 
       <div aria-live="polite">
         {serverError && (

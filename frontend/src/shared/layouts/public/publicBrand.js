@@ -8,16 +8,17 @@ export const PUBLIC_CITIES = Object.freeze([
 ])
 
 export const PUBLIC_BRAND = Object.freeze({
-  name: 'LocalServe',
-  nameStart: 'Local',
-  nameEnd: 'Serve',
+  name: 'F Y X O',
+  nameStart: 'F Y X O',
+  nameEnd: '',
+  logoSrc: '/logo.png',
   operatingCompany: 'Gamage Recruiters (PVT) Ltd.',
   tagline:
     'Sri Lanka’s AI-powered local services marketplace by Gamage Recruiters (PVT) Ltd. — connecting customers with admin-verified providers under escrow and 72-hour dispute protection.',
   trustBadge: 'Admin-Verified Providers · Escrow & 72h Dispute Protection',
   supportEmail: 'support@localserve.lk',
   supportHours: 'Support Desk · Sri Lanka (9 Provinces · 25 Districts)',
-  copyright: '© 2026 LocalServe · Gamage Recruiters (PVT) Ltd.',
+  copyright: '© 2026 F Y X O · Gamage Recruiters (PVT) Ltd.',
   navLinks: [
     { label: 'Home', to: '/' },
     { label: 'Find Services', to: '/search' },

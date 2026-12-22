@@ -74,12 +74,12 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 16px 36px;
+  padding: 12px 36px;
   background-color: var(--auth-header-bg);
   border-bottom: 1px solid var(--auth-header-border);
   position: relative;
   overflow: hidden;
-  height: 64px;
+  min-height: 72px;
   box-sizing: border-box;
 }
 
@@ -96,34 +96,39 @@
 }
 
 .auth-header__brand {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 10px;
   text-decoration: none;
   color: inherit;
+  min-width: 0;
 }
 
 .auth-header__logo {
-  width: 28px;
-  height: 28px;
-  background-color: var(--auth-primary);
-  border-radius: 8px;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #ffffff;
   flex-shrink: 0;
+  overflow: hidden;
+  background: transparent;
+}
+
+.auth-header__logo-image {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
 }
 
 .auth-header__title {
-  font-size: 18px;
-  font-weight: 600;
-  color: var(--auth-text-title);
-  letter-spacing: -0.02em;
-}
-
-.auth-header__title span {
-  color: var(--auth-primary);
+  font-size: 24px;
+  font-weight: 800;
+  color: #0f766e;
+  letter-spacing: -0.03em;
+  line-height: 1;
 }
 
 .auth-header__home-link {
@@ -174,11 +179,26 @@
   text-align: center;
 }
 
+.auth-card__brand-mark {
+  display: flex;
+  justify-content: center;
+  margin: 0 0 14px;
+}
+
+.auth-card__brand-logo {
+  width: 190px;
+  max-width: 80%;
+  height: auto;
+  object-fit: contain;
+  display: block;
+}
+
 .auth-card__subtitle {
   font-size: 13px;
   font-weight: 500;
   color: var(--auth-text-subtitle);
   margin: 0 0 6px;
+  text-align: center;
 }
 
 .auth-card__divider {
@@ -206,6 +226,7 @@
   line-height: 20px;
   color: var(--auth-text-subtitle);
   margin: 0 0 24px;
+  text-align: center;
 }
 
 .auth-card__description strong {
@@ -872,8 +893,9 @@
 /* Responsive Breakpoints */
 @media (max-width: 640px) {
   .auth-header {
-    padding: 12px 16px;
-    height: 56px;
+    padding: 10px 16px;
+    min-height: 64px;
+    height: auto;
   }
 
   .auth-header::after {
@@ -918,16 +940,11 @@
 
 @media (max-width: 480px) {
   .auth-header__logo {
-    width: 24px;
-    height: 24px;
-  }
-
-  .auth-header__logo svg {
-    width: 14px;
-    height: 14px;
+    width: 32px;
+    height: 32px;
   }
 
   .auth-header__title {
-    font-size: 16px;
+    font-size: 22px;
   }
 }

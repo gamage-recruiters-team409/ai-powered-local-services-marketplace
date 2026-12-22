@@ -170,7 +170,7 @@ describe('PublicLandingPage (100% SRS-Accurate, Live-API Public UI)', () => {
     expect(within(footer).getByText('Top Cities')).toBeTruthy()
     expect(within(footer).getByText(/Platform & Contact/i)).toBeTruthy()
     expect(within(footer).getByText('support@localserve.lk')).toBeTruthy()
-    expect(within(footer).getByText('© 2026 LocalServe · Gamage Recruiters (PVT) Ltd.')).toBeTruthy()
+    expect(within(footer).getByText('© 2026 F Y X O · Gamage Recruiters (PVT) Ltd.')).toBeTruthy()
 
     // Strictly verify zero fake demo data / SRS contradictions remain
     expect(screen.queryByText(/Rs\. 1,000,000/i)).toBeNull()
@@ -475,7 +475,7 @@ describe('PublicLandingPage (100% SRS-Accurate, Live-API Public UI)', () => {
 
     // Hero eyebrow, Hero active city pill, Navbar, Map, Directory, and search call must all show Matara (never Colombo)
     const heroSection = screen.getByRole('region', {
-      name: /LocalServe Verified Home Services Showcase/i,
+      name: /F Y X O Verified Home Services Showcase/i,
     })
     expect(within(heroSection).getByText(/Southern Province/i)).toBeTruthy()
     expect(within(heroSection).queryByText(/Western Province/i)).toBeNull()
@@ -617,7 +617,7 @@ describe('PublicLandingPage (100% SRS-Accurate, Live-API Public UI)', () => {
     renderLanding()
 
     const faqSection = screen
-      .getByRole('heading', { name: /Got A Question For LocalServe\?/i })
+      .getByRole('heading', { name: /Got A Question For F Y X O\?/i })
       .closest('section')
 
     const supportLink = within(faqSection).getByRole('link', { name: /Contact Support/i })

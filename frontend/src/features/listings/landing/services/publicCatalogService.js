@@ -197,7 +197,7 @@ export async function getLiveCustomerReviews({ services = [], signal } = {}) {
         location: serviceMeta.location || 'Sri Lanka',
         serviceTag: serviceMeta.categoryName || 'Verified Service',
         rating: typeof rev.rating === 'number' ? rev.rating : 5,
-        quote: rev.comment?.trim() || 'Completed service rated through LocalServe.',
+        quote: rev.comment?.trim() || 'Completed service rated through F Y X O.',
         meta: formatReviewDate(rev.createdAt),
       })
     })

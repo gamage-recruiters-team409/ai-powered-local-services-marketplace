@@ -25,7 +25,7 @@ export function HowMarketWorksSection() {
         <div className={styles.sectionHeader}>
           <span className={styles.sectionPill}>Verified Local Services Marketplace</span>
           <h2 id="how-market-works-heading" className={styles.sectionTitle}>
-            How LocalServe Works: Verified Profiles, Locked Pricing, Protected Escrow
+            How F Y X O Works: Verified Profiles, Locked Pricing, Protected Escrow
             <EditorialBurstAccent size={24} className={styles.editorialBurstInline} />
           </h2>
           <p className={styles.sectionSubtitle}>
@@ -88,7 +88,7 @@ export function HowMarketWorksSection() {
               <div>
                 <h3 className={styles.escrowSimTitle}>Escrow &amp; Dispute Lifecycle Walkthrough</h3>
                 <p className={styles.escrowSimSub}>
-                  How LocalServe protects every booking with{' '}
+                  How F Y X O protects every booking with{' '}
                   <strong>escrow hold, 48-hour review, and 72-hour dispute protection</strong>
                 </p>
               </div>
@@ -130,7 +130,7 @@ export function HowMarketWorksSection() {
 
             <div className={styles.escrowLedger}>
               <div className={styles.escrowLedgerItem}>
-                <span className={styles.escrowLedgerLabel}>Held in LocalServe Escrow</span>
+                <span className={styles.escrowLedgerLabel}>Held in F Y X O Escrow</span>
                 <strong
                   className={`${styles.escrowLedgerValue} ${!isReleased ? styles.escrowLedgerTeal : ''}`}
                 >

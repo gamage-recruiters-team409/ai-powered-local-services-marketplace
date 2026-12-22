@@ -5,12 +5,12 @@
  * logoSrc: image URL for a custom logo; null uses the default wrench icon.
  */
 export const ADMIN_BRAND = Object.freeze({
-  name: 'LocalServe',
-  // Ending of the name shown in the primary colour ("Local" dark, "Serve" teal). Empty = one colour.
-  nameHighlight: 'Serve',
+  name: 'F Y X O',
+  // Ending of the name shown in the primary colour. Empty = one colour.
+  nameHighlight: '',
   portalLabel: 'Admin portal',
-  logoSrc: null,
-  footerText: `© ${new Date().getFullYear()} Local Services Marketplace`,
+  logoSrc: '/logo.png',
+  footerText: `© ${new Date().getFullYear()} F Y X O`,
   footerLinks: [
     { label: 'Help', href: '/help' },
     { label: 'Terms', href: '/terms' },
