@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/readme-assets/branch-banner.png" alt="AI-Powered Local Services Marketplace — Development & integration reference" width="100%">
+<img src="docs/readme-assets/branch-banner.png" alt="AI-Powered Local Services Marketplace — Product showcase & release handover" width="100%">
 
 </p>
 
@@ -8,14 +8,14 @@
 
 # 🛠️ AI-Powered Local Services Marketplace
 
-### Development & integration reference
+### Product showcase & release handover
 
 **Gamage Recruiters (PVT) Ltd. · Software Engineering Team 409**
 
 **Team Lead Intern – Software Engineering:** Sithum Buddhika Jayalal
 
-<img alt="Branch: develop" src="https://img.shields.io/badge/Branch-develop-0D9488?style=flat-square">
-<img alt="Stage: QA promotion pending" src="https://img.shields.io/badge/Stage-QA%20promotion%20pending-A16207?style=flat-square">
+<img alt="Branch: main" src="https://img.shields.io/badge/Branch-main-147BC1?style=flat-square">
+<img alt="Stage: Release promotion pending" src="https://img.shields.io/badge/Stage-Release%20promotion%20pending-A16207?style=flat-square">
 <img alt="Hosting: Planned" src="https://img.shields.io/badge/Hosting-Planned-64748B?style=flat-square">
 <img alt="Team: 409" src="https://img.shields.io/badge/Team-409-0369A1?style=flat-square">
 
@@ -44,19 +44,17 @@
 
 ## 📌 Table of Contents
 
-|                                                                          |                                                                                          |
-| ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
-| 01. [✨ Project at a glance](#project-at-a-glance)                       | 12. [🤖 AI-assisted capabilities](#ai-assisted-capabilities)                             |
-| 02. [🎯 Business objectives](#business-objectives)                       | 13. [🚀 Run locally](#run-locally)                                                       |
-| 03. [🎯 Purpose of this branch](#purpose-of-this-branch)                 | 14. [🌿 GitHub governance and branch lifecycle](#github-governance-and-branch-lifecycle) |
-| 04. [🌐 Project overview](#project-overview)                             | 15. [👨‍💻 Team 409 — ownership and contributions](#team-409--ownership-and-contributions)  |
-| 05. [🏗️ Architecture](#architecture)                                     | 16. [🗺️ Complete SDLC journey](#complete-sdlc-journey)                                   |
-| 06. [📁 Repository map](#repository-map)                                 | 17. [🎨 UI/UX design showcase](#uiux-design-showcase)                                    |
-| 07. [🔧 Development integration guide](#development-integration-guide)   | 18. [📊 Quality and delivery status](#quality-and-delivery-status)                       |
-| 08. [🧭 Frontend route registry](#frontend-route-registry)               | 19. [🚀 Deployment roadmap](#deployment-roadmap)                                         |
-| 09. [🗂️ Backend controller catalogue](#backend-controller-catalogue)     | 20. [🔐 Security and release boundaries](#security-and-release-boundaries)               |
-| 10. [🧩 Functional work packages](#functional-work-packages)             | 21. [📚 Documentation & acknowledgements](#documentation--acknowledgements)              |
-| 11. [🔗 Cross-work-package integration](#cross-work-package-integration) | 22. [🏁 Final handover statement](#final-handover-statement)                             |
+|                                                                                         |                                                                                          |
+| --------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| 01. [✨ Project at a glance](#project-at-a-glance)                                      | 10. [🗺️ Complete SDLC journey](#complete-sdlc-journey)                                   |
+| 02. [🎯 Business objectives](#business-objectives)                                      | 11. [📁 Repository map](#repository-map)                                                 |
+| 03. [🌐 Project overview](#project-overview)                                            | 12. [🚀 Run locally](#run-locally)                                                       |
+| 04. [🧩 Functional work packages](#functional-work-packages)                            | 13. [📊 Quality and delivery status](#quality-and-delivery-status)                       |
+| 05. [🎨 UI/UX design showcase](#uiux-design-showcase)                                   | 14. [🌿 GitHub governance and branch lifecycle](#github-governance-and-branch-lifecycle) |
+| 06. [🏗️ Architecture](#architecture)                                                    | 15. [🚀 Deployment roadmap](#deployment-roadmap)                                         |
+| 07. [🔗 Cross-work-package integration](#cross-work-package-integration)                | 16. [🔐 Security and release boundaries](#security-and-release-boundaries)               |
+| 08. [🤖 AI-assisted capabilities](#ai-assisted-capabilities)                            | 17. [📚 Documentation & acknowledgements](#documentation--acknowledgements)              |
+| 09. [👨‍💻 Team 409 — ownership and contributions](#team-409--ownership-and-contributions) | 18. [🏁 Final handover statement](#final-handover-statement)                             |
 
 ---
 
@@ -95,14 +93,6 @@
 
 ---
 
-<a name="purpose-of-this-branch"></a>
-
-## 🎯 Purpose of this branch
-
-Develop is the collaborative engineering integration baseline. During the dedicated QA phase, new QA corrections target Testing, not develop. Promote verified Testing back to develop by reviewed integration; the planned deploy branch subsequently derives from the verified tree. This handbook describes the latest reviewed Testing code so it should be installed alongside that promotion, not on a divergent unverified source tree.
-
----
-
 <a name="project-overview"></a>
 
 ## 🌐 Project overview
@@ -136,479 +126,13 @@ The frontend presentation is not an authorization boundary; backend permissions 
 
 ---
 
-<a name="architecture"></a>
-
-## 🏗️ Architecture
-
-The backend is a **layered modular monolith**, not nine separately deployed microservices. React feature modules share routing, API configuration, authentication and UI primitives. MongoDB persists application data. External services are accessed through backend integrations; the optional AI-004 inference process is separate.
-
-```mermaid
-flowchart TD
-  G[Guest] --> UI[React SPA]
-  C[Customer] --> UI
-  P[Provider] --> UI
-  A[Administration] --> UI
-  UI -->|REST JSON / JWT| API[Spring Boot controllers and security]
-  UI <-->|STOMP / WebSocket| RT[Realtime messaging]
-  API --> DOMAIN[Module services and domain policies]
-  RT --> DOMAIN
-  DOMAIN --> REPO[Spring Data repositories]
-  REPO --> DB[(MongoDB)]
-  DOMAIN --> PAY[Stripe]
-  DOMAIN --> FILE[Cloudinary]
-  DOMAIN --> MAIL[Brevo]
-  DOMAIN --> AI[AI gateway / provider]
-  DOMAIN -. optional .-> MOD[AI-004 FastAPI]
-  PAY -->|Signed webhook| API
-```
-
-<a name="technology-choices"></a>
-
-### 🛠️ Technology choices
-
-| Layer          | Technologies in reviewed baseline                                            | Purpose                                                      |
-| -------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| UI             | React 19.3.1, React Router 7.18.7, Vite 8.3.5 (lockfile), Axios 1.20.0       | SPA, navigation, frontend API integration                    |
-| Mapping        | Leaflet 1.9.4                                                                | Map-based discovery UI where supported                       |
-| Backend        | Java 17, Spring Boot 3.5.16, Spring Web, Spring Security, validation         | API, business rules, access control                          |
-| Persistence    | MongoDB, Spring Data MongoDB; driver override 5.17.0                         | Documents, indexing, transactions on replica sets            |
-| Authentication | JWT access and refresh tokens, Google ID token support                       | Authenticated sessions and identity verification             |
-| Messaging      | Spring WebSocket, STOMP client 7.5.0 (lockfile)                              | Realtime conversations and notification updates              |
-| Payments       | Stripe Checkout and signed webhooks                                          | Test-mode payment verification and financial records         |
-| Files          | Cloudinary                                                                   | Media and authorized document operations                     |
-| Email          | Brevo and development sender                                                 | Account verification, password recovery and message delivery |
-| AI             | Shared Java gateway, Gemini adapter; Python FastAPI/CNN inference optional   | AI-assisted generation/discovery/moderation                  |
-| Quality        | JUnit/Spring tests, Testcontainers, Vitest, Testing Library, ESLint, Postman | Regression, integration, API and UI testing                  |
-| Target hosting | Vercel + Render                                                              | Planned hosting; not certified deployed                      |
-
-Frontend versions use the reviewed lockfile; declared Vite ^8.3.4 and STOMP ^7.1.1 resolve to 8.3.5 and 7.5.0 respectively. Backend versions use the reviewed Maven manifest; resolve the dependency graph for the deployment candidate.
-
-<a name="marketplace-lifecycle"></a>
-
-### 🔄 Marketplace lifecycle
-
-```mermaid
-flowchart LR
-  D[Discover] --> V[Compare provider]
-  V --> B[Request booking]
-  B --> P{Provider response}
-  P -->|Accepted| K[Payment when required]
-  P -->|Declined or withdrawn| X[Close or revise request]
-  K --> S[Confirmed booking]
-  S --> E[Service delivery]
-  E --> F[Completion and confirmation]
-  F --> R[Review and rating]
-  F --> Q[Issue or dispute]
-  Q --> A[Authorized resolution]
-  F --> H[Eligible earnings / payout flow]
-```
-
-Typical successful path, not an exhaustive state machine. Cancellation, reschedule, recurring booking, refund and dispute paths have separate module policies.
-
-<a name="conceptual-data-relationships"></a>
-
-### 🗄️ Conceptual data relationships
-
-```mermaid
-erDiagram
-  USER ||--o| CUSTOMER_PROFILE : owns
-  USER ||--o| PROVIDER_PROFILE : owns
-  PROVIDER_PROFILE ||--o{ LISTING : offers
-  CATEGORY ||--o{ LISTING : classifies
-  CUSTOMER_PROFILE ||--o{ BOOKING : requests
-  LISTING ||--o{ BOOKING : booked_for
-  BOOKING ||--o{ PAYMENT : has
-  BOOKING ||--o| COMPLETION : records
-  BOOKING ||--o{ REVIEW : may_receive
-  BOOKING ||--o{ DISPUTE : may_have
-  CONVERSATION ||--o{ MESSAGE : contains
-  USER ||--o{ NOTIFICATION : receives
-  PROVIDER_PROFILE ||--o{ VERIFICATION : submits
-  PROVIDER_PROFILE ||--o{ PAYOUT : requests
-```
-
-Conceptual relationships only: MongoDB uses document references, embedded values and indexes as defined by module repositories; this is not an exact persisted schema or cardinality contract.
-
----
-
-<a name="repository-map"></a>
-
-## 📁 Repository map
-
-```text
-.
-├── .github/                         # CODEOWNERS, issue and PR templates
-├── backend/
-│   ├── .env.example
-│   ├── pom.xml
-│   ├── src/main/java/com/gamagerecruiters/marketplace/
-│   │   ├── common/
-│   │   ├── config/
-│   │   └── modules/
-│   ├── src/main/resources/
-│   └── src/test/
-├── frontend/
-│   ├── .env.example
-│   ├── package.json / package-lock.json
-│   ├── public/
-│   ├── src/
-│   │   ├── app/
-│   │   ├── assets/
-│   │   ├── features/
-│   │   ├── routes/
-│   │   └── shared/
-│   └── tests/
-├── services/ai-moderation-service/
-├── docs/
-├── postman/
-├── scripts/
-├── docker-compose.yml
-├── CONTRIBUTING.md
-├── SECURITY.md
-└── README.md
-```
-
----
-
-<a name="development-integration-guide"></a>
-
-## 🔧 Development integration guide
-
-<a name="module-boundaries-and-dependency-contracts"></a>
-
-### 🔗 Module boundaries and dependency contracts
-
-| Work package | Backend modules                                                                    | Frontend feature areas                                                                            | Downstream contract                                                            |
-| ------------ | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| WP01         | auth, customer, ai                                                                 | auth, customer-account, ai                                                                        | principal, role, account status and identity for every protected module        |
-| WP02         | provider, verification                                                             | provider-onboarding                                                                               | provider eligibility and approved profiles for public listings                 |
-| WP03         | catalog, listing                                                                   | listings                                                                                          | active categories, published listings, pricing/media for search and booking    |
-| WP04         | search                                                                             | search-discovery                                                                                  | search visibility, provider/listing identifiers and comparison views           |
-| WP05         | booking, availability                                                              | booking-scheduling                                                                                | valid time slots and booking lifecycle for messaging/payment/completion        |
-| WP06         | messaging, notification                                                            | messaging-notifications                                                                           | authenticated participants and events; delivery does not override domain state |
-| WP07         | payment, earnings, finance                                                         | payments-earnings, finance-admin                                                                  | authoritative payment and financial status; signed webhook reconciliation      |
-| WP08         | completion, review                                                                 | completion-reviews                                                                                | completion and rating evidence, dispute and financial eligibility handoff      |
-| WP09         | dispute, moderation, admin, adminusers, analytics, audit, announcement, operations | disputes, disputes-admin, moderation, admin-console, admin-users, support-operations, super-admin | scoped decisions, moderation, operator analytics and audit                     |
-
-This table maps primary responsibility, not exclusive ownership of every cross-cutting package.
-
-<a name="backend-layering"></a>
-
-### 🏛️ Backend layering
-
-```mermaid
-flowchart LR
-  C[Controller / DTO] --> S[Service and policy]
-  F[Security filter / principal] --> C
-  S --> R[Repository]
-  S --> I[Integration adapter]
-  R --> M[(MongoDB)]
-  S --> E[Domain event / notification]
-```
-
-Controllers validate request shape and use authenticated principals; services enforce business rules and state transitions; repositories encapsulate data access; adapters isolate external systems. Shared behavior belongs in common or config when genuinely cross-cutting. Never move domain authorization to UI or trust caller-supplied identity.
-
-<a name="api-navigation-base-paths"></a>
-
-### 🌐 API navigation (base paths)
-
-All paths below are relative to /api/v1 unless stated otherwise. These are controller mapping groups, not an exhaustive contract; inspect HTTP method annotations, DTOs, validation and authorization before consuming them.
-
-| Domain                | Selected mapping groups                                                                                                        |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| Auth/customer         | /auth, /users, /customers/me, /customers/me/favorites, /locations/districts                                                    |
-| Provider/verification | /providers, /providers/me, /providers/me/verification, /admin/provider-verifications                                           |
-| Listings/catalog      | /listings, /categories, /admin/listings, /admin/categories                                                                     |
-| Discovery             | /search, /providers                                                                                                            |
-| Booking/availability  | /bookings, /bookings/series, /bookings/calendar, /availability, /calendar/feed                                                 |
-| Payment/finance       | /payments, /payments/stripe, /provider/earnings, /provider/payouts, /admin/transactions, /admin/reconciliation, /admin/refunds |
-| Completion/review     | /bookings/{bookingId}/completion, /reviews, /admin/reviews                                                                     |
-| Dispute/admin         | /disputes, /admin/disputes, /admin/users, /admin/moderation, /admin/analytics, /admin/audit-logs, /admin/operations            |
-| AI                    | /ai/listings, /ai/disputes, /users/me/ai-key                                                                                   |
-| Health/realtime       | GET /api/health (outside v1); /ws (STOMP endpoint)                                                                             |
-
-<a name="integration-scenarios"></a>
-
-### 🔄 Integration scenarios
-
-```mermaid
-sequenceDiagram
-  participant U as Customer
-  participant FE as React
-  participant B as Booking API
-  participant P as Payment API
-  participant S as Stripe
-  participant DB as MongoDB
-  U->>FE: Choose provider and slot
-  FE->>B: Submit request
-  B->>DB: Persist valid booking
-  Note over B,DB: Provider accepts through authorized workflow
-  FE->>P: Start checkout
-  P->>S: Create test Checkout session
-  S-->>U: Hosted payment
-  S->>P: Signed checkout event
-  P->>DB: Reconcile payment and booking
-  FE->>P: Query authoritative result
-```
-
-Browser redirects are presentation, not proof of successful payment. Webhook and backend state determine the recorded outcome. For case-specific details consult WP07 runbooks.
-
-<a name="implementation-standards-and-review"></a>
-
-### 📏 Implementation standards and review
-
-- Validate inputs using DTOs and service invariants. Protect ownership and role checks, not just route access.
-- Keep public discovery criteria synchronized with provider eligibility and publish status.
-- Use explicit transactional boundaries where cross-collection updates must be atomic; test concurrency on replica sets.
-- Protect document/media access, validate file types and limits, avoid leaking private storage URLs.
-- Preserve payment idempotency and signed event handling; review retry/cancellation and scheduled recovery paths.
-- Handle asynchronous loading, empty, error and retry UI states; keep shared components consistent.
-- Do not replace API failures with silent fixtures; local fixtures must be explicit and never enabled in hosted environments.
-- Treat AI output as untrusted; constrain requests and retain human decision paths.
-- Document API/model/config changes, run targeted and relevant integration tests, attach evidence and request review; use one actionable PR per coherent change.
-
-<a name="local-troubleshooting"></a>
-
-### 🩺 Local troubleshooting
-
-| Symptom                       | Check                                                                                                 |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------- |
-| App fails at startup          | Java version, required secrets, MongoDB URI/network, indexes; inspect sanitized logs                  |
-| Transaction failure           | Verify replica set and correct database; standalone compose is not enough                             |
-| 401/403                       | Auth token, role, account status and resource ownership; don't disable controls                       |
-| Browser CORS or WS failure    | API URL, allowed origins, WebSocket endpoint and token                                                |
-| No email                      | Development sender is default; real Brevo sender and approved QA inbox required                       |
-| Search shows samples          | Disable VITE_SEARCH_FIXTURE_MODE, rebuild/restart                                                     |
-| Stripe checkout fails         | Test mode settings, approved redirect destinations, signed webhook endpoint and server logs           |
-| AI unavailable                | Feature flags, configured provider and bounded failure behavior; CNN needs separate service artifacts |
-| Docker integration test fails | Docker daemon and Testcontainers availability; don't claim a skipped test passed                      |
-
-<a name="dependency-baseline"></a>
-
-### 📦 Dependency baseline
-
-| Dependency override     | Testing source version |
-| ----------------------- | ---------------------- |
-| Spring Boot parent      | 3.5.16                 |
-| Tomcat                  | 10.1.63                |
-| MongoDB driver          | 5.17.0                 |
-| HttpClient5 / HttpCore5 | 5.6.6 / 5.4.4          |
-| Log4j2                  | 2.25.5                 |
-| Jackson BOM             | 2.21.5                 |
-| Commons Lang3           | 3.18.0                 |
-
-These are current manifest values, not the earlier initial upgrade proposal. Maintain compatibility with Java 17 and Boot 3.5.16 unless a reviewed upgrade changes the baseline. Resolve the actual dependency graph and run scans; explicit version pins are not proof of remediation.
-
----
-
-<a name="frontend-route-registry"></a>
-
-## 🧭 Frontend route registry
-
-Declared string paths grouped by source file at the reviewed baseline. These include relative child paths, development-only previews and catch-all declarations, not a list of guaranteed public production URLs. Authorization must be evaluated on the backend.
-
-<details>
-<summary>🧭 <code>authRoutes.jsx</code> — 8 literal path declarations</summary>
-
-**Source:** [frontend/src/features/auth/routes/authRoutes.jsx](frontend/src/features/auth/routes/authRoutes.jsx)
-
-- `/dev/auth-preview`
-- `/login`
-- `/register`
-- `/check-email`
-- `/verify-email`
-- `/forgot-password`
-- `/reset-password`
-- `/change-password`
-
-</details>
-
-<details>
-<summary>🧭 <code>bookingRoutes.jsx</code> — 6 literal path declarations</summary>
-
-**Source:** [frontend/src/features/booking-scheduling/routes/bookingRoutes.jsx](frontend/src/features/booking-scheduling/routes/bookingRoutes.jsx)
-
-- `/customer/bookings`
-- `/customer/bookings/:bookingId`
-- `/customer/bookings/series/:seriesId`
-- `/customer/book/:listingId`
-- `/customer/book/:listingId/details`
-- `/customer/bookings/:bookingId/request-sent`
-
-</details>
-
-<details>
-<summary>🧭 <code>providerBookingRoutes.jsx</code> — 3 literal path declarations</summary>
-
-**Source:** [frontend/src/features/booking-scheduling/routes/providerBookingRoutes.jsx](frontend/src/features/booking-scheduling/routes/providerBookingRoutes.jsx)
-
-- `/provider/bookings`
-- `/provider/bookings/:bookingId`
-- `/provider/availability`
-
-</details>
-
-<details>
-<summary>🧭 <code>completionRoutes.jsx</code> — 4 literal path declarations</summary>
-
-**Source:** [frontend/src/features/completion-reviews/routes/completionRoutes.jsx](frontend/src/features/completion-reviews/routes/completionRoutes.jsx)
-
-- `/provider/reviews`
-- `/dev/completion-preview`
-- `/dev/customer/completion-preview`
-- `/dev/provider/completion-preview`
-
-</details>
-
-<details>
-<summary>🧭 <code>disputeRoutes.jsx</code> — 3 literal path declarations</summary>
-
-**Source:** [frontend/src/features/disputes/routes/disputeRoutes.jsx](frontend/src/features/disputes/routes/disputeRoutes.jsx)
-
-- `/provider/disputes`
-- `/provider/disputes/new`
-- `/provider/disputes/:disputeId`
-
-</details>
-
-<details>
-<summary>🧭 <code>adminRoutes.jsx</code> — 2 literal path declarations</summary>
-
-**Source:** [frontend/src/features/disputes-admin/routes/adminRoutes.jsx](frontend/src/features/disputes-admin/routes/adminRoutes.jsx)
-
-- `*`
-- `select-role`
-
-</details>
-
-<details>
-<summary>🧭 <code>listingRoutes.jsx</code> — 3 literal path declarations</summary>
-
-**Source:** [frontend/src/features/listings/routes/listingRoutes.jsx](frontend/src/features/listings/routes/listingRoutes.jsx)
-
-- `/provider/listings`
-- `/provider/listings/new`
-- `/provider/listings/:listingId/edit`
-
-</details>
-
-<details>
-<summary>🧭 <code>providerMessagingRoutes.jsx</code> — 4 literal path declarations</summary>
-
-**Source:** [frontend/src/features/messaging-notifications/routes/providerMessagingRoutes.jsx](frontend/src/features/messaging-notifications/routes/providerMessagingRoutes.jsx)
-
-- `/provider/messages`
-- `/provider/messages/conversations/:conversationId`
-- `/provider/messages/:bookingId`
-- `/provider/notifications`
-
-</details>
-
-<details>
-<summary>🧭 <code>paymentsEarningsRoutes.jsx</code> — 4 literal path declarations</summary>
-
-**Source:** [frontend/src/features/payments-earnings/routes/paymentsEarningsRoutes.jsx](frontend/src/features/payments-earnings/routes/paymentsEarningsRoutes.jsx)
-
-- `/provider/earnings`
-- `/provider/earnings/itemized`
-- `/provider/earnings/payout-history`
-- `/provider/earnings/payout-history/:payoutId/statement`
-
-</details>
-
-<details>
-<summary>🧭 <code>providerRoutes.jsx</code> — 2 literal path declarations</summary>
-
-**Source:** [frontend/src/features/provider-onboarding/routes/providerRoutes.jsx](frontend/src/features/provider-onboarding/routes/providerRoutes.jsx)
-
-- `/provider/profile`
-- `/provider/verification`
-
-</details>
-
-<details>
-<summary>🧭 <code>customerRoutes.jsx</code> — 20 literal path declarations</summary>
-
-**Source:** [frontend/src/routes/customer/customerRoutes.jsx](frontend/src/routes/customer/customerRoutes.jsx)
-
-- `/customer/account/favorites`
-- `/customer/account/profile`
-- `/customer/account/addresses`
-- `/customer/account/settings`
-- `/customer/account/deactivate`
-- `/customer/account/payments`
-- `/customer/account/payments/:paymentId/receipt`
-- `/customer/account/payments/:paymentId/refunds`
-- `/customer/account/payments/result`
-- `/customer/notifications`
-- `/customer/messages`
-- `/customer/messages/new`
-- `/customer/messages/conversations/:conversationId`
-- `/customer/messages/:bookingId`
-- `/customer/disputes`
-- `/customer/disputes/:disputeId`
-- `/customer/reviews`
-- `/customer/reviews/new/:bookingId`
-- `/customer/reviews/:reviewId/edit`
-- `/customer/payments/checkout/:bookingId`
-
-</details>
-
-<details>
-<summary>🧭 <code>router.jsx</code> — 6 literal path declarations</summary>
-
-**Source:** [frontend/src/routes/router.jsx](frontend/src/routes/router.jsx)
-
-- `/`
-- `/search`
-- `/search/ai`
-- `/categories`
-- `/providers/:providerId`
-- `*`
-
-</details>
-
----
-
-<a name="backend-controller-catalogue"></a>
-
-## 🗂️ Backend controller catalogue
-
-Source navigation index from the reviewed Java tree. Controller names are not endpoint or permission contracts; read the annotations, service checks and integration tests.
-
-| Domain package            | Controller source files                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 🗂️ shared / configuration | [HealthController](backend/src/main/java/com/gamagerecruiters/marketplace/common/health/HealthController.java)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| 🗂️ admin                  | [AdminAccessController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/admin/controller/AdminAccessController.java) · [AdminAccountController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/admin/controller/AdminAccountController.java) · [AdminAnalyticsController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/admin/controller/AdminAnalyticsController.java) · [AdminAuditLogController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/admin/controller/AdminAuditLogController.java) · [AdminDashboardController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/admin/controller/AdminDashboardController.java) · [AdminProviderAnalyticsController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/admin/controller/AdminProviderAnalyticsController.java) · [AdminReportsController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/admin/controller/AdminReportsController.java) · [PlatformSettingsController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/admin/controller/PlatformSettingsController.java)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| 🗂️ adminusers             | [AdminUsersController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/adminusers/controller/AdminUsersController.java)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| 🗂️ ai                     | [AiDisputeController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/ai/controller/AiDisputeController.java) · [AiListingController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/ai/controller/AiListingController.java) · [AiApiKeyController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/ai/credentials/controller/AiApiKeyController.java)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| 🗂️ announcement           | [AdminAnnouncementController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/announcement/controller/AdminAnnouncementController.java)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| 🗂️ auth                   | [AuthController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/auth/controller/AuthController.java) · [UserController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/auth/controller/UserController.java)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| 🗂️ availability           | [AvailabilityController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/availability/controller/AvailabilityController.java)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| 🗂️ booking                | [BookingBlockDateController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/booking/controller/BookingBlockDateController.java) · [BookingBrowseController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/booking/controller/BookingBrowseController.java) · [BookingCalendarController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/booking/controller/BookingCalendarController.java) · [BookingCancellationController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/booking/controller/BookingCancellationController.java) · [BookingController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/booking/controller/BookingController.java) · [BookingCustomerNameController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/booking/controller/BookingCustomerNameController.java) · [BookingDecisionController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/booking/controller/BookingDecisionController.java) · [BookingQueryController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/booking/controller/BookingQueryController.java) · [BookingRescheduleController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/booking/controller/BookingRescheduleController.java) · [BookingSeriesController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/booking/controller/BookingSeriesController.java) · [BookingSlotController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/booking/controller/BookingSlotController.java) · [CalendarFeedController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/booking/controller/CalendarFeedController.java) |
-| 🗂️ catalog                | [AdminCategoryController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/catalog/controller/AdminCategoryController.java) · [CategoryController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/catalog/controller/CategoryController.java)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| 🗂️ completion             | [ServiceCompletionController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/completion/controller/ServiceCompletionController.java) · [CompletionPhotoController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/completion/photo/CompletionPhotoController.java)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| 🗂️ customer               | [CustomerController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/customer/controller/CustomerController.java) · [CustomerFavouriteController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/customer/controller/CustomerFavouriteController.java) · [DistrictController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/customer/controller/DistrictController.java)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| 🗂️ dispute                | [AdminDisputeController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/dispute/controller/AdminDisputeController.java) · [DisputeController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/dispute/controller/DisputeController.java)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| 🗂️ finance                | [FinanceAdminController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/finance/controller/FinanceAdminController.java)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| 🗂️ listing                | [AdminListingModerationController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/listing/controller/AdminListingModerationController.java) · [ListingController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/listing/controller/ListingController.java)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| 🗂️ messaging              | [MessagingController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/messaging/controller/MessagingController.java)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| 🗂️ moderation             | [ModerationController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/moderation/controller/ModerationController.java) · [ReportController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/moderation/controller/ReportController.java)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| 🗂️ notification           | [NotificationController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/notification/controller/NotificationController.java) · [NotificationPreferencesController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/notification/controller/NotificationPreferencesController.java)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| 🗂️ operations             | [OperationsController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/operations/controller/OperationsController.java)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| 🗂️ payment                | [AdminPayoutController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/payment/controller/AdminPayoutController.java) · [AdminReconciliationExportController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/payment/controller/AdminReconciliationExportController.java) · [AdminRefundController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/payment/controller/AdminRefundController.java) · [AdminTransactionController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/payment/controller/AdminTransactionController.java) · [CustomerCheckoutController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/payment/controller/CustomerCheckoutController.java) · [PaymentController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/payment/controller/PaymentController.java) · [ProviderEarningsController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/payment/controller/ProviderEarningsController.java) · [ProviderPayoutController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/payment/controller/ProviderPayoutController.java) · [RecurringCustomerCheckoutController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/payment/controller/RecurringCustomerCheckoutController.java) · [StripeWebhookController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/payment/controller/StripeWebhookController.java)                                                                                                                                                                                                                                                                   |
-| 🗂️ provider               | [ProviderPayoutDetailsController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/provider/controller/ProviderPayoutDetailsController.java) · [ProviderProfileActivityController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/provider/controller/ProviderProfileActivityController.java) · [ProviderProfileController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/provider/controller/ProviderProfileController.java)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| 🗂️ review                 | [ProviderReviewController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/review/controller/ProviderReviewController.java) · [ReviewController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/review/controller/ReviewController.java) · [ReviewModerationController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/review/controller/ReviewModerationController.java) · [ReviewReportController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/review/controller/ReviewReportController.java)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| 🗂️ search                 | [ComparisonSummaryController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/search/controller/ComparisonSummaryController.java) · [PublicProviderProfileController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/search/controller/PublicProviderProfileController.java) · [SearchController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/search/controller/SearchController.java) · [SemanticSearchController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/search/controller/SemanticSearchController.java)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| 🗂️ verification           | [ProviderVerificationController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/verification/controller/ProviderVerificationController.java) · [VerificationAdminController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/verification/controller/VerificationAdminController.java) · [VerificationDocumentController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/verification/controller/VerificationDocumentController.java) · [VerificationReviewQueueController](backend/src/main/java/com/gamagerecruiters/marketplace/modules/verification/controller/VerificationReviewQueueController.java)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-
----
-
 <a name="functional-work-packages"></a>
 
 ## 🧩 Functional work packages
 
 The following describes functional areas evidenced by the reviewed source, not a blanket claim that every proposed edge case has been accepted.
+
+---
 
 <a name="wp01--authentication--customer-account"></a>
 
@@ -625,9 +149,9 @@ Integration contribution: Auth/customer API, shared AI gateway, AI-003 & AI-005.
 
 **🎨 Design evidence:** [Phase 03 screen](docs/readme-assets/wp01-login.png) (design submission, not live screenshot).
 
-<a name="wp02--provider-onboarding--verification"></a>
-
 ---
+
+<a name="wp02--provider-onboarding--verification"></a>
 
 ### 🪪 WP02 — Provider onboarding & verification
 
@@ -763,6 +287,120 @@ Integration contribution: Admin common layout; AI-004 moderation model and integ
 
 ---
 
+<a name="uiux-design-showcase"></a>
+
+## 🎨 UI/UX design showcase
+
+> [!TIP]
+> Click the design images to inspect the original exports at full resolution. Each represents a different work-package design contribution.
+
+Original Phase 03 team design submissions, **not screenshots of the deployed application**. WP03 is a low-fidelity wireframe; remaining examples are high-fidelity. Actual current UI may differ.
+
+|                                                                                                                                                                  |                                                                                                                                           |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| **WP01 · Login**<br><img src="docs/readme-assets/wp01-login.png" alt="Login design" width="410">                                                                 | **WP02 · Provider verification**<br><img src="docs/readme-assets/wp02-verification.png" alt="Provider verification design" width="410">   |
+| **WP03 · Listing creation (low-fidelity)**<br><img src="docs/readme-assets/wp03-listing-wireframe.png" alt="Listing creation (low-fidelity) design" width="410"> | **WP04 · Search results**<br><img src="docs/readme-assets/wp04-search.png" alt="Search results design" width="410">                       |
+| **WP05 · Booking form**<br><img src="docs/readme-assets/wp05-booking.png" alt="Booking form design" width="410">                                                 | **WP06 · Messaging**<br><img src="docs/readme-assets/wp06-messaging.png" alt="Messaging design" width="410">                              |
+| **WP07 · Checkout**<br><img src="docs/readme-assets/wp07-checkout.png" alt="Checkout design" width="410">                                                        | **WP08 · Completion confirmation**<br><img src="docs/readme-assets/wp08-completion.png" alt="Completion confirmation design" width="410"> |
+| **WP09 · Admin dashboard**<br><img src="docs/readme-assets/wp09-admin.png" alt="Admin dashboard design" width="410">                                             | **Design provenance:** Phase 03 team submissions. See [asset credits](docs/readme-assets/ASSET-CREDITS.md).                               |
+
+---
+
+<a name="architecture"></a>
+
+## 🏗️ Architecture
+
+The backend is a **layered modular monolith**, not nine separately deployed microservices. React feature modules share routing, API configuration, authentication and UI primitives. MongoDB persists application data. External services are accessed through backend integrations; the optional AI-004 inference process is separate.
+
+```mermaid
+flowchart TD
+  G[Guest] --> UI[React SPA]
+  C[Customer] --> UI
+  P[Provider] --> UI
+  A[Administration] --> UI
+  UI -->|REST JSON / JWT| API[Spring Boot controllers and security]
+  UI <-->|STOMP / WebSocket| RT[Realtime messaging]
+  API --> DOMAIN[Module services and domain policies]
+  RT --> DOMAIN
+  DOMAIN --> REPO[Spring Data repositories]
+  REPO --> DB[(MongoDB)]
+  DOMAIN --> PAY[Stripe]
+  DOMAIN --> FILE[Cloudinary]
+  DOMAIN --> MAIL[Brevo]
+  DOMAIN --> AI[AI gateway / provider]
+  DOMAIN -. optional .-> MOD[AI-004 FastAPI]
+  PAY -->|Signed webhook| API
+```
+
+<a name="technology-choices"></a>
+
+### 🛠️ Technology choices
+
+| Layer          | Technologies in reviewed baseline                                            | Purpose                                                      |
+| -------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| UI             | React 19.3.1, React Router 7.18.7, Vite 8.3.5 (lockfile), Axios 1.20.0       | SPA, navigation, frontend API integration                    |
+| Mapping        | Leaflet 1.9.4                                                                | Map-based discovery UI where supported                       |
+| Backend        | Java 17, Spring Boot 3.5.16, Spring Web, Spring Security, validation         | API, business rules, access control                          |
+| Persistence    | MongoDB, Spring Data MongoDB; driver override 5.17.0                         | Documents, indexing, transactions on replica sets            |
+| Authentication | JWT access and refresh tokens, Google ID token support                       | Authenticated sessions and identity verification             |
+| Messaging      | Spring WebSocket, STOMP client 7.5.0 (lockfile)                              | Realtime conversations and notification updates              |
+| Payments       | Stripe Checkout and signed webhooks                                          | Test-mode payment verification and financial records         |
+| Files          | Cloudinary                                                                   | Media and authorized document operations                     |
+| Email          | Brevo and development sender                                                 | Account verification, password recovery and message delivery |
+| AI             | Shared Java gateway, Gemini adapter; Python FastAPI/CNN inference optional   | AI-assisted generation/discovery/moderation                  |
+| Quality        | JUnit/Spring tests, Testcontainers, Vitest, Testing Library, ESLint, Postman | Regression, integration, API and UI testing                  |
+| Target hosting | Vercel + Render                                                              | Planned hosting; not certified deployed                      |
+
+Frontend versions use the reviewed lockfile; declared Vite ^8.3.4 and STOMP ^7.1.1 resolve to 8.3.5 and 7.5.0 respectively. Backend versions use the reviewed Maven manifest; resolve the dependency graph for the deployment candidate.
+
+<a name="marketplace-lifecycle"></a>
+
+### 🔄 Marketplace lifecycle
+
+```mermaid
+flowchart LR
+  D[Discover] --> V[Compare provider]
+  V --> B[Request booking]
+  B --> P{Provider response}
+  P -->|Accepted| K[Payment when required]
+  P -->|Declined or withdrawn| X[Close or revise request]
+  K --> S[Confirmed booking]
+  S --> E[Service delivery]
+  E --> F[Completion and confirmation]
+  F --> R[Review and rating]
+  F --> Q[Issue or dispute]
+  Q --> A[Authorized resolution]
+  F --> H[Eligible earnings / payout flow]
+```
+
+Typical successful path, not an exhaustive state machine. Cancellation, reschedule, recurring booking, refund and dispute paths have separate module policies.
+
+<a name="conceptual-data-relationships"></a>
+
+### 🗄️ Conceptual data relationships
+
+```mermaid
+erDiagram
+  USER ||--o| CUSTOMER_PROFILE : owns
+  USER ||--o| PROVIDER_PROFILE : owns
+  PROVIDER_PROFILE ||--o{ LISTING : offers
+  CATEGORY ||--o{ LISTING : classifies
+  CUSTOMER_PROFILE ||--o{ BOOKING : requests
+  LISTING ||--o{ BOOKING : booked_for
+  BOOKING ||--o{ PAYMENT : has
+  BOOKING ||--o| COMPLETION : records
+  BOOKING ||--o{ REVIEW : may_receive
+  BOOKING ||--o{ DISPUTE : may_have
+  CONVERSATION ||--o{ MESSAGE : contains
+  USER ||--o{ NOTIFICATION : receives
+  PROVIDER_PROFILE ||--o{ VERIFICATION : submits
+  PROVIDER_PROFILE ||--o{ PAYOUT : requests
+```
+
+Conceptual relationships only: MongoDB uses document references, embedded values and indexes as defined by module repositories; this is not an exact persisted schema or cardinality contract.
+
+---
+
 <a name="cross-work-package-integration"></a>
 
 ## 🔗 Cross-work-package integration
@@ -815,6 +453,108 @@ AI-004 versioned model: [ai-004-cnn-v1.0.0](https://github.com/gamage-recruiters
 
 ---
 
+<a name="team-409--ownership-and-contributions"></a>
+
+## 👨‍💻 Team 409 — ownership and contributions
+
+**One integrated product, nine distinct work-package contributions.** The following honours the ownership and cross-module collaboration behind the marketplace.
+
+| WP   | Contributor         | Responsibility                                   | Implementation contribution                                                             |
+| ---- | ------------------- | ------------------------------------------------ | --------------------------------------------------------------------------------------- |
+| WP01 | Kalana Dinuja       | Authentication & customer account                | Auth/customer API, shared AI gateway, AI-003 & AI-005                                   |
+| WP02 | Hiba Jailabdeen     | Provider onboarding & verification               | Provider and verification services; provider common layout                              |
+| WP03 | Sahan               | Service listings & catalogue                     | Listing/catalog APIs, public/guest common layout                                        |
+| WP04 | Bimsara             | Search, discovery & provider comparison          | Search/discovery, AI-001, AI-002 & AI-006                                               |
+| WP05 | Disura              | Booking, scheduling & availability               | Booking/availability APIs, customer common layout                                       |
+| WP06 | Danaja Pathmakumara | Communication, messaging & notifications         | WebSocket/STOMP, shared feedback components; dependency and integration QA coordination |
+| WP07 | Anuruddhika         | Payments, commission, earnings & payouts         | Payment/earnings/finance modules; shared form/basic UI                                  |
+| WP08 | Chathurangi         | Service completion, reviews & ratings            | Completion/review modules and booking lifecycle handoff                                 |
+| WP09 | Injas               | Disputes, administration, moderation & analytics | Admin common layout; AI-004 moderation model and integration                            |
+
+<a name="team-lead--sithum-buddhika-jayalal"></a>
+
+### 👑 Team Lead — Sithum Buddhika Jayalal
+
+- Project proposal and scope, requirements decomposition, work-package ownership and integration planning.
+- Phase assignment/guideline documentation, development baseline, shared repository conventions and GitHub governance.
+- Coordination of shared UI/layout ownership and API/data dependencies; team guidance, issue resolution and review checkpoints.
+- Protected branch workflow, PR review, regression/correction requests, approval and supervised integration.
+- Introduced Testing as an isolated QA integration branch to protect the development baseline; coordinated security/dependency QA, cross-work-package owners and final evidence handover.
+- Release planning, documentation consolidation and deployment coordination with Kalana and Bimsara.
+
+Feature implementation credit belongs to the responsible members, including their requirements, design, development and individual QA evidence. Team Lead responsibilities are distinct from individual module implementation. Short names are used where submissions use differing full-name spellings.
+
+---
+
+<a name="complete-sdlc-journey"></a>
+
+## 🗺️ Complete SDLC journey
+
+```mermaid
+flowchart LR
+  P[Project proposal] --> R[01 Requirements]
+  R --> S[02 System design]
+  S --> U[03 UI/UX]
+  U --> D[04 Development]
+  D --> T[05 QA and testing]
+  T --> L[06 Deployment preparation]
+  T -->|Defect and review| D
+  L -->|Verified release feedback| T
+```
+
+| Phase                                     | Team outputs                                                                                                                 | How they shaped the implementation                                                                               |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Project initiation                        | Proposal, roles, scope, business rules and marketplace workflows                                                             | Common goals and role boundaries                                                                                 |
+| 01 — Understanding / requirement analysis | Nine individual requirement-analysis submissions; functional and non-functional needs, constraints and dependencies          | Module responsibilities, integration assumptions and acceptance expectations                                     |
+| 02 — System design & modelling            | Use-case scenarios, dependencies/integration notes, modelling diagrams and design deliverables                               | Coordinated interfaces, data relationships and service interactions                                              |
+| 03 — UI/UX                                | Screen-identification reports, theme/moodboard research, wireframes, high-fidelity screens and design summaries              | Role-based screens, responsive layouts, form states, navigation, confirmation/error states and shared components |
+| 04 — Development                          | Java/React source, shared architecture, individual development and AI reports, repository rules and PR iterations            | Nine work packages, six AI feature responsibilities, shared layouts and external-service adapters                |
+| 05 — QA & testing                         | Individual QA reports, test cases, functional and integration evidence, defects and retests, dependency/security assessments | Reviewed corrections targeting Testing; qualified evidence from different commits                                |
+| 06 — Deployment                           | Planned Render/Vercel staging, environment isolation, hosting configuration and release verification                         | In progress; production clearance not yet claimed                                                                |
+
+Each phase has a source submission archive. Requirements/design artifacts explain intent; actual code and latest QA evidence establish implementation/verification. Private submissions are held by the project team and are not mirrored wholesale into the public repository.
+
+---
+
+<a name="repository-map"></a>
+
+## 📁 Repository map
+
+```text
+.
+├── .github/                         # CODEOWNERS, issue and PR templates
+├── backend/
+│   ├── .env.example
+│   ├── pom.xml
+│   ├── src/main/java/com/gamagerecruiters/marketplace/
+│   │   ├── common/
+│   │   ├── config/
+│   │   └── modules/
+│   ├── src/main/resources/
+│   └── src/test/
+├── frontend/
+│   ├── .env.example
+│   ├── package.json / package-lock.json
+│   ├── public/
+│   ├── src/
+│   │   ├── app/
+│   │   ├── assets/
+│   │   ├── features/
+│   │   ├── routes/
+│   │   └── shared/
+│   └── tests/
+├── services/ai-moderation-service/
+├── docs/
+├── postman/
+├── scripts/
+├── docker-compose.yml
+├── CONTRIBUTING.md
+├── SECURITY.md
+└── README.md
+```
+
+---
+
 <a name="run-locally"></a>
 
 ## 🚀 Run locally
@@ -825,7 +565,7 @@ Install Java 17, Maven, a compatible Node.js runtime (Node 22.22.2 or compatible
 git clone https://github.com/gamage-recruiters-team409/ai-powered-local-services-marketplace.git
 cd ai-powered-local-services-marketplace
 git fetch origin
-git switch develop
+git switch main
 docker compose up -d mongodb
 ```
 
@@ -918,6 +658,16 @@ Run commands from respective directories. See Testing for detailed QA evidence a
 
 ---
 
+<a name="quality-and-delivery-status"></a>
+
+## 📊 Quality and delivery status
+
+Nine work-package QA submissions describe functional, API, automated, integration and security checks. The additional PR #119 handover on 21 December reported completion of Stripe Test Mode checkout/webhook, Cloudinary document verification and Brevo live email verification. Java startup, MongoDB transactions and WebSocket messaging were also verified within stated isolated test scopes.
+
+The refreshed December 20 scan still reported 22 unique CVEs, and historical full-suite runs included failures and skips. See the [Testing branch](https://github.com/gamage-recruiters-team409/ai-powered-local-services-marketplace/tree/Testing) for dated, scoped results and release gates. Do not interpret QA assessment completion as deployment success or production-risk clearance.
+
+---
+
 <a name="github-governance-and-branch-lifecycle"></a>
 
 ## 🌿 GitHub governance and branch lifecycle
@@ -951,98 +701,6 @@ git push -u origin fix/your-scoped-task
 ```
 
 Open PR against designated target, provide tests and baseline SHA, respond to review and wait for TL approval. Coordinate any cross-module changes.
-
----
-
-<a name="team-409--ownership-and-contributions"></a>
-
-## 👨‍💻 Team 409 — ownership and contributions
-
-**One integrated product, nine distinct work-package contributions.** The following honours the ownership and cross-module collaboration behind the marketplace.
-
-| WP   | Contributor         | Responsibility                                   | Implementation contribution                                                             |
-| ---- | ------------------- | ------------------------------------------------ | --------------------------------------------------------------------------------------- |
-| WP01 | Kalana Dinuja       | Authentication & customer account                | Auth/customer API, shared AI gateway, AI-003 & AI-005                                   |
-| WP02 | Hiba Jailabdeen     | Provider onboarding & verification               | Provider and verification services; provider common layout                              |
-| WP03 | Sahan               | Service listings & catalogue                     | Listing/catalog APIs, public/guest common layout                                        |
-| WP04 | Bimsara             | Search, discovery & provider comparison          | Search/discovery, AI-001, AI-002 & AI-006                                               |
-| WP05 | Disura              | Booking, scheduling & availability               | Booking/availability APIs, customer common layout                                       |
-| WP06 | Danaja Pathmakumara | Communication, messaging & notifications         | WebSocket/STOMP, shared feedback components; dependency and integration QA coordination |
-| WP07 | Anuruddhika         | Payments, commission, earnings & payouts         | Payment/earnings/finance modules; shared form/basic UI                                  |
-| WP08 | Chathurangi         | Service completion, reviews & ratings            | Completion/review modules and booking lifecycle handoff                                 |
-| WP09 | Injas               | Disputes, administration, moderation & analytics | Admin common layout; AI-004 moderation model and integration                            |
-
-<a name="team-lead--sithum-buddhika-jayalal"></a>
-
-### 👑 Team Lead — Sithum Buddhika Jayalal
-
-- Project proposal and scope, requirements decomposition, work-package ownership and integration planning.
-- Phase assignment/guideline documentation, development baseline, shared repository conventions and GitHub governance.
-- Coordination of shared UI/layout ownership and API/data dependencies; team guidance, issue resolution and review checkpoints.
-- Protected branch workflow, PR review, regression/correction requests, approval and supervised integration.
-- Introduced Testing as an isolated QA integration branch to protect the development baseline; coordinated security/dependency QA, cross-work-package owners and final evidence handover.
-- Release planning, documentation consolidation and deployment coordination with Kalana and Bimsara.
-
-Feature implementation credit belongs to the responsible members, including their requirements, design, development and individual QA evidence. Team Lead responsibilities are distinct from individual module implementation. Short names are used where submissions use differing full-name spellings.
-
----
-
-<a name="complete-sdlc-journey"></a>
-
-## 🗺️ Complete SDLC journey
-
-```mermaid
-flowchart LR
-  P[Project proposal] --> R[01 Requirements]
-  R --> S[02 System design]
-  S --> U[03 UI/UX]
-  U --> D[04 Development]
-  D --> T[05 QA and testing]
-  T --> L[06 Deployment preparation]
-  T -->|Defect and review| D
-  L -->|Verified release feedback| T
-```
-
-| Phase                                     | Team outputs                                                                                                                 | How they shaped the implementation                                                                               |
-| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| Project initiation                        | Proposal, roles, scope, business rules and marketplace workflows                                                             | Common goals and role boundaries                                                                                 |
-| 01 — Understanding / requirement analysis | Nine individual requirement-analysis submissions; functional and non-functional needs, constraints and dependencies          | Module responsibilities, integration assumptions and acceptance expectations                                     |
-| 02 — System design & modelling            | Use-case scenarios, dependencies/integration notes, modelling diagrams and design deliverables                               | Coordinated interfaces, data relationships and service interactions                                              |
-| 03 — UI/UX                                | Screen-identification reports, theme/moodboard research, wireframes, high-fidelity screens and design summaries              | Role-based screens, responsive layouts, form states, navigation, confirmation/error states and shared components |
-| 04 — Development                          | Java/React source, shared architecture, individual development and AI reports, repository rules and PR iterations            | Nine work packages, six AI feature responsibilities, shared layouts and external-service adapters                |
-| 05 — QA & testing                         | Individual QA reports, test cases, functional and integration evidence, defects and retests, dependency/security assessments | Reviewed corrections targeting Testing; qualified evidence from different commits                                |
-| 06 — Deployment                           | Planned Render/Vercel staging, environment isolation, hosting configuration and release verification                         | In progress; production clearance not yet claimed                                                                |
-
-Each phase has a source submission archive. Requirements/design artifacts explain intent; actual code and latest QA evidence establish implementation/verification. Private submissions are held by the project team and are not mirrored wholesale into the public repository.
-
----
-
-<a name="uiux-design-showcase"></a>
-
-## 🎨 UI/UX design showcase
-
-> [!TIP]
-> Click the design images to inspect the original exports at full resolution. Each represents a different work-package design contribution.
-
-Original Phase 03 team design submissions, **not screenshots of the deployed application**. WP03 is a low-fidelity wireframe; remaining examples are high-fidelity. Actual current UI may differ.
-
-|                                                                                                                                                                  |                                                                                                                                           |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| **WP01 · Login**<br><img src="docs/readme-assets/wp01-login.png" alt="Login design" width="410">                                                                 | **WP02 · Provider verification**<br><img src="docs/readme-assets/wp02-verification.png" alt="Provider verification design" width="410">   |
-| **WP03 · Listing creation (low-fidelity)**<br><img src="docs/readme-assets/wp03-listing-wireframe.png" alt="Listing creation (low-fidelity) design" width="410"> | **WP04 · Search results**<br><img src="docs/readme-assets/wp04-search.png" alt="Search results design" width="410">                       |
-| **WP05 · Booking form**<br><img src="docs/readme-assets/wp05-booking.png" alt="Booking form design" width="410">                                                 | **WP06 · Messaging**<br><img src="docs/readme-assets/wp06-messaging.png" alt="Messaging design" width="410">                              |
-| **WP07 · Checkout**<br><img src="docs/readme-assets/wp07-checkout.png" alt="Checkout design" width="410">                                                        | **WP08 · Completion confirmation**<br><img src="docs/readme-assets/wp08-completion.png" alt="Completion confirmation design" width="410"> |
-| **WP09 · Admin dashboard**<br><img src="docs/readme-assets/wp09-admin.png" alt="Admin dashboard design" width="410">                                             | **Design provenance:** Phase 03 team submissions. See [asset credits](docs/readme-assets/ASSET-CREDITS.md).                               |
-
----
-
-<a name="quality-and-delivery-status"></a>
-
-## 📊 Quality and delivery status
-
-Nine work-package QA submissions describe functional, API, automated, integration and security checks. The additional PR #119 handover on 21 December reported completion of Stripe Test Mode checkout/webhook, Cloudinary document verification and Brevo live email verification. Java startup, MongoDB transactions and WebSocket messaging were also verified within stated isolated test scopes.
-
-The refreshed December 20 scan still reported 22 unique CVEs, and historical full-suite runs included failures and skips. See the [Testing branch](https://github.com/gamage-recruiters-team409/ai-powered-local-services-marketplace/tree/Testing) for dated, scoped results and release gates. Do not interpret QA assessment completion as deployment success or production-risk clearance.
 
 ---
 
