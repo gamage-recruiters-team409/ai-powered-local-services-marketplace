@@ -15,8 +15,8 @@
 **Team Lead Intern – Software Engineering:** Sithum Buddhika Jayalal
 
 <img alt="Branch: Testing" src="https://img.shields.io/badge/Branch-Testing-7C3AED?style=flat-square">
-<img alt="Stage: QA evidence baseline" src="https://img.shields.io/badge/Stage-QA%20evidence%20baseline-A16207?style=flat-square">
-<img alt="Hosting: Planned" src="https://img.shields.io/badge/Hosting-Planned-64748B?style=flat-square">
+<img alt="Stage: QA evidence retained" src="https://img.shields.io/badge/Stage-QA%20evidence%20retained-15803D?style=flat-square">
+<img alt="Hosting: In progress" src="https://img.shields.io/badge/Hosting-In%20progress-A16207?style=flat-square">
 <img alt="Team: 409" src="https://img.shields.io/badge/Team-409-0369A1?style=flat-square">
 
 <img alt="Frontend: React 19" src="https://img.shields.io/badge/Frontend-React%2019-087EA4?style=flat-square&logo=react&logoColor=white">
@@ -38,7 +38,7 @@
 
 ---
 
-> **Documentation baseline — 22 December 2026.** This document describes the reviewed Testing source at [0d5d38da](https://github.com/gamage-recruiters-team409/ai-powered-local-services-marketplace/tree/0d5d38da09e0c45fb04b3b53d7446b57ae617099) and dated team submissions. Branch-specific documentation is prepared for reviewed promotion; it does not certify the same code is already present in every branch, nor that a production site is live. Deployment is the next SDLC phase.
+> **Documentation baseline — 22 December 2026.** The reviewed QA baseline has been integrated into `develop`. This branch is retained as the dedicated quality assurance, verification and historical evidence reference. Hosted application verification and deployment activities are progressing separately on the `deploy` branch.
 
 <a name="contents"></a>
 
