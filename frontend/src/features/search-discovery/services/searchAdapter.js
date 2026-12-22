@@ -40,7 +40,10 @@ const LIVE_REQUEST_TIMEOUT_MS = 15000;
  *   VITE_SEARCH_FIXTURE_MODE=true
  */
 export function isFixtureModeEnabled() {
-  return String(import.meta.env?.VITE_SEARCH_FIXTURE_MODE ?? '').toLowerCase() === 'true';
+  return (
+    import.meta.env?.DEV === true &&
+    String(import.meta.env?.VITE_SEARCH_FIXTURE_MODE ?? '').toLowerCase() === 'true'
+  );
 }
 
 export const HIGH_RATING_THRESHOLD = 4.5;
