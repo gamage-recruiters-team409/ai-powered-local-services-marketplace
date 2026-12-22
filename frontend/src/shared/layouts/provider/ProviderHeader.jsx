@@ -289,7 +289,7 @@ export function ProviderHeader({
           <BrandLogo brand={brand} />
 
           <span className={styles.brandName}>
-            {brand?.name || 'LocalServe'}
+            {brand?.name || 'F Y X O'}
           </span>
         </span>
       </div>

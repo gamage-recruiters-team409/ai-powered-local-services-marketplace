@@ -40,7 +40,7 @@ describe('CustomerLayout', () => {
   it('renders the brand, header links, page content through Outlet, and the footer', () => {
     renderLayout()
 
-    expect(screen.getByRole('link', { name: 'LocalServe home' })).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'F Y X O home' })).toBeTruthy()
 
     const mainNav = screen.getByRole('navigation', { name: 'Main navigation' })
     expect(within(mainNav).getByRole('link', { name: 'Home' })).toBeTruthy()

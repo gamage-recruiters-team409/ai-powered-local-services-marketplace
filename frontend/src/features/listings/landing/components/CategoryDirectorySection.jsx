@@ -160,7 +160,7 @@ export function CategoryDirectorySection({
         slug: cat.slug,
         description:
           cat.description ||
-          'Admin-managed service category with verified LocalServe providers.',
+          'Admin-managed service category with verified F Y X O providers.',
         iconImg: visual.img,
         panelBg: visual.panelBg,
         panelBgEnd: visual.panelBgEnd,
@@ -226,7 +226,7 @@ export function CategoryDirectorySection({
               <EditorialBurstAccent size={24} className={styles.editorialBurstInline} />
             </h2>
             <p className={styles.sectionSubtitle}>
-              Live categories and subcategories managed directly from the LocalServe catalogue
+              Live categories and subcategories managed directly from the F Y X O catalogue
               database.
             </p>
           </div>

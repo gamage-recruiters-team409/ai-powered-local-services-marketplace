@@ -384,7 +384,7 @@ export function HeroScrollCanvas({
     <section
       ref={containerRef}
       className={styles.heroScrollTrack}
-      aria-label="LocalServe Verified Home Services Showcase"
+      aria-label="F Y X O Verified Home Services Showcase"
     >
       <div className={styles.heroStickyViewport}>
         {/* High-DPI Full-Bleed Canvas */}

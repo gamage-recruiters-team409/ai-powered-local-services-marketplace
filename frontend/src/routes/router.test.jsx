@@ -66,7 +66,7 @@ describe('shared application router definitions', () => {
     expect(paths).toContain('/admin');
   });
 
-  it('mounts the LocalServe public landing page at /', () => {
+  it('mounts the F Y X O public landing page at /', () => {
     expect(paths).toContain('/');
   });
 
@@ -99,7 +99,7 @@ describe('application entry point uses the shared router', () => {
     expect(await screen.findByRole('search')).toBeTruthy();
   });
 
-  it('renders the LocalServe public landing page at /', async () => {
+  it('renders the F Y X O public landing page at /', async () => {
     await renderAppAt('/');
 
     expect(

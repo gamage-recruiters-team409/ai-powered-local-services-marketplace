@@ -147,9 +147,10 @@ describe('CustomerHeader profile menu', () => {
     expect(menuImg.getAttribute('src')).toBe('https://cdn.example.com/nimal.jpg')
 
     const allImgs = container.querySelectorAll('img')
-    expect(allImgs.length).toBe(2)
-    expect(allImgs[0].getAttribute('src')).toBe('https://cdn.example.com/nimal.jpg')
+    expect(allImgs.length).toBe(3)
+    expect(allImgs[0].getAttribute('src')).toBe('/logo.png')
     expect(allImgs[1].getAttribute('src')).toBe('https://cdn.example.com/nimal.jpg')
+    expect(allImgs[2].getAttribute('src')).toBe('https://cdn.example.com/nimal.jpg')
   })
 
   it('falls back to initials when avatar image fails to load', () => {

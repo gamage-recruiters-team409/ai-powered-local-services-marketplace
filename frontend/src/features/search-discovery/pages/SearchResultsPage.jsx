@@ -93,7 +93,7 @@ function getPaginationItems(currentPage, totalPages, siblingCount = 1) {
 }
 
 /**
- * Main Search Results Page matching the approved LocalServe design.
+ * Main Search Results Page matching the approved F Y X O design.
  * Features full-width responsive header/footer, sidebar filters,
  * provider cards with authentic images, comparison tray, and pagination.
  */

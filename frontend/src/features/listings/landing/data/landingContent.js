@@ -241,7 +241,7 @@ export const LANDING_FAQ_ITEMS = Object.freeze([
   },
   {
     id: 'faq-verification',
-    question: 'How are service providers verified before appearing on LocalServe?',
+    question: 'How are service providers verified before appearing on F Y X O?',
     answer:
       'Providers register as an individual or business and submit their NIC/Passport, business registration, and trade certificates to secure private storage. Admins manually review each submission — only approved providers receive the Verified badge and can publish active listings.',
   },

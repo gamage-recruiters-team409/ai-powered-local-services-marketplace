@@ -215,7 +215,9 @@ export default function LoginPage({ previewState } = {}) {
 
   return (
     <div className="auth-card">
-      <p className="auth-card__subtitle">Local Services Marketplace (Sri Lanka)</p>
+      <div className="auth-card__brand-mark">
+        <img src="/logo-with-brand-name.png" alt="F Y X O" className="auth-card__brand-logo" />
+      </div>
       <hr className="auth-card__divider" />
       <h1 className="auth-card__title">Log in</h1>
 

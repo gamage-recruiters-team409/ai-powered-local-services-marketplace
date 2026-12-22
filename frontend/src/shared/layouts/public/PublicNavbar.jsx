@@ -245,14 +245,18 @@ export function PublicNavbar({
       <div className={styles.inner}>
         {/* Left: Brand + Primary Links */}
         <div className={styles.leftGroup}>
-          <Link to="/" className={styles.brandLink} aria-label="LocalServe Home">
-            <span className={styles.logoMark} aria-hidden="true">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-                <path
-                  d="M14.7 6.3a3.5 3.5 0 0 0-4.9 4.9L6.1 14.9a1.5 1.5 0 0 0 2.1 2.1l3.7-3.7a3.5 3.5 0 0 0 4.9-4.9l-2.1 2.1-1.4-1.4 1.4-2.8z"
-                  fill="#ffffff"
-                />
-              </svg>
+          <Link to="/" className={styles.brandLink} aria-label="F Y X O Home">
+            <span className={`${styles.logoMark} ${PUBLIC_BRAND.logoSrc ? styles.logoMarkImage : ''}`} aria-hidden="true">
+              {PUBLIC_BRAND.logoSrc ? (
+                <img src={PUBLIC_BRAND.logoSrc} alt="" className={styles.logoImage} />
+              ) : (
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+                  <path
+                    d="M14.7 6.3a3.5 3.5 0 0 0-4.9 4.9L6.1 14.9a1.5 1.5 0 0 0 2.1 2.1l3.7-3.7a3.5 3.5 0 0 0 4.9-4.9l-2.1 2.1-1.4-1.4 1.4-2.8z"
+                    fill="#ffffff"
+                  />
+                </svg>
+              )}
             </span>
             <span className={styles.wordmark}>
               <span className={styles.wordmarkLocal}>{PUBLIC_BRAND.nameStart}</span>
