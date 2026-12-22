@@ -105,6 +105,8 @@ public class Payment {
 
     private String currency;
 
+    private String paymentMethod;
+
     private PaymentStatus status;
 
     // Store the refunded amount as MongoDB Decimal128.
@@ -320,6 +322,14 @@ public class Payment {
 
     public void setCurrency(String currency) {
         this.currency = currency;
+    }
+
+    public String getPaymentMethod() {
+        return paymentMethod;
+    }
+
+    public void setPaymentMethod(String paymentMethod) {
+        this.paymentMethod = paymentMethod;
     }
 
     public PaymentStatus getStatus() {

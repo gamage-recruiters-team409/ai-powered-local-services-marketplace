@@ -145,7 +145,16 @@ public interface PaymentCheckoutGateway {
             String paymentId,
             String paymentIntentId,
             java.math.BigDecimal amount,
-            String currency) {
+            String currency,
+            String paymentMethod) {
+
+        public VerifiedCheckoutPayment(
+                String sessionId, String paymentId,
+                String paymentIntentId,
+                java.math.BigDecimal amount, String currency) {
+            this(sessionId, paymentId, paymentIntentId,
+                    amount, currency, null);
+        }
     }
 
     /**

@@ -21,6 +21,8 @@ const DISPUTE_PATH = {
  * Props (required): bookingId, status (booking status), slotStart, role: 'CUSTOMER' | 'PROVIDER'.
  * Optional:
  * - slotEnd: shows the "service overdue" hint to the provider
+ * - bookingRef, serviceTitle, customerName, providerName: shown in the completion dialogs ("Booking #BK-1024 ·
+ *   Deep house cleaning"); any part not passed is left out (QA WP05-OBS-005)
  * - onStatusChange(status): called after start / mark completed / confirm / raise issue / no-show,
  *   so the page can refresh its summary and timeline
  * - hasReview (customer): shows "View your review" instead of "Leave a review"
@@ -53,6 +55,10 @@ export default function ServiceCompletionCard({
   status,
   slotStart,
   slotEnd = null,
+  bookingRef = null,
+  serviceTitle = null,
+  customerName = null,
+  providerName = null,
   role,
   onStatusChange,
   hasReview = false,
@@ -118,7 +124,17 @@ export default function ServiceCompletionCard({
   }
 
   const key = `${bookingId}:${generation}`
-  const booking = { id: bookingId, status, slotStart, slotEnd }
+  const booking = {
+    id: bookingId,
+    status,
+    slotStart,
+    slotEnd,
+    // Only the details the booking page passed, so the dialogs never show "undefined"
+    ...(bookingRef ? { ref: bookingRef } : {}),
+    ...(serviceTitle ? { title: serviceTitle } : {}),
+    ...(customerName ? { customerName } : {}),
+    ...(providerName ? { providerName } : {}),
+  }
   const disputeUrlFor = DISPUTE_PATH[role] ?? DISPUTE_PATH.CUSTOMER
 
   if (role === 'PROVIDER') {

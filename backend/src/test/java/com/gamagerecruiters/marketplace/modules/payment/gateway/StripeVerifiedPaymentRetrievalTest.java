@@ -36,6 +36,7 @@ class StripeVerifiedPaymentRetrievalTest {
     private boolean refundRetrievalFails;
     private int chargeReads;
     private boolean chargeRetrievalFails;
+    private boolean intentRetrievalFails;
     private int sessionReads;
     private int intentReads;
 
@@ -82,6 +83,7 @@ class StripeVerifiedPaymentRetrievalTest {
 
         chargeReads = 0;
         chargeRetrievalFails = false;
+        intentRetrievalFails = false;
 
         sessionReads = 0;
         intentReads = 0;
@@ -386,6 +388,120 @@ class StripeVerifiedPaymentRetrievalTest {
                         SESSION_ID, PAYMENT_ID, AMOUNT, "USD"));
     }
 
+    @Test
+    void resolvesVerifiedCardPaymentMethod() {
+        var details = new Charge.PaymentMethodDetails();
+        details.setType("card");
+        charge.setPaymentMethodDetails(details);
+
+        assertEquals("CARD", gateway(true)
+                .resolveCapturedPaymentMethod(
+                        intent.getId(), new BigDecimal("100.00"), "USD"));
+    }
+
+    @Test
+    void resolvesNonCardPaymentMethodWithoutHardcoding() {
+        var details = new Charge.PaymentMethodDetails();
+        details.setType("link");
+        charge.setPaymentMethodDetails(details);
+
+        assertEquals("LINK", gateway(true)
+                .resolveCapturedPaymentMethod(
+                        intent.getId(), new BigDecimal("100.00"), "USD"));
+    }
+
+    @Test
+    void missingPaymentMethodMetadataReturnsNull() {
+        charge.setPaymentMethodDetails(null);
+
+        org.junit.jupiter.api.Assertions.assertNull(gateway(true)
+                .resolveCapturedPaymentMethod(
+                        intent.getId(), new BigDecimal("100.00"), "USD"));
+    }
+
+    @Test
+    void mismatchedAmountDoesNotExposePaymentMethod() {
+        var details = new Charge.PaymentMethodDetails();
+        details.setType("card");
+        charge.setPaymentMethodDetails(details);
+
+        org.junit.jupiter.api.Assertions.assertNull(gateway(true)
+                .resolveCapturedPaymentMethod(
+                        intent.getId(), new BigDecimal("99.00"), "USD"));
+    }
+
+    @Test
+    void mismatchedPaymentIntentOriginalAmountReturnsNull() {
+        var details = new Charge.PaymentMethodDetails();
+        details.setType("card");
+        charge.setPaymentMethodDetails(details);
+        intent.setAmount(11000L);
+
+        assertNull(gateway(true).resolveCapturedPaymentMethod(
+                intent.getId(), new BigDecimal("100.00"), "USD"));
+    }
+
+    @Test
+    void mismatchedChargeOriginalAmountReturnsNull() {
+        var details = new Charge.PaymentMethodDetails();
+        details.setType("card");
+        charge.setPaymentMethodDetails(details);
+        charge.setAmount(11000L);
+
+        assertNull(gateway(true).resolveCapturedPaymentMethod(
+                intent.getId(), new BigDecimal("100.00"), "USD"));
+    }
+
+    @Test
+    void paymentIntentRetrievalFailureReturnsNullForMethodLookup() {
+        intentRetrievalFails = true;
+
+        assertNull(gateway(true).resolveCapturedPaymentMethod(
+                intent.getId(), new BigDecimal("100.00"), "USD"));
+    }
+
+    @Test
+    void chargeRetrievalFailureReturnsNullForMethodLookup() {
+        chargeRetrievalFails = true;
+
+        assertNull(gateway(true).resolveCapturedPaymentMethod(
+                intent.getId(), new BigDecimal("100.00"), "USD"));
+    }
+
+    @Test
+    void mismatchedCurrencyDoesNotExposePaymentMethod() {
+        var details = new Charge.PaymentMethodDetails();
+        details.setType("card");
+        charge.setPaymentMethodDetails(details);
+
+        org.junit.jupiter.api.Assertions.assertNull(gateway(true)
+                .resolveCapturedPaymentMethod(
+                        intent.getId(), new BigDecimal("100.00"), "EUR"));
+    }
+
+    @Test
+    void uncapturedChargeDoesNotExposePaymentMethod() {
+        var details = new Charge.PaymentMethodDetails();
+        details.setType("card");
+        charge.setPaymentMethodDetails(details);
+        charge.setCaptured(false);
+
+        org.junit.jupiter.api.Assertions.assertNull(gateway(true)
+                .resolveCapturedPaymentMethod(
+                        intent.getId(), new BigDecimal("100.00"), "USD"));
+    }
+
+    @Test
+    void invalidPaymentMethodMetadataReturnsNull() {
+        var details = new Charge.PaymentMethodDetails();
+        details.setType("invalid method!");
+        charge.setPaymentMethodDetails(details);
+
+        org.junit.jupiter.api.Assertions.assertNull(gateway(true)
+                .resolveCapturedPaymentMethod(
+                        intent.getId(), new BigDecimal("100.00"), "USD"));
+    }
+
     private StripeCheckoutGateway gateway(boolean enabled) {
         return new StripeCheckoutGateway(
                 properties(enabled),
@@ -403,6 +519,11 @@ class StripeVerifiedPaymentRetrievalTest {
                 (key, id) -> {
                     intentReads++;
                     assertEquals(INTENT_ID, id);
+                    if (intentRetrievalFails) {
+                        throw new InvalidRequestException(
+                                "PaymentIntent retrieval failed",
+                                null, null, null, 500, null);
+                    }
                     return intent;
                 },
                 (key, id) -> {

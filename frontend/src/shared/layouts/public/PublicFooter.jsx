@@ -24,7 +24,10 @@ export function PublicFooter() {
         <div className={styles.columnsGrid}>
           {/* Column 1: Brand Identity & Trust Seal */}
           <div className={styles.brandCol}>
-            <Link to="/" className={styles.wordmark} aria-label="LocalServe Home">
+            <Link to="/" className={styles.wordmark} aria-label="F Y X O Home">
+              {PUBLIC_BRAND.logoSrc ? (
+                <img src={PUBLIC_BRAND.logoSrc} alt="" className={styles.wordmarkLogo} aria-hidden="true" />
+              ) : null}
               <span className={styles.wordmarkLocal}>{PUBLIC_BRAND.nameStart}</span>
               <span className={styles.wordmarkServe}>{PUBLIC_BRAND.nameEnd}</span>
             </Link>

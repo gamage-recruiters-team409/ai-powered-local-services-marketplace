@@ -18,6 +18,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DuplicateKeyException;
 
 import com.gamagerecruiters.marketplace.common.exception.ResourceConflictException;
 import com.gamagerecruiters.marketplace.common.exception.ResourceNotFoundException;
@@ -292,6 +293,53 @@ class CategoryServiceImplTest {
         assertThatThrownBy(() -> categoryService.updateCategory("sub-1", request))
                 .isInstanceOf(ResourceConflictException.class)
                 .hasMessageContaining("Cannot activate subcategory while its parent category is inactive");
+    }
+
+    @Test
+    @DisplayName("createCategory maps DuplicateKeyException during concurrent save to ResourceConflictException")
+    void createCategory_whenDuplicateKeyExceptionThrownOnSave_throwsConflict() {
+        CreateCategoryRequest request = new CreateCategoryRequest(
+                "Cleaning", "cleaning", "Cleaning services", "spray-can", null, new BigDecimal("0.10"));
+
+        when(categoryRepository.existsBySlug("cleaning")).thenReturn(false);
+        when(categoryRepository.save(any(Category.class)))
+                .thenThrow(new DuplicateKeyException("E11000 duplicate key error collection: categories index: slug_1"));
+
+        assertThatThrownBy(() -> categoryService.createCategory(request))
+                .isInstanceOf(ResourceConflictException.class)
+                .hasMessageContaining("Category with slug 'cleaning' already exists");
+    }
+
+    @Test
+    @DisplayName("updateCategory maps DuplicateKeyException during concurrent save to ResourceConflictException")
+    void updateCategory_whenDuplicateKeyExceptionThrownOnSave_throwsConflict() {
+        Category existing = new Category("Old Name", "old-slug", null, new BigDecimal("0.10"));
+        existing.setId("cat-1");
+
+        UpdateCategoryRequest request = new UpdateCategoryRequest(
+                "New Name", "new-slug", "New Desc", "wrench", new BigDecimal("0.10"), true);
+
+        when(categoryRepository.findById("cat-1")).thenReturn(Optional.of(existing));
+        when(categoryRepository.existsBySlugAndIdNot("new-slug", "cat-1")).thenReturn(false);
+        when(categoryRepository.save(any(Category.class)))
+                .thenThrow(new DuplicateKeyException("E11000 duplicate key error collection: categories index: slug_1"));
+
+        assertThatThrownBy(() -> categoryService.updateCategory("cat-1", request))
+                .isInstanceOf(ResourceConflictException.class)
+                .hasMessageContaining("Category with slug 'new-slug' already exists");
+    }
+
+    @Test
+    @DisplayName("createCategory normalizes slug before duplicate existence check")
+    void createCategory_normalizesSlugBeforeDuplicateCheck() {
+        CreateCategoryRequest request = new CreateCategoryRequest(
+                "Cleaning", "  Cleaning  ", null, null, null, null);
+
+        when(categoryRepository.existsBySlug("cleaning")).thenReturn(true);
+
+        assertThatThrownBy(() -> categoryService.createCategory(request))
+                .isInstanceOf(ResourceConflictException.class)
+                .hasMessageContaining("Category with slug 'cleaning' already exists");
     }
 }
 

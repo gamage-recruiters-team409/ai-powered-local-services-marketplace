@@ -158,8 +158,17 @@ public class AuthServiceImpl implements AuthService {
     public AuthResponse login(LoginRequest request) {
         String normalizedEmail = request.email().toLowerCase().trim();
 
-        User user = userRepository.findByEmail(normalizedEmail)
-                .orElseThrow(() -> new BadCredentialsException(GENERIC_BAD_CREDENTIALS_MSG));
+        User user;
+        try {
+            user = userRepository.findByEmail(normalizedEmail)
+                    .orElseThrow(() -> new BadCredentialsException(GENERIC_BAD_CREDENTIALS_MSG));
+        } catch (org.springframework.dao.DataAccessException | com.mongodb.MongoException ex) {
+            throw new ApiException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "SERVICE_UNAVAILABLE",
+                    "Service temporarily unavailable. Please try again shortly."
+            );
+        }
 
         // Issue 1: Auto-unlock ONLY applies if status is LOCKED from failed attempts
         AuthAccountSupport.checkLockAndAutoUnlock(user, userRepository, lockDurationMinutes);

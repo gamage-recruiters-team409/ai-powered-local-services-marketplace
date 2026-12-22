@@ -5,7 +5,6 @@ import java.util.Objects;
 
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.CacheControl;
-import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -18,6 +17,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
+import com.gamagerecruiters.marketplace.common.http.ContentDispositionHeaders;
 import com.gamagerecruiters.marketplace.common.util.ApiPaths;
 import com.gamagerecruiters.marketplace.modules.finance.dto.FinanceDashboardResponse;
 import com.gamagerecruiters.marketplace.modules.finance.dto.FinanceReportResponse;
@@ -75,7 +75,7 @@ public class FinanceAdminController {
             FinanceCsvExporter.Export export = csvExporter.exportReport(report);
             HttpHeaders headers = new HttpHeaders();
             headers.setContentType(CSV);
-            headers.setContentDisposition(ContentDisposition.attachment().filename(export.filename()).build());
+            headers.set(HttpHeaders.CONTENT_DISPOSITION, ContentDispositionHeaders.attachment(export.filename()));
             headers.add("X-Total-Count", String.valueOf(export.totalMatching()));
             headers.add("X-Export-Truncated", String.valueOf(export.truncated()));
             headers.add("X-Export-Limit", String.valueOf(FinanceCsvExporter.EXPORT_MAX_ROWS));

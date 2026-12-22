@@ -7,6 +7,7 @@ import PhotoPicker from './PhotoPicker'
 import {
   DISPUTE_RESPONSE_HOURS,
   NOTE_MAX_LENGTH,
+  bookingLabel,
   formatDuration,
   formatSlot,
   formatTime,
@@ -66,7 +67,7 @@ export default function ReportNoShowModal({
       closeOnBackdrop={!loading}
       className={`sc-modal${tooEarly ? ' sc-modal--narrow sc-modal--warning-icon' : ' sc-modal--danger-icon'}`}
       title={<ModalTitle icon={tooEarly ? 'clock' : 'flag'}>Report a no-show</ModalTitle>}
-      description={tooEarly ? undefined : `Booking #${booking.ref} · ${formatSlot(booking.slotStart, booking.slotEnd, now)}`}
+      description={tooEarly ? undefined : bookingLabel(booking, formatSlot(booking.slotStart, booking.slotEnd, now))}
       footer={
         <>
           <Button variant="outline" onClick={close} disabled={loading}>{tooEarly ? 'Close' : 'Cancel'}</Button>

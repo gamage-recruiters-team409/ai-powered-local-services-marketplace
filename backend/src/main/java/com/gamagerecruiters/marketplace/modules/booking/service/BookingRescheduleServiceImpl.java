@@ -34,8 +34,9 @@ import com.gamagerecruiters.marketplace.modules.booking.repository.BookingReposi
 /**
  * Reschedule flow. Only CONFIRMED bookings; one PENDING request at a time; at most 2 approved moves; the request
  * must be made at least 6 h before the current start; the other party answers within 12 h or before the current
- * start. Approval re-checks the new slot inside a MongoDB transaction that claims the provider's booking guard,
- * the same protection as booking creation, so it can never double-book the provider.
+ * start. Creating a request (its proposed time is held while it waits) and approving it both re-check the time
+ * inside a MongoDB transaction that claims the provider's booking guard, the same protection as booking creation,
+ * so neither can double-book the provider.
  */
 @Service
 public class BookingRescheduleServiceImpl implements BookingRescheduleService {
@@ -90,13 +91,49 @@ public class BookingRescheduleServiceImpl implements BookingRescheduleService {
                 String.valueOf(booking.getDurationMinutes()), booking.getId());
     }
 
+    /**
+     * Creates the request inside a MongoDB transaction that claims the provider's booking guard, like booking
+     * creation and approval. The proposed time is held from this moment (WP05-DEF-004), so a booking request or
+     * another proposal for an overlapping time must be serialised with it: whichever commits first wins, the other
+     * retries with a fresh snapshot and sees the held time (PR #116 review F2).
+     */
     @Override
     public RescheduleResponse request(String bookingId, RescheduleBookingRequest body) {
         String userId = currentUserId();
-        Booking booking = loadForParticipant(bookingId, userId);
+        if (transactions == null) {
+            // Fail closed, like approve: without a transaction the guard cannot keep the proposed time free.
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "RESCHEDULE_UNAVAILABLE",
+                    "Requesting a new time is not available right now. Please try again later.");
+        }
+        Booking first = loadForParticipant(bookingId, userId);
+        providerBookingGuard.ensureExists(first.getProviderId(), Instant.now(clock));
+
+        for (int attempt = 1; attempt <= MAX_TRANSACTION_ATTEMPTS; attempt++) {
+            try {
+                Booking saved = transactions.execute(status -> requestOnce(bookingId, userId, body));
+                RescheduleRequest request = lastDecided(saved);
+                log.info("event=RESCHEDULE_REQUESTED ref={} by={} proposed={}", saved.getRef(),
+                        request.getRequestedByRole(), request.getProposedSlotStart());
+                notifier.rescheduleRequested(saved, request);
+                return toResponse(saved, request);
+            } catch (RuntimeException e) {
+                if (!BookingRequestServiceImpl.isTransientTransactionError(e)) {
+                    throw e;
+                }
+                sleepBeforeRetry();
+            }
+        }
+        throw new ResourceConflictException("BOOKING_BUSY",
+                "Another booking for this provider is being processed. Please try again.");
+    }
+
+    /** Runs inside the transaction: claim the provider guard, then re-read and re-check everything. */
+    private Booking requestOnce(String bookingId, String userId, RescheduleBookingRequest body) {
         Instant now = Instant.now(clock);
+        Booking booking = loadForParticipant(bookingId, userId);
+        providerBookingGuard.claim(booking.getProviderId(), now);
         validateNewRequest(booking, body.newSlotStart(), now);
-        return submit(booking, userId, body.newSlotStart(), body.note(), now);
+        return addPendingRequest(booking, userId, body.newSlotStart(), body.note(), now);
     }
 
     /**
@@ -128,8 +165,21 @@ public class BookingRescheduleServiceImpl implements BookingRescheduleService {
         }
     }
 
-    /** Saves a new PENDING request (already validated) and notifies the other party. */
+    /**
+     * Saves a new PENDING request (already validated) and notifies the other party. Used by the block-date flow,
+     * which already runs inside its own transaction that claimed the provider guard.
+     */
     RescheduleResponse submit(Booking booking, String userId, Instant newSlotStart, String note, Instant now) {
+        Booking saved = addPendingRequest(booking, userId, newSlotStart, note, now);
+        RescheduleRequest request = lastDecided(saved);
+        log.info("event=RESCHEDULE_REQUESTED ref={} by={} proposed={}", saved.getRef(), request.getRequestedByRole(),
+                request.getProposedSlotStart());
+        notifier.rescheduleRequested(saved, request);
+        return toResponse(saved, request);
+    }
+
+    /** Adds the new PENDING request to the booking and saves it; no notification. */
+    private Booking addPendingRequest(Booking booking, String userId, Instant newSlotStart, String note, Instant now) {
         RescheduleRequest request = new RescheduleRequest();
         request.setId(UUID.randomUUID().toString());
         request.setRequestedBy(userId);
@@ -144,12 +194,7 @@ public class BookingRescheduleServiceImpl implements BookingRescheduleService {
         request.setExpiresAt(policy.expiresAt(now, booking.getSlotStart()));
         booking.getRescheduleRequests().add(request);
         booking.setUpdatedAt(now);
-
-        Booking saved = save(booking);
-        log.info("event=RESCHEDULE_REQUESTED ref={} by={} proposed={}", saved.getRef(), request.getRequestedByRole(),
-                request.getProposedSlotStart());
-        notifier.rescheduleRequested(saved, request);
-        return toResponse(saved, request);
+        return save(booking);
     }
 
     @Override
@@ -266,6 +311,7 @@ public class BookingRescheduleServiceImpl implements BookingRescheduleService {
         request.setRespondedAt(now);
     }
 
+    /** The most recently added request (the one just created or just decided). */
     private static RescheduleRequest lastDecided(Booking booking) {
         return booking.getRescheduleRequests().get(booking.getRescheduleRequests().size() - 1);
     }

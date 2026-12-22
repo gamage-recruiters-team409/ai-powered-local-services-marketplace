@@ -197,10 +197,11 @@ export default function RegisterPage({ previewState } = {}) {
 
   return (
     <div className="auth-card auth-card--wide">
+      <div className="auth-card__brand-mark">
+        <img src="/logo-with-brand-name.png" alt="F Y X O" className="auth-card__brand-logo" />
+      </div>
+      <hr className="auth-card__divider" />
       <h1 className="auth-card__title">Create your account</h1>
-      <p className="auth-card__description" style={{ marginBottom: '20px' }}>
-        Local Services Marketplace (Sri Lanka)
-      </p>
 
       <div aria-live="polite">
         {serverError && (
@@ -220,7 +221,7 @@ export default function RegisterPage({ previewState } = {}) {
               aria-pressed={role === 'CUSTOMER'}
             >
               <div className="auth-role-card__info">
-                <h4>Customer</h4>
+                <span className="auth-role-card__title">Customer</span>
                 <p>I want to book services</p>
               </div>
               <span className="auth-role-card__radio" aria-hidden="true" />
@@ -232,7 +233,7 @@ export default function RegisterPage({ previewState } = {}) {
               aria-pressed={role === 'PROVIDER'}
             >
               <div className="auth-role-card__info">
-                <h4>Provider</h4>
+                <span className="auth-role-card__title">Provider</span>
                 <p>I want to offer services</p>
               </div>
               <span className="auth-role-card__radio" aria-hidden="true" />

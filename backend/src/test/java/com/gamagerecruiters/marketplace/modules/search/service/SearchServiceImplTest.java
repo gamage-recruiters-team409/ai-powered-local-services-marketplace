@@ -477,6 +477,43 @@ class SearchServiceImplTest {
                 any(), any(), any(), any(), eq(Set.of("user-2500")), eq(requestedPage));
     }
 
+    @Test
+    @DisplayName("Accepts decimal minRating=4.5 and rejects out-of-range minRating outside 0..5")
+    void validatesAndDelegatesDecimalMinRating() {
+        ListingResponse highRated = listing("listing-1", "user-1", new BigDecimal("100"),
+                "Cleaning", "Top Cleaning", null, 10);
+        when(listingService.searchPublicListings(any(ListingService.PublicListingSearch.class), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(highRated), PageRequest.of(0, 10), 1L));
+        when(providerProfileRepository.findAllByUserIdIn(any()))
+                .thenReturn(List.of(profile("profile-1", "user-1", "Top Cleaning", null)));
+        when(reviewService.getRatingSummaries(any())).thenReturn(Map.of("user-1", summary("user-1", 4.8, 5)));
+
+        SearchRequest valid = new SearchRequest(
+                null, null, null, null, false, "recommended", 0, 10,
+                Set.of("minRating", "size"), null, 4.5, null, null, null, null);
+        SearchResponse response = service.search(valid);
+        assertThat(response.results()).hasSize(1);
+
+        ArgumentCaptor<ListingService.PublicListingSearch> captor =
+                ArgumentCaptor.forClass(ListingService.PublicListingSearch.class);
+        verify(listingService).searchPublicListings(captor.capture(), any(Pageable.class));
+        assertThat(captor.getValue().minRating()).isEqualTo(4.5);
+
+        SearchRequest tooHigh = new SearchRequest(
+                null, null, null, null, false, "recommended", 0, 10,
+                Set.of("minRating"), null, 5.5, null, null, null, null);
+        assertThatThrownBy(() -> service.search(tooHigh))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).getErrorCode()).isEqualTo("INVALID_MIN_RATING"));
+
+        SearchRequest negative = new SearchRequest(
+                null, null, null, null, false, "recommended", 0, 10,
+                Set.of("minRating"), null, -0.1, null, null, null, null);
+        assertThatThrownBy(() -> service.search(negative))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).getErrorCode()).isEqualTo("INVALID_MIN_RATING"));
+    }
+
     private void assertBadRequest(TestRequest request) {
         assertThatThrownBy(() -> service.search(request.toSearchRequest()))
                 .isInstanceOf(ApiException.class)

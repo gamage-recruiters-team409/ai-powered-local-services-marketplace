@@ -168,16 +168,22 @@ export async function getDistricts(signal) {
 }
 
 export function isRequestCancelled(error) {
-  return error?.name === 'CanceledError' || error?.name === 'AbortError' || error?.code === 'ERR_CANCELED'
+  // apiClient rejects with a normalised Error and keeps the axios error under `originalError` (WP05-DEF-006).
+  return [error, error?.originalError].some(
+    (e) => e?.name === 'CanceledError' || e?.name === 'AbortError' || e?.code === 'ERR_CANCELED',
+  )
 }
 
 /**
  * Error from the backend as { status, code, message }. The backend puts the error code in "error"
  * (e.g. SLOT_UNAVAILABLE) and a readable text in "message".
+ * Accepts both a raw axios error and the normalised Error that the shared apiClient rejects with, which keeps
+ * the axios error under `originalError` (WP05-DEF-006: without this, every coded error showed the generic text).
  */
 export function parseBookingError(error) {
-  const status = Number(error?.response?.status ?? error?.status ?? 0)
-  const body = error?.response?.data
+  const response = error?.response ?? error?.originalError?.response
+  const status = Number(response?.status ?? error?.status ?? 0)
+  const body = response?.data
   return {
     status,
     code: typeof body?.error === 'string' ? body.error : null,

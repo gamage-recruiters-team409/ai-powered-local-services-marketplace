@@ -1,9 +1,9 @@
 export const PROVIDER_BRAND = Object.freeze({
-  name: 'LocalServe',
+  name: 'F Y X O',
   portalLabel: 'Provider',
-  logoSrc: null,
-  footerBrand: 'LocalServe',
-  footerText: `© ${new Date().getFullYear()} LocalServe · Sri Lanka`,
+  logoSrc: '/logo.png',
+  footerBrand: 'F Y X O',
+  footerText: `© ${new Date().getFullYear()} F Y X O · Sri Lanka`,
   footerLinks: [
     { label: 'About', href: '/about' },
     { label: 'Help Centre', href: '/help' },

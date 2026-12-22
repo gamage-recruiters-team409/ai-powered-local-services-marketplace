@@ -1,0 +1,2 @@
+$kind: collection
+description: Read-only WP07 QA and negative validation suite. Configure baseUrl, bookingId, paymentId, from and to in a local Postman environment before running. Run login requests individually. Keep credentials and tokens local; never commit them. No payment mutations.

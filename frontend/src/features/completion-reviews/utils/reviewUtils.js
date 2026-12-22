@@ -124,6 +124,14 @@ export function needsReply(review) {
   return review?.status === REVIEW_STATUS.PUBLISHED && !review.providerReply
 }
 
+/**
+ * A published review whose reply the provider can still edit (TL decision RC-03). A reply hidden by a moderator is
+ * never sent to the provider, so it never shows an Edit button (the backend also rejects it: 409 REPLY_HIDDEN).
+ */
+export function canEditReply(review) {
+  return review?.status === REVIEW_STATUS.PUBLISHED && Boolean(review.providerReply)
+}
+
 export function notRepliedCount(reviews) {
   return (reviews ?? []).filter(needsReply).length
 }

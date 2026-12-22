@@ -1,10 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { CustomerPage } from '../../../shared/layouts/customer/CustomerPage';
 import { useAuth } from '../../auth/hooks/useAuth';
 import { useToast } from '../../../shared/components/feedback/useToast';
-import { deactivateAccount } from '../services/customerAccountApi';
+import { deactivateAccount, getProfile } from '../services/customerAccountApi';
 import styles from '../customerAccount.module.css';
+
+const GOOGLE_ONLY_GUIDANCE =
+  "Your account was created with Google sign-in, so it has no password yet. To deactivate it, first set a password: log out, choose 'Forgot password?' on the login page, set a new password using the emailed link, then come back here and deactivate your account.";
 
 export function DeactivatePage() {
   const navigate = useNavigate();
@@ -17,10 +20,30 @@ export function DeactivatePage() {
   const [blocked, setBlocked] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
   const [modalError, setModalError] = useState('');
+  const [passwordNotSet, setPasswordNotSet] = useState(false);
+  const [profilePasswordSet, setProfilePasswordSet] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    getProfile()
+      .then((profile) => {
+        if (active && profile && profile.passwordSet === false) {
+          setProfilePasswordSet(false);
+        }
+      })
+      .catch(() => {
+        // Fallback to backend PASSWORD_NOT_SET check on submit
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleOpenModal = () => {
+    const isGoogleOnly = profilePasswordSet === false;
     setPassword('');
-    setModalError('');
+    setModalError(isGoogleOnly ? GOOGLE_ONLY_GUIDANCE : '');
+    setPasswordNotSet(isGoogleOnly);
     setErrorMessage('');
     setModalOpen(true);
   };
@@ -72,7 +95,10 @@ export function DeactivatePage() {
       } else if (err.code === 'INVALID_PASSWORD') {
         setModalError('Password confirmation is incorrect.');
       } else if (err.code === 'PASSWORD_NOT_SET') {
-        setModalError("Account deactivation isn't available for accounts that use Google sign-in yet. Please contact support.");
+        setPasswordNotSet(true);
+        setModalError(
+          "Your account was created with Google sign-in, so it has no password yet. To deactivate it, first set a password: log out, choose 'Forgot password?' on the login page, set a new password using the emailed link, then come back here and deactivate your account."
+        );
       } else {
         setModalError(err.message || 'Failed to deactivate account.');
       }
@@ -86,7 +112,7 @@ export function DeactivatePage() {
       <div className={styles.accountContainer}>
         <div>
           <p className={styles.pageHeaderSubtitle} style={{ marginTop: '-12px', marginBottom: '20px' }}>
-            Close your LocalServe account.
+            Close your F Y X O account.
           </p>
         </div>
 
@@ -185,7 +211,7 @@ export function DeactivatePage() {
               </h2>
 
               <p className={styles.pageHeaderSubtitle} style={{ marginBottom: '20px', lineHeight: 1.5 }}>
-                This action will revoke access to current bookings, saved addresses, and provider communications across LocalServe.
+                This action will revoke access to current bookings, saved addresses, and provider communications across F Y X O.
               </p>
 
               {modalError && (
@@ -221,13 +247,27 @@ export function DeactivatePage() {
                   >
                     Cancel
                   </button>
-                  <button
-                    type="submit"
-                    className={styles.btnDanger}
-                    disabled={loading}
-                  >
-                    {loading ? 'Deactivating...' : 'Yes, deactivate'}
-                  </button>
+                  {passwordNotSet ? (
+                    <button
+                      type="button"
+                      className={styles.btnPrimary}
+                      disabled={loading}
+                      onClick={async () => {
+                        await logout();
+                        navigate('/forgot-password');
+                      }}
+                    >
+                      Log out and set a password
+                    </button>
+                  ) : (
+                    <button
+                      type="submit"
+                      className={styles.btnDanger}
+                      disabled={loading}
+                    >
+                      {loading ? 'Deactivating...' : 'Yes, deactivate'}
+                    </button>
+                  )}
                 </div>
               </form>
             </div>

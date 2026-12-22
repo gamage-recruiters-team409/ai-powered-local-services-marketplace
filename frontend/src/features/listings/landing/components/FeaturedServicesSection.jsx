@@ -174,7 +174,7 @@ export function FeaturedServicesSection({
               <EditorialBurstAccent size={24} className={styles.editorialBurstInline} />
             </h2>
             <p className={styles.sectionSubtitle}>
-              Real active service listings fetched directly from verified LocalServe providers with
+              Real active service listings fetched directly from verified F Y X O providers with
               price-locked LKR rates.
             </p>
           </div>

@@ -11,6 +11,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.gamagerecruiters.marketplace.common.http.ContentDispositionHeaders;
 import com.gamagerecruiters.marketplace.common.util.ApiPaths;
 import com.gamagerecruiters.marketplace.modules.admin.dto.AdminAuditLogResponse;
 import com.gamagerecruiters.marketplace.modules.admin.dto.AdminAuditLogSummaryResponse;
@@ -56,7 +57,7 @@ public class AdminAuditLogController {
                     callerRole, actorId, targetUserId, action, search, from, to);
             return ResponseEntity.ok()
                     .contentType(CSV_MEDIA_TYPE)
-                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + export.filename() + "\"")
+                    .header(HttpHeaders.CONTENT_DISPOSITION, ContentDispositionHeaders.attachment(export.filename()))
                     .header("X-Export-Rows", String.valueOf(export.rows()))
                     .header("X-Export-Truncated", String.valueOf(export.rows() >= 5000))
                     .body(export.bytes());
@@ -95,7 +96,7 @@ public class AdminAuditLogController {
 
         return ResponseEntity.ok()
                 .contentType(CSV_MEDIA_TYPE)
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + export.filename() + "\"")
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDispositionHeaders.attachment(export.filename()))
                 .header("X-Export-Rows", String.valueOf(export.rows()))
                 .header("X-Export-Truncated", String.valueOf(export.rows() >= 5000))
                 .body(export.bytes());

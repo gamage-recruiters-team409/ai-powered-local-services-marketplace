@@ -1,5 +1,5 @@
 /**
- * Top Navigation Bar matching the approved LocalServe design.
+ * Top Navigation Bar matching the approved F Y X O design.
  * Includes logo, primary navigation, location selector, notifications, and user avatar.
  */
 export function LocalServeNavbar() {
@@ -8,17 +8,11 @@ export function LocalServeNavbar() {
       <div className="navbar-container">
         {/* Left: Brand & Navigation */}
         <div className="navbar-left">
-          <a href="/" className="navbar-brand" aria-label="LocalServe Home">
+          <a href="/" className="navbar-brand" aria-label="F Y X O Home">
             <span className="brand-logo-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" className="brand-icon-svg">
-                <rect width="24" height="24" rx="6" fill="#0f766e" />
-                <path
-                  d="M14.7 6.3a3.5 3.5 0 0 0-4.9 4.9L6.1 14.9a1.5 1.5 0 0 0 2.1 2.1l3.7-3.7a3.5 3.5 0 0 0 4.9-4.9l-2.1 2.1-1.4-1.4 1.4-2.8z"
-                  fill="#ffffff"
-                />
-              </svg>
+              <img src="/logo.png" alt="" className="brand-icon-img" />
             </span>
-            <span className="brand-title">LocalServe</span>
+            <span className="brand-title">F Y X O</span>
           </a>
 
           <nav className="navbar-nav" aria-label="Primary navigation">

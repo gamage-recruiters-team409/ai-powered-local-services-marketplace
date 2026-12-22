@@ -1,7 +1,6 @@
 package com.gamagerecruiters.marketplace.modules.adminusers.controller;
 
 import org.springframework.http.CacheControl;
-import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -16,6 +15,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
+import com.gamagerecruiters.marketplace.common.http.ContentDispositionHeaders;
 import com.gamagerecruiters.marketplace.common.util.ApiPaths;
 import com.gamagerecruiters.marketplace.modules.admin.dto.AdminPageResponse;
 import com.gamagerecruiters.marketplace.modules.adminusers.domain.AdminUsersRules;
@@ -89,7 +89,7 @@ public class AdminUsersController {
         return ResponseEntity.ok()
                 .contentType(CSV)
                 .header(HttpHeaders.CONTENT_DISPOSITION,
-                        ContentDisposition.attachment().filename(export.filename()).build().toString())
+                        ContentDispositionHeaders.attachment(export.filename()))
                 .cacheControl(CacheControl.noStore())
                 .header("X-Total-Count", String.valueOf(export.totalMatching()))
                 .header("X-Export-Truncated", String.valueOf(export.truncated()))

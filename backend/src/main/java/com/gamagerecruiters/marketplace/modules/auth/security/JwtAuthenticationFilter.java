@@ -3,6 +3,8 @@ package com.gamagerecruiters.marketplace.modules.auth.security;
 import java.io.IOException;
 import java.util.Set;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.authentication.BadCredentialsException;
@@ -30,6 +32,8 @@ import jakarta.servlet.http.HttpServletResponse;
 
 @Component
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
+
+    private static final Logger log = LoggerFactory.getLogger(JwtAuthenticationFilter.class);
 
     private static final String AUTHORIZATION_HEADER = "Authorization";
     private static final String BEARER_PREFIX = "Bearer ";
@@ -121,6 +125,18 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                     authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
                     SecurityContextHolder.getContext().setAuthentication(authentication);
                 }
+            } catch (org.springframework.dao.DataAccessException | com.mongodb.MongoException ex) {
+                log.error("Database error during JWT authentication for {}: {}", request.getRequestURI(), ex.getClass().getSimpleName());
+                response.setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
+                response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+                ErrorResponse errorResponse = new ErrorResponse(
+                        HttpServletResponse.SC_SERVICE_UNAVAILABLE,
+                        "SERVICE_UNAVAILABLE",
+                        "Service temporarily unavailable. Please try again shortly.",
+                        request.getRequestURI()
+                );
+                objectMapper.writeValue(response.getOutputStream(), errorResponse);
+                return;
             } catch (Exception e) {
                 jwtAuthenticationEntryPoint.commence(
                         request,
@@ -137,6 +153,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     private User loadUser(String userId) {
         try {
             return userInternalService.getById(userId);
+        } catch (org.springframework.dao.DataAccessException | com.mongodb.MongoException ex) {
+            throw ex;
         } catch (Exception e) {
             return null;
         }

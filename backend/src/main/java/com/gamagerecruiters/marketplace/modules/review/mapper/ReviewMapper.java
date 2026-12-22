@@ -134,7 +134,7 @@ public final class ReviewMapper {
         if (reply == null || !reply.isPublic()) {
             return null;
         }
-        return new ProviderReplyResponse(reply.getText(), reply.getRepliedAt());
+        return new ProviderReplyResponse(reply.getText(), reply.getRepliedAt(), false, List.of(), reply.getEditedAt());
     }
 
     /**
@@ -146,7 +146,7 @@ public final class ReviewMapper {
             return null;
         }
         return new ProviderReplyResponse(reply.getText(), reply.getRepliedAt(), reply.isAwaitingModeration(),
-                reply.getFlags() == null ? List.of() : List.copyOf(reply.getFlags()));
+                reply.getFlags() == null ? List.of() : List.copyOf(reply.getFlags()), reply.getEditedAt());
     }
 
     /** S11 – the provider's own review, with their reply even while it waits for a moderator. */

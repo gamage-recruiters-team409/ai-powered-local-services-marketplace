@@ -217,7 +217,7 @@ class BookingQueryServiceImplTest {
     }
 
     @Test
-    @DisplayName("Details for the provider before CONFIRMED: district only, no notes (C-08)")
+    @DisplayName("Details for the provider before CONFIRMED: district only; notes shown with contacts masked (C-08, WP05-DEF-003)")
     void detailsProviderMasked() {
         loginAs(PROVIDER, Role.PROVIDER);
         when(bookingRepository.findById("b-1")).thenReturn(Optional.of(booking(BookingStatus.PENDING_PROVIDER)));
@@ -231,7 +231,47 @@ class BookingQueryServiceImplTest {
         assertThat(d.address().city()).isNull();
         assertThat(d.address().postalCode()).isNull();
         assertThat(d.address().district()).isEqualTo("Kandy");
-        assertThat(d.notes()).isNull();
+        assertThat(d.notes()).isEqualTo("Gate code 1234"); // no contact details in it: shown as written
+    }
+
+    @Test
+    @DisplayName("Provider before CONFIRMED: phone number and e-mail in the notes are masked (WP05-DEF-003)")
+    void detailsProviderNotesContactsMasked() {
+        loginAs(PROVIDER, Role.PROVIDER);
+        Booking b = booking(BookingStatus.PENDING_PROVIDER);
+        b.setNotes("Ring 0771234567 or mail qa.customer@example.com, gate code 1234");
+        when(bookingRepository.findById("b-1")).thenReturn(Optional.of(b));
+
+        BookingDetailsResponse d = service.getBookingDetails("b-1");
+
+        assertThat(d.addressVisible()).isFalse();
+        assertThat(d.notes()).isEqualTo("Ring [contact hidden] or mail [contact hidden], gate code 1234");
+    }
+
+    @Test
+    @DisplayName("Customer always sees their own notes in full, also before CONFIRMED")
+    void detailsCustomerNotesNotMasked() {
+        loginAs(CUSTOMER, Role.CUSTOMER);
+        Booking b = booking(BookingStatus.PENDING_PROVIDER);
+        b.setNotes("Ring 0771234567 or mail qa.customer@example.com");
+        when(bookingRepository.findById("b-1")).thenReturn(Optional.of(b));
+
+        BookingDetailsResponse d = service.getBookingDetails("b-1");
+
+        assertThat(d.notes()).isEqualTo("Ring 0771234567 or mail qa.customer@example.com");
+    }
+
+    @Test
+    @DisplayName("Provider from CONFIRMED: notes in full, contacts not masked")
+    void detailsProviderConfirmedNotesFull() {
+        loginAs(PROVIDER, Role.PROVIDER);
+        Booking b = booking(BookingStatus.CONFIRMED);
+        b.setNotes("Ring 0771234567");
+        when(bookingRepository.findById("b-1")).thenReturn(Optional.of(b));
+
+        BookingDetailsResponse d = service.getBookingDetails("b-1");
+
+        assertThat(d.notes()).isEqualTo("Ring 0771234567");
     }
 
     @Test

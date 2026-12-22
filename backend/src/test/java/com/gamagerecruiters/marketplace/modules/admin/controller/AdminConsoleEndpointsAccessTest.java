@@ -238,6 +238,21 @@ class AdminConsoleEndpointsAccessTest {
     }
 
     @Test
+    @DisplayName("Audit Log CSV export sanitizes header injection in filename")
+    void auditLogCsvExportSanitizesFilename() throws Exception {
+        String auth = bearer(Role.ADMIN);
+        when(auditLogService.exportCsv(eq(Role.ADMIN), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new AdminAuditLogService.CsvExport(
+                        new byte[0], "report.csv\r\nX-Injected: yes", 0));
+
+        mockMvc.perform(get(AUDIT_LOGS_URL).param("format", "csv").header("Authorization", auth))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CONTENT_DISPOSITION,
+                        "attachment; filename=\"report.csv__X-Injected__yes\""))
+                .andExpect(header().doesNotExist("X-Injected"));
+    }
+
+    @Test
     @DisplayName("Reports CSV export on unavailable report returns 503 SERVICE_UNAVAILABLE")
     void unavailableReportCsvReturns503() throws Exception {
         String auth = bearer(Role.ADMIN);

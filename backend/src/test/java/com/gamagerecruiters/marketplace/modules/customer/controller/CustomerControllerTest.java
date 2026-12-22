@@ -814,4 +814,34 @@ class CustomerControllerTest {
                 .andExpect(jsonPath("$.error").value("UNSUPPORTED_MEDIA_TYPE"))
                 .andExpect(jsonPath("$.message").value("Unsupported media type"));
     }
+
+    @Test
+    @DisplayName("GET /api/v1/customers/me returns passwordSet true/false and never exposes passwordHash or password")
+    void getProfile_returnsPasswordSetWithoutExposingHash() throws Exception {
+        mockAuth("cust-token", "cust-1", Role.CUSTOMER);
+
+        when(customerService.getProfile("cust-1")).thenReturn(new CustomerProfileResponse(
+                "cust-1", "Kamal Perera", "kamal@example.lk", null,
+                Role.CUSTOMER, UserStatus.ACTIVE, true, null, false
+        ));
+
+        mockMvc.perform(get("/api/v1/customers/me")
+                        .header("Authorization", "Bearer cust-token"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.passwordSet").value(false))
+                .andExpect(jsonPath("$.passwordHash").doesNotExist())
+                .andExpect(jsonPath("$.password").doesNotExist());
+
+        when(customerService.getProfile("cust-1")).thenReturn(new CustomerProfileResponse(
+                "cust-1", "Kamal Perera", "kamal@example.lk", null,
+                Role.CUSTOMER, UserStatus.ACTIVE, true, null, true
+        ));
+
+        mockMvc.perform(get("/api/v1/customers/me")
+                        .header("Authorization", "Bearer cust-token"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.passwordSet").value(true))
+                .andExpect(jsonPath("$.passwordHash").doesNotExist())
+                .andExpect(jsonPath("$.password").doesNotExist());
+    }
 }

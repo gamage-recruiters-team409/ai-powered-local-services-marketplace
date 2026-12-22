@@ -2,7 +2,7 @@ import { PROVIDER_IMAGES } from './providerImages.js';
 
 /**
  * Approved Reference Fixtures for WP04 Search & Discovery.
- * Source of truth: Reference Design (LocalServe Home Cleaning in Austin, TX).
+ * Source of truth: Reference Design (F Y X O Home Cleaning in Austin, TX).
  * Provider photos are hosted on Cloudinary (see providerImages.js) and are not
  * stored in this repository.
  *

@@ -96,11 +96,23 @@ public class ReviewAtomicUpdates {
      * @return the updated review, or empty when any condition no longer holds
      */
     public Optional<Review> applyProviderReply(String reviewId, String providerId, ProviderReply reply, Instant now) {
+        return applyProviderReply(reviewId, providerId, reply, reply.getCustomerNotifiedAt(), now);
+    }
+
+    /**
+     * Same as {@link #applyProviderReply(String, String, ProviderReply, Instant)}, and only while the stored reply's
+     * {@code customerNotifiedAt} is still {@code expectedNotifiedAt} (what the provider's request read). A notification
+     * recorded meanwhile (e.g. a moderator approved the held reply) makes this write match nothing (409), so an edit
+     * can never erase the record that the customer was already notified (TL review F1 on PR #115).
+     */
+    public Optional<Review> applyProviderReply(String reviewId, String providerId, ProviderReply reply,
+                                               Instant expectedNotifiedAt, Instant now) {
         Query query = new Query(Criteria.where("id").is(reviewId)
                 .and("providerId").is(providerId)
                 .and("status").is(ReviewStatus.PUBLISHED.name())
                 // A reply hidden by a moderator cannot be replaced by the provider
-                .and("providerReply.hidden").ne(true));
+                .and("providerReply.hidden").ne(true)
+                .and("providerReply.customerNotifiedAt").is(expectedNotifiedAt));
 
         // A new or changed reply changes what a moderator reviews: older hide/restore decisions become stale (TL R1)
         Update update = new Update()
@@ -108,6 +120,27 @@ public class ReviewAtomicUpdates {
                 .set("updatedAt", now)
                 .inc("moderationRevision", 1);
 
+        return Optional.ofNullable(mongoTemplate.findAndModify(query, update,
+                FindAndModifyOptions.options().returnNew(true), Review.class));
+    }
+
+    /**
+     * Records that the customer is being notified about the reply, only if the reply is public (not hidden, not
+     * waiting for a moderator) and the customer has never been notified about it. Exactly one caller can win this
+     * update, so REVIEW_REPLY_POSTED is sent once per reply, whatever edits and moderator approvals happen (TL F1).
+     * Bookkeeping only: the moderation revision and updatedAt are not changed.
+     *
+     * @return the review when this caller must send the notification, or empty when it was already sent or the reply
+     *         is not public
+     */
+    public Optional<Review> claimReplyNotification(String reviewId, Instant now) {
+        Query query = new Query(Criteria.where("id").is(reviewId)
+                .and("status").is(ReviewStatus.PUBLISHED.name())
+                .and("providerReply").ne(null)
+                .and("providerReply.hidden").ne(true)
+                .and("providerReply.awaitingModeration").ne(true)
+                .and("providerReply.customerNotifiedAt").is(null));
+        Update update = new Update().set("providerReply.customerNotifiedAt", now);
         return Optional.ofNullable(mongoTemplate.findAndModify(query, update,
                 FindAndModifyOptions.options().returnNew(true), Review.class));
     }

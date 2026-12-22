@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.gamagerecruiters.marketplace.common.exception.ApiException;
+import com.gamagerecruiters.marketplace.common.http.ContentDispositionHeaders;
 import com.gamagerecruiters.marketplace.common.util.ApiPaths;
 import com.gamagerecruiters.marketplace.modules.admin.dto.AdminReportResponse;
 import com.gamagerecruiters.marketplace.modules.admin.security.SuperAdminAccess;
@@ -52,7 +53,7 @@ public class AdminReportsController {
             AdminReportsService.CsvExport export = reportsService.exportReportCsv(actorId(), type, from, to);
             return ResponseEntity.ok()
                     .contentType(CSV)
-                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + export.filename() + "\"")
+                    .header(HttpHeaders.CONTENT_DISPOSITION, ContentDispositionHeaders.attachment(export.filename()))
                     .header("X-Export-Rows", String.valueOf(export.rows()))
                     .body(export.bytes());
         }

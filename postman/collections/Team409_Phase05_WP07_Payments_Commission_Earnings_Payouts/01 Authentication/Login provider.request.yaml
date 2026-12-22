@@ -1,0 +1,21 @@
+$kind: http-request
+url: "{{baseUrl}}/auth/login"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: '{"email": "{{providerEmail}}", "password": "{{providerPassword}}"}'
+auth:
+  type: noauth
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP 200", () => pm.response.to.have.status(200));
+      if (pm.response.code === 200) {
+        const j = pm.response.json();
+        pm.test("Access token returned", () => pm.expect(j.accessToken).to.be.a("string").and.not.empty);
+        if (j.accessToken) pm.environment.set("providerToken", j.accessToken);
+      }
+    language: text/javascript
+order: 2000

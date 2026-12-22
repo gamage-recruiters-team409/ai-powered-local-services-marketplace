@@ -162,7 +162,7 @@ public class EmailVerificationPasswordResetIntegrationTest {
 
         // 3. Capture verification email and extract token
         ArgumentCaptor<Map<String, Object>> verificationDataCaptor = ArgumentCaptor.forClass(Map.class);
-        verify(emailSender, atLeastOnce()).sendEmail(
+        verify(emailSender, org.mockito.Mockito.timeout(2000).atLeastOnce()).sendEmail(
                 eq(EmailType.ACCOUNT_VERIFICATION),
                 eq("alice@marketplace.local"),
                 verificationDataCaptor.capture()
@@ -220,7 +220,7 @@ public class EmailVerificationPasswordResetIntegrationTest {
         assertThat(forgotResult.getResponse().getContentAsString()).contains("If an account exists for this email, a reset link has been sent");
 
         ArgumentCaptor<Map<String, Object>> resetDataCaptor = ArgumentCaptor.forClass(Map.class);
-        verify(emailSender, atLeastOnce()).sendEmail(
+        verify(emailSender, org.mockito.Mockito.timeout(2000).atLeastOnce()).sendEmail(
                 eq(EmailType.PASSWORD_RESET),
                 eq("alice@marketplace.local"),
                 resetDataCaptor.capture()

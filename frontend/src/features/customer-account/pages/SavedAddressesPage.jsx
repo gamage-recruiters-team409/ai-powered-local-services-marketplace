@@ -217,9 +217,9 @@ export function SavedAddressesPage() {
 
                   <div className={styles.addressDetails}>
                     <div className={styles.addressTitleRow}>
-                      <h3 className={styles.addressLine}>
+                      <p className={styles.addressLine}>
                         {addr.label ? `${addr.label}: ` : ''}{addr.addressLine1}
-                      </h3>
+                      </p>
                       {addr.isDefault && (
                         <StatusBadge variant="default">Default</StatusBadge>
                       )}
