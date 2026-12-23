@@ -16,7 +16,7 @@
 
 <img alt="Branch: Testing" src="https://img.shields.io/badge/Branch-Testing-7C3AED?style=flat-square">
 <img alt="Stage: QA evidence retained" src="https://img.shields.io/badge/Stage-QA%20evidence%20retained-15803D?style=flat-square">
-<img alt="Hosting: In progress" src="https://img.shields.io/badge/Hosting-In%20progress-A16207?style=flat-square">
+<img alt="Hosting: Deployed" src="https://img.shields.io/badge/Hosting-Deployed-15803D?style=flat-square">
 <img alt="Team: 409" src="https://img.shields.io/badge/Team-409-0369A1?style=flat-square">
 
 <img alt="Frontend: React 19" src="https://img.shields.io/badge/Frontend-React%2019-087EA4?style=flat-square&logo=react&logoColor=white">
@@ -30,15 +30,18 @@
 <img alt="Media: Cloudinary" src="https://img.shields.io/badge/Media-Cloudinary-3448C5?style=flat-square&logo=cloudinary&logoColor=white">
 <img alt="Email: Brevo" src="https://img.shields.io/badge/Email-Brevo-0B996E?style=flat-square">
 <img alt="AI: Gemini + CNN" src="https://img.shields.io/badge/AI-Gemini%20%2B%20CNN-7C3AED?style=flat-square">
-<img alt="Hosting target: Vercel + Render" src="https://img.shields.io/badge/Hosting%20target-Vercel%20%2B%20Render-111827?style=flat-square">
+<img alt="Hosting Platform: Vercel + Render" src="https://img.shields.io/badge/Hosting%20Platform-Vercel%20%2B%20Render-111827?style=flat-square">
+<img alt="Hosted Verification: Pending" src="https://img.shields.io/badge/Hosted%20Verification-Pending-A16207?style=flat-square">
 
-[🏠 Repository](https://github.com/gamage-recruiters-team409/ai-powered-local-services-marketplace) · [🌿 Develop](https://github.com/gamage-recruiters-team409/ai-powered-local-services-marketplace/tree/develop) · [🧪 Testing](https://github.com/gamage-recruiters-team409/ai-powered-local-services-marketplace/tree/Testing) · [🔀 Pull Requests](https://github.com/gamage-recruiters-team409/ai-powered-local-services-marketplace/pulls)
+[🏠 Repository](https://github.com/gamage-recruiters-team409/ai-powered-local-services-marketplace) · [🌿 Develop](https://github.com/gamage-recruiters-team409/ai-powered-local-services-marketplace/tree/develop) · [🧪 Testing](https://github.com/gamage-recruiters-team409/ai-powered-local-services-marketplace/tree/Testing) · [🚀 Deploy](https://github.com/gamage-recruiters-team409/ai-powered-local-services-marketplace/tree/deploy) · [🔀 Pull Requests](https://github.com/gamage-recruiters-team409/ai-powered-local-services-marketplace/pulls) · [🌐 Live Application](https://fyxo-marketplace.vercel.app/)
 
 </div>
 
 ---
 
-> **Documentation baseline — 22 December 2026.** The reviewed QA baseline has been integrated into `develop`. This branch is retained as the dedicated quality assurance, verification and historical evidence reference. Hosted application verification and deployment activities are progressing separately on the `deploy` branch.
+> **Documentation baseline — 23 December 2026.** The reviewed QA baseline has been integrated into `develop`. This branch is retained as the dedicated quality assurance, verification and historical evidence reference. Initial deployment has been successfully completed on Vercel and Render from the dedicated `deploy` branch. Backend health and initial Super Admin authentication checks have passed. Final hosted regression, integration and security verifications remain pending and are scheduled to resume on 28 December 2026.
+>
+> **Live application:** [FYXO Marketplace](https://fyxo-marketplace.vercel.app/)
 
 <a name="contents"></a>
 
