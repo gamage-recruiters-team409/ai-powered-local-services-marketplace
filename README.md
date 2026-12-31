@@ -31,7 +31,7 @@
 <img alt="Email: Brevo" src="https://img.shields.io/badge/Email-Brevo-0B996E?style=flat-square">
 <img alt="AI: Gemini + CNN" src="https://img.shields.io/badge/AI-Gemini%20%2B%20CNN-7C3AED?style=flat-square">
 <img alt="Hosting Platform: Vercel + Render" src="https://img.shields.io/badge/Hosting%20Platform-Vercel%20%2B%20Render-111827?style=flat-square">
-<img alt="Hosted Verification: Pending" src="https://img.shields.io/badge/Hosted%20Verification-Pending-A16207?style=flat-square">
+<img alt="Hosted Verification: Completed" src="https://img.shields.io/badge/Hosted%20Verification-Completed-15803D?style=flat-square">
 
 [🏠 Repository](https://github.com/gamage-recruiters-team409/ai-powered-local-services-marketplace) · [🌿 Develop](https://github.com/gamage-recruiters-team409/ai-powered-local-services-marketplace/tree/develop) · [🧪 Testing](https://github.com/gamage-recruiters-team409/ai-powered-local-services-marketplace/tree/Testing) · [🚀 Deploy](https://github.com/gamage-recruiters-team409/ai-powered-local-services-marketplace/tree/deploy) · [🔀 Pull Requests](https://github.com/gamage-recruiters-team409/ai-powered-local-services-marketplace/pulls) · [🌐 Live Application](https://fyxo-marketplace.vercel.app/)
 
@@ -39,7 +39,7 @@
 
 ---
 
-> **Documentation baseline — 23 December 2026.** The reviewed QA baseline from `Testing` has been integrated into `develop`. This branch remains the engineering integration and technical reference baseline. Initial frontend and backend deployment has been successfully completed on Vercel and Render from the dedicated `deploy` branch. Final hosted integration and security verifications remain pending. Deployment-specific configuration and operational activities continue to be managed independently on `deploy`.
+> **Final documentation baseline — 31 December 2026.** The reviewed QA baseline from `Testing` has been successfully integrated into `develop`, which remains the engineering integration and technical reference baseline of the FYXO project. Frontend and backend deployment has been completed through the independent `deploy` branch on Vercel and Render. All nine work packages have completed their planned hosted functional verification scopes, and the final security assessments have been completed. Known limitations, security hardening recommendations and operational release boundaries are retained in the respective branch documentation.
 >
 > **Live application:** [FYXO Marketplace](https://fyxo-marketplace.vercel.app/)
 
@@ -75,8 +75,8 @@
 </tr>
 <tr>
 <td align="center"><h2>6</h2>🗺️ SDLC phases after initiation</td>
-<td align="center"><h2>3</h2>📚 Branch documentation views</td>
-<td align="center"><h2>2</h2>☁️ Target hosting platforms</td>
+<td align="center"><h2>4</h2>📚 Branch documentation views</td>
+<td align="center"><h2>2</h2>☁️ Hosting platforms</td>
 </tr>
 </table>
 
@@ -102,7 +102,13 @@
 
 ## 🎯 Purpose of this branch
 
-Develop is the collaborative engineering integration baseline. During the dedicated QA phase, new QA corrections target Testing, not develop. Promote verified Testing back to develop by reviewed integration; the planned deploy branch subsequently derives from the verified tree. This handbook describes the latest reviewed Testing code so it should be installed alongside that promotion, not on a divergent unverified source tree.
+The `develop` branch is the collaborative engineering integration and technical reference baseline of the FYXO project.
+
+The reviewed QA baseline from `Testing` has been successfully integrated into `develop`. This branch preserves the integrated implementation, module boundaries, dependency contracts, frontend route registry, backend controller catalogue, implementation standards and development guidance.
+
+The dedicated `deploy` branch independently maintains hosting-specific configuration and operational documentation. The `Testing` branch remains the reference for historical QA evidence, final hosted verification and security assessment outcomes.
+
+Following the completion of the internship project's planned engineering and verification activities, future development and maintenance should continue through appropriately scoped, reviewed pull requests under the established repository governance.
 
 ---
 
@@ -182,7 +188,7 @@ flowchart TD
 | Email          | Brevo and development sender                                                 | Account verification, password recovery and message delivery |
 | AI             | Shared Java gateway, Gemini adapter; Python FastAPI/CNN inference optional   | AI-assisted generation/discovery/moderation                  |
 | Quality        | JUnit/Spring tests, Testcontainers, Vitest, Testing Library, ESLint, Postman | Regression, integration, API and UI testing                  |
-| Target hosting | Vercel + Render                                                              | Planned hosting; not certified deployed                      |
+| Hosting | Vercel + Render | Successfully deployed and verified within the hosted demonstration scope |
 
 Frontend versions use the reviewed lockfile; declared Vite ^8.3.4 and STOMP ^7.1.1 resolve to 8.3.5 and 7.5.0 respectively. Backend versions use the reviewed Maven manifest; resolve the dependency graph for the deployment candidate.
 
@@ -931,14 +937,16 @@ flowchart LR
   T -->|Fresh task branch| F[fix / test / chore]
   F -->|Reviewed PR targeting Testing| T
   T -->|Reviewed integration promotion| D
-  D -->|Reviewed deployment baseline| Z[deploy]
-  Z -->|Reviewed release after staging gates| M[main]
+  D -->|Reviewed stable integration| M[main]
+  D -->|Independent deployment baseline| Z[deploy]
 ```
 
-- **main:** intended stable release branch, updated only through approved promotion. Do not equate the current snapshot with Testing until promotion.
-- **develop:** integrated development baseline; target for QA promotion.
-- **Testing:** dedicated QA/defect correction branch created from develop to protect its baseline. During QA, branch from fresh Testing and set PR **base** to Testing, head to task branch.
-- **deploy:** Dedicated deployment integration branch established by the Team Lead for hosting configuration, production environment preparation, frontend deployment through Vercel, backend deployment through Render, and pre-release integration verification.
+- **main:** Stable project showcase and final handover baseline, maintained through reviewed integration and approved documentation updates.
+- **develop:** Engineering integration baseline containing the reviewed development and QA-integrated implementation, technical references and module integration documentation.
+- **Testing:** Dedicated quality assurance, defect correction, verification and historical evidence branch. Retained independently as the reference for QA results, hosted verification and final security assessment outcomes.
+- **deploy:** Independent deployment and operations branch containing hosting-specific configuration, Vercel and Render deployment guidance, hosted verification results, operational procedures and deployment handover information.
+
+All four long-lived branches are intentionally retained independently according to their respective purposes. No additional deployment-to-main merge is required for the final project handover.
 
 No direct pushes to protected integration branches. Use descriptive feature/fix/test/docs/chore/refactor branches, conventional commits, scoped PRs, actionable inline review and targeted retests. Squash merge individual approved task PRs according to team workflow. Long-lived promotion requires deliberate integration and tree/ancestry verification; do not independently squash the entire project history. See [CONTRIBUTING.md](CONTRIBUTING.md) (normal develop workflow; QA exception above) and [PR template](.github/pull_request_template.md).
 
@@ -1001,7 +1009,7 @@ flowchart LR
   S --> U[03 UI/UX]
   U --> D[04 Development]
   D --> T[05 QA and testing]
-  T --> L[06 Deployment preparation]
+  T --> L[06 Deployment and hosted verification]
   T -->|Defect and review| D
   L -->|Verified release feedback| T
 ```
@@ -1014,7 +1022,7 @@ flowchart LR
 | 03 — UI/UX                                | Screen-identification reports, theme/moodboard research, wireframes, high-fidelity screens and design summaries              | Role-based screens, responsive layouts, form states, navigation, confirmation/error states and shared components |
 | 04 — Development                          | Java/React source, shared architecture, individual development and AI reports, repository rules and PR iterations            | Nine work packages, six AI feature responsibilities, shared layouts and external-service adapters                |
 | 05 — QA & testing                         | Individual QA reports, test cases, functional and integration evidence, defects and retests, dependency/security assessments | Reviewed corrections targeting Testing; qualified evidence from different commits                                |
-| 06 — Deployment                           | Planned Render/Vercel staging, environment isolation, hosting configuration and release verification                         | In progress; production clearance not yet claimed                                                                |
+| 06 — Deployment | Frontend and backend hosting, MongoDB Atlas configuration, external service integration, hosted functional verification and final security assessments | Completed within the hosted demonstration scope; production release clearance is not claimed |
 
 Each phase has a source submission archive. Requirements/design artifacts explain intent; actual code and latest QA evidence establish implementation/verification. Private submissions are held by the project team and are not mirrored wholesale into the public repository.
 
@@ -1043,9 +1051,28 @@ Original Phase 03 team design submissions, **not screenshots of the deployed app
 
 ## 📊 Quality and delivery status
 
-Nine work-package QA submissions describe functional, API, automated, integration and security checks. The additional PR #119 handover on 21 December reported completion of Stripe Test Mode checkout/webhook, Cloudinary document verification and Brevo live email verification. Java startup, MongoDB transactions and WebSocket messaging were also verified within stated isolated test scopes.
+Nine work-package QA submissions document functional, API, automated, integration and security verification activities across the reviewed engineering baseline.
 
-The refreshed December 20 scan still reported 22 unique CVEs, and historical full-suite runs included failures and skips. See the [Testing branch](https://github.com/gamage-recruiters-team409/ai-powered-local-services-marketplace/tree/Testing) for dated, scoped results and release gates. Do not interpret QA assessment completion as deployment success or production-risk clearance.
+The final PR #119 integration handover on 21 December 2026 confirmed Stripe Test Mode checkout and webhook processing, Cloudinary document verification and Brevo live email verification within the documented QA scopes. Java startup, MongoDB transactions and WebSocket messaging were also verified within stated isolated test scopes.
+
+Following deployment to Vercel and Render, the planned hosted functional verification activities for all nine work packages were completed between 28 and 31 December 2026.
+
+Key cross-module integration outcomes included:
+
+- Authentication, customer/provider account management and role-based access.
+- Provider verification, Cloudinary documents, service catalogue and listing media.
+- Live search, provider/service navigation and supported discovery filters.
+- Booking, availability, rescheduling and calendar integration.
+- WebSocket/STOMP messaging, image attachments and notifications.
+- Hosted Stripe Test Mode checkout, successful payment redirection, captured payment, confirmed booking and processed webhook.
+- Service completion, reviews, ratings and the verified 48-hour automatic confirmation workflow.
+- Dispute workflows, administration and selected resource-ownership and access-control checks.
+
+The final security assessments covered hosted application security, authorization and access control, and backend/frontend dependency vulnerabilities.
+
+Historical test results, including previously documented failures and skipped tests, remain preserved. The final hosted assessment does not represent a newly executed full automated regression suite.
+
+See the [Testing branch](https://github.com/gamage-recruiters-team409/ai-powered-local-services-marketplace/tree/Testing) for the detailed QA and hosted verification evidence, and the [deploy branch](https://github.com/gamage-recruiters-team409/ai-powered-local-services-marketplace/tree/deploy) for deployment and operational records.
 
 ---
 
@@ -1053,21 +1080,43 @@ The refreshed December 20 scan still reported 22 unique CVEs, and historical ful
 
 ## 🚀 Deployment roadmap
 
+The reviewed engineering and QA integration baseline supported the successful Phase 06 deployment of FYXO through the independent `deploy` branch.
+
 ```mermaid
 flowchart LR
-  T[Testing reviewed baseline] --> D[develop promotion]
+  T[Testing reviewed baseline] --> D[develop integration]
+  D --> M[main handover baseline]
   D --> Z[deploy branch]
   Z --> V[Vercel frontend]
   Z --> R[Render backend]
-  R --> DB[(Isolated Atlas DB)]
-  V --> Q[Joint hosted verification]
+  R --> DB[(MongoDB Atlas)]
+  V --> Q[Hosted functional verification]
   R --> Q
-  Q --> G{Release approval}
-  G -->|Approved| M[main]
-  G -->|Fix required| Z
+  Q --> S[Final security assessments]
+  S --> H[Project handover]
 ```
 
-Next steps: TL verifies promotion, creates deployment branch and coordinates Kalana (backend/Render) and Bimsara (frontend/Vercel). The team will validate environment, SPA deep links, secure origins, HTTPS/WSS, database and external integrations, live dependency scan, and rollback plan. Production URLs and deployment README will be added after actual configuration. No public deployment is represented here.
+### Hosted integration reference
+
+| Component | Hosted configuration |
+| --- | --- |
+| Frontend application | [FYXO Marketplace](https://fyxo-marketplace.vercel.app/) |
+| Backend service | `https://fyxo-backend.onrender.com` |
+| REST API base | `https://fyxo-backend.onrender.com/api/v1` |
+| Backend health | `https://fyxo-backend.onrender.com/api/health` |
+| WebSocket/STOMP | `wss://fyxo-backend.onrender.com/ws` |
+| Database | MongoDB Atlas |
+| Media and documents | Cloudinary |
+| Transactional email | Brevo |
+| Payment environment | Stripe Test Mode |
+
+The planned hosted functional verification activities for WP01–WP09 and the final scoped security assessments were completed by 31 December 2026.
+
+Hosting-specific environment configuration, deployment procedures and operational requirements are maintained in the dedicated [deploy branch](https://github.com/gamage-recruiters-team409/ai-powered-local-services-marketplace/tree/deploy).
+
+The `develop` branch remains the engineering integration reference. Deployment-specific configuration is maintained independently, and no additional cross-branch integration is required for the documentation handover.
+
+The hosted environment represents a verified project demonstration within its documented scope, not unrestricted commercial production operation.
 
 ---
 
@@ -1075,11 +1124,28 @@ Next steps: TL verifies promotion, creates deployment branch and coordinates Kal
 
 ## 🔐 Security and release boundaries
 
-Server-side access controls, token lifecycle checks, validation, role restrictions, rate limits, restricted document access and signed webhook verification are part of the architecture. Tests and controls evidence particular behaviors, not proof of absence of vulnerabilities.
+The engineering baseline incorporates server-side authorization, role-based access control, resource ownership validation, token lifecycle management, input validation, rate limiting, restricted document access and signed payment webhook verification.
 
-December dependency-upgrade QA assessed remaining Spring findings and compatibility. The refreshed scan associated with Testing 0d5d38da reported remaining vulnerabilities. Separate release-risk decisions are required before production use. No complete remediation or production readiness is claimed. See [SECURITY.md](SECURITY.md) and Testing documentation.
+The final security assessments completed on 28–29 December 2026 included:
 
-Use synthetic data, test-mode payment accounts, restricted access, no committed credentials and approved evidence. Do not publicly disclose QA recipient addresses, internal IDs, tokens or private owner evidence. Planned Vercel/Render deployment must be separately verified; add live URLs only after successful deployment.
+- Passive hosted application security assessment using OWASP ZAP.
+- Hosted authorization and access-control verification using approved test accounts.
+- Backend dependency vulnerability assessment using OWASP Dependency-Check.
+- Frontend dependency vulnerability assessment using npm audit.
+
+All six selected authorization and access-control test groups passed. The passive hosted assessment reported no High-severity ZAP findings within its tested scope.
+
+The final dependency assessment reported 22 remaining backend CVEs and seven frontend findings. Their applicability, practical risks and recommended upgrades were evaluated and documented.
+
+Remaining engineering hardening recommendations include frontend security headers, refresh-token storage improvements, dependency upgrades and further review of the login response-timing concern identified in QA but not retested in the hosted environment.
+
+These recommendations are retained for future engineering maintenance and are not represented as implemented or fully remediated.
+
+Use authorized test data, securely managed environment variables and approved integration credentials. Never commit private credentials, authentication tokens, sensitive verification evidence or database backups.
+
+Detailed security findings, historical QA results and verification limitations are maintained in the [Testing branch](https://github.com/gamage-recruiters-team409/ai-powered-local-services-marketplace/tree/Testing), with hosting-specific requirements maintained in the [deploy branch](https://github.com/gamage-recruiters-team409/ai-powered-local-services-marketplace/tree/deploy).
+
+The completed assessments do not constitute exhaustive security certification or unrestricted production release clearance. See [SECURITY.md](SECURITY.md).
 
 ---
 
@@ -1103,7 +1169,13 @@ Developed by Gamage Recruiters Software Engineering Team 409. Thank you to each 
 
 ## 🏁 Final handover statement
 
-The documentation presents the contributions of Team 409, from project initiation and requirements through design, implementation and evidence-based QA. The Team Lead coordinates the remaining promotion and deployment work. The planned Vercel/Render release must be verified against the actual release candidate before production claims are added.
+The FYXO engineering integration baseline represents the collaborative development, cross-module integration, technical review and quality assurance activities completed by Gamage Recruiters Software Engineering Team 409.
+
+As of 31 December 2026, the reviewed development and QA baselines have been integrated, the hosted deployment has been completed through the independent `deploy` branch, and all nine work packages have completed their planned hosted functional verification scopes.
+
+The `develop` branch remains the technical reference for future development, maintenance, module integration and engineering handover. Historical QA evidence is preserved in `Testing`, while hosting configuration and operational procedures are maintained independently in `deploy`.
+
+Known limitations, security hardening recommendations and operational follow-up activities are documented for future maintainers.
 
 <div align="center">
 
